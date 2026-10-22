@@ -258,7 +258,15 @@ impl RuntimeStateBackendBundle {
                 Arc::clone(&database),
                 Arc::new(MemoryApiKeyRuntimeStore::default()),
             )),
-            user_governance: Arc::new(UserGovernanceService::new_memory(Arc::clone(&database))),
+            user_governance: Arc::new(
+                UserGovernanceService::new_memory(Arc::clone(&database)).with_timezone(
+                    crate::service::cost_analysis::CostAnalysisTimezone::from_server_config(
+                        config.timezone.as_deref(),
+                    )
+                    .expect("validated server timezone")
+                    .timezone(),
+                ),
+            ),
             credit_runtime: Arc::new(CreditRuntimeService::new(
                 database,
                 Arc::new(MemoryCreditRuntimeStore::default()),
@@ -315,13 +323,22 @@ impl RuntimeStateBackendBundle {
                 Arc::clone(&database),
                 Arc::new(api_key_runtime_store),
             )),
-            user_governance: Arc::new(UserGovernanceService::new_redis(
-                Arc::clone(&database),
-                pool.clone(),
-                key_prefix.clone(),
-                config.runtime_state.api_key_concurrency_lease_ttl(),
-                state_ttl,
-            )),
+            user_governance: Arc::new(
+                UserGovernanceService::new_redis(
+                    Arc::clone(&database),
+                    pool.clone(),
+                    key_prefix.clone(),
+                    config.runtime_state.api_key_concurrency_lease_ttl(),
+                    state_ttl,
+                )
+                .with_timezone(
+                    crate::service::cost_analysis::CostAnalysisTimezone::from_server_config(
+                        config.timezone.as_deref(),
+                    )
+                    .expect("validated server timezone")
+                    .timezone(),
+                ),
+            ),
             credit_runtime: Arc::new(CreditRuntimeService::new(
                 database,
                 Arc::new(RedisCreditRuntimeStore::new(

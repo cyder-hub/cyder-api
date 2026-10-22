@@ -500,7 +500,7 @@ pub(super) async fn get_request_evidence_runtime(
             cyder_domain::request_evidence::EvidenceWriterLifecycle::Failed
         );
     Ok(HttpResult::new(RequestEvidenceRuntimeResponse {
-        evidence_schema_version: EVIDENCE_ENVELOPE_SCHEMA_VERSION_V21,
+        evidence_schema_version: RECORD_FORMAT_VERSION_V22,
         lifecycle: snapshot.lifecycle.as_str(),
         accepting: snapshot.lifecycle.accepting(),
         degraded,

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatPicoAmountString } from "@/utils/exactAmounts";
 import { RouteName } from "@/router/route-names";
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -10,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import CreditMoneyInput from "@/components/credit/CreditMoneyInput.vue";
-import { formatCreditAmount, parseCreditMoneyInput } from "@/composables/creditAccountState";
+import { parseCreditMoneyInput } from "@/composables/creditAccountState";
 import { createUser, getUserDefaults, getUserKeyOwner, listUsers } from "@/services/users";
 import type { AccountCurrency } from "@/services/types/creditAccounts";
 import type { User, UserPage } from "@/services/types/users";
@@ -173,7 +174,7 @@ onMounted(async () => {
       <div v-for="user in data.items" :key="user.id" class="grid gap-3 rounded-lg border border-gray-200 p-3 sm:grid-cols-[minmax(0,1.4fr)_8rem_11rem_8rem] sm:items-center sm:gap-4">
         <div class="min-w-0"><div class="truncate font-medium text-gray-900">{{ user.nickname }}</div><div class="truncate text-xs text-gray-500">{{ user.username }} · {{ t(`account.${user.role}Role`) }}</div></div>
         <div class="text-sm" :class="user.is_enabled ? 'text-gray-700' : 'text-gray-400'">{{ t(user.is_enabled ? "userPage.enabled" : "userPage.disabled") }}</div>
-        <div class="text-sm tabular-nums text-gray-700">{{ formatCreditAmount(user.wallet.available_amount_micros, user.wallet.currency_code, user.wallet.available_sub_micro_nonzero) }}</div>
+        <div class="text-sm tabular-nums text-gray-700">{{ formatPicoAmountString(user.wallet.available_amount_picos, user.wallet.currency_code) }}</div>
         <Button variant="outline" size="sm" @click="openUser(user)">{{ t("userPage.open") }}</Button>
       </div>
       <div class="flex items-center justify-between gap-3 text-sm text-gray-500"><span>{{ t("userPage.pageCount", { from: page * USER_PAGE_SIZE + 1, to: Math.min((page + 1) * USER_PAGE_SIZE, data.total), total: data.total }) }}</span>

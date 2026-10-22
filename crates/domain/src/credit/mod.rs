@@ -9,6 +9,7 @@ mod schedule;
 mod settlement_current;
 pub mod settlement_v2;
 pub mod settlement_v3;
+pub mod v2;
 
 use std::{fmt, str::FromStr};
 

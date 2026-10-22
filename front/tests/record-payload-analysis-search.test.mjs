@@ -82,7 +82,7 @@ function metadata(artifactKind, overrides = {}) {
     object_state: "PRESENT",
     captured_at: 1,
     object_state_updated_at: 1,
-    last_verified_at: null,
+
     ...overrides,
   };
 }

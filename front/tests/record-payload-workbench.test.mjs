@@ -30,11 +30,11 @@ const artifact = (kind, overrides = {}) => ({
   object_state: "PRESENT",
   captured_at: 1,
   object_state_updated_at: 1,
-  last_verified_at: null,
+
   ...overrides,
 });
 const metadata = (artifacts, overrides = {}) => ({
-  artifact_schema_version: 4,
+  record_format_version: 22,
   request_id: "request-a",
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,

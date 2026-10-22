@@ -9,8 +9,11 @@ macro_rules! paired {
     ($sq:ident,$pg:ident,$case:ident) => {
         #[tokio::test]
         async fn $sq() {
-            $case(TestDatabase::new_sqlite_default(concat!(stringify!($sq), ".sqlite")).await)
-                .await;
+            $case(
+                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sq), ".sqlite"))
+                    .await,
+            )
+            .await;
         }
         #[tokio::test]
         #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
@@ -22,7 +25,7 @@ macro_rules! paired {
                 "cyder_database_refactor_phase1_test",
                 "postgres",
             );
-            $case(TestDatabase::new_postgres(&url).await).await;
+            $case(TestDatabase::new_postgres_source16(&url).await).await;
         }
     };
 }
@@ -136,8 +139,8 @@ async fn roundtrip(db: TestDatabase) {
         vec!["1"]
     );
     let committed = current_fixture::fingerprints(&db);
-    db.upgrade_to_current_boundary_for_test().unwrap();
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     assert_eq!(
         current_fixture::fingerprints(&db),
         committed,

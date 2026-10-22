@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn cancelled_bootstrap_still_publishes_the_committed_auth_state() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-cancelled-bootstrap.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-cancelled-bootstrap.sqlite").await;
     let service = Arc::new(test_auth_service(&test_db_context).await);
     let gate = service.pause_before_publication_for_test();
     let bootstrapping_service = Arc::clone(&service);
@@ -52,7 +52,8 @@ async fn cancelled_bootstrap_still_publishes_the_committed_auth_state() {
 #[tokio::test]
 async fn r97_cancelled_password_rotation_still_publishes_committed_epoch_and_revocation() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("r97-manager-auth-cancelled-rotation.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("r97-manager-auth-cancelled-rotation.sqlite")
+            .await;
     let service = Arc::new(test_auth_service(&test_db_context).await);
     let initial = service
         .bootstrap(INITIAL_PASSWORD)
@@ -131,7 +132,7 @@ async fn r97_cancelled_password_rotation_still_publishes_committed_epoch_and_rev
 #[tokio::test]
 async fn manager_auth_service_bootstrap_login_rotate_and_epoch_invalidation() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-service-lifecycle.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-service-lifecycle.sqlite").await;
 
     (async {
         let service = test_auth_service(&test_db_context).await;
@@ -258,7 +259,7 @@ async fn manager_auth_service_bootstrap_login_rotate_and_epoch_invalidation() {
 #[tokio::test]
 async fn concurrent_bootstrap_has_exactly_one_winner_without_timing_assumptions() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-bootstrap-race.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-bootstrap-race.sqlite").await;
 
     (async {
         let service = Arc::new(test_auth_service(&test_db_context).await);
@@ -308,7 +309,7 @@ async fn concurrent_bootstrap_has_exactly_one_winner_without_timing_assumptions(
 #[tokio::test]
 async fn concurrent_rotation_has_one_new_epoch_and_rejects_the_loser() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-rotation-race.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-rotation-race.sqlite").await;
 
     (async {
         let service = Arc::new(test_auth_service(&test_db_context).await);
@@ -380,7 +381,7 @@ async fn concurrent_rotation_has_one_new_epoch_and_rejects_the_loser() {
 #[tokio::test]
 async fn manager_auth_service_rate_limits_only_invalid_password_attempts() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-service-rate-limit.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-service-rate-limit.sqlite").await;
     let now = Arc::new(AtomicI64::new(crate::utils::auth::get_current_timestamp()));
 
     ({
@@ -426,7 +427,7 @@ async fn manager_auth_service_rate_limits_only_invalid_password_attempts() {
 #[tokio::test]
 async fn manager_auth_login_success_clears_only_its_source_and_format_errors_do_not_count() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-source-clear.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-source-clear.sqlite").await;
 
     (async {
         let service = test_auth_service(&test_db_context).await;
@@ -467,7 +468,7 @@ async fn manager_auth_login_success_clears_only_its_source_and_format_errors_do_
 #[tokio::test]
 async fn manager_auth_global_login_protection_is_bounded_and_recovers_by_window() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-global-protection.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-global-protection.sqlite").await;
 
     (async {
         let now = Arc::new(AtomicI64::new(10_000));
@@ -526,7 +527,7 @@ async fn manager_auth_global_login_protection_is_bounded_and_recovers_by_window(
 #[tokio::test]
 async fn manager_auth_service_reloads_manual_delete_only_after_restart() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-service-recovery.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-service-recovery.sqlite").await;
 
     (async {
         let service = test_auth_service(&test_db_context).await;
@@ -558,7 +559,7 @@ async fn manager_auth_service_reloads_manual_delete_only_after_restart() {
 #[tokio::test]
 async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() {
     let uninitialized_db =
-        TestDatabase::new_sqlite_default("app-state-auth-uninitialized.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("app-state-auth-uninitialized.sqlite").await;
     (async {
         let app_state =
             crate::service::app_state::create_test_app_state_for_historical_manager_auth(
@@ -576,7 +577,8 @@ async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() 
     })
     .await;
 
-    let corrupt_db = TestDatabase::new_sqlite_default("app-state-auth-corrupt.sqlite").await;
+    let corrupt_db =
+        TestDatabase::new_sqlite_source16_default("app-state-auth-corrupt.sqlite").await;
     (async {
         ManagerCredential::insert_unchecked_for_test(
             &corrupt_db,
@@ -605,7 +607,7 @@ async fn app_state_builds_when_manager_credential_is_uninitialized_or_corrupt() 
     .await;
 
     let corrupt_epoch_db =
-        TestDatabase::new_sqlite_default("app-state-auth-corrupt-epoch.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("app-state-auth-corrupt-epoch.sqlite").await;
     (async {
         test_auth_service(&corrupt_epoch_db)
             .await

@@ -37,12 +37,12 @@ const artifact = (kind, overrides = {}) => ({
   object_state: "PRESENT",
   captured_at: 1_700_000_000_000,
   object_state_updated_at: 1_700_000_000_000,
-  last_verified_at: null,
+
   ...overrides,
 });
 
 const artifactList = (requestId, artifacts, overrides = {}) => ({
-  artifact_schema_version: 4,
+  record_format_version: 22,
   request_id: requestId,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,
@@ -267,7 +267,7 @@ test("schema v4 metadata accepts Local/S3/null, rejects unknown backends, and va
   assert.throws(() =>
     validateArtifactList(requestId, {
       ...artifactList(requestId, four),
-      artifact_schema_version: 3,
+      record_format_version: 21,
     }),
   );
   assert.throws(() =>
@@ -335,7 +335,7 @@ test("schema v4 metadata accepts Local/S3/null, rejects unknown backends, and va
     object_sha256: null,
     storage_backend: null,
     object_state: "NOT_CREATED",
-    last_verified_at: null,
+
   });
   assert.equal(
     validateArtifactList(requestId, artifactList(requestId, [failed])).artifacts[0]

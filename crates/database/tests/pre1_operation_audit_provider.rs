@@ -482,13 +482,13 @@ async fn contract(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_provider_and_credentials_commit_with_audit_or_roll_back() {
-    let db = TestDatabase::new_sqlite_default("provider-audit.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("provider-audit.sqlite").await;
     contract(&db).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_provider_and_credentials_commit_with_audit_or_roll_back() {
-    let db = TestDatabase::new_postgres(&pg_url()).await;
+    let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     contract(&db).await;
 }

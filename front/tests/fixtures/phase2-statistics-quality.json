@@ -1,0 +1,29 @@
+{
+  "generation_output_rate": {
+    "output_tokens": "4",
+    "interval_ms": "70",
+    "valid_samples": "1",
+    "missing_samples": "0",
+    "not_applicable_samples": "2",
+    "tokens_per_second": {
+      "numerator": "4000",
+      "denominator": "70"
+    }
+  },
+  "end_to_end_output_rate": {
+    "output_tokens": "9",
+    "interval_ms": "150",
+    "valid_samples": "3",
+    "missing_samples": "0",
+    "not_applicable_samples": "0",
+    "tokens_per_second": {
+      "numerator": "9000",
+      "denominator": "150"
+    }
+  },
+  "cache_ratio": {
+    "read_tokens": "60",
+    "total_input_tokens": "450",
+    "valid_samples": "4"
+  }
+}

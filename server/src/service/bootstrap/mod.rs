@@ -37,7 +37,7 @@ use crate::service::runtime::{
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 use crate::service::user_model_access::{UserModelAccessError, UserModelAccessService};
-use cyder_database::request_artifact::RequestArtifactV4Repository;
+use cyder_database::request_artifact::v22::RequestArtifactRepositoryV22;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_transform::TransformContext;
 
@@ -230,7 +230,7 @@ impl AppStateBuilder {
                 ))
             }
         };
-        if RequestArtifactV4Repository::backend_mismatch_exists(
+        if RequestArtifactRepositoryV22::backend_mismatch_exists(
             &database,
             artifact_backend.storage_backend(),
         )
@@ -401,7 +401,7 @@ impl AppStateBuilder {
                     .await
                     .map_err(|error| error.to_string())?;
                 credit
-                    .publish_user_snapshot(&snapshot)
+                    .publish_wallet(&snapshot.wallet)
                     .await
                     .map(|_| ())
                     .map_err(|error| error.to_string())

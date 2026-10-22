@@ -39,23 +39,73 @@ pub(in crate::statistics) fn sql(
         StatisticsOperationsOptionKind::Logical => selection.filters.logical_model_id = None,
         StatisticsOperationsOptionKind::Provider => selection.filters.provider_id = None,
     }
-    let SourceSelection {
-        mut scope,
-        component,
-    } = SourceSelection::new(selection)?;
-    let (id,name,joins,extra)=match query.kind {
-        StatisticsOperationsOptionKind::User=>("r.user_id","r.username_snapshot","", " AND EXISTS (SELECT 1 FROM api_key a WHERE a.id=r.api_key_id AND a.user_id=r.user_id) AND EXISTS (SELECT 1 FROM users u WHERE u.id=r.user_id)".to_owned()),
-        StatisticsOperationsOptionKind::Key=>("r.api_key_id","kv.name","LEFT JOIN api_key kv ON kv.id=r.api_key_id",String::new()),
-        StatisticsOperationsOptionKind::Logical=>("r.logical_model_id","COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name)","LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id",String::new()),
-        StatisticsOperationsOptionKind::Primary=>("p.model_id","p.public_name","JOIN request_execution_component p ON p.request_record_id=r.record_id AND p.component_role='PRIMARY'",String::new()),
-        StatisticsOperationsOptionKind::Physical=>("e.model_id","e.public_name","JOIN request_execution_component e ON e.request_record_id=r.record_id",format!(" AND ({component})")),
-        StatisticsOperationsOptionKind::Provider=>("e.provider_id","pv.name","JOIN request_execution_component e ON e.request_record_id=r.record_id LEFT JOIN provider pv ON pv.id=e.provider_id",format!(" AND ({component})")),
-    };
+    let source = SourceSelection::new(selection)?;
+    let mut scope = source.scope;
     let range = query.range;
-    let observed = format!(
-        "SELECT {id} AS id,{name} AS name,r.received_at,r.record_id FROM request_record r {JOINS} {joins} WHERE r.received_at>={} AND r.received_at<{} AND ({}){extra} AND {id}>0",
-        range.start_ms, range.end_ms, scope.predicate
-    );
+    let observed = |id: &str, name: &str, joins: &str, extra: &str| {
+        format!(
+            "SELECT {id} AS id,{name} AS name,r.received_at,r.record_id FROM request_record r {JOINS} {joins} WHERE r.received_at>={} AND r.received_at<{} AND ({}) AND {id}>0 {extra}",
+            range.start_ms, range.end_ms, scope.predicate
+        )
+    };
+    let observed = match query.kind {
+        StatisticsOperationsOptionKind::User => observed(
+            "r.user_id",
+            "u.nickname",
+            "JOIN users u ON u.id=r.user_id",
+            "",
+        ),
+        StatisticsOperationsOptionKind::Key => observed(
+            "r.api_key_id",
+            "kv.name",
+            "JOIN api_key kv ON kv.id=r.api_key_id AND kv.user_id=r.user_id",
+            "",
+        ),
+        StatisticsOperationsOptionKind::Logical => observed(
+            "r.logical_model_id",
+            "lv.public_name",
+            "JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id",
+            "",
+        ),
+        StatisticsOperationsOptionKind::Primary => observed(
+            "r.model_id",
+            "mv.public_name",
+            "JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id",
+            "",
+        ),
+        StatisticsOperationsOptionKind::Physical | StatisticsOperationsOptionKind::Provider => {
+            let physical = query.kind == StatisticsOperationsOptionKind::Physical;
+            let primary = observed(
+                if physical {
+                    "r.model_id"
+                } else {
+                    "r.provider_id"
+                },
+                if physical { "mv.public_name" } else { "p.name" },
+                "JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id JOIN provider p ON p.id=r.provider_id",
+                &format!("AND ({})", source.primary),
+            );
+            if selection.view == OperationsView::Request {
+                primary
+            } else {
+                let tool = observed(
+                    if physical {
+                        "tmv.model_id"
+                    } else {
+                        "tmv.provider_id"
+                    },
+                    if physical {
+                        "tmv.public_name"
+                    } else {
+                        "p.name"
+                    },
+                    "JOIN provider p ON p.id=tmv.provider_id",
+                    &format!("AND ({})", source.tool),
+                );
+                format!("{primary} UNION ALL {tool}")
+            }
+        }
+    };
     let search = if query.search.is_empty() {
         String::new()
     } else {

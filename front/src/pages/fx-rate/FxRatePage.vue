@@ -7,7 +7,7 @@ import { Database, Download, Plus } from "lucide-vue-next";
 import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import { toastController } from "@/services/uiFeedback";
-import type { ManualFxRatePayload } from "@/services/types";
+import type { FxRefreshOutcome, ManualFxRatePayload } from "@/services/types";
 import {
   committedFxSourceRevision, getFxHttpErrorCode,
   safeFxProviderErrorKey,
@@ -26,7 +26,7 @@ const showManual = ref(false);
 const mutationBusy = ref(false);
 const manualIntentResetToken = ref(0);
 const sourceEnabled = computed(
-  () => state.status.value?.source_state.automatic_enabled ?? false,
+  () => state.status.value?.automatic_enabled ?? false,
 );
 const targetFactId = computed(() => {
   const raw = Array.isArray(route.query.fact_id)
@@ -74,10 +74,12 @@ function safeMutationError(error: unknown): string {
 }
 
 function outcomeMessage(
-  outcome: "DISABLED" | "SUCCEEDED" | "FAILED",
+  outcome: FxRefreshOutcome,
   errorCode: string | null,
 ) {
   if (outcome === "DISABLED") return t("fxRatePage.automatic.disabledSuccess");
+  if (outcome === "DISCARDED") return t("fxRatePage.automatic.discarded");
+  if (outcome === "UNCHANGED") return t("fxRatePage.automatic.unchanged");
   if (outcome === "SUCCEEDED") return t("fxRatePage.automatic.refreshSuccess");
   const key = safeFxProviderErrorKey(errorCode);
   return t("fxRatePage.automatic.refreshFailed", {
@@ -147,7 +149,7 @@ watch(targetFactId, () => {
     <div :class="props.embedded ? 'flex min-w-0 flex-col gap-4' : 'app-page-shell'">
       <PageHeader v-if="!props.embedded" :title="t('fxRatePage.title')">
         <template #actions>
-          <Button class="w-full sm:w-auto" @click="showManual = true">
+          <Button class="w-full sm:w-auto" :disabled="!state.status.value || mutationBusy" @click="showManual = true">
             <Plus />
             {{ t("fxRatePage.manual.action") }}
           </Button>
@@ -155,7 +157,7 @@ watch(targetFactId, () => {
       </PageHeader>
 
       <div v-else class="flex justify-end">
-        <Button size="sm" @click="showManual = true">
+        <Button size="sm" :disabled="!state.status.value || mutationBusy" @click="showManual = true">
           <Plus />
           {{ t("fxRatePage.manual.action") }}
         </Button>
@@ -215,6 +217,7 @@ watch(targetFactId, () => {
     <FxManualRateDialog
       v-model:open="showManual"
       :busy="mutationBusy"
+      :status="state.status.value"
       :intent-reset-token="manualIntentResetToken"
       @submit="recordManual"
     />

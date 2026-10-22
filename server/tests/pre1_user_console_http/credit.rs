@@ -1,9 +1,9 @@
 use super::*;
 use cyder_database::{
-    credit_replenishment::user::UserCreditReplenishmentRepository,
+    credit_replenishment::v2::{PlanRepositoryV2, PlanSaveV2},
     user::{UserWalletAdjustmentInput, UserWalletRepository},
 };
-use cyder_domain::credit::{CreditAdjustmentOperation, CreditReplenishmentPlanPayload};
+use cyder_domain::credit::{CreditAdjustmentOperation, v2::CreditPlanInputV2};
 use cyder_domain::enums::{CreditReplenishmentInterval, CreditReplenishmentMode};
 
 pub(super) async fn verify(
@@ -18,6 +18,7 @@ pub(super) async fn verify(
         for path in [
             "/api/me/credit-account",
             "/api/me/credit-account/transactions",
+            "/api/me/credit-account/cycles",
         ] {
             let (status, value, no_store) =
                 send(router, request(Method::GET, path, Some(access), None)).await;
@@ -74,10 +75,10 @@ pub(super) async fn verify(
     assert_eq!(status, StatusCode::OK, "{summary}");
     assert_eq!(
         summary["data"]["balance_picos"],
-        debit.receipt.resulting_available_amount_picos.to_string()
+        debit.receipt.resulting_available_amount_picos().to_string()
     );
     assert!(
-        summary["data"]["balance"]
+        summary["data"]["balance_picos"]
             .as_str()
             .unwrap()
             .starts_with('-')
@@ -98,7 +99,7 @@ pub(super) async fn verify(
     assert_eq!(first["data"]["limit"], 2);
     assert_eq!(first["data"]["items"][0]["kind"], "MANUAL_DEDUCT");
     assert!(
-        first["data"]["items"][0]["amount"]
+        first["data"]["items"][0]["amount_picos"]
             .as_str()
             .unwrap()
             .starts_with('-')
@@ -111,7 +112,6 @@ pub(super) async fn verify(
         .iter()
         .map(|row| row["id"].as_str().unwrap().to_owned())
         .collect::<std::collections::HashSet<_>>();
-    tokio::time::sleep(Duration::from_millis(2)).await;
     UserWalletRepository::adjust(database, adjust(CreditAdjustmentOperation::Add, 1))
         .await
         .unwrap();
@@ -146,23 +146,28 @@ pub(super) async fn verify(
     let account = cyder_database::user::UserRepository::get(database, user_id)
         .await
         .unwrap();
-    let plan = UserCreditReplenishmentRepository::replace(
+    let plan = PlanRepositoryV2::save(
         database,
-        account.account_id,
-        0,
-        CreditReplenishmentPlanPayload {
-            mode: CreditReplenishmentMode::TopUpTo,
-            interval: CreditReplenishmentInterval::Weekly,
-            grant_amount_micros: None,
-            cap_amount_micros: None,
-            target_amount_micros: Some(100),
+        PlanSaveV2 {
+            user_id,
+            expected_revision: None,
+            initial_enabled: Some(true),
+            now: chrono::Utc::now()
+                .timestamp_millis()
+                .max(account.wallet.updated_at()),
+            rules: CreditPlanInputV2 {
+                mode: CreditReplenishmentMode::TopUpTo,
+                interval: CreditReplenishmentInterval::Weekly,
+                grant_amount_micros: None,
+                cap_amount_micros: None,
+                target_amount_micros: Some(100),
+            }
+            .validate(chrono_tz::Asia::Shanghai)
+            .unwrap(),
         },
-        chrono_tz::Asia::Shanghai,
-        chrono::Utc::now().timestamp_millis(),
     )
     .await
-    .unwrap()
-    .plan;
+    .unwrap();
     let (_, summary, _) = send(
         router,
         request(Method::GET, "/api/me/credit-account", Some(user), None),
@@ -172,9 +177,47 @@ pub(super) async fn verify(
     assert_eq!(summary["data"]["plan"]["timezone"], "Asia/Shanghai");
     assert_eq!(
         summary["data"]["plan"]["next_scheduled_at"],
-        plan.next_scheduled_at.unwrap()
+        plan.snapshot.plan.next_scheduled_at().unwrap()
     );
-    assert!(summary["data"]["plan"]["cap_amount"].is_null());
+    assert!(summary["data"]["plan"]["cap_amount_picos"].is_null());
+    assert!(summary["data"].get("balance").is_none());
+    assert!(summary["data"]["plan"].get("amount").is_none());
+    let (status, cycles, no_store) = send(
+        router,
+        request(
+            Method::GET,
+            "/api/me/credit-account/cycles?limit=1",
+            Some(user),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cycles}");
+    assert!(no_store);
+    let row = &cycles["data"]["items"][0];
+    assert_eq!(row["id"], plan.cycle.as_ref().unwrap().id().to_string());
+    assert_eq!(
+        row["plan_version_id"],
+        plan.snapshot.version.id().to_string()
+    );
+    assert_eq!(
+        row["balance_before_picos"],
+        account.wallet.amounts().available().to_string()
+    );
+    assert_eq!(row["amount_picos"], plan.granted_amount_picos.to_string());
+    assert_eq!(row["timezone"], "Asia/Shanghai");
+    assert_eq!(row["execution_reason"], "PLAN_ENABLED");
+    let (_, foreign, _) = send(
+        router,
+        request(
+            Method::GET,
+            "/api/me/credit-account/cycles",
+            Some(manager),
+            None,
+        ),
+    )
+    .await;
+    assert!(foreign["data"]["items"].as_array().unwrap().is_empty());
     for path in [
         "/api/me/credit-account?owner=1",
         "/api/me/credit-account?user_id=1",
@@ -184,6 +227,10 @@ pub(super) async fn verify(
         "/api/me/credit-account/transactions?cursor=v1:1:2:3",
         "/api/me/credit-account/transactions?cursor=v1:1:0:0",
         "/api/me/credit-account/transactions?cursor=bad",
+        "/api/me/credit-account/cycles?user_id=1",
+        "/api/me/credit-account/cycles?limit=0",
+        "/api/me/credit-account/cycles?cursor=v1:1:0:1",
+        "/api/me/credit-account/transactions?cursor=c1:1:0:1",
     ] {
         assert_eq!(
             send(router, request(Method::GET, path, Some(user), None))
@@ -201,19 +248,5 @@ pub(super) async fn verify(
         .await
         .0,
         StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        send(
-            router,
-            request(
-                Method::GET,
-                "/api/me/request-records/00000000-0000-0000-0000-999999999999",
-                Some(user),
-                None
-            )
-        )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
     );
 }

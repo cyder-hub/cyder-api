@@ -16,7 +16,7 @@ use cyder_domain::{
     enums::RequestRecordStatus,
     statistics::{
         StatisticsRange, StatisticsTimezone, comparison::OperationsComparisonPlan, operations::*,
-        self_statistics::*,
+        self_statistics::*, v22::PersonalTotalsV22 as SelfStatisticsTotals,
     },
 };
 use diesel::{
@@ -90,9 +90,12 @@ impl FactSnapshot {
             RequestRecordStatus::Error => value.requests.error_count = 1,
             RequestRecordStatus::Cancelled => value.requests.cancelled_count = 1,
         }
-        for component in self.request.components() {
-            value.tokens.merge(component.tokens()).map_err(integrity)?;
-        }
+        value.tokens = self.request.totals.tokens;
+        value.usage = self.request.totals.usage;
+        value.output_rates = cyder_domain::statistics::v22::RequestOutputRatesV22 {
+            generation: self.quality.output_rate,
+            end_to_end: self.quality.end_to_end_output_rate,
+        };
         value
             .wallet
             .merge(SelfStatisticsWalletTotals::observe(self.personal_wallet))
@@ -245,7 +248,7 @@ impl StatisticsRepository {
                     if let Some(barrier)=barrier {barrier.pause().await;}
                     let selected=selection(&query,OperationsGrouping::Physical);
                     let range=StatisticsRange {start_ms:query.from_ms,end_ms:query.to_ms};
-                    let plan=if lifetime {FactReadPlan::lifetime_until(selected,query.to_ms)?} else {FactReadPlan::ranges(selected,vec![range])?}.for_user(query.user_id)?;
+                    let plan=if lifetime {FactReadPlan::lifetime_until(selected,query.to_ms)?} else {FactReadPlan::ranges(selected,vec![range])?.with_usage()}.for_user(query.user_id)?;
                     let period=scan::fold_connection(conn,&budget,plan,Period {totals:zero(currency),lifetime:zero(currency),trend:vec![zero(currency);query.buckets.len()],currency},|p,source|p.fold(source,&query,lifetime)).await?;
                     let mut pages=Vec::with_capacity(2);
                     for (grouping,page) in [(OperationsGrouping::Physical,query.physical_page),(OperationsGrouping::Logical,query.logical_page)] {
@@ -254,13 +257,13 @@ impl StatisticsRepository {
                         if !lifetime && query.from_ms<query.to_ms {
                             let mut comparison=OperationsComparisonPlan::for_custom(range,StatisticsTimezone::parse("UTC").map_err(integrity)?,query.to_ms,selected).map_err(integrity)?;
                             comparison.previous=None;comparison.previous_buckets.clear();
-                            let ranked_query=StatisticsOperationsQuery {plan:comparison,page:StatisticsOperationsPage {limit:page.limit,offset:page.offset},order:StatisticsOperationsOrder::Requests};
+                            let ranked_query=StatisticsOperationsQuery {plan:comparison,page:StatisticsOperationsPage {limit:page.limit,offset:page.offset},order:StatisticsOperationsOrder::Requests,include_usage_details:false};
                             crate::runtime::query_read::before_statement(conn).await?;
-                            let ranked=diesel_async::RunQueryDsl::load::<ranking::RankRow>(scan::bind(ranking::query(&ranked_query)?),&mut *conn).await.map_err(PersistenceError::from)?;
+                            let ranked=diesel_async::RunQueryDsl::load::<ranking::RankRow>(scan::bind(ranking::query(&ranked_query,postgres)?),&mut *conn).await.map_err(PersistenceError::from)?;
                             total=ranked.first().map_or(0,|r|r.total);let mut groups=Vec::new();
                             for row in ranked {if row.exceeded!=0 {return Err(integrity("personal rank overflow"));}if let (Some(kind),Some(id))=(row.kind,row.id) {groups.push(ranking::group(&kind,id)?);}}
                             let mut accumulator=Page {rows:groups.iter().map(|g|(*g,StatisticsSelfGroupRow {group:*g,name:None,totals:zero(currency)})).collect(),labels:BTreeMap::new(),currency};
-                            if !groups.is_empty() {let mut plan=FactReadPlan::ranges(selected,vec![range])?.for_user(query.user_id)?;plan.groups=Some(groups.clone());accumulator=scan::fold_connection(conn,&budget,plan,accumulator,|p,source|p.fold(source,selected)).await?;}
+                            if !groups.is_empty() {let mut plan=FactReadPlan::ranges(selected,vec![range])?.with_usage().for_user(query.user_id)?;plan.groups=Some(groups.clone());accumulator=scan::fold_connection(conn,&budget,plan,accumulator,|p,source|p.fold(source,selected)).await?;}
                             for group in groups {let mut row=accumulator.rows.remove(&group).expect("bounded personal group");row.name=accumulator.labels.remove(&group).map(|l|l.name);items.push(row);}
                         }
                         pages.push(StatisticsSelfGroupsPage {items,total,page});

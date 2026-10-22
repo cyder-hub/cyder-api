@@ -101,11 +101,15 @@ pub enum OperationTarget {
     },
     UserWallet {
         user_id: i64,
-        id: i64,
+        /// Preserved historical identity; current records are owned by User.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<i64>,
     },
     UserPlan {
         user_id: i64,
-        id: i64,
+        /// Preserved historical identity; current records are owned by User.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<i64>,
     },
     UserGroup {
         id: i64,
@@ -193,9 +197,10 @@ impl OperationTarget {
                 id,
             } => *provider_id > 0 && *id > 0 && model_id.is_none_or(|id| id > 0),
             Self::PricingAdjustment { model_id, id } => *model_id > 0 && *id > 0,
-            Self::UserKey { user_id, id }
-            | Self::UserWallet { user_id, id }
-            | Self::UserPlan { user_id, id } => *user_id > 0 && *id > 0,
+            Self::UserKey { user_id, id } => *user_id > 0 && *id > 0,
+            Self::UserWallet { user_id, id } | Self::UserPlan { user_id, id } => {
+                *user_id > 0 && id.is_none_or(|id| id > 0)
+            }
             Self::Diagnostics {
                 provider_id,
                 model_id,
@@ -448,6 +453,7 @@ operation_kinds! {
     KeyPolicyUpdate => (KeyPolicyManagement, KeyPolicy, KeyPolicy, DatabaseMutation),
     UserWalletAdjust => (WalletManagement, UserWallet, Wallet, DatabaseMutation),
     UserPlanReplace => (WalletManagement, UserPlan, Plan, DatabaseMutation),
+    UserPlanEnable => (WalletManagement, UserPlan, Plan, DatabaseMutation),
     UserPlanDisable => (WalletManagement, UserPlan, Plan, DatabaseMutation),
     ArtifactRead => (OperationsRead, RequestArtifact, Access, SensitiveAccess),
     DiagnosticExecute => (DiagnosticsExecute, Diagnostics, Execution, ExternalCommand),

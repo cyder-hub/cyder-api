@@ -21,6 +21,7 @@
         @update:model-value="select('status', $event)"
       />
       <slot name="key-filter" />
+      <FilterSelect :label="t('recordPage.filter.moneyMetricLabel')" :model-value="filters.money_metric" :options="moneyOptions" @update:model-value="select('money_metric', $event)" />
       <FilterSelect
         :label="t('recordPage.filter.requestSourceLabel')"
         :model-value="filters.request_source"
@@ -56,7 +57,7 @@
       </div>
       <span v-else />
       <div class="flex gap-2">
-        <Button variant="outline" size="sm" :disabled="!activeFilterCount" @click="$emit('reset')">
+        <Button variant="outline" size="sm" :disabled="!activeFilterCount && !resetRequired" @click="$emit('reset')">
           {{ t("recordPage.filter.resetButton") }}
         </Button>
         <Button variant="outline" size="sm" @click="$emit('toggleAdvanced')">
@@ -89,18 +90,15 @@
             <FilterInput :label="t('recordPage.filter.receivedToLabel')" :model-value="formatRecordDatetimeLocalValue(filters.received_at_to)" type="datetime-local" @update:model-value="update('received_at_to', $event)" />
             <FilterInput :label="t('recordPage.filter.durationMinLabel')" :model-value="filters.total_duration_ms_min" inputmode="numeric" suffix="ms" @update:model-value="update('total_duration_ms_min', $event)" />
             <FilterInput :label="t('recordPage.filter.durationMaxLabel')" :model-value="filters.total_duration_ms_max" inputmode="numeric" suffix="ms" @update:model-value="update('total_duration_ms_max', $event)" />
+            <FilterSelect :label="t('recordPage.filter.adjustmentLabel')" :model-value="filters.has_pricing_adjustment" :options="adjustmentOptions" @update:model-value="select('has_pricing_adjustment', $event)" />
+            <FilterInput :label="t('recordPage.filter.amountMinLabel')" :model-value="filters.amount_min" inputmode="decimal" @update:model-value="update('amount_min', $event)" />
+            <FilterInput :label="t('recordPage.filter.amountMaxLabel')" :model-value="filters.amount_max" inputmode="decimal" @update:model-value="update('amount_max', $event)" />
             <FilterInput :label="t('recordPage.filter.knownTokensMinLabel')" :model-value="filters.known_token_lower_bound_min" inputmode="numeric" @update:model-value="update('known_token_lower_bound_min', $event)" />
             <FilterInput :label="t('recordPage.filter.knownTokensMaxLabel')" :model-value="filters.known_token_lower_bound_max" inputmode="numeric" @update:model-value="update('known_token_lower_bound_max', $event)" />
-            <FilterSelect :label="t('recordPage.filter.transformOutcomeLabel')" :model-value="filters.transform_outcome" :options="transformOutcomeOptions" @update:model-value="select('transform_outcome', $event)" />
-            <FilterSelect :label="t('recordPage.filter.transformSegmentLabel')" :model-value="filters.transform_segment" :options="transformSegmentOptions" @update:model-value="select('transform_segment', $event)" />
-            <FilterSelect :label="t('recordPage.filter.transformIssueOutcomeLabel')" :model-value="filters.transform_issue_outcome" :options="transformIssueOutcomeOptions" @update:model-value="select('transform_issue_outcome', $event)" />
-            <FilterSelect :label="t('recordPage.filter.transformActionLabel')" :model-value="filters.transform_action" :options="transformActionOptions" @update:model-value="select('transform_action', $event)" />
-            <FilterSelect :label="t('recordPage.filter.transformReasonCodeLabel')" :model-value="filters.transform_reason_code" :options="transformReasonCodeOptions" @update:model-value="select('transform_reason_code', $event)" />
-            <FilterSelect :label="t('recordPage.filter.transformFailureOriginLabel')" :model-value="filters.transform_failure_origin" :options="transformFailureOriginOptions" @update:model-value="select('transform_failure_origin', $event)" />
           </div>
         </div>
         <SheetFooter class="border-t border-border px-4 py-4 sm:flex-row sm:justify-between sm:px-6">
-          <Button variant="outline" :disabled="!activeFilterCount" @click="$emit('reset')">{{ t("recordPage.filter.resetButton") }}</Button>
+          <Button variant="outline" :disabled="!activeFilterCount && !resetRequired" @click="$emit('reset')">{{ t("recordPage.filter.resetButton") }}</Button>
           <Button @click="$emit('apply')">{{ t("recordPage.filter.applyButton") }}</Button>
         </SheetFooter>
       </SheetContent>
@@ -117,14 +115,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import {
-  TRANSFORM_ACTIONS,
-  TRANSFORM_DIAGNOSTIC_OUTCOMES,
-  TRANSFORM_FAILURE_ORIGINS,
-  TRANSFORM_ISSUE_OUTCOMES,
-  TRANSFORM_REASON_CODES,
-  TRANSFORM_SEGMENTS,
-} from "@/services/types";
 import type { FilterOption, RecordFilters } from "../types";
 import {
   DEFAULT_RECORD_FILTERS,
@@ -138,6 +128,7 @@ const props = defineProps<{
   filters: RecordFilters;
   appliedFilters: RecordFilters;
   advancedOpen: boolean;
+  resetRequired?: boolean;
   providerOptions: FilterOption[];
   modelOptions: FilterOption[];
   logicalModelOptions: FilterOption[];
@@ -166,15 +157,9 @@ const withAll = (options: FilterOption[]) => [all(), ...options];
 const enumLabel = (value: string): string => {
   const key = `recordPage.diagnostics.enum.${value}`;
   if (te(key)) return t(key);
-  const words = value.toLowerCase().replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
+  return t("common.notAvailable");
 };
 const rawOptions = (values: readonly string[]): FilterOption[] => [all(), ...values.map((value) => ({ value, label: enumLabel(value) }))];
-const transformOptions = (values: readonly string[], allLabel = t("recordPage.filter.all")): FilterOption[] => [
-  { value: "ALL", label: allLabel },
-  ...values.map((value) => ({ value, label: te(`recordPage.diagnostics.enum.${value}`) ? t(`recordPage.diagnostics.enum.${value}`) : enumLabel(value) })),
-];
-
 const activeFilterCount = computed(() =>
   (Object.keys(DEFAULT_RECORD_FILTERS) as Array<keyof RecordFilters>)
     .filter((key) => props.filters[key] !== DEFAULT_RECORD_FILTERS[key]).length,
@@ -182,6 +167,8 @@ const activeFilterCount = computed(() =>
 const advancedActiveFilterCount = computed(() =>
   RECORD_ADVANCED_FILTER_KEYS.filter((key) => props.filters[key] !== DEFAULT_RECORD_FILTERS[key]).length,
 );
+const moneyOptions = computed(() => ["VALUATION", "COST", "WALLET_DEBIT"].map(value => ({ value, label: t(`recordV22.metrics.${value}`) })));
+const adjustmentOptions = computed(() => [all(), { value: "true", label: t("common.yes") }, { value: "false", label: t("common.no") }]);
 const statusOptions = computed(() => rawOptions(["SUCCESS", "ERROR", "CANCELLED"]));
 const requestSourceOptions = computed<FilterOption[]>(() => [
   all(),
@@ -196,18 +183,8 @@ const requestedNamespaceOptions = computed(() => rawOptions(["DIRECT", "LOGICAL"
 const requestedVariantOptions = computed(() => rawOptions(["BASE", "SUFFIX"]));
 const visibilityOptions = computed(() => rawOptions(["not_visible", "headers_committed", "body_started", "unknown"]));
 const errorCodeOptions = computed(() => rawOptions(RECORD_ERROR_CODES));
-const transformOutcomeOptions = computed(() => transformOptions(TRANSFORM_DIAGNOSTIC_OUTCOMES));
-const transformSegmentOptions = computed(() => transformOptions(TRANSFORM_SEGMENTS));
-const transformIssueOutcomeOptions = computed(() => transformOptions(TRANSFORM_ISSUE_OUTCOMES));
-const transformActionOptions = computed(() => transformOptions(TRANSFORM_ACTIONS));
-const transformReasonCodeOptions = computed(() => transformOptions(TRANSFORM_REASON_CODES));
-const transformFailureOriginOptions = computed(() => [
-  ...transformOptions(TRANSFORM_FAILURE_ORIGINS, t("recordPage.filter.allFailureOrigins")),
-  { value: "NULL", label: t("recordPage.filter.noFailureOrigin") },
-  { value: "NOT_NULL", label: t("recordPage.filter.hasFailureOrigin") },
-]);
-
 const optionSets = computed<Record<string, FilterOption[]>>(() => ({
+  money_metric: moneyOptions.value, has_pricing_adjustment: adjustmentOptions.value,
   request_source: requestSourceOptions.value,
   provider_id: withAll(props.providerOptions),
   model_id: withAll(props.modelOptions),
@@ -225,6 +202,7 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   error_code: errorCodeOptions.value,
 }));
 const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
+  money_metric: "moneyMetricLabel", amount_min: "amountMinLabel", amount_max: "amountMaxLabel", has_pricing_adjustment: "adjustmentLabel",
   view: "statisticsViewLabel", grouping: "statisticsGroupingLabel", group_kind: "statisticsGroupLabel", group_id: "statisticsGroupIdLabel",
   primary_model_id: "primaryModelLabel", response_mode: "responseModeLabel", source: "statisticsSourceLabel", failure_category: "failureCategoryLabel",
   request_source: "requestSourceLabel",
@@ -237,10 +215,7 @@ const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
   visibility: "visibilityLabel", error_code: "errorCodeLabel", received_at_from: "receivedFromLabel",
   received_at_to: "receivedToLabel", total_duration_ms_min: "durationMinLabel",
   total_duration_ms_max: "durationMaxLabel", known_token_lower_bound_min: "knownTokensMinLabel",
-  known_token_lower_bound_max: "knownTokensMaxLabel", transform_outcome: "transformOutcomeLabel",
-  transform_segment: "transformSegmentLabel", transform_issue_outcome: "transformIssueOutcomeLabel",
-  transform_action: "transformActionLabel", transform_reason_code: "transformReasonCodeLabel",
-  transform_failure_origin: "transformFailureOriginLabel",
+  known_token_lower_bound_max: "knownTokensMaxLabel",
 };
 const appliedChips = computed(() =>
   (Object.keys(DEFAULT_RECORD_FILTERS) as Array<keyof RecordFilters>)

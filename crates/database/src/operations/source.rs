@@ -111,6 +111,8 @@ struct TerminalRow {
     upstream_http_status: Option<i64>,
     #[diesel(sql_type=Nullable<Text>)]
     error_code: Option<String>,
+    #[diesel(sql_type=Nullable<BigInt>)]
+    upstream_request_sent_after_ms: Option<i64>,
 }
 #[derive(QueryableByName)]
 struct FactCoverageRow {
@@ -137,6 +139,9 @@ impl TerminalRow {
             || self.query_at < 0
             || self.completed_at < self.received_at
             || self.total_duration_ms < 0
+            || self
+                .upstream_request_sent_after_ms
+                .is_some_and(|v| v < 0 || v > self.total_duration_ms)
         {
             return Err(PersistenceError::DatabaseFatal(Some(
                 "invalid operations terminal identity".into(),
@@ -150,7 +155,7 @@ impl TerminalRow {
             .as_deref()
             .map(closed)
             .transpose()?;
-        let dispatched = api.is_some() && outcome != Some(UpstreamOutcome::NotDispatched);
+        let dispatched = self.upstream_request_sent_after_ms.is_some();
         let http = self
             .upstream_http_status
             .and_then(|v| u16::try_from(v).ok())
@@ -298,9 +303,9 @@ impl OperationsEvidenceRepository {
                 conn.transaction::<_,PersistenceError,_>(async move |conn| {
                     if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"), &mut *conn).await?;}
                     enforce_read_budget!(conn,budget,backend);
-                    let coverage=diesel_async::RunQueryDsl::get_result::<FactCoverageRow>(diesel::sql_query(format!("WITH bounds AS (SELECT CAST($1 AS BIGINT) AS start_ms,CAST($2 AS BIGINT) AS end_ms,CAST($3 AS BIGINT) AS provider_id,CAST($4 AS TEXT) AS api,CAST($5 AS TEXT) AS operation,CAST($6 AS TEXT) AS response_mode) SELECT COUNT(r.record_id) AS source_count,COALESCE(MAX(r.record_id),0) AS max_record_id,COALESCE(MAX(r.persisted_at),0) AS last_persisted_at_ms FROM bounds b LEFT JOIN request_record r ON {joined_range} LEFT JOIN request_channel_api_snapshot cs ON cs.request_record_id=r.record_id LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id WHERE {sql_guard} AND (b.provider_id IS NULL OR (cs.provider_id=b.provider_id AND cs.api_id=b.api AND r.operation=b.operation AND rd.actual_response_mode=b.response_mode))")).bind::<BigInt,_>(query.start_ms).bind::<BigInt,_>(query.end_ms).bind::<Nullable<BigInt>,_>(provider).bind::<Nullable<Text>,_>(&api).bind::<Nullable<Text>,_>(&operation).bind::<Nullable<Text>,_>(&mode), &mut *conn).await?;
+                    let coverage=diesel_async::RunQueryDsl::get_result::<FactCoverageRow>(diesel::sql_query(format!("WITH bounds AS (SELECT CAST($1 AS BIGINT) AS start_ms,CAST($2 AS BIGINT) AS end_ms,CAST($3 AS BIGINT) AS provider_id,CAST($4 AS TEXT) AS api,CAST($5 AS TEXT) AS operation,CAST($6 AS TEXT) AS response_mode) SELECT COUNT(r.record_id) AS source_count,COALESCE(MAX(r.record_id),0) AS max_record_id,COALESCE(MAX(r.persisted_at),0) AS last_persisted_at_ms FROM bounds b LEFT JOIN request_record r ON {joined_range} WHERE {sql_guard} AND (b.provider_id IS NULL OR (r.provider_id=b.provider_id AND r.api_id=b.api AND r.operation=b.operation AND r.actual_response_mode=b.response_mode))")).bind::<BigInt,_>(query.start_ms).bind::<BigInt,_>(query.end_ms).bind::<Nullable<BigInt>,_>(provider).bind::<Nullable<Text>,_>(&api).bind::<Nullable<Text>,_>(&operation).bind::<Nullable<Text>,_>(&mode), &mut *conn).await?;
                     enforce_read_budget!(conn,budget,backend);
-                    let rows=diesel_async::RunQueryDsl::load::<TerminalRow>(diesel::sql_query(format!("WITH bounds AS (SELECT CAST($1 AS BIGINT) AS start_ms,CAST($2 AS BIGINT) AS end_ms,CAST($3 AS BIGINT) AS after_ms,CAST($4 AS BIGINT) AS after_id,CAST($5 AS BIGINT) AS page_limit,CAST($6 AS BIGINT) AS provider_id,CAST($7 AS TEXT) AS api,CAST($8 AS TEXT) AS operation,CAST($9 AS TEXT) AS response_mode) SELECT r.record_id,r.request_id,r.received_at,{axis} AS query_at,(r.received_at+r.total_duration_ms) AS completed_at,r.total_duration_ms,cs.provider_id,cs.provider_credential_id,cs.api_id,r.operation,r.status,rd.actual_response_mode,rd.upstream_outcome,rd.upstream_http_status,r.error_code FROM request_record r CROSS JOIN bounds b LEFT JOIN request_channel_api_snapshot cs ON cs.request_record_id=r.record_id LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id WHERE {receipt_range} AND (b.provider_id IS NULL OR (cs.provider_id=b.provider_id AND cs.api_id=b.api AND r.operation=b.operation AND rd.actual_response_mode=b.response_mode)) AND CASE WHEN {sql_guard} THEN ({axis}>=b.start_ms AND {axis}<b.end_ms AND ({axis}>b.after_ms OR ({axis}=b.after_ms AND r.record_id>b.after_id))) ELSE FALSE END ORDER BY {axis},r.record_id LIMIT (SELECT page_limit FROM bounds)"))
+                    let rows=diesel_async::RunQueryDsl::load::<TerminalRow>(diesel::sql_query(format!("WITH bounds AS (SELECT CAST($1 AS BIGINT) AS start_ms,CAST($2 AS BIGINT) AS end_ms,CAST($3 AS BIGINT) AS after_ms,CAST($4 AS BIGINT) AS after_id,CAST($5 AS BIGINT) AS page_limit,CAST($6 AS BIGINT) AS provider_id,CAST($7 AS TEXT) AS api,CAST($8 AS TEXT) AS operation,CAST($9 AS TEXT) AS response_mode) SELECT r.record_id,r.request_id,r.received_at,{axis} AS query_at,(r.received_at+r.total_duration_ms) AS completed_at,r.total_duration_ms,r.provider_id,r.provider_credential_id,r.api_id,r.operation,r.status,r.actual_response_mode,r.upstream_outcome,r.upstream_http_status,r.error_code,d.upstream_request_sent_after_ms FROM request_record r CROSS JOIN bounds b JOIN request_record_data d ON d.request_record_id=r.record_id WHERE {receipt_range} AND (b.provider_id IS NULL OR (r.provider_id=b.provider_id AND r.api_id=b.api AND r.operation=b.operation AND r.actual_response_mode=b.response_mode)) AND CASE WHEN {sql_guard} THEN ({axis}>=b.start_ms AND {axis}<b.end_ms AND ({axis}>b.after_ms OR ({axis}=b.after_ms AND r.record_id>b.after_id))) ELSE FALSE END ORDER BY {axis},r.record_id LIMIT (SELECT page_limit FROM bounds)"))
                         .bind::<BigInt,_>(query.start_ms).bind::<BigInt,_>(query.end_ms)
                         .bind::<BigInt,_>(cursor.at_ms).bind::<BigInt,_>(cursor.record_id)
                         .bind::<BigInt,_>(query.limit as i64).bind::<Nullable<BigInt>,_>(provider).bind::<Nullable<Text>,_>(api).bind::<Nullable<Text>,_>(operation).bind::<Nullable<Text>,_>(mode), &mut *conn).await?;
@@ -346,9 +351,9 @@ impl OperationsEvidenceRepository {
         {
             return Err(invalid());
         }
-        let predicate = cost_predicate(query.category)?;
         let backend = database.backend();
         let sql_guard = budget::sql_guard(database);
+        let sources = cost_source_sql(query.category, sql_guard)?;
         let remaining = budget.remaining_ms(backend)?;
         let mut caller = budget.caller_guard();
         let owner = budget.owner_guard();
@@ -360,7 +365,7 @@ impl OperationsEvidenceRepository {
                 conn.transaction::<_,PersistenceError,_>(async move |conn| {
                 if backend==DatabaseBackendKind::Postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"), &mut *conn).await?;}
                 enforce_read_budget!(conn,budget,backend);
-                let facts=diesel_async::RunQueryDsl::load::<OperationsCostFact>(diesel::sql_query(format!("SELECT r.record_id,r.request_id,r.persisted_at AS observed_at_ms FROM request_record r WHERE r.record_id>$1 AND r.persisted_at<=$2 AND CASE WHEN {sql_guard} THEN ({predicate}) ELSE FALSE END ORDER BY r.record_id LIMIT $3"))
+                let facts=diesel_async::RunQueryDsl::load::<OperationsCostFact>(diesel::sql_query(format!("SELECT r.record_id,r.request_id,r.persisted_at AS observed_at_ms FROM {sources} WHERE r.record_id>$1 AND r.persisted_at<=$2 AND {sql_guard} ORDER BY r.record_id LIMIT $3"))
                     .bind::<BigInt,_>(query.after_id).bind::<BigInt,_>(query.now_ms).bind::<BigInt,_>(query.limit as i64), &mut *conn).await?;
                 if facts.iter().any(|r|r.record_id<=0 || r.observed_at_ms<0 || RequestRecordId::parse(r.request_id.clone()).is_err()) {
                     return Err(PersistenceError::DatabaseFatal(Some("invalid cost gap identity".into())));
@@ -406,24 +411,33 @@ pub struct OperationsCostPage {
     pub next: Option<i64>,
 }
 
-pub(super) fn cost_predicate(category: CostGapKind) -> Result<&'static str, PersistenceError> {
-    Ok(match category {
-        CostGapKind::MissingPrice => {
-            "EXISTS(SELECT 1 FROM cost_issue i WHERE i.request_record_id=r.record_id AND i.code IN ('MISSING_BINDING','MISSING_PRICE','UNKNOWN_SPEC','UNMATCHED_SPEC','PRICE_UNAVAILABLE','KNOWN_DISPATCH_PRICE_UNAVAILABLE')) OR EXISTS(SELECT 1 FROM cost_component c WHERE c.request_record_id=r.record_id AND c.status IN ('PARTIALLY_RATED','UNRATED','RATING_FAILED') AND NOT EXISTS(SELECT 1 FROM cost_issue i WHERE i.request_record_id=r.record_id AND (i.component_ordinal IS NULL OR i.component_ordinal=c.component_ordinal) AND i.code IN ('MISSING_USAGE','IMAGE_QUANTITY_CONFLICT','TIER_BASIS_UNKNOWN')))"
+/// Indexed primary/tool candidates are unioned before joining parents. A
+/// budget guard also covers candidate materialization on SQLite.
+pub(super) fn cost_source_sql(
+    category: CostGapKind,
+    guard: &str,
+) -> Result<String, PersistenceError> {
+    let candidates = match category {
+        CostGapKind::MissingPrice | CostGapKind::UnknownUsage => {
+            let mask = if category == CostGapKind::MissingPrice {
+                1
+            } else {
+                2
+            };
+            format!(
+                "SELECT request_record_id FROM request_record_data WHERE primary_pricing_issue_flags<>0 AND CASE WHEN {guard} THEN (primary_pricing_issue_flags & {mask})<>0 ELSE FALSE END UNION SELECT request_record_id FROM request_record_tool WHERE tool_pricing_issue_flags<>0 AND CASE WHEN {guard} THEN (tool_pricing_issue_flags & {mask})<>0 ELSE FALSE END"
+            )
         }
-        CostGapKind::UnknownUsage => {
-            "EXISTS(SELECT 1 FROM cost_issue i WHERE i.request_record_id=r.record_id AND i.code IN ('MISSING_USAGE','IMAGE_QUANTITY_CONFLICT','TIER_BASIS_UNKNOWN'))"
-        }
-        CostGapKind::MissingFx => {
-            "EXISTS(SELECT 1 FROM cost_component c WHERE c.request_record_id=r.record_id AND c.currency_code IS NOT NULL AND c.currency_code<>'USD' AND c.adjusted_subtotal_picos IS NOT NULL AND NOT EXISTS(SELECT 1 FROM cost_usd_component u WHERE u.request_record_id=c.request_record_id AND u.component_ordinal=c.component_ordinal AND u.amount_kind='VALUATION' AND u.usd_amount_picos IS NOT NULL))"
-        }
-        CostGapKind::PendingSettlement => {
-            "EXISTS(SELECT 1 FROM credit_settlement s WHERE s.request_record_id=r.record_id AND s.status IN ('UNSETTLED','PARTIALLY_SETTLED'))"
-        }
-        CostGapKind::PendingProjection => {
+        CostGapKind::PendingSettlement => format!(
+            "SELECT request_record_id FROM request_record_data WHERE CASE WHEN {guard} THEN wallet_settlement_status IN ('UNSETTLED','PARTIALLY_SETTLED') ELSE FALSE END"
+        ),
+        CostGapKind::MissingFx | CostGapKind::PendingProjection => {
             return Err(PersistenceError::ParamInvalid(Some(
                 "operations scope is retired".into(),
             )));
         }
-    })
+    };
+    Ok(format!(
+        "({candidates}) gaps JOIN request_record r ON r.record_id=gaps.request_record_id"
+    ))
 }

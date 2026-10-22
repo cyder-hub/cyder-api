@@ -129,13 +129,13 @@ async fn assert_formal_sixteen_step_upgrade(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_formal_user_login_upgrade_preserves_graph_and_currency() {
-    let database = TestDatabase::new_sqlite_default("user-login-formal.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-login-formal.sqlite").await;
     assert_formal_upgrade(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_formal_sixteen_step_upgrade_is_atomic() {
-    let database = TestDatabase::new_sqlite_default("user-login-16-to-18.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-login-16-to-18.sqlite").await;
     assert_formal_sixteen_step_upgrade(&database).await;
 }
 
@@ -144,7 +144,7 @@ async fn sqlite_formal_sixteen_step_upgrade_is_atomic() {
 async fn postgres17_formal_user_login_upgrade_preserves_graph_and_currency() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_formal_upgrade(&database).await;
 }
 
@@ -153,6 +153,6 @@ async fn postgres17_formal_user_login_upgrade_preserves_graph_and_currency() {
 async fn postgres17_formal_sixteen_step_upgrade_is_atomic() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_formal_sixteen_step_upgrade(&database).await;
 }

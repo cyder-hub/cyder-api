@@ -37,7 +37,7 @@ fn old_periodic_card(
 
 #[tokio::test]
 async fn retained_database_scan_covers_current_future_historical_cancelled_archived_and_binding() {
-    let db = TestDatabase::new_sqlite_default("legacy-schedule-scan.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("legacy-schedule-scan.sqlite").await;
     fixture::seed(&db).await;
     let checked_at = fixture::at("2026-09-23T00:00:00Z");
     let runtime = db.runtime();

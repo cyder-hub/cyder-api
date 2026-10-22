@@ -188,13 +188,25 @@ impl Fixture {
             .unwrap(),
         );
         db.refresh_statistics_schema_boundary();
-        let fx = cyder_database::fx_rate::FxRateRepository::load_source_state(&db.runtime())
-            .await
-            .unwrap();
-        cyder_database::fx_rate::FxRateRepository::configure_automatic_source(
+        use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Fx;
+        let control = Fx::control(&db.runtime()).await.unwrap();
+        Fx::toggle(
             &db.runtime(),
-            fx.revision,
+            control.pair(),
             false,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .unwrap();
+        let control = Fx::control(&db.runtime()).await.unwrap();
+        Fx::manual(
+            &db.runtime(),
+            control.pair(),
+            cyder_domain::fx::v2::FxFactCandidateV2::manual(
+                cyder_domain::fx::FxRatio::try_new(7, 1).unwrap(),
+                None,
+            )
+            .unwrap(),
             chrono::Utc::now().timestamp_millis(),
         )
         .await
@@ -281,7 +293,7 @@ impl Fixture {
         )
         .await;
         let token_key = |direction: &str, cache: &str| json!({"measure":"TOKEN","direction":direction,"modality":"TEXT","cache":cache,"purpose":"STANDARD","scope":"COMPONENT"});
-        let card=ok(&router,Method::POST,"/api/admin/rate-card",Some(&admin),Some(json!({"name":"Runtime token price","scene":"CONVERSATION","currency_code":"USD","effective_from":chrono::Utc::now().timestamp_millis()+1000,"pricing_schema_version":4,"schedule_id":null,"pricing":{"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"USAGE","key":token_key("INPUT","UNCACHED")},"unit_price":{"mode":"FLAT","amount_picos":1000000000,"pricing_quantity":1},"charge_trigger":null},{"selector":{"kind":"USAGE","key":token_key("OUTPUT","NOT_APPLICABLE")},"unit_price":{"mode":"FLAT","amount_picos":1000000000,"pricing_quantity":1},"charge_trigger":null}]},"tiers":[]},"scheduled":null}}))).await;
+        let card=ok(&router,Method::POST,"/api/admin/rate-card",Some(&admin),Some(json!({"name":"Runtime token price","scene":"CONVERSATION","currency_code":"USD","effective_from":chrono::Utc::now().timestamp_millis()+1000,"pricing_schema_version":5,"schedule_id":null,"pricing":{"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":"0","items":[{"selector":{"kind":"USAGE","key":token_key("INPUT","UNCACHED")},"unit_price":{"mode":"FLAT","amount_picos":"1000000000000000"},"charge_trigger":null},{"selector":{"kind":"USAGE","key":token_key("OUTPUT","NOT_APPLICABLE")},"unit_price":{"mode":"FLAT","amount_picos":"1000000000000000"},"charge_trigger":null}]},"tiers":[]},"scheduled":null}}))).await;
         tokio::time::sleep(Duration::from_millis(1100)).await;
         ok(&router,Method::POST,"/api/admin/model",Some(&manager),Some(json!({"provider_id":provider["id"],"public_name":"runtime-model","upstream_model_name":"synthetic-runtime-model","capabilities":["CONVERSATION"],"is_enabled":true,"direct_access_enabled":true,"billing_profiles":[{"scene":"CONVERSATION","accounting_mode":"WALLET_AND_COST","rate_card_id":card["id"]}]}))).await;
         let key = ok(
@@ -384,7 +396,7 @@ impl Fixture {
             scalar(
                 &self.db,
                 &format!(
-                    "SELECT CAST(b.available_amount_picos AS TEXT) AS value FROM credit_balance_projection b JOIN credit_account a ON a.id=b.credit_account_id WHERE a.user_id={}",
+                    "SELECT CAST(available_amount_picos AS TEXT) AS value FROM credit_account WHERE user_id={}",
                     self.user_id
                 )
             ),

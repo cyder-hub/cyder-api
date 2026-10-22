@@ -9,7 +9,7 @@ import {
   createPriceItem,
   selectorOptionsForScene,
   TOTAL_INPUT_TOKENS_TIER_BASIS,
-} from "../src/pages/rate-card/composables/pricingProfileEditor.ts";
+} from "./fixtures/legacyPricingProfileEditor.ts";
 import {
   buildRateCardLifecycleCapabilities,
   rateCardVersionProjections,

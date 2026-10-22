@@ -1472,7 +1472,7 @@ mod tests {
                 Duration::from_secs(5),
             )
             .await;
-            assert!(outcome.succeeded(), "{:?}", outcome.failure);
+            assert!(outcome.succeeded(), "outcome={outcome:?}");
             assert_eq!(outcome.steps.len(), 2);
             assert_ne!(outcome.steps[0].request_id, outcome.steps[1].request_id);
             assert!(outcome.elapsed > Duration::ZERO);
@@ -1545,7 +1545,7 @@ mod tests {
                 Duration::from_secs(5),
             )
             .await;
-            assert!(outcome.succeeded(), "{:?}", outcome.failure);
+            assert!(outcome.succeeded(), "outcome={outcome:?}");
             assert_eq!(outcome.steps.len(), 2);
             assert_eq!(upstream.requests().await.len(), 2);
 
@@ -1598,7 +1598,7 @@ mod tests {
             Duration::from_secs(5),
         )
         .await;
-        assert!(outcome.succeeded(), "{:?}", outcome.failure);
+        assert!(outcome.succeeded(), "outcome={outcome:?}");
         let requests = upstream.requests().await;
         assert_eq!(requests.len(), 2);
         let second_wire: Value = serde_json::from_slice(&requests[1].body).unwrap();

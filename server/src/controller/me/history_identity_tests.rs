@@ -1,6 +1,4 @@
 use super::*;
-#[path = "../../../../crates/database/tests/fixtures/phase1_terminal_v21.rs"]
-mod fixture;
 use crate::service::{
     app_state::create_test_app_state,
     auth::{CreateLoginUser, PasswordLoginResult, ResetUserPassword},
@@ -9,7 +7,10 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use cyder_database::{TestDatabase, terminal_v21::TerminalStoreV21};
+use cyder_database::test_support::phase2_terminal as fixture;
+use cyder_database::{
+    TestDatabase, query_v2::v22::RequestQueryRepositoryV22, terminal_v22::TerminalStoreV22,
+};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -40,42 +41,33 @@ async fn get(router: &axum::Router, access: &str, path: &str) -> (StatusCode, Va
 }
 #[tokio::test]
 async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() {
-    let db = TestDatabase::new_sqlite_default("phase1-history-personal-http.sqlite").await;
-    let input = fixture::setup_mode(
-        &db,
-        cyder_domain::cost::accounting::AccountingMode::WalletAndCost,
-    )
-    .await;
-    let request_id = input.envelope.request_id().as_str().to_owned();
-    let owner = input.envelope.user_identity().clone();
-    let provider = input
-        .envelope
-        .credentials()
-        .provider
-        .as_ref()
+    let db = TestDatabase::new_sqlite_default("phase2-history-personal-http.sqlite").await;
+    let mode = cyder_domain::cost::accounting::AccountingMode::WalletAndCost;
+    fixture::seed(&db, mode, true).await;
+    let input = fixture::input(24000, mode, None);
+    let request_id = input
+        .terminal()
+        .input()
+        .record
+        .request_id
+        .as_str()
+        .to_owned();
+    let owner_id = 7;
+    let provider_credential_id = 3;
+    TerminalStoreV22::persist(&db, input).await.unwrap();
+    let old_mask = RequestQueryRepositoryV22::get_request(&db, request_id.clone())
+        .await
         .unwrap()
-        .clone();
-    let old_mask = fixture::fixture::fixture::rows(
-        &db,
-        "SELECT key_mask AS value FROM api_key_credential WHERE id=92",
-    )[0]
-    .clone();
-    TerminalStoreV21::persist(&db, input).await.unwrap();
-    db.execute_transactional_fixture_batch(format!("UPDATE api_key SET name='Current Personal Key',is_enabled=FALSE,revoked_at={at},revision=revision+1,updated_at={at} WHERE id=90; UPDATE api_key_credential SET revoked_at={at},api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL WHERE id=92; UPDATE provider_credential SET is_enabled=FALSE,deleted_at={at},revision=revision+1,updated_at={at},secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id={credential};",at=fixture::AT,credential=provider.provider_credential_id)).await.unwrap();
+        .display
+        .api_key_mask;
+    let at = chrono::Utc::now().timestamp_millis();
+    db.execute_transactional_fixture_batch(format!("UPDATE api_key SET name='Current Personal Key',is_enabled=FALSE,revoked_at={at},revision=revision+1,updated_at={at} WHERE id=50; UPDATE api_key_credential SET revoked_at={at},api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL WHERE id=52; UPDATE provider_credential SET is_enabled=FALSE,deleted_at={at},revision=revision+1,updated_at={at},secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id={provider_credential_id};")).await.unwrap();
     let state = create_test_app_state(db.clone()).await;
-    let revision = fixture::fixture::fixture::rows(
-        &db,
-        &format!(
-            "SELECT CAST(credential_revision AS TEXT) AS value FROM users WHERE id={}",
-            owner.user_id()
-        ),
-    )[0]
-    .parse()
-    .unwrap();
+    let revision = 0;
     let issued = state
         .auth()
         .reset_user_password(ResetUserPassword {
-            user_id: owner.user_id(),
+            user_id: owner_id,
             expected_credential_revision: revision,
         })
         .await
@@ -84,7 +76,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         .auth()
         .login_user_password(
             "127.0.0.1".parse().unwrap(),
-            owner.username().as_str(),
+            "native-terminal",
             issued.password.expose(),
         )
         .await
@@ -120,9 +112,9 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
     assert_eq!(manager["api_key_mask"], old_mask);
     assert_eq!(
         manager["provider_credential_id"],
-        provider.provider_credential_id
+        provider_credential_id.to_string()
     );
-    assert_eq!(manager["cost_components"][0]["rate_card_version_id"], 22101);
+    assert_eq!(manager["billing"]["rate_card_version_id"], "101");
     let manager_router =
         crate::controller::request_record::create_request_record_router().with_state(state.clone());
     for (path, expected) in [
@@ -146,12 +138,12 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         )
         .unwrap();
         if path == "/request-evidence/runtime" {
-            assert_eq!(body["data"]["evidence_schema_version"], 21);
+            assert_eq!(body["data"]["evidence_schema_version"], 22);
         } else if expected == StatusCode::OK {
             assert_eq!(body["data"]["api_key_mask"], old_mask);
             assert_eq!(
                 body["data"]["provider_credential_id"],
-                provider.provider_credential_id
+                provider_credential_id.to_string()
             );
         }
     }
@@ -175,8 +167,8 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
     assert_eq!(summary["key_name"], "Current Personal Key");
     assert_eq!(summary["key_mask"], old_mask);
     assert_eq!(
-        body["data"]["wallet_pricing_components"][0]["subtotal_after_adjustment"],
-        "0.000000000175"
+        body["data"]["billing"]["pricing"]["subtotal_after_picos"],
+        "10"
     );
     fn assert_closed(value: &Value) {
         match value {
@@ -216,7 +208,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    let cursor = format!("{}:{}:{}", fixture::AT + 10, fixture::AT + 10, i64::MAX);
+    let cursor = format!("{}:{}:{}", 120, 120, i64::MAX);
     let (status, page) = get(
         &router,
         &owner_session.access_token,
@@ -230,7 +222,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
     let (status, page) = get(
         &router,
         &other_session.access_token,
-        &format!("/api/me/request-records?api_key_id=90&cursor={cursor}"),
+        &format!("/api/me/request-records?api_key_id=50&cursor={cursor}"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{page}");

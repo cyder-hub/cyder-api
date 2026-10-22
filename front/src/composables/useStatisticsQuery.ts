@@ -53,7 +53,7 @@ export function useStatisticsQuery(page: StatisticsPageKind) {
     setPreset: controller.setPreset,
     setFilters: controller.setFilters,
     setMetric: controller.setMetric,
-    setView:controller.setView,setGrouping:controller.setGrouping,setOrder:controller.setOrder,setModelPage:controller.setModelPage,
+    setUsageDetails:controller.setUsageDetails,setView:controller.setView,setGrouping:controller.setGrouping,setOrder:controller.setOrder,setModelPage:controller.setModelPage,
     setCustomDraft: controller.setCustomDraft,
     applyCustom: controller.applyCustom,
   };

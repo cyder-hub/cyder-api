@@ -2,6 +2,13 @@ use super::*;
 use cyder_database::user_auth::{UserSecurityMutationInput, UserTotpRepository};
 use cyder_domain::user::ExpectedUserRevisions;
 
+fn current_user_wallets(database: &TestDatabase) -> Vec<String> {
+    rows(
+        database,
+        "SELECT u.username || ':' || a.currency_code || ':' || CAST(a.available_amount_picos AS TEXT) || ':' || CAST(a.consumed_amount_picos AS TEXT) || ':' || CAST(a.unknown_exposure_count AS TEXT) || ':' || CAST(a.revision AS TEXT) AS value FROM users u JOIN credit_account a ON a.user_id=u.id ORDER BY u.username",
+    )
+}
+
 struct Actor {
     username: String,
     password: String,
@@ -165,7 +172,7 @@ async fn lifecycle(database: &TestDatabase) {
             .await
             .unwrap()
             .user_id;
-        let wallet = fixture::user_wallets(database);
+        let wallet = current_user_wallets(database);
         assert!(
             !service
                 .user_totp_status(&actor.tokens.access_token)
@@ -436,7 +443,7 @@ async fn lifecycle(database: &TestDatabase) {
                 .unwrap()
                 .is_empty()
         );
-        assert_eq!(fixture::user_wallets(database), wallet);
+        assert_eq!(current_user_wallets(database), wallet);
         let approval = proof(&service, &actor, UserReauthScope::LogoutAll, None, &clock).await;
         assert!(
             service
@@ -469,7 +476,7 @@ async fn lifecycle(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_three_roles_self_totp_full_lifecycle_and_scope_matrix() {
-    let database = TestDatabase::new_sqlite_default("three-role-totp.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("three-role-totp.sqlite").await;
     lifecycle(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -866,7 +873,8 @@ macro_rules! case {
         #[tokio::test]
         async fn $sqlite() {
             let database =
-                TestDatabase::new_sqlite_default(concat!(stringify!($sqlite), ".sqlite")).await;
+                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sqlite), ".sqlite"))
+                    .await;
             $body(&database).await;
             database.runtime().close_and_drain().await;
         }
@@ -880,7 +888,7 @@ macro_rules! case {
                 "cyder_user_login_test",
                 "postgres",
             );
-            let database = TestDatabase::new_postgres(&url).await;
+            let database = TestDatabase::new_postgres_source16(&url).await;
             $body(&database).await;
             database.runtime().close_and_drain().await;
         }
@@ -901,7 +909,7 @@ case!(
 async fn postgres17_three_roles_self_totp_full_lifecycle_and_scope_matrix() {
     let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     lifecycle(&database).await;
     database.runtime().close_and_drain().await;
 }

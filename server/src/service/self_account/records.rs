@@ -5,8 +5,8 @@
 use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
-    query_v2::{
-        QueryV2Repository, UserRequestFiltersV1, UserRequestRawV1, UserRequestReadCursorV1,
+    query_v2::v22::{
+        RequestCursorV22, RequestFiltersV22, RequestQueryRepositoryV22, RequestSummaryV22,
     },
 };
 use cyder_domain::credit::format_picos_decimal;
@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::safe_error::{SelfRecordError, record_error as public_error};
 use super::{SelfAccountError, SelfAccountService, SelfSubject};
 mod wallet_pricing;
-use wallet_pricing::SelfWalletPricingComponent;
+use wallet_pricing::SelfBilling;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SelfRecordFilters {
@@ -46,10 +46,10 @@ pub(crate) struct SelfRecordSummary {
     pub received_at: i64,
     pub key_name: String,
     pub key_mask: String,
-    pub requested_model_name: String,
-    pub model_id: Option<i64>,
+    pub requested_model_name: Option<String>,
+    pub model_id: Option<String>,
     pub physical_model_name: Option<String>,
-    pub logical_model_id: Option<i64>,
+    pub logical_model_id: Option<String>,
     pub logical_model_name: Option<String>,
     pub operation: String,
     pub downstream_protocol: String,
@@ -58,19 +58,22 @@ pub(crate) struct SelfRecordSummary {
     pub error: Option<SelfRecordError>,
     pub total_duration_ms: i64,
     pub first_token_after_ms: Option<i64>,
+    pub upstream_request_sent_after_ms: Option<i64>,
+    pub actual_response_mode: String,
     pub usage: SelfRecordUsage,
     pub consumption: SelfRecordConsumption,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfRecordUsage {
-    pub completeness: Option<String>,
+    pub status: Option<String>,
+    pub known_token_lower_bound: Option<String>,
+    pub primary_output_tokens: Option<String>,
     pub known_input_tokens: Option<String>,
     pub known_cache_read_input_tokens: Option<String>,
     pub known_output_tokens: Option<String>,
     pub known_input_images: Option<String>,
     pub known_output_images: Option<String>,
-    pub unknown_quantity_count: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -84,21 +87,9 @@ pub(crate) struct SelfRecordConsumption {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfRecordDetail {
     pub summary: SelfRecordSummary,
-    pub usage_quantities: Vec<SelfUsageQuantity>,
-    pub wallet_pricing_components: Vec<SelfWalletPricingComponent>,
+    pub record_format_version: i64,
+    pub billing: SelfBilling,
     pub sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct SelfUsageQuantity {
-    pub component_ordinal: i64,
-    pub measure: String,
-    pub direction: String,
-    pub modality: String,
-    pub cache_kind: String,
-    pub purpose: String,
-    pub availability: String,
-    pub quantity: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -112,7 +103,7 @@ pub(crate) struct SelfRecordOptions {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfRecordOption {
     pub kind: String,
-    pub id: i64,
+    pub id: String,
     pub name: String,
     pub provider_name: Option<String>,
 }
@@ -130,10 +121,10 @@ impl SelfAccountService {
             Some(cursor) => parse_cursor(cursor)?,
             None => (Utc::now().timestamp_millis(), None),
         };
-        let page = QueryV2Repository::list_user_requests(
+        let page = RequestQueryRepositoryV22::list_cursor(
             &self.database,
-            subject.user_id(),
-            UserRequestFiltersV1 {
+            RequestFiltersV22 {
+                user_id: Some(subject.user_id()),
                 api_key_id: filters.api_key_id,
                 request_id: None,
                 model_id: filters.model_id,
@@ -144,9 +135,11 @@ impl SelfAccountService {
                 downstream_protocol: filters.downstream_protocol,
                 received_at_from: filters.received_at_from,
                 received_at_to: filters.received_at_to,
+                ..Default::default()
             },
             snapshot_at,
             after,
+            None,
             filters.limit,
         )
         .await
@@ -168,7 +161,7 @@ impl SelfAccountService {
         limit: i64,
         offset: i64,
     ) -> Result<SelfRecordOptions, SelfAccountError> {
-        let options = QueryV2Repository::user_request_filter_options(
+        let options = RequestQueryRepositoryV22::user_filter_options(
             &self.database,
             subject.user_id(),
             search,
@@ -183,7 +176,7 @@ impl SelfAccountService {
                 .into_iter()
                 .map(|item| SelfRecordOption {
                     kind: item.kind,
-                    id: item.id,
+                    id: item.id.to_string(),
                     name: item.name,
                     provider_name: item.provider_name,
                 })
@@ -199,7 +192,7 @@ impl SelfAccountService {
         subject: &SelfSubject,
         request_id: String,
     ) -> Result<SelfRecordDetail, SelfAccountError> {
-        let request = QueryV2Repository::get_user_request(
+        let request = RequestQueryRepositoryV22::get_user_detail(
             &self.database,
             subject.user_id(),
             request_id.clone(),
@@ -207,39 +200,18 @@ impl SelfAccountService {
         .await
         .map_err(read_error)?
         .ok_or(SelfAccountError::NotFound)?;
-        // Ownership has been proved by the User-bound request query above.
-        let (quantities, components, sensitive_content) = tokio::try_join!(
-            QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
-            QueryV2Repository::load_user_wallet_pricing_components(
-                &self.database,
-                subject.user_id(),
-                request.record_id
-            ),
-            crate::service::request_evidence::sensitive_content::load_summary(
-                &self.database,
-                request_id
-            ),
+        let billing = wallet_pricing::project(&request)?;
+        // The User-bound native detail proves ownership before the M08 lookup.
+        let sensitive_content = crate::service::request_evidence::sensitive_content::load_summary(
+            &self.database,
+            request_id,
         )
+        .await
         .map_err(read_error)?;
         Ok(SelfRecordDetail {
-            summary: project_summary(request),
-            usage_quantities: quantities
-                .into_iter()
-                .map(|item| SelfUsageQuantity {
-                    component_ordinal: item.component_ordinal,
-                    measure: item.measure,
-                    direction: item.direction,
-                    modality: item.modality,
-                    cache_kind: item.cache_kind,
-                    purpose: item.purpose,
-                    availability: item.availability,
-                    quantity: item.quantity,
-                })
-                .collect(),
-            wallet_pricing_components: components
-                .into_iter()
-                .map(wallet_pricing::project)
-                .collect(),
+            record_format_version: request.summary.data.record_format_version,
+            summary: project_summary(request.summary),
+            billing,
             sensitive_content,
         })
     }
@@ -252,7 +224,7 @@ fn read_error(error: PersistenceError) -> SelfAccountError {
     }
 }
 
-fn parse_cursor(value: &str) -> Result<(i64, Option<UserRequestReadCursorV1>), SelfAccountError> {
+fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursorV22>), SelfAccountError> {
     let parts = value.split(':').collect::<Vec<_>>();
     let [snapshot, received, record] = parts.as_slice() else {
         return Err(SelfAccountError::Invalid);
@@ -271,141 +243,81 @@ fn parse_cursor(value: &str) -> Result<(i64, Option<UserRequestReadCursorV1>), S
     }
     Ok((
         snapshot,
-        Some(UserRequestReadCursorV1 {
+        Some(RequestCursorV22 {
             received_at: received,
             record_id: record,
         }),
     ))
 }
 
-fn project_summary(raw: UserRequestRawV1) -> SelfRecordSummary {
-    let error = public_error(&raw.status, raw.error_code.as_deref());
-    let consumption = public_consumption(&raw);
+fn project_summary(raw: RequestSummaryV22) -> SelfRecordSummary {
+    let error = public_error(&raw.record.status, raw.record.error_code.as_deref());
+    let consumption = public_consumption(
+        &raw.data.wallet_settlement_status,
+        raw.data.wallet_amount_picos,
+        raw.data.wallet_currency_code.clone(),
+    );
     SelfRecordSummary {
-        request_id: raw.request_id,
-        received_at: raw.received_at,
-        key_name: raw.api_key_name,
-        key_mask: raw.api_key_mask,
-        requested_model_name: raw.requested_model_name,
-        model_id: raw.model_id,
-        physical_model_name: raw.physical_model_name,
-        logical_model_id: raw.logical_model_id,
-        logical_model_name: raw.logical_model_name,
-        operation: raw.operation,
-        downstream_protocol: raw.downstream_protocol,
-        request_source: raw.request_source,
-        status: raw.status,
+        request_id: raw.record.request_id,
+        received_at: raw.record.received_at,
+        key_name: raw.display.api_key_name,
+        key_mask: raw.display.api_key_mask,
+        requested_model_name: raw.record.requested_model_name,
+        model_id: raw.record.model_id.map(|id| id.to_string()),
+        physical_model_name: raw.display.physical_model_name,
+        logical_model_id: raw.record.logical_model_id.map(|id| id.to_string()),
+        logical_model_name: raw.display.logical_model_name,
+        operation: raw.record.operation,
+        downstream_protocol: raw.record.downstream_protocol,
+        request_source: raw.display.request_source,
+        status: raw.record.status,
         error,
-        total_duration_ms: raw.total_duration_ms,
-        first_token_after_ms: raw.first_token_after_ms,
+        total_duration_ms: raw.record.total_duration_ms,
+        first_token_after_ms: raw.data.first_token_after_ms,
+        upstream_request_sent_after_ms: raw.data.upstream_request_sent_after_ms,
+        actual_response_mode: raw.record.actual_response_mode,
         usage: SelfRecordUsage {
-            completeness: raw.usage_completeness,
-            known_input_tokens: raw.known_input_tokens,
-            known_cache_read_input_tokens: raw.known_cache_read_input_tokens,
-            known_output_tokens: raw.known_output_tokens,
-            known_input_images: raw.known_input_images,
-            known_output_images: raw.known_output_images,
-            unknown_quantity_count: raw.unknown_usage_count,
+            status: raw.data.usage_status,
+            known_token_lower_bound: raw.data.known_token_lower_bound.map(|n| n.to_string()),
+            primary_output_tokens: raw.data.primary_output_tokens.map(|n| n.to_string()),
+            known_input_tokens: raw.data.known_input_tokens.map(|n| n.to_string()),
+            known_cache_read_input_tokens: raw
+                .data
+                .known_cache_read_input_tokens
+                .map(|n| n.to_string()),
+            known_output_tokens: raw.data.known_output_tokens.map(|n| n.to_string()),
+            known_input_images: raw.data.known_input_images.map(|n| n.to_string()),
+            known_output_images: raw.data.known_output_images.map(|n| n.to_string()),
         },
         consumption,
     }
 }
 
-fn public_consumption(raw: &UserRequestRawV1) -> SelfRecordConsumption {
-    if let Some(delta) = raw.wallet_debit_delta_picos {
-        if let (Some(amount), Some(currency)) = (
-            delta.checked_neg().filter(|value| *value >= 0),
-            raw.wallet_debit_currency.clone(),
-        ) {
-            return SelfRecordConsumption {
-                state: if amount == 0 { "ZERO" } else { "DEBITED" },
-                settlement_status: raw.settlement_status.clone(),
-                currency: Some(currency),
-                amount: Some(format_picos_decimal(amount)),
-            };
-        }
-    }
-    if raw.settlement_status.as_deref() == Some("SETTLED") {
-        if raw.settled_amount_picos == Some(0)
-            && let Some(currency) = raw.settlement_currency.clone()
-        {
-            return SelfRecordConsumption {
-                state: "ZERO",
-                settlement_status: raw.settlement_status.clone(),
-                currency: Some(currency),
-                amount: Some("0".into()),
-            };
-        }
-        return SelfRecordConsumption {
-            state: "UNKNOWN",
-            settlement_status: raw.settlement_status.clone(),
-            currency: None,
-            amount: None,
-        };
-    }
-    if raw.wallet_required == Some(false) {
-        return SelfRecordConsumption {
-            state: "NOT_CHARGED",
-            settlement_status: raw.settlement_status.clone(),
-            currency: None,
-            amount: None,
-        };
-    }
-    if raw.settlement_status.is_some() {
-        return SelfRecordConsumption {
-            state: "UNSETTLED",
-            settlement_status: raw.settlement_status.clone(),
-            currency: raw.settlement_currency.clone(),
-            amount: None,
-        };
-    }
+fn public_consumption(
+    status: &str,
+    amount: i64,
+    currency: Option<String>,
+) -> SelfRecordConsumption {
     SelfRecordConsumption {
-        state: "UNKNOWN",
-        settlement_status: None,
-        currency: None,
-        amount: None,
+        state: if amount > 0 {
+            "DEBITED"
+        } else {
+            match status {
+                "NOT_REQUIRED" => "NOT_CHARGED",
+                "SETTLED" => "ZERO",
+                _ => "UNSETTLED",
+            }
+        },
+        settlement_status: Some(status.to_owned()),
+        currency,
+        // Actual debit is known even when the calculated price is incomplete.
+        amount: Some(format_picos_decimal(amount)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn raw() -> UserRequestRawV1 {
-        UserRequestRawV1 {
-            record_id: 1,
-            request_id: "00000000-0000-0000-0000-000000000001".into(),
-            received_at: 1,
-            api_key_name: "retained-key".into(),
-            api_key_mask: "cyde****old1".into(),
-            requested_model_name: "retained-name".into(),
-            physical_model_name: Some("physical".into()),
-            logical_model_name: None,
-            logical_model_id: None,
-            model_id: Some(3),
-            operation: "CONVERSATION".into(),
-            downstream_protocol: "OPENAI".into(),
-            request_source: "STANDARD".into(),
-            status: "SUCCESS".into(),
-            error_code: None,
-            total_duration_ms: 1,
-            first_token_after_ms: None,
-            usage_completeness: None,
-            known_input_tokens: None,
-            known_cache_read_input_tokens: None,
-            known_output_tokens: None,
-            known_input_images: None,
-            known_output_images: None,
-            unknown_usage_count: None,
-            settlement_status: None,
-            settled_amount_picos: None,
-            settlement_currency: None,
-            wallet_debit_delta_picos: None,
-            wallet_debit_currency: None,
-            wallet_required: None,
-        }
-    }
-
     #[test]
     fn cursor_rejects_invalid_and_cross_boundary_values() {
         for value in ["", "a:b:c", "1:2:3", "1:1:0", "1:1:1:1", "-1:0:1"] {
@@ -413,7 +325,6 @@ mod tests {
         }
         assert_eq!(parse_cursor("10:9:8").unwrap().1.unwrap().record_id, 8);
     }
-
     #[test]
     fn error_descriptions_are_closed_and_never_repeat_provider_text() {
         assert_eq!(
@@ -430,35 +341,26 @@ mod tests {
         );
         assert!(public_error("SUCCESS", Some("server_error")).is_none());
     }
-
     #[test]
-    fn wallet_states_distinguish_ledger_debit_zero_noncharge_and_unknown() {
-        let mut value = raw();
-        assert_eq!(public_consumption(&value).state, "UNKNOWN");
-        value.wallet_required = Some(false);
-        assert_eq!(public_consumption(&value).state, "NOT_CHARGED");
-        value.wallet_required = Some(true);
-        value.settlement_status = Some("UNSETTLED".into());
-        assert_eq!(public_consumption(&value).state, "UNSETTLED");
-        value.settlement_status = Some("SETTLED".into());
-        value.settled_amount_picos = Some(0);
-        value.settlement_currency = Some("USD".into());
-        let zero = public_consumption(&value);
+    fn wallet_states_distinguish_actual_debit_zero_noncharge_and_unsettled_price() {
+        let debit = public_consumption("SETTLED", 1500, Some("CNY".into()));
+        assert_eq!(debit.state, "DEBITED");
+        assert_eq!(debit.amount.as_deref(), Some("0.0000000015"));
+        let zero = public_consumption("SETTLED", 0, Some("CNY".into()));
         assert_eq!(zero.state, "ZERO");
         assert_eq!(zero.amount.as_deref(), Some("0"));
-        value.settled_amount_picos = Some(100);
-        assert_eq!(public_consumption(&value).state, "UNKNOWN");
-        value.wallet_debit_delta_picos = Some(-100);
-        value.wallet_debit_currency = Some("USD".into());
-        let debit = public_consumption(&value);
-        assert_eq!(debit.state, "DEBITED");
-        assert_eq!(debit.amount.as_deref(), Some("0.0000000001"));
-        assert_eq!(debit.currency.as_deref(), Some("USD"));
-        assert_eq!(debit.settlement_status.as_deref(), Some("SETTLED"));
-        value.settlement_status = Some("PARTIALLY_SETTLED".into());
+        let noncharge = public_consumption("NOT_REQUIRED", 0, None);
+        assert_eq!(noncharge.state, "NOT_CHARGED");
+        assert_eq!(noncharge.amount.as_deref(), Some("0"));
+        for status in ["UNSETTLED", "PARTIALLY_SETTLED"] {
+            let unknown = public_consumption(status, 0, Some("CNY".into()));
+            assert_eq!(unknown.state, "UNSETTLED");
+            assert_eq!(unknown.amount.as_deref(), Some("0"));
+            assert_eq!(unknown.settlement_status.as_deref(), Some(status));
+        }
         assert_eq!(
-            public_consumption(&value).settlement_status.as_deref(),
-            Some("PARTIALLY_SETTLED")
+            public_consumption("PARTIALLY_SETTLED", 1, Some("CNY".into())).state,
+            "DEBITED"
         );
     }
 }

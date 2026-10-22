@@ -87,7 +87,7 @@ test("Rate Card pages use the current list/create/version API and responsive lis
   assert.doesNotMatch(table, /card\.versions\.length/);
   assert.doesNotMatch(table, /min-w-\[/);
   assert.match(create, /createRateCard\(/);
-  assert.match(create, /buildPricingV4Payload/);
+  assert.match(create, /buildPricingV5Payload/);
   assert.match(create, /rate-card-scene/);
   assert.equal((service.match(/\/list/g) ?? []).length, 2);
   assert.doesNotMatch(service, /with-version|preview/);

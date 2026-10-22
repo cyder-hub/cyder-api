@@ -455,7 +455,8 @@ async fn assert_formal_startup_prepares_user_totp_in_combined_transaction(contex
 
 #[tokio::test]
 async fn sqlite_formal_startup_prepares_user_totp_in_combined_transaction() {
-    let database = TestDatabase::new_sqlite_default("user-totp-formal-startup.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-totp-formal-startup.sqlite").await;
     assert_formal_startup_prepares_user_totp_in_combined_transaction(&database).await;
 }
 
@@ -476,7 +477,7 @@ async fn postgres17_formal_startup_prepares_user_totp_in_combined_transaction() 
 
 #[tokio::test]
 async fn sqlite_user_totp_rebinds_legacy_and_rotates_keys_without_losing_step() {
-    let database = TestDatabase::new_sqlite_default("user-totp-startup.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-totp-startup.sqlite").await;
     assert_user_totp_legacy_rebinding_and_key_rotation(&database).await;
 }
 
@@ -712,7 +713,7 @@ async fn load_provider_secret(
 
 #[tokio::test]
 async fn startup_rotation_rotates_previous_and_preserves_unknown_or_corrupt_downstream_secrets() {
-    let context = TestDatabase::new_sqlite_default("secret-startup-rotation.sqlite").await;
+    let context = TestDatabase::new_sqlite_source16_default("secret-startup-rotation.sqlite").await;
     let database = context.runtime();
     let current_service = service_for_key(KEY_A);
     let previous_service = service_for_key(KEY_B);
@@ -775,7 +776,7 @@ async fn startup_rotation_rotates_previous_and_preserves_unknown_or_corrupt_down
 
 #[tokio::test]
 async fn startup_rotation_runs_in_one_time_mode() {
-    let context = TestDatabase::new_sqlite_default("secret-startup-one-time.sqlite").await;
+    let context = TestDatabase::new_sqlite_source16_default("secret-startup-one-time.sqlite").await;
     let database = context.runtime();
     let previous_service = service_for_key(KEY_B);
     let current_service = service_for_key(KEY_A);
@@ -802,7 +803,8 @@ async fn startup_rotation_runs_in_one_time_mode() {
 
 #[tokio::test]
 async fn sqlite_startup_store_reports_cas_conflict_without_overwrite() {
-    let context = TestDatabase::new_sqlite_default("secret-startup-cas-conflict.sqlite").await;
+    let context =
+        TestDatabase::new_sqlite_source16_default("secret-startup-cas-conflict.sqlite").await;
     let database = context.runtime();
     let service = service_for_key(KEY_A);
     let id = create_test_api_key(&database, "cas-conflict").await;
@@ -824,7 +826,8 @@ async fn sqlite_startup_store_reports_cas_conflict_without_overwrite() {
 
 #[tokio::test]
 async fn startup_manager_totp_authenticates_current_and_rotates_previous_secret() {
-    let context = TestDatabase::new_sqlite_default("manager-totp-startup-rotation.sqlite").await;
+    let context =
+        TestDatabase::new_sqlite_source16_default("manager-totp-startup-rotation.sqlite").await;
     let database = context.runtime();
     create_manager_credential(&database).await;
     let current_service = service_for_key(KEY_A);
@@ -877,7 +880,8 @@ async fn startup_manager_totp_authenticates_current_and_rotates_previous_secret(
 
 #[tokio::test]
 async fn corrupt_manager_totp_is_preserved_while_other_secret_domains_prepare() {
-    let context = TestDatabase::new_sqlite_default("manager-totp-startup-degraded.sqlite").await;
+    let context =
+        TestDatabase::new_sqlite_source16_default("manager-totp-startup-degraded.sqlite").await;
     let database = context.runtime();
     user_login_fixture::install(
         &context,
@@ -950,7 +954,7 @@ async fn corrupt_manager_totp_is_preserved_while_other_secret_domains_prepare() 
 #[tokio::test]
 async fn unknown_key_and_invalid_plaintext_manager_totp_are_preserved() {
     let unknown_context =
-        TestDatabase::new_sqlite_default("manager-totp-startup-unknown.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-startup-unknown.sqlite").await;
     let unknown_database = unknown_context.runtime();
     create_manager_credential(&unknown_database).await;
     let unknown_service = service_for_key(KEY_C);
@@ -973,7 +977,7 @@ async fn unknown_key_and_invalid_plaintext_manager_totp_are_preserved() {
     assert_eq!(load_manager_totp_secret(&unknown_database).await, before);
 
     let invalid_context =
-        TestDatabase::new_sqlite_default("manager-totp-startup-invalid.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-startup-invalid.sqlite").await;
     let invalid_database = invalid_context.runtime();
     create_manager_credential(&invalid_database).await;
     let previous_service = service_for_key(KEY_B);
@@ -1073,6 +1077,8 @@ async fn provider_failure_rolls_back_downstream_rotation_and_preserves_previous_
         1_700_000_000_000,
     )
     .await;
+    // Use the normal current boundary before creating the current User/Key tuple.
+    drop(phase1_startup(&context));
     let database = context.runtime();
     let previous_service = service_for_key(KEY_B);
     let current_service = service_for_key(KEY_A);
@@ -1212,7 +1218,7 @@ async fn startup_preparation_rejects_provider_corruption_with_safe_reason_codes(
 
 #[tokio::test]
 async fn startup_rotation_database_error_rolls_back_all_prior_updates() {
-    let context = TestDatabase::new_sqlite_default("secret-startup-rollback.sqlite").await;
+    let context = TestDatabase::new_sqlite_source16_default("secret-startup-rollback.sqlite").await;
     let database = context.runtime();
     let previous_service = service_for_key(KEY_B);
     let first_id = create_test_api_key(&database, "rollback-first").await;

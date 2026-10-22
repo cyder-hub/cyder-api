@@ -1,7 +1,7 @@
 use super::*;
 use cyder_database::{
     api_key::ApiKeyIssuance,
-    credit_replenishment::user::UserCreditReplenishmentRepository as Plans,
+    credit_replenishment::v2::{PlanRepositoryV2 as Plans, PlanSaveV2, PlanToggleV2},
     operation_audit::{DatabaseMutationAudit, DatabaseWalletAdjustmentAudit, UserKeyAudit},
     user::{
         CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository as Keys, UserRepository,
@@ -13,9 +13,7 @@ use cyder_database::{
     },
     user_key_policy::UserKeyPolicyRepository as Policy,
 };
-use cyder_domain::credit::{
-    CreditAdjustmentOperation, CreditReplenishmentPlanPayload, ManagerAmountMicros,
-};
+use cyder_domain::credit::{CreditAdjustmentOperation, ManagerAmountMicros};
 use cyder_domain::enums::{CreditReplenishmentInterval, CreditReplenishmentMode};
 use provider::{count, fail_audit};
 
@@ -70,16 +68,13 @@ fn key_audit(
 fn wallet_audit(
     id: i64,
     user_id: i64,
-    account_id: i64,
+    _account_id: i64,
     input: &UserWalletAdjustmentInput,
 ) -> DatabaseWalletAdjustmentAudit {
     DatabaseWalletAdjustmentAudit::new(root(
         id,
         OperationKind::UserWalletAdjust,
-        OperationTarget::UserWallet {
-            user_id,
-            id: account_id,
-        },
+        OperationTarget::UserWallet { user_id, id: None },
         None,
         AuditSummary::Wallet {
             operation_id: input.operation_id,
@@ -95,46 +90,40 @@ fn plan_audit(
     id: i64,
     kind: OperationKind,
     user_id: i64,
-    plan_id: i64,
-    revision: i64,
+    now: i64,
     enabled: bool,
 ) -> DatabaseMutationAudit {
-    DatabaseMutationAudit::new(root(
-        id,
-        kind,
-        OperationTarget::UserPlan {
-            user_id,
-            id: plan_id,
-        },
-        Some(revision),
-        AuditSummary::Plan {
-            is_enabled: enabled,
-        },
-    ))
+    DatabaseMutationAudit::new(
+        AuditedOperation::new(
+            OperationId::new(id).unwrap(),
+            actor(7, UserRole::Admin),
+            kind,
+            OperationTarget::UserPlan { user_id, id: None },
+            AuditSummary::Plan {
+                is_enabled: enabled,
+            },
+            now,
+            None,
+            OperationLinks::default(),
+        )
+        .unwrap(),
+    )
     .unwrap()
 }
-fn plan() -> CreditReplenishmentPlanPayload {
-    CreditReplenishmentPlanPayload {
-        mode: CreditReplenishmentMode::TopUpTo,
-        grant_amount_micros: None,
-        target_amount_micros: Some(100),
-        cap_amount_micros: None,
-        interval: CreditReplenishmentInterval::Daily,
-    }
-}
+
 fn state(db: &TestDatabase) -> Vec<Vec<String>> {
     [
         "SELECT CAST(id AS TEXT)||':'||CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT)||':'||COALESCE(CAST(revoked_at AS TEXT),'ACTIVE') AS value FROM api_key ORDER BY id",
         "SELECT CAST(id AS TEXT)||':'||CAST(is_enabled AS TEXT)||':'||name AS value FROM api_key ORDER BY id",
         "SELECT CAST(id AS TEXT)||':'||COALESCE(api_key_hash,'REVOKED')||':'||COALESCE(CAST(revoked_at AS TEXT),'ACTIVE')||':'||COALESCE(CAST(secret_ciphertext AS TEXT),'NONE')||':'||COALESCE(CAST(secret_nonce AS TEXT),'NONE')||':'||COALESCE(CAST(secret_format_version AS TEXT),'NONE')||':'||COALESCE(secret_key_fingerprint,'NONE') AS value FROM api_key_credential ORDER BY id",
         "SELECT value_json||':'||CAST(revision AS TEXT) AS value FROM system_setting WHERE setting_key='user.max_keys_per_user'",
-        "SELECT CAST(id AS TEXT)||':'||CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY id",
-        "SELECT operation_id||':'||CAST(applied_delta_picos AS TEXT)||':'||CAST(balance_revision AS TEXT) AS value FROM credit_adjustment_receipt ORDER BY operation_id",
-        "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT)||':'||COALESCE(manager_operation_id,'NONE') AS value FROM credit_transaction ORDER BY id",
-        "SELECT CAST(credit_account_id AS TEXT)||':'||CAST(available_amount_picos AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_balance_projection ORDER BY credit_account_id",
-        "SELECT CAST(id AS TEXT)||':'||CAST(enabled AS TEXT)||':'||CAST(revision AS TEXT)||':'||COALESCE(CAST(next_scheduled_at AS TEXT),'NONE') AS value FROM credit_replenishment_plan ORDER BY id",
+        "SELECT CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY user_id",
+        "SELECT operation_id||':'||CAST(requested_amount_picos AS TEXT)||':'||CAST(resulting_available_amount_picos AS TEXT)||':'||CAST(balance_revision AS TEXT) AS value FROM credit_adjustment_receipt ORDER BY operation_id",
+        "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT)||':'||COALESCE(adjustment_operation_id,'NONE') AS value FROM credit_transaction ORDER BY id",
+        "SELECT CAST(user_id AS TEXT)||':'||CAST(available_amount_picos AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY user_id",
+        "SELECT CAST(user_id AS TEXT)||':'||CAST(enabled AS TEXT)||':'||CAST(revision AS TEXT)||':'||COALESCE(CAST(next_scheduled_at AS TEXT),'NONE') AS value FROM credit_replenishment_plan ORDER BY user_id",
         "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_replenishment_plan_version ORDER BY id",
-        "SELECT CAST(id AS TEXT)||':'||local_cycle_key||':'||CAST(granted_amount_picos AS TEXT) AS value FROM credit_replenishment_cycle ORDER BY id",
+        "SELECT CAST(id AS TEXT)||':'||local_cycle_key||':'||CAST(balance_before_picos AS TEXT)||':'||execution_reason AS value FROM credit_replenishment_cycle ORDER BY id",
         "SELECT CAST(id AS TEXT) AS value FROM operation_audit ORDER BY id",
     ].into_iter().map(|sql| previous::rows(db, sql)).collect()
 }
@@ -174,7 +163,7 @@ async fn contract(db: &TestDatabase) {
         .unwrap()
         .credential_epoch()
         .to_owned();
-    let account = UserRepository::get(db, uid).await.unwrap().account_id;
+    let account = UserRepository::get(db, uid).await.unwrap().wallet.user_id();
     let create = CreateUserKeyInput {
         user_id: uid,
         name: "private-key-name".into(),
@@ -439,7 +428,7 @@ async fn contract(db: &TestDatabase) {
         )
     );
     assert!(write.adjustment.created && write.committed_audit.is_some());
-    assert_eq!(write.adjustment.receipt.applied_delta_picos, 10_000_000);
+    assert_eq!(write.adjustment.applied_delta_picos, 10_000_000);
     // A replay remains readable while audit is unavailable, and creates nothing.
     let before = state(db);
     fail_audit(db, true).await;
@@ -476,62 +465,68 @@ async fn contract(db: &TestDatabase) {
         db,
         Wallets::adjust_audited(db, zero.clone(), wallet_audit(98508, uid, account, &zero))
     );
-    assert_eq!(no_delta.adjustment.receipt.applied_delta_picos, 0);
+    assert_eq!(no_delta.adjustment.applied_delta_picos, 0);
     assert_eq!(
-        no_delta.adjustment.receipt.balance_revision,
-        write.adjustment.receipt.balance_revision
+        no_delta.adjustment.receipt.balance_revision(),
+        write.adjustment.receipt.balance_revision()
     );
     assert!(no_delta.committed_audit.is_some());
     assert_eq!(
         count(
             db,
             "credit_transaction",
-            &format!("credit_account_id={account} AND manager_operation_id IS NOT NULL")
+            &format!("user_id={account} AND adjustment_operation_id IS NOT NULL")
         ),
         1
     );
     let configured = atomic!(
         db,
-        Plans::replace_audited(
+        Plans::save_audited(
             db,
-            account,
-            0,
-            plan(),
-            chrono_tz::UTC,
-            NOW + 12,
-            plan_audit(98509, OperationKind::UserPlanReplace, uid, 98201, 1, true)
+            PlanSaveV2 {
+                user_id: uid,
+                expected_revision: None,
+                initial_enabled: Some(true),
+                rules: cyder_domain::credit::v2::CreditPlanRulesV2::new(
+                    cyder_domain::credit::v2::CreditTermsV2::try_new(
+                        CreditReplenishmentMode::TopUpTo,
+                        100_000_000,
+                        None
+                    )
+                    .unwrap(),
+                    CreditReplenishmentInterval::Daily,
+                    chrono_tz::UTC
+                ),
+                now: NOW + 12
+            },
+            plan_audit(98509, OperationKind::UserPlanReplace, uid, NOW + 12, true)
         )
     );
-    assert!(configured.enable_cycle.is_some());
-    assert_eq!(
-        configured.enable_cycle.unwrap().granted_amount_picos,
-        90_000_000
-    );
+    assert!(configured.cycle.is_some());
+    assert_eq!(configured.granted_amount_picos, 90_000_000);
     atomic!(
         db,
-        Plans::disable_audited(
+        Plans::set_enabled_audited(
             db,
-            account,
-            1,
-            NOW + 13,
-            plan_audit(
-                98510,
-                OperationKind::UserPlanDisable,
-                uid,
-                configured.plan.id,
-                2,
-                false
-            )
+            PlanToggleV2 {
+                user_id: uid,
+                expected_revision: 0,
+                enabled: false,
+                server_timezone: chrono_tz::UTC,
+                now: NOW + 13
+            },
+            plan_audit(98510, OperationKind::UserPlanDisable, uid, NOW + 13, false)
         )
     );
     assert_eq!(
         count(
             db,
             "credit_transaction",
-            &format!("credit_account_id={account} AND replenishment_cycle_id IS NOT NULL")
+            &format!("user_id={account} AND replenishment_cycle_id IS NOT NULL")
         ),
         1
     );
+
     for id in 98501..=98510 {
         let record = OperationAuditRepository::get(
             db,
@@ -562,10 +557,10 @@ async fn contract(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_key_wallet_and_plan_evidence_share_actual_commits_and_replays() {
-    contract(&TestDatabase::new_sqlite_default("key-wallet-audit.sqlite").await).await;
+    contract(&TestDatabase::new_sqlite_source16_default("key-wallet-audit.sqlite").await).await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_key_wallet_and_plan_evidence_share_actual_commits_and_replays() {
-    contract(&TestDatabase::new_postgres(&pg_url()).await).await;
+    contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

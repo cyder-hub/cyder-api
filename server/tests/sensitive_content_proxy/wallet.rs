@@ -50,10 +50,37 @@ async fn self_detail(router: &Router, access: &str, request_id: &str) -> Value {
 fn assert_priced_wallet_detail(detail: &Value) {
     assert_eq!(detail["summary"]["consumption"]["state"], "DEBITED");
     assert_eq!(detail["summary"]["consumption"]["amount"], "0.0001");
-    let components = detail["wallet_pricing_components"].as_array().unwrap();
-    assert_eq!(components.len(), 1);
-    assert_eq!(components[0]["lines"][0]["amount"], "0.0001");
-    assert_eq!(components[0]["settlement"]["converted_amount"], "0.0001");
+    assert_eq!(
+        detail["billing"]["request_charge"]["amount_picos"],
+        "100000000"
+    );
+    assert_eq!(detail["billing"]["pricing"]["status"], "PARTIALLY_RATED");
+    assert_eq!(
+        detail["billing"]["pricing"]["subtotal_before_picos"],
+        "100000000"
+    );
+    assert_eq!(
+        detail["billing"]["pricing"]["subtotal_after_picos"],
+        "100000000"
+    );
+    assert_eq!(
+        detail["billing"]["pricing"]["wallet_amount_picos"],
+        "100000000"
+    );
+    assert_eq!(
+        detail["billing"]["pricing"]["wallet_settlement_status"],
+        "PARTIALLY_SETTLED"
+    );
+    assert!(
+        detail["billing"]["usage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row.get("unknown_reason").is_some()
+                || (row["accounting_role"] == "CHARGEABLE" && row.get("price").is_none())),
+        "partial rating must retain an unknown or unpriced usage contribution"
+    );
+    assert!(detail["billing"]["tool"].is_null());
 }
 
 pub(super) async fn verify(
@@ -70,18 +97,27 @@ pub(super) async fn verify(
 ) {
     let funding = manager(router, Method::POST, &format!("/api/admin/user/{user}/wallet/adjustments"), admin,
         json!({"operation_id":uuid::Uuid::new_v4().to_string(),"operation":"ADD","amount_micros":10_000,"reason":"synthetic sensitive-content settlement fixture"})).await;
-    assert_eq!(funding["wallet"]["available_amount_micros"], 10_000);
+    assert_eq!(funding["wallet"]["available_amount_picos"], "10000000000");
+    let effective_from = chrono::Utc::now().timestamp_millis() + 500;
     let card = manager(router, Method::POST, "/api/admin/rate-card", admin,
-        json!({"pricing_schema_version":4,"schedule_id":null,"name":"sensitive wallet fixture","scene":"CONVERSATION","currency_code":"USD","effective_from":chrono::Utc::now().timestamp_millis()+500,
-        "pricing":{"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":100_000_000,"pricing_quantity":1},"charge_trigger":"UPSTREAM_SUCCESS"}]},"tiers":[]},"scheduled":null}})).await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+        json!({"pricing_schema_version":5,"schedule_id":null,"name":"sensitive wallet fixture","scene":"CONVERSATION","currency_code":"USD","effective_from":effective_from,
+        "pricing":{"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":"0","items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":"100000000"},"charge_trigger":"UPSTREAM_SUCCESS"}]},"tiers":[]},"scheduled":null}})).await;
+    let effect_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while chrono::Utc::now().timestamp_millis() < effective_from {
+        assert!(tokio::time::Instant::now() < effect_deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     manager(router, Method::POST, "/api/admin/model", admin,
         json!({"provider_id":100,"public_name":"wallet-chat","upstream_model_name":"upstream-synthetic","capabilities":["CONVERSATION"],"is_enabled":true,"direct_access_enabled":true,
         "billing_profiles":[{"scene":"CONVERSATION","accounting_mode":"WALLET_AND_COST","rate_card_id":card["id"]}]})).await;
     let model = "guard-provider/wallet-chat";
     let initial = wallet(router, admin, user).await;
-    let consumed = initial["consumed_amount_micros"].as_i64().unwrap();
-    let mut billed = 0;
+    let consumed = initial["consumed_amount_picos"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let mut billed = 0_i64;
     // All hashes are frozen at save and shared by the User's two credentials.
     for length in [
         DigestLength::Eight,
@@ -132,10 +168,16 @@ pub(super) async fn verify(
                 artifact_bytes(root, &rows, "DOWNSTREAM_RESPONSE"),
                 bytes.as_ref()
             );
-            billed += 100;
+            billed += 100_000_000;
             let current = wallet(router, admin, user).await;
-            assert_eq!(current["available_amount_micros"], 10_000 - billed);
-            assert_eq!(current["consumed_amount_micros"], consumed + billed);
+            assert_eq!(
+                current["available_amount_picos"],
+                (10_000_000_000_i64 - billed).to_string()
+            );
+            assert_eq!(
+                current["consumed_amount_picos"],
+                (consumed + billed).to_string()
+            );
         }
     }
     // A configured target is not enough to restore it: only this request's
@@ -196,10 +238,10 @@ pub(super) async fn verify(
             .unwrap();
         assert_eq!(summary.input().restorations, 1);
         assert_eq!(summary.input().mappings, 1);
-        billed += 100;
+        billed += 100_000_000;
         assert_eq!(
-            wallet(router, admin, user).await["available_amount_micros"],
-            10_000 - billed
+            wallet(router, admin, user).await["available_amount_picos"],
+            (10_000_000_000_i64 - billed).to_string()
         );
     }
     // BLOCK, crossing intervals and colliding custom targets reject before IO.
@@ -248,12 +290,25 @@ pub(super) async fn verify(
         let (record, rows) = wait_artifacts(state, db, label).await;
         assert_eq!(capture.requests.lock().unwrap().len(), before);
         let detail = self_detail(router, access, &record.request_id).await;
-        assert_eq!(detail["wallet_pricing_components"], json!([]));
+        assert!(detail["billing"]["request_charge"].is_null());
+        assert!(
+            detail["billing"]["usage"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row.get("price").is_none())
+        );
+        if let Some(pricing) = detail["billing"]["pricing"].as_object() {
+            assert_eq!(pricing["status"], "NOT_BILLABLE");
+            assert_eq!(pricing["wallet_settlement_status"], "NOT_REQUIRED");
+            assert_eq!(pricing["wallet_amount_picos"], "0");
+        }
         assert_ne!(detail["summary"]["consumption"]["state"], "DEBITED");
         assert!(!detail["sensitive_content"].is_null());
         assert!(
             rows.iter()
-                .all(|row| row.0 != "UPSTREAM_REQUEST" && row.0 != "UPSTREAM_RESPONSE")
+                .all(|row| row.artifact_kind != "UPSTREAM_REQUEST"
+                    && row.artifact_kind != "UPSTREAM_RESPONSE")
         );
         assert_eq!(wallet(router, admin, user).await, balance);
         let summary =
@@ -308,10 +363,16 @@ pub(super) async fn verify(
         artifact_bytes(root, &rows, "DOWNSTREAM_RESPONSE"),
         bytes.as_ref()
     );
-    billed += 100;
+    billed += 100_000_000;
     let final_wallet = wallet(router, admin, user).await;
-    assert_eq!(final_wallet["available_amount_micros"], 10_000 - billed);
-    assert_eq!(final_wallet["consumed_amount_micros"], consumed + billed);
+    assert_eq!(
+        final_wallet["available_amount_picos"],
+        (10_000_000_000_i64 - billed).to_string()
+    );
+    assert_eq!(
+        final_wallet["consumed_amount_picos"],
+        (consumed + billed).to_string()
+    );
     state.flush_request_records().await;
     assert_eq!(wallet(router, admin, user).await, final_wallet);
 }

@@ -96,6 +96,13 @@ export const useRecordList = (
     loadingMore,
     error,
     loadFirst,
+    rejectFilters: (message: string) => {
+      ++generation;
+      store.clearSession();
+      loading.value = false;
+      loadingMore.value = false;
+      error.value = message;
+    },
     loadNext: () => loadPage(store.page + 1),
     loadPrevious: () => loadPage(store.page - 1),
     loadPage,

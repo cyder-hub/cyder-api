@@ -272,16 +272,34 @@ paths:
         '503': { $ref: '#/components/responses/Error' }
   /api/me/models/{model_id}/prices:
     parameters:
-      - { name: model_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
+      - name: model_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
     get:
       operationId: getOwnModelPrices
-      description: Rechecks current visibility, then resolves effective rate-card version, scheduled profile and model adjustment at quoted_at. Exact original-currency amounts are per pricing_quantity; actual usage, tier, spec and line rounding determine final charges. No quote cache or wallet conversion is implied.
+      description: Rechecks current visibility, then resolves effective rate-card version, scheduled
+        profile and model adjustment at quoted_at. Exact original-currency picos strings use fixed
+        TOKEN=1000000 and IMAGE/REQUEST_COUNT=1 units; actual usage, tier, spec and line rounding
+        determine final charges. No quote cache or wallet conversion is implied.
       responses:
-        '200': { description: Current read-only price conditions, content: { application/json: { schema: { $ref: '#/components/schemas/ModelPricesEnvelope' } } } }
-        '400': { $ref: '#/components/responses/Error' }
-        '401': { $ref: '#/components/responses/Error' }
-        '404': { $ref: '#/components/responses/Error' }
-        '503': { $ref: '#/components/responses/Error' }
+        "200":
+          description: Current read-only price conditions
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelPricesEnvelope"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
   /api/me/request-records:
     get:
       operationId: listOwnRequestRecords
@@ -395,6 +413,44 @@ paths:
         '413': { $ref: '#/components/responses/Error' }
         '500': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /api/me/credit-account/cycles:
+    get:
+      operationId: listOwnCreditCycles
+      description: Actual positive replenishment cycles for the session User, ordered by (executed_at,id)
+        descending with independent c1 position cursors. Ledger v1 cursors are rejected. A fixed
+        admission-time cutoff excludes later executions. Each page joins the immutable historical rule
+        and unique actual ledger once; amount_picos comes from that ledger and natural boundaries derive
+        from the stored cycle key and historical timezone. Zero grants have no cycle row. No ownership
+        selector or administrator prose is exposed. Unknown query fields and mutation methods are
+        rejected.
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 65
+      responses:
+        "200":
+          description: Own bounded ledger page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SelfCreditCyclesEnvelope"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
 components:
   securitySchemes:
     userAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -412,20 +468,20 @@ components:
         error: { $ref: '#/components/schemas/SelfQueryError' }
     SelfErrorCategory:
       type: string
-      enum: [CREDENTIAL, ACCESS, LIMIT, BALANCE, REQUEST, UPSTREAM_TIMEOUT, UPSTREAM_LIMIT, UPSTREAM, GATEWAY, CANCELLED]
+      enum: [CANCELLED, CREDENTIAL, ACCESS, LIMIT, BALANCE, REQUEST, UPSTREAM_TIMEOUT, UPSTREAM_LIMIT, UPSTREAM, GATEWAY]
     SelfErrorAction:
       type: string
       enum: [CHECK_KEYS, VIEW_MODELS, VIEW_CREDIT, CHECK_REQUEST, WAIT_AND_RETRY, CONTACT_ADMIN]
-      description: Local navigation or manual guidance only. No automatic inference retry, credential mutation or notification.
     SelfRecordError:
       type: object
       additionalProperties: false
       required: [category, description, actions]
       properties:
-        category: { $ref: '#/components/schemas/SelfErrorCategory' }
-        description: { type: string, description: Fixed English historical wording; UI uses the category for localization. No provider text or internal notes. }
-        actions: { type: array, uniqueItems: true, minItems: 1, maxItems: 3, items: { $ref: '#/components/schemas/SelfErrorAction' } }
-      description: Describes the retained request at that time, without claiming current Key, group, balance or provider state. Its Request ID is the enclosing owned RecordSummary.request_id.
+        category: { $ref: "#/components/schemas/SelfErrorCategory" }
+        description: { type: string }
+        actions:
+          type: array
+          items: { $ref: "#/components/schemas/SelfErrorAction" }
     SelfQueryReason:
       type: string
       enum: [CREDENTIAL, ACCESS, INVALID, NOT_FOUND, BUSY, TIMEOUT, UNAVAILABLE]
@@ -492,17 +548,54 @@ components:
     Overview:
       type: object
       additionalProperties: false
-      required: [balance, currency, rate_limit_rpm, max_concurrent_requests, key_count, max_keys_per_user, visible_provider_count, visible_model_count, browser_origin]
+      required:
+        - balance_picos
+        - currency
+        - rate_limit_rpm
+        - max_concurrent_requests
+        - key_count
+        - max_keys_per_user
+        - visible_provider_count
+        - visible_model_count
+        - browser_origin
       properties:
-        balance: { type: string, description: Exact decimal wallet balance. }
-        currency: { type: string, enum: [USD, CNY] }
-        rate_limit_rpm: { type: [integer, 'null'], format: int32 }
-        max_concurrent_requests: { type: [integer, 'null'], format: int32 }
-        key_count: { type: integer, format: int64, minimum: 0 }
-        max_keys_per_user: { type: integer, format: int32, minimum: 1 }
-        visible_provider_count: { type: integer, minimum: 0 }
-        visible_model_count: { type: integer, minimum: 0 }
-        browser_origin: { type: [string, 'null'] }
+        balance_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+          description: Exact signed integer picos wallet balance.
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        rate_limit_rpm:
+          type:
+            - integer
+            - "null"
+          format: int32
+        max_concurrent_requests:
+          type:
+            - integer
+            - "null"
+          format: int32
+        key_count:
+          type: integer
+          format: int64
+          minimum: 0
+        max_keys_per_user:
+          type: integer
+          format: int32
+          minimum: 1
+        visible_provider_count:
+          type: integer
+          minimum: 0
+        visible_model_count:
+          type: integer
+          minimum: 0
+        browser_origin:
+          type:
+            - string
+            - "null"
     OverviewEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Overview' } } }
     HomeTotals:
       type: object
@@ -616,32 +709,130 @@ components:
     PriceItem:
       type: object
       additionalProperties: false
-      required: [selector, charge_trigger, pricing_quantity, unit, flat_amount, spec_dimensions, spec_rows, unmatched_spec_default_amount]
+      required:
+        - selector
+        - charge_trigger
+        - unit
+        - flat_amount_picos
+        - spec_dimensions
+        - spec_rows
+        - unmatched_spec_default_amount_picos
       properties:
-        selector: { type: object, description: Usage key or request-count selector. }
-        charge_trigger: { type: [string, 'null'] }
-        pricing_quantity: { type: integer, format: int64, minimum: 1 }
-        unit: { type: string, const: PRICED_QUANTITY }
-        flat_amount: { type: [string, 'null'], description: Exact decimal unit amount after the current adjustment. }
-        spec_dimensions: { type: [object, 'null'] }
-        spec_rows: { type: array, items: { type: object, required: [spec, amount], properties: { spec: { type: object }, amount: { type: string } } } }
-        unmatched_spec_default_amount: { type: [string, 'null'] }
+        selector:
+          type: object
+          description: Usage key or request-count selector.
+        charge_trigger:
+          type:
+            - string
+            - "null"
+        unit:
+          type: string
+          enum:
+            - MILLION_TOKENS
+            - ITEM
+        flat_amount_picos:
+          type:
+            - string
+            - "null"
+          description: Exact integer picos after the current adjustment.
+        spec_dimensions:
+          type:
+            - object
+            - "null"
+        spec_rows:
+          type: array
+          items:
+            type: object
+            required:
+              - spec
+              - amount_picos
+            properties:
+              spec:
+                type: object
+              amount_picos:
+                type: string
+        unmatched_spec_default_amount_picos:
+          type:
+            - string
+            - "null"
     ModelScenePrice:
       type: object
       additionalProperties: false
-      required: [scene, status, currency, rate_card_version_id, rate_card_effective_from, schedule_version_id, selected_profile, adjustment_factor_ppm, valid_until, tier_basis, bands]
+      required:
+        - scene
+        - status
+        - currency
+        - rate_card_version_id
+        - rate_card_effective_from
+        - schedule_version_id
+        - selected_profile
+        - adjustment_factor_ppm
+        - valid_until
+        - tier_basis
+        - bands
       properties:
-        scene: { type: string }
-        status: { type: string, enum: [FREE, METERED, PRICE_UNAVAILABLE] }
-        currency: { type: [string, 'null'], description: Original Rate Card currency when metered. }
-        rate_card_version_id: { type: [integer, 'null'], format: int64 }
-        rate_card_effective_from: { type: [integer, 'null'], format: int64 }
-        schedule_version_id: { type: [integer, 'null'], format: int64 }
-        selected_profile: { type: [string, 'null'] }
-        adjustment_factor_ppm: { type: [integer, 'null'], format: int64 }
-        valid_until: { type: [integer, 'null'], format: int64, description: Next known effective-version, schedule or adjustment boundary; null means no known boundary. }
-        tier_basis: { type: [object, 'null'] }
-        bands: { type: array, items: { type: object, required: [min_basis_quantity, items], properties: { min_basis_quantity: { type: integer, format: int64 }, items: { type: array, items: { $ref: '#/components/schemas/PriceItem' } } } } }
+        scene:
+          type: string
+        status:
+          type: string
+          enum:
+            - FREE
+            - METERED
+            - PRICE_UNAVAILABLE
+        currency:
+          type:
+            - string
+            - "null"
+          description: Original Rate Card currency when metered.
+        rate_card_version_id:
+          type:
+            - integer
+            - "null"
+          format: int64
+        rate_card_effective_from:
+          type:
+            - integer
+            - "null"
+          format: int64
+        schedule_version_id:
+          type:
+            - integer
+            - "null"
+          format: int64
+        selected_profile:
+          type:
+            - string
+            - "null"
+        adjustment_factor_ppm:
+          type:
+            - integer
+            - "null"
+          format: int64
+        valid_until:
+          type:
+            - integer
+            - "null"
+          format: int64
+          description: Next known effective-version
+          schedule or adjustment boundary; null means no known boundary.: null
+        tier_basis:
+          type:
+            - object
+            - "null"
+        bands:
+          type: array
+          items:
+            type: object
+            required:
+              - min_basis_quantity
+              - items
+            properties:
+              min_basis_quantity:
+                type: string
+              items:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PriceItem"
     ModelPrices:
       type: object
       additionalProperties: false
@@ -658,125 +849,155 @@ components:
       required: [state, settlement_status, currency, amount]
       properties:
         state: { type: string, enum: [DEBITED, ZERO, NOT_CHARGED, UNSETTLED, UNKNOWN] }
-        settlement_status: { type: [string, 'null'], enum: [SETTLED, PARTIALLY_SETTLED, UNSETTLED, null] }
-        currency: { type: [string, 'null'], description: Wallet currency when proved by ledger or settlement. }
-        amount: { type: [string, 'null'], description: Exact decimal actual debit; null is never treated as zero. }
+        settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        currency:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        amount:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
     RecordUsage:
       type: object
       additionalProperties: false
-      required: [completeness, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, unknown_quantity_count]
+      required: [status, known_token_lower_bound, primary_output_tokens, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images]
       properties:
-        completeness: { type: [string, 'null'] }
-        known_input_tokens: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
-        known_cache_read_input_tokens: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
-        known_output_tokens: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
-        known_input_images: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
-        known_output_images: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]*)$', maxLength: 39 }
-        unknown_quantity_count: { type: [integer, 'null'], format: int64 }
+        status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: FINAL_COMPLETE }
+            - { type: string, const: FINAL_PARTIAL }
+            - { type: string, const: NON_FINAL }
+        known_token_lower_bound:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_cache_read_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
     RecordSummary:
       type: object
       additionalProperties: false
-      required: [request_id, received_at, key_name, key_mask, requested_model_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, usage, consumption]
+      required: [request_id, received_at, key_name, key_mask, requested_model_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, upstream_request_sent_after_ms, actual_response_mode, usage, consumption]
       properties:
         request_id: { type: string, format: uuid }
-        received_at: { type: integer, format: int64 }
-        key_name: { type: string, description: Current Key root name, including revoked Keys. }
-        key_mask: { type: string, description: Mask from the exact retained credential used by this request. }
-        requested_model_name: { type: string }
-        model_id: { type: [integer, 'null'], format: int64 }
-        physical_model_name: { type: [string, 'null'], description: Captured public execution name. }
-        logical_model_id: { type: [integer, 'null'], format: int64 }
-        logical_model_name: { type: [string, 'null'], description: Captured requested Logical Model public name. }
+        received_at: { type: integer }
+        key_name: { type: string }
+        key_mask: { type: string }
+        requested_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        physical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        logical_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
         operation: { type: string }
         downstream_protocol: { type: string }
         request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
         status: { type: string, enum: [SUCCESS, ERROR, CANCELLED] }
-        error: { oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/SelfRecordError' }] }
-        total_duration_ms: { type: integer, format: int64 }
-        first_token_after_ms: { type: [integer, 'null'], format: int64 }
-        usage: { $ref: '#/components/schemas/RecordUsage' }
-        consumption: { $ref: '#/components/schemas/RecordConsumption' }
+        error:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SelfRecordError" }
+        total_duration_ms: { type: integer }
+        first_token_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        upstream_request_sent_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        actual_response_mode: { type: string, enum: [NOT_FORMED, NON_STREAMING, STREAMING] }
+        usage: { $ref: "#/components/schemas/RecordUsage" }
+        consumption: { $ref: "#/components/schemas/RecordConsumption" }
     RecordPage:
       type: object
       additionalProperties: false
       required: [items, total, next_cursor, snapshot_at]
       properties:
-        items: { type: array, items: { $ref: '#/components/schemas/RecordSummary' } }
-        total: { type: integer, format: int64, minimum: 0 }
-        next_cursor: { type: [string, 'null'] }
-        snapshot_at: { type: integer, format: int64 }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/RecordSummary" }
+        total: { type: integer }
+        next_cursor:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        snapshot_at: { type: integer }
     RecordOption:
       type: object
       additionalProperties: false
       required: [kind, id, name, provider_name]
       properties:
         kind: { type: string, enum: [PHYSICAL, LOGICAL] }
-        id: { type: integer, format: int64 }
+        id: { type: string }
         name: { type: string }
-        provider_name: { type: [string, 'null'], description: Historical provider version name for physical options. }
+        provider_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
     RecordOptions:
       type: object
       additionalProperties: false
       required: [items, total, limit, offset]
       properties:
-        items: { type: array, items: { $ref: '#/components/schemas/RecordOption' } }
-        total: { type: integer, format: int64, minimum: 0 }
-        limit: { type: integer, format: int64 }
-        offset: { type: integer, format: int64 }
-    WalletPricingComponent:
-      type: object
-      additionalProperties: false
-      required: [component_ordinal, scene, currency, lines, subtotal_before_adjustment, subtotal_after_adjustment, adjustment_factor_ppm, settlement, explanation_state, explanation_reason]
-      properties:
-        component_ordinal: { type: integer, format: int64, minimum: 0 }
-        scene: { type: string, enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, HOSTED_IMAGE_TOOL, EMBEDDING, RERANK, COUNT_TOKENS] }
-        currency: { type: [string, 'null'] }
-        lines: { type: array, items: { $ref: '#/components/schemas/WalletPricingLine' } }
-        subtotal_before_adjustment: { type: [string, 'null'], description: Exact recorded original-currency decimal; absent evidence stays null. }
-        subtotal_after_adjustment: { type: [string, 'null'], description: Exact recorded original-currency decimal after the frozen adjustment. }
-        adjustment_factor_ppm: { type: [integer, 'null'], format: int64, description: Recorded factor only; absence is never synthesized as one. }
-        settlement:
-          oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/WalletPricingSettlement' }]
-        explanation_state: { type: string, enum: [COMPLETE, PARTIAL, UNKNOWN] }
-        explanation_reason: { type: [string, 'null'], enum: [EVIDENCE_INCONSISTENT, PRICE_EVIDENCE_UNAVAILABLE, PRICE_EVIDENCE_PARTIAL, SETTLEMENT_EVIDENCE_PARTIAL, FX_EVIDENCE_UNAVAILABLE, null] }
-    WalletPricingLine:
-      type: object
-      additionalProperties: false
-      required: [selector_kind, measure, direction, modality, cache_kind, purpose, quantity, pricing_quantity, unit_amount, amount]
-      properties:
-        selector_kind: { type: string }
-        measure: { type: [string, 'null'] }
-        direction: { type: [string, 'null'] }
-        modality: { type: [string, 'null'] }
-        cache_kind: { type: [string, 'null'] }
-        purpose: { type: [string, 'null'] }
-        quantity: { type: integer, format: int64, minimum: 0 }
-        pricing_quantity: { type: integer, format: int64, minimum: 1 }
-        unit_amount: { type: string, description: Exact original-currency decimal. }
-        amount: { type: string, description: Frozen calculation amount; no per-line allocation of the ledger debit. }
-    WalletPricingSettlement:
-      type: object
-      additionalProperties: false
-      required: [status, source_currency, source_amount, wallet_currency, converted_amount, fx_numerator, fx_denominator]
-      properties:
-        status: { type: [string, 'null'], enum: [SETTLED, PARTIALLY_SETTLED, UNSETTLED, null], description: Recorded request settlement status. }
-        source_currency: { type: [string, 'null'] }
-        source_amount: { type: [string, 'null'] }
-        wallet_currency: { type: [string, 'null'] }
-        converted_amount: { type: [string, 'null'], description: Recorded component conversion; not a separate ledger transaction. }
-        fx_numerator: { type: [string, 'null'], description: Exact recorded ratio integer; no current FX lookup. }
-        fx_denominator: { type: [string, 'null'], description: Exact recorded ratio integer; null is never inferred as one. }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/RecordOption" }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
     RecordDetail:
       type: object
       additionalProperties: false
-      required: [summary, usage_quantities, wallet_pricing_components, sensitive_content]
+      required: [sensitive_content, summary, record_format_version, billing]
       properties:
-        summary: { $ref: '#/components/schemas/RecordSummary' }
         sensitive_content:
-          description: Immutable safe request evaluation; null means retained history has no protection record.
-          oneOf: [{ type: 'null' }, { $ref: '#/components/schemas/SensitiveContentSummaryV1' }]
-        usage_quantities: { type: array, items: { type: object, required: [component_ordinal, measure, direction, modality, cache_kind, purpose, availability, quantity], properties: { component_ordinal: { type: integer, format: int64 }, measure: { type: string }, direction: { type: string }, modality: { type: string }, cache_kind: { type: string }, purpose: { type: string }, availability: { type: string }, quantity: { type: [string, 'null'], pattern: '^(0|[1-9][0-9]{0,38})$' } } } }
-        wallet_pricing_components: { type: array, description: Frozen wallet-participating components only. Calculation lines and converted component amounts are not independent ledger debits; summary.consumption is the actual wallet debit., items: { $ref: '#/components/schemas/WalletPricingComponent' } }
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
+        summary: { $ref: "#/components/schemas/RecordSummary" }
+        record_format_version: { type: integer, const: 22 }
+        billing: { $ref: "#/components/schemas/SelfBilling" }
     RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
     RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
     RecordDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordDetail' } } }
@@ -785,7 +1006,7 @@ components:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V21 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V22 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }
@@ -1077,128 +1298,177 @@ components:
           format: "int64"
           minimum: 0
     SelfStatisticsTokenValue:
-      type: "object"
+      type: object
       additionalProperties: false
-      required: ["known_sum","known_samples","unknown_samples"]
+      required:
+        - known_sum
+        - known_samples
+        - unknown_samples
       properties:
         known_sum:
-          type: "string"
-          pattern: "^[0-9]+$"
-          description: "Exact nonnegative integer; never a floating-point amount."
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
         known_samples:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
         unknown_samples:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
     SelfStatisticsCacheRatio:
-      type: "object"
+      type: object
       additionalProperties: false
-      required: ["read_tokens","total_input_tokens","valid_components"]
+      required:
+        - read_tokens
+        - total_input_tokens
+        - valid_samples
       properties:
         read_tokens:
-          type: "string"
-          pattern: "^[0-9]+$"
-          description: "Exact nonnegative integer; never a floating-point amount."
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
         total_input_tokens:
-          type: "string"
-          pattern: "^[0-9]+$"
-          description: "Exact nonnegative integer; never a floating-point amount."
-        valid_components:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
+        valid_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
     SelfStatisticsTokens:
-      type: "object"
+      type: object
       additionalProperties: false
-      required: ["input","uncached_input","cache_write_input","cache_read_input","output","cache_ratio"]
+      required:
+        - input
+        - uncached_input
+        - cache_write_input
+        - cache_read_input
+        - output
+        - cache_ratio
+        - known_token_lower_bound
+        - input_images
+        - output_images
       properties:
         input:
-          "$ref": "#/components/schemas/SelfStatisticsTokenValue"
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
         uncached_input:
-          "$ref": "#/components/schemas/SelfStatisticsTokenValue"
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
         cache_write_input:
-          "$ref": "#/components/schemas/SelfStatisticsTokenValue"
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
         cache_read_input:
-          "$ref": "#/components/schemas/SelfStatisticsTokenValue"
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
         output:
-          "$ref": "#/components/schemas/SelfStatisticsTokenValue"
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
         cache_ratio:
-          "$ref": "#/components/schemas/SelfStatisticsCacheRatio"
+          $ref: "#/components/schemas/SelfStatisticsCacheRatio"
+        known_token_lower_bound:
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
+        input_images:
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
+        output_images:
+          $ref: "#/components/schemas/SelfStatisticsTokenValue"
     SelfStatisticsRequestCounts:
-      type: "object"
+      type: object
       additionalProperties: false
-      required: ["total","success","failed","error","cancelled"]
+      required:
+        - total
+        - success
+        - failed
+        - error
+        - cancelled
       properties:
         total:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
         success:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
         failed:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
         error:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
         cancelled:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
     SelfStatisticsWallet:
-      type: "object"
+      type: object
       additionalProperties: false
-      required: ["currency","known_debit_picos","known_debit","complete_debit_picos","state","known_requests","unknown_requests","pending_requests","partial_requests"]
+      required:
+        - currency
+        - known_debit_picos
+        - known_debit
+        - complete_debit_picos
+        - state
+        - known_requests
+        - unknown_requests
+        - partial_requests
       properties:
         currency:
-          type: "string"
-          enum: ["USD","CNY"]
+          type: string
+          enum:
+            - USD
+            - CNY
         known_debit_picos:
-          type: "string"
-          pattern: "^[0-9]+$"
-          description: "Exact nonnegative integer; never a floating-point amount."
+          type: string
+          pattern: ^[0-9]+$
+          description: Exact nonnegative integer; never a floating-point amount.
         known_debit:
-          type: "string"
-          description: "Exact decimal value of verified actual debit, expressed in wallet currency."
+          type: string
+          description: Exact decimal value of verified actual debit, expressed in wallet currency.
         complete_debit_picos:
-          anyOf: [{"type": "string","pattern": "^[0-9]+$","description": "Exact nonnegative integer; never a floating-point amount."},{"type": "null"}]
+          anyOf:
+            - type: string
+              pattern: ^[0-9]+$
+              description: Exact nonnegative integer; never a floating-point amount.
+            - type: "null"
         state:
-          type: "string"
-          enum: ["NO_REQUESTS","UNKNOWN","PARTIAL","KNOWN"]
+          type: string
+          enum:
+            - NO_REQUESTS
+            - UNKNOWN
+            - PARTIAL
+            - KNOWN
         known_requests:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
         unknown_requests:
-          type: "integer"
-          format: "int64"
-          minimum: 0
-        pending_requests:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
         partial_requests:
-          type: "integer"
-          format: "int64"
-          minimum: 0
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
     SelfStatisticsTotals:
-      type: "object"
+      type: object
       additionalProperties: false
-      required: ["requests","tokens","wallet"]
+      required:
+        - requests
+        - tokens
+        - wallet
+        - generation_output_rate
+        - end_to_end_output_rate
       properties:
         requests:
-          "$ref": "#/components/schemas/SelfStatisticsRequestCounts"
+          $ref: "#/components/schemas/SelfStatisticsRequestCounts"
         tokens:
-          "$ref": "#/components/schemas/SelfStatisticsTokens"
+          $ref: "#/components/schemas/SelfStatisticsTokens"
         wallet:
-          "$ref": "#/components/schemas/SelfStatisticsWallet"
+          $ref: "#/components/schemas/SelfStatisticsWallet"
+        generation_output_rate:
+          $ref: "#/components/schemas/SelfStatisticsOutputRate"
+        end_to_end_output_rate:
+          $ref: "#/components/schemas/SelfStatisticsOutputRate"
     SelfStatisticsPoint:
       type: "object"
       additionalProperties: false
@@ -1360,13 +1630,154 @@ components:
         data:
           "$ref": "#/components/schemas/SelfStatisticsContext"
     SelfCreditPlan:
-      {"type":"object","additionalProperties":false,"required":["enabled","mode","amount_picos","amount","cap_amount_picos","cap_amount","interval","timezone","next_scheduled_at"],"properties":{"enabled":{"type":"boolean"},"mode":{"type":"string","enum":["FIXED_GRANT","TOP_UP_TO"]},"amount_picos":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)$"},"amount":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]{1,12})?$"},"cap_amount_picos":{"anyOf":[{"type":"string","pattern":"^-?(0|[1-9][0-9]*)$"},{"type":"null"}]},"cap_amount":{"anyOf":[{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]{1,12})?$"},{"type":"null"}]},"interval":{"type":"string","enum":["DAILY","WEEKLY","MONTHLY"]},"timezone":{"type":"string"},"next_scheduled_at":{"anyOf":[{"type":"integer","format":"int64","minimum":0},{"type":"null"}]}},"allOf":[{"if":{"properties":{"mode":{"const":"TOP_UP_TO"}}},"then":{"properties":{"cap_amount_picos":{"type":"null"},"cap_amount":{"type":"null"}}}},{"if":{"properties":{"enabled":{"const":false}}},"then":{"properties":{"next_scheduled_at":{"type":"null"}}}}]}
+      type: object
+      additionalProperties: false
+      required:
+        - enabled
+        - mode
+        - amount_picos
+        - cap_amount_picos
+        - interval
+        - timezone
+        - next_scheduled_at
+      properties:
+        enabled:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - FIXED_GRANT
+            - TOP_UP_TO
+        amount_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+        cap_amount_picos:
+          anyOf:
+            - type: string
+              pattern: ^-?(0|[1-9][0-9]*)$
+            - type: "null"
+        interval:
+          type: string
+          enum:
+            - DAILY
+            - WEEKLY
+            - MONTHLY
+        timezone:
+          type: string
+        next_scheduled_at:
+          anyOf:
+            - type: integer
+              format: int64
+              minimum: 0
+            - type: "null"
+      allOf:
+        - if:
+            properties:
+              mode:
+                const: TOP_UP_TO
+          then:
+            properties:
+              cap_amount_picos:
+                type: "null"
+        - if:
+            properties:
+              enabled:
+                const: false
+          then:
+            properties:
+              next_scheduled_at:
+                type: "null"
     SelfCreditSummary:
-      {"type":"object","additionalProperties":false,"required":["currency","balance_picos","balance","as_of_ms","plan"],"properties":{"currency":{"type":"string","enum":["USD","CNY"]},"balance_picos":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)$"},"balance":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]{1,12})?$"},"as_of_ms":{"type":"integer","format":"int64","minimum":0},"plan":{"anyOf":[{"$ref":"#/components/schemas/SelfCreditPlan"},{"type":"null"}]}}}
+      type: object
+      additionalProperties: false
+      required:
+        - currency
+        - balance_picos
+        - as_of_ms
+        - plan
+      properties:
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        balance_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+        as_of_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        plan:
+          anyOf:
+            - $ref: "#/components/schemas/SelfCreditPlan"
+            - type: "null"
     SelfCreditCycle:
-      {"type":"object","additionalProperties":false,"required":["local_cycle_key","scheduled_at"],"properties":{"local_cycle_key":{"type":"string"},"scheduled_at":{"type":"integer","format":"int64","minimum":0}}}
+      type: object
+      additionalProperties: false
+      required:
+        - local_cycle_key
+        - timezone
+        - starts_at
+        - ends_at
+      properties:
+        local_cycle_key:
+          type: string
+        timezone:
+          type: string
+        starts_at:
+          type: integer
+          format: int64
+          minimum: 0
+        ends_at:
+          type: integer
+          format: int64
+          minimum: 0
     SelfCreditTransaction:
-      {"type":"object","additionalProperties":false,"required":["id","kind","amount_picos","amount","currency","created_at","request_id","cycle"],"properties":{"id":{"type":"string","pattern":"^[1-9][0-9]{0,18}$"},"kind":{"type":"string","enum":["OPENING_GRANT","PERIODIC_GRANT","MANUAL_ADD","MANUAL_DEDUCT","MANUAL_SET","COST_DEBIT"]},"amount_picos":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)$"},"amount":{"type":"string","pattern":"^-?(0|[1-9][0-9]*)(\\.[0-9]{1,12})?$"},"currency":{"type":"string","enum":["USD","CNY"]},"created_at":{"type":"integer","format":"int64","minimum":0},"request_id":{"anyOf":[{"type":"string","format":"uuid"},{"type":"null"}]},"cycle":{"anyOf":[{"$ref":"#/components/schemas/SelfCreditCycle"},{"type":"null"}]}}}
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+        - amount_picos
+        - currency
+        - created_at
+        - request_id
+        - cycle
+      properties:
+        id:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        kind:
+          type: string
+          enum:
+            - OPENING_GRANT
+            - PERIODIC_GRANT
+            - MANUAL_ADD
+            - MANUAL_DEDUCT
+            - MANUAL_SET
+            - COST_DEBIT
+        amount_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        created_at:
+          type: integer
+          format: int64
+          minimum: 0
+        request_id:
+          anyOf:
+            - type: string
+              format: uuid
+            - type: "null"
+        cycle:
+          anyOf:
+            - $ref: "#/components/schemas/SelfCreditCycle"
+            - type: "null"
     SelfCreditTransactions:
       {"type":"object","additionalProperties":false,"required":["items","next_cursor","as_of_ms","limit"],"properties":{"items":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/SelfCreditTransaction"}},"next_cursor":{"anyOf":[{"type":"string","maxLength":65},{"type":"null"}]},"as_of_ms":{"type":"integer","format":"int64","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}}
     SelfCreditSummaryEnvelope:
@@ -1430,3 +1841,361 @@ components:
       properties:
         code: { const: 0 }
         data: { $ref: '#/components/schemas/SelfModelConnection' }
+
+    SelfCreditCycleEntry:
+      type: object
+      additionalProperties: false
+      required:
+        - local_cycle_key
+        - timezone
+        - starts_at
+        - ends_at
+        - id
+        - amount_picos
+        - currency
+        - execution_reason
+        - executed_at
+        - plan_version_id
+        - balance_before_picos
+      properties:
+        local_cycle_key:
+          type: string
+        timezone:
+          type: string
+        starts_at:
+          type: integer
+          format: int64
+          minimum: 0
+        ends_at:
+          type: integer
+          format: int64
+          minimum: 0
+        id:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        amount_picos:
+          type: string
+          pattern: ^[1-9][0-9]*$
+        currency:
+          type: string
+          enum:
+            - USD
+            - CNY
+        execution_reason:
+          type: string
+          enum:
+            - SCHEDULED
+            - PLAN_ENABLED
+            - USER_ENABLED
+        executed_at:
+          type: integer
+          format: int64
+          minimum: 0
+        plan_version_id:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        balance_before_picos:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]*)$
+
+    SelfCreditCycles:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - next_cursor
+        - as_of_ms
+        - limit
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/SelfCreditCycleEntry"
+        next_cursor:
+          anyOf:
+            - type: string
+              maxLength: 65
+            - type: "null"
+        as_of_ms:
+          type: integer
+          format: int64
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+
+    SelfCreditCyclesEnvelope:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - data
+      properties:
+        code:
+          const: 0
+        data:
+          $ref: "#/components/schemas/SelfCreditCycles"
+
+    SelfStatisticsRatio:
+      type: object
+      additionalProperties: false
+      required:
+        - numerator
+        - denominator
+      properties:
+        numerator:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        denominator:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+
+    SelfStatisticsOutputRate:
+      type: object
+      additionalProperties: false
+      required:
+        - output_tokens
+        - interval_ms
+        - valid_samples
+        - missing_samples
+        - not_applicable_samples
+        - tokens_per_second
+      properties:
+        output_tokens:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        interval_ms:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        valid_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        missing_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        not_applicable_samples:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          maxLength: 39
+        tokens_per_second:
+          oneOf:
+            - $ref: "#/components/schemas/SelfStatisticsRatio"
+            - type: "null"
+
+    SelfBilling:
+      type: object
+      additionalProperties: false
+      required: [request_charge, tool, usage, images, pricing]
+      properties:
+        request_charge:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SavedRequestCharge" }
+        tool:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SelfBillingOwner" }
+        usage:
+          type: array
+          items: { $ref: "#/components/schemas/SavedUsage" }
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/SavedImage" }
+        pricing:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SelfWalletPricing" }
+
+    SavedRequestCharge:
+      type: object
+      additionalProperties: false
+      required: [unit_amount_picos, amount_picos]
+      properties:
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        unit_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+
+    SavedPricingIssue:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { $ref: "#/components/schemas/PricingIssueCode" }
+        selector: { $ref: "#/components/schemas/SavedUsageDimension" }
+        at_dispatch:
+          type: object
+          additionalProperties: false
+          required: []
+          properties:
+            input_total_tokens: { type: string }
+            image_spec: { $ref: "#/components/schemas/SavedImageSpec" }
+
+    PricingIssueCode:
+      type: string
+      enum: [COMPONENT_MISMATCH, MISSING_BINDING, MISSING_PRICE, UNKNOWN_SPEC, UNMATCHED_SPEC, TIER_BASIS_UNKNOWN, IMAGE_QUANTITY_CONFLICT, USAGE_CONFLICT, OVERFLOW]
+
+    SavedUsageDimension:
+      type: object
+      additionalProperties: false
+      required: [measure, direction, modality, cache_kind, purpose]
+      properties:
+        measure: { type: string, enum: [TOKEN, IMAGE] }
+        direction: { type: string, enum: [INPUT, OUTPUT, TOTAL] }
+        modality: { type: string, enum: [IMAGE, TEXT, ALL] }
+        cache_kind: { type: string, enum: [NOT_APPLICABLE, UNCACHED, READ, WRITE, AGGREGATE] }
+        purpose: { type: string, enum: [STANDARD, REASONING, REFERENCE_IMAGE, MASK_IMAGE, FINAL_IMAGE, PROVIDER_TOTAL] }
+
+    SavedImageSpec:
+      type: object
+      additionalProperties: false
+      required: []
+      properties:
+        dimensions:
+          type: object
+          additionalProperties: false
+          required: [width, height, source]
+          properties:
+            width: { type: integer }
+            height: { type: integer }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+        resolution:
+          type: object
+          additionalProperties: false
+          required: [value, source]
+          properties:
+            value: { type: string }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+        quality:
+          type: object
+          additionalProperties: false
+          required: [value, source]
+          properties:
+            value: { type: string }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+
+    SavedImageSpecSource:
+      type: string
+      enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED]
+
+    SelfBillingOwner:
+      type: object
+      additionalProperties: false
+      required: [usage, images, pricing]
+      properties:
+        usage:
+          type: array
+          items: { $ref: "#/components/schemas/SavedUsage" }
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/SavedImage" }
+        pricing:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SelfWalletPricing" }
+
+    SavedUsage:
+      type: object
+      additionalProperties: false
+      required: [measure, direction, modality, cache_kind, purpose]
+      properties:
+        accounting_role: { type: string, enum: [CHARGEABLE, DETAIL] }
+        quantity: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        source: { type: string, enum: [PROVIDER_REPORTED, GATEWAY_OBSERVED, CONTRACT_GUARANTEED, CALCULATED_RESIDUAL] }
+        unknown_reason: { type: string, enum: [NOT_OBSERVED, MISSING_PARTITION_MEMBER, CONFLICTING_OBSERVATION, ARITHMETIC_OVERFLOW, SNAPSHOT_REGRESSION, TERMINAL_NOT_OBSERVED] }
+        price: { $ref: "#/components/schemas/SavedPrice" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        measure: { type: string, enum: [TOKEN, IMAGE] }
+        direction: { type: string, enum: [INPUT, OUTPUT, TOTAL] }
+        modality: { type: string, enum: [IMAGE, TEXT, ALL] }
+        cache_kind: { type: string, enum: [NOT_APPLICABLE, UNCACHED, READ, WRITE, AGGREGATE] }
+        purpose: { type: string, enum: [STANDARD, REASONING, REFERENCE_IMAGE, MASK_IMAGE, FINAL_IMAGE, PROVIDER_TOTAL] }
+      description: "A saved usage location. Known quantity/source excludes unknown_reason. Zero is known. DETAIL rows do not charge; absent price remains unavailable."
+
+    SavedPrice:
+      type: object
+      additionalProperties: false
+      required: [unit_amount_picos, amount_picos]
+      properties:
+        unit_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+
+    SavedImage:
+      type: object
+      additionalProperties: false
+      required: [result_id, result_class, source, downstream_materialized]
+      properties:
+        result_id: { type: string }
+        result_class: { type: string, enum: [PREVIEW, FINAL, THOUGHT] }
+        source: { type: string, enum: [PROVIDER_RESPONSE, STREAM_EVENT, GATEWAY_DECODED] }
+        downstream_materialized: { type: boolean }
+        spec: { $ref: "#/components/schemas/SavedImageSpec" }
+        price: { $ref: "#/components/schemas/SavedPrice" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+
+    SavedImageSource:
+      type: string
+      enum: [PROVIDER_RESPONSE, STREAM_EVENT, GATEWAY_DECODED]
+
+    SelfWalletPricing:
+      type: object
+      additionalProperties: false
+      required: [status, currency, subtotal_before_picos, subtotal_after_picos, adjustment_factor_ppm, issues, wallet_settlement_status, wallet_currency, wallet_amount_picos, fx]
+      properties:
+        status: { $ref: "#/components/schemas/PricingStatus" }
+        currency:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        subtotal_before_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+        subtotal_after_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+        adjustment_factor_ppm:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
+        wallet_currency:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        fx:
+          anyOf:
+            - { type: "null" }
+            -
+              type: object
+              additionalProperties: false
+              required: [numerator, denominator]
+              properties:
+                numerator: { type: string }
+                denominator: { type: string }
+
+    PricingStatus:
+      type: string
+      enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE]
+
+    WalletSettlementStatus:
+      type: string
+      enum: [UNSETTLED, NOT_REQUIRED, SETTLED, PARTIALLY_SETTLED]

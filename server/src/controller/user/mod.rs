@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::Deserialize;
 
+use crate::service::admin::user::{SaveUserPlanRequestV2, UserPlanViewV2};
 use crate::{
     service::{
         admin::user::{
@@ -22,7 +23,6 @@ use crate::{
     },
     utils::{HttpResult, auth::ManagerAuthContext},
 };
-use cyder_domain::credit::CreditReplenishmentPlanPayload;
 
 #[cfg(not(test))]
 #[derive(Deserialize)]
@@ -217,13 +217,6 @@ struct KeyListQuery {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PlanWriteRequest {
-    expected_revision: i64,
-    plan: CreditReplenishmentPlanPayload,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ExpectedRevision {
     expected_revision: i64,
 }
@@ -395,10 +388,7 @@ async fn adjust_wallet(
 async fn get_plan(
     State(state): State<Arc<AppState>>,
     Path(user_id): Path<i64>,
-) -> Result<
-    HttpResult<Option<crate::service::admin::credit_account::CreditReplenishmentPlanView>>,
-    ManagerApiError,
-> {
+) -> Result<HttpResult<Option<UserPlanViewV2>>, ManagerApiError> {
     Ok(HttpResult::new(state.admin().user.get_plan(user_id).await?))
 }
 
@@ -406,14 +396,13 @@ async fn replace_plan(
     State(state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
-    body: Result<Json<PlanWriteRequest>, JsonRejection>,
-) -> Result<HttpResult<crate::service::admin::credit_account::CreditReplenishmentPlanView>, Response>
-{
+    body: Result<Json<SaveUserPlanRequestV2>, JsonRejection>,
+) -> Result<HttpResult<UserPlanViewV2>, Response> {
     let request = payload(body)?;
     state
         .admin()
         .user
-        .replace_plan_audited(actor, user_id, request.expected_revision, request.plan)
+        .save_plan_audited(actor, user_id, request)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -424,13 +413,28 @@ async fn disable_plan(
     Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
-) -> Result<HttpResult<crate::service::admin::credit_account::CreditReplenishmentPlanView>, Response>
-{
+) -> Result<HttpResult<UserPlanViewV2>, Response> {
     let request = payload(body)?;
     state
         .admin()
         .user
-        .disable_plan_audited(actor, user_id, request.expected_revision)
+        .set_plan_enabled_audited(actor, user_id, request.expected_revision, false)
+        .await
+        .map(HttpResult::new)
+        .map_err(|error| ManagerApiError::from(error).into_response())
+}
+
+async fn enable_plan(
+    State(state): State<Arc<AppState>>,
+    Extension(actor): Extension<VerifiedOperationActor>,
+    Path(user_id): Path<i64>,
+    body: Result<Json<ExpectedRevision>, JsonRejection>,
+) -> Result<HttpResult<UserPlanViewV2>, Response> {
+    let request = payload(body)?;
+    state
+        .admin()
+        .user
+        .set_plan_enabled_audited(actor, user_id, request.expected_revision, true)
         .await
         .map(HttpResult::new)
         .map_err(|error| ManagerApiError::from(error).into_response())
@@ -601,6 +605,7 @@ pub(super) fn create_user_router() -> StateRouter {
                 .route("/{user_id}/wallet/adjustments", post(adjust_wallet))
                 .route("/{user_id}/plan", get(get_plan).put(replace_plan))
                 .route("/{user_id}/plan/disable", post(disable_plan))
+                .route("/{user_id}/plan/enable", post(enable_plan))
                 .route("/{user_id}/keys", get(list_keys).post(issue_key))
                 .route("/{user_id}/keys/{key_id}", get(get_key).put(update_key))
                 .route("/{user_id}/keys/{key_id}/rotate", post(rotate_key))
@@ -659,11 +664,17 @@ mod tests {
             include_str!("../../../../docs/openapi/manager-rate-card.openapi.yaml"),
             "CreateRateCardRequest",
         );
-        assert_eq!(card["pricing_schema_version"], 4);
-        cyder_domain::cost::rate_card::v4::ValidatedPricingPayloadV4::try_new(
+        assert_eq!(card["pricing_schema_version"], 5);
+        #[derive(serde::Deserialize)]
+        struct PricingExample {
+            #[serde(deserialize_with = "crate::service::rating_context::wire::deserialize")]
+            pricing: cyder_domain::cost::rate_card::v5::PricingPayloadV5,
+        }
+        let pricing: PricingExample = serde_json::from_value(card.clone()).unwrap();
+        cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5::try_new(
             serde_json::from_value(card["scene"].clone()).unwrap(),
             serde_json::from_value(card["schedule_id"].clone()).unwrap(),
-            serde_json::from_value(card["pricing"].clone()).unwrap(),
+            pricing.pricing,
         )
         .unwrap();
     }

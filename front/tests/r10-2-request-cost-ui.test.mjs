@@ -5,54 +5,30 @@ import { readFile } from "node:fs/promises";
 const ROOT = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, ROOT), "utf8");
 
-test("V17 request projection expands typed component evidence without legacy DTOs", async () => {
-  const [types, usage, cost, table, diagnostics] = await Promise.all([
-    read("src/services/types/records.ts"),
-    read("src/pages/record/components/RecordUsageCostPanel.vue"),
-    read("src/pages/record/composables/recordUsageCost.ts"),
-    read("src/pages/record/components/RecordTable.vue"),
-    read("src/pages/record/components/RecordDiagnosticsPanel.vue"),
+test("V22 request projection reads native billing JSON and flat saved request summaries", async () => {
+  const [types, billing, panel, cost, table, diagnostics, saved] = await Promise.all([
+    read("src/services/types/records.ts"), read("src/services/types/recordBilling.ts"), read("src/pages/record/components/RecordUsageCostPanel.vue"), read("src/pages/record/composables/recordUsageCost.ts"), read("src/pages/record/components/RecordTable.vue"), read("src/pages/record/components/RecordDiagnosticsPanel.vue"), read("src/pages/record/components/SavedUsageTable.vue"),
   ]);
-  for (const retired of ["ModelKind", "model_kind", "UsageMeter", "UsageAggregate", "usage_fact"]) {
-    assert.doesNotMatch(types, new RegExp(retired));
-  }
-  for (const field of [
-    "usage_quantities",
-    "image_results",
-    "cost_components",
-    "cost_lines",
-    "unit_amount_picos",
-    "credit_settlement",
-    "diagnostics",
-  ]) {
-    assert.match(types, new RegExp(field));
-  }
-  assert.match(cost, /record\.usage_quantities/);
-  assert.match(cost, /record\.cost_lines/);
-  assert.match(cost, /line\.unit_amount_picos/);
-  assert.match(cost, /line\.amount_picos/);
-  assert.match(cost, /line\.unit_amount_picos_exact/);
-  assert.match(cost, /line\.amount_picos_exact/);
-  assert.match(cost, /rating_status === "FREE"/);
-  assert.doesNotMatch(cost, /reduce\(|amount_picos\s*\+/);
-  assert.match(usage, /record\.image_results/);
-  assert.match(usage, /recordV2\.produced/);
-  assert.match(usage, /recordV2\.materialized/);
-  assert.match(usage, /recordV2\.delivery/);
-  assert.match(usage, /recordV2\.unknownComponents/);
-  assert.match(usage, /record\.credit_settlement/);
-  assert.match(usage, /data-record-valuation/);
-  assert.match(usage, /data-record-attributed-cost/);
-  assert.match(usage, /data-record-wallet-debit/);
-  assert.doesNotMatch(usage, /<img\b|https?:\/\//i);
-  assert.match(table, /single_source_currency/);
-  assert.match(table, /mixedCurrencies/);
-  assert.match(table, /unknown_component_count === 0/);
+  for (const retired of ["ModelKind", "model_kind", "UsageMeter", "UsageAggregate", "usage_fact", "usage_quantities", "image_results", "cost_components", "cost_lines", "credit_settlement"]) assert.doesNotMatch(types, new RegExp(retired));
+  for (const field of ["record_format_version", "billing", "pricing_amount_picos", "cost_amount_picos", "wallet_amount_picos", "wallet_settlement_status"]) assert.match(types, new RegExp(field));
+  assert.match(billing, /unit_amount_picos: string; amount_picos: string/);
+  assert.match(cost, /owner\.usage/);
+  assert.match(cost, /owner\.images/);
+  assert.match(cost, /row\.price\.amount_picos/);
+  assert.doesNotMatch(cost, /cost_lines|pricing_quantity|parseFloat/);
+  assert.match(panel, /requestFinancialPresentation/);
+  assert.match(panel, /data-billing-owner/);
+  assert.match(panel, /data-record-money/);
+  assert.match(saved, /downstream_materialized/);
+  assert.match(saved, /image\.spec\.dimensions/);
+  assert.match(table, /requestMoney\(record, props\.moneyMetric\)/);
+  assert.match(table, /record\.upstream_reported_model/);
   assert.match(table, /record\.user_name/);
   assert.match(table, /known_cache_read_input_tokens/);
   assert.match(table, /usageSummary\(record\)/);
   assert.match(table, /timingSummary\(record\)/);
-  assert.match(diagnostics, /component_ordinal/);
+  assert.match(diagnostics, /record\.detail/);
+  for (const source of [panel, saved]) assert.doesNotMatch(source, /<img\b|https?:\/\/|fetch\(/i);
 });
 
 test("request list stays request-cardinal with current filters, stable numbered pages, and keyboard or touch entry", async () => {
@@ -65,7 +41,7 @@ test("request list stays request-cardinal with current filters, stable numbered 
   ]);
   assert.match(service, /buildRecordListQuery/);
   assert.match(query, /request_id: filters\.request_id/);
-  for (const current of ["page_size", "snapshot_at", "provider_id", "model_id", "user_id", "transform_outcome"]) {
+  for (const current of ["page_size", "snapshot_at", "provider_id", "model_id", "user_id", "money_metric"]) {
     assert.match(query, new RegExp(current));
   }
   assert.match(list, /acceptNumberedPage/);

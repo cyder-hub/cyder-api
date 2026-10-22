@@ -49,7 +49,8 @@ test("runtime and request projections have no Source authority or retired identi
     assert.doesNotMatch(source, /source_id|source_profile_type|upstream_sources|ModelKind|model_kind/);
   }
   assert.match(sources[0], /provider_id: number/);
-  assert.match(sources[1], /usage_quantities: RequestUsageQuantity\[\]/);
-  assert.match(sources[1], /cost_components: RequestCostComponent\[\]/);
+  assert.match(sources[1], /billing: RequestBilling/);
+  assert.match(sources[1], /pricing: SavedPriceAmounts/);
+  assert.doesNotMatch(sources[1], /usage_quantities|cost_components|cost_lines/);
   assert.match(sources[2], /item\.provider_id/);
 });

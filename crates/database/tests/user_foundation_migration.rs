@@ -286,13 +286,14 @@ async fn assert_preflight_failure(database: &TestDatabase, mutation: &str, messa
 
 #[tokio::test]
 async fn sqlite_source_upgrade_preserves_every_frozen_value_and_rolls_back_failure() {
-    let database = TestDatabase::new_sqlite_default("user-foundation-migration.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-foundation-migration.sqlite").await;
     assert_retained_upgrade(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_empty_source_reaches_candidate_schema_once() {
-    let database = TestDatabase::new_sqlite_default("user-foundation-empty.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-foundation-empty.sqlite").await;
     assert_empty_upgrade(&database).await;
 }
 
@@ -325,20 +326,21 @@ async fn sqlite_invalid_and_duplicate_deleted_key_names_stop_before_ddl() {
             "[60, 90]",
         ),
     ] {
-        let database = TestDatabase::new_sqlite_default(name).await;
+        let database = TestDatabase::new_sqlite_source16_default(name).await;
         assert_preflight_failure(&database, mutation, message).await;
     }
 }
 
 #[tokio::test]
 async fn sqlite_key_without_account_stops_before_ddl() {
-    let database = TestDatabase::new_sqlite_default("user-foundation-unowned.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-foundation-unowned.sqlite").await;
     assert_preflight_failure(&database, "BEGIN; INSERT INTO api_key(id,current_version_id,current_name,revision,created_at,updated_at) VALUES(95,96,'unowned',0,1,1); INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at) VALUES(96,95,1,'unowned',TRUE,'ALLOW',1); COMMIT;", "Key 95 has no Credit Account").await;
 }
 
 #[tokio::test]
 async fn sqlite_orphan_account_is_rejected_before_candidate_ddl() {
-    let database = TestDatabase::new_sqlite_default("user-foundation-orphan.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-foundation-orphan.sqlite").await;
     baseline::seed(&database).await;
     let mut connection = SqliteConnection::establish(database.database_url()).unwrap();
     connection.batch_execute("PRAGMA foreign_keys=OFF; INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at) VALUES(999,999,'USD','OPEN',0,1,1); PRAGMA foreign_keys=ON;").unwrap();
@@ -357,7 +359,7 @@ async fn sqlite_orphan_account_is_rejected_before_candidate_ddl() {
 
 #[tokio::test]
 async fn sqlite_noncurrent_marker_stops_before_ddl() {
-    let database = TestDatabase::new_sqlite_default("user-foundation-prefix.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-foundation-prefix.sqlite").await;
     baseline::seed(&database).await;
     database
         .execute_batch("DELETE FROM __diesel_schema_migrations WHERE version='20260924140000'")
@@ -399,7 +401,7 @@ async fn sqlite_actual_older_schema_stops_before_any_candidate_ddl() {
 async fn postgres17_noncurrent_marker_stops_before_ddl() {
     let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     baseline::seed(&database).await;
     database
         .execute_batch("DELETE FROM __diesel_schema_migrations WHERE version='20260924140000'")
@@ -420,7 +422,7 @@ async fn postgres17_noncurrent_marker_stops_before_ddl() {
 async fn postgres17_source_upgrade_preserves_every_frozen_value_and_rolls_back_failure() {
     let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_retained_upgrade(&database).await;
 }
 
@@ -429,7 +431,7 @@ async fn postgres17_source_upgrade_preserves_every_frozen_value_and_rolls_back_f
 async fn postgres17_empty_source_reaches_candidate_schema_once() {
     let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_empty_upgrade(&database).await;
 }
 
@@ -464,7 +466,7 @@ async fn postgres17_invalid_and_duplicate_deleted_key_names_stop_before_ddl() {
             baseline::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         assert_preflight_failure(&database, mutation, message).await;
     }
 }
@@ -474,6 +476,6 @@ async fn postgres17_invalid_and_duplicate_deleted_key_names_stop_before_ddl() {
 async fn postgres17_key_without_account_stops_before_ddl() {
     let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_preflight_failure(&database, "BEGIN; INSERT INTO api_key(id,current_version_id,current_name,revision,created_at,updated_at) VALUES(95,96,'unowned',0,1,1); INSERT INTO api_key_version(id,api_key_id,version_no,name,is_enabled,default_action,created_at) VALUES(96,95,1,'unowned',TRUE,'ALLOW',1); COMMIT;", "Key 95 has no Credit Account").await;
 }

@@ -1,3 +1,5 @@
+import { formatPicoAmountString } from "../../../utils/exactAmounts.ts";
+
 export type RateCardNumberErrorCode =
   | "EMPTY"
   | "INVALID_FORMAT"
@@ -152,11 +154,32 @@ export function formatScaledInteger(
   return fraction ? `${integerPart}.${fraction}` : integerPart;
 }
 
-export const parsePicoAmount = (raw: string): number =>
-  parseScaledNonNegativeInteger(raw, 12);
+const MAX_I64 = 9_223_372_036_854_775_807n;
 
-export const formatPicoAmount = (value: number): string =>
-  formatScaledInteger(value, 12);
+export function parseI64Quantity(raw: string): string {
+  const value = raw.trim();
+  if (!/^\d+$/.test(value)) throw new RateCardNumberError("INVALID_FORMAT", "Enter a non-negative whole number");
+  const integer = BigInt(value);
+  if (integer > MAX_I64) throw new RateCardNumberError("OUT_OF_RANGE", "The value exceeds the supported integer range");
+  return integer.toString();
+}
+
+export function parsePicoAmount(raw: string): string {
+  const value = raw.trim();
+  if (!value) throw new RateCardNumberError("EMPTY", "A value is required");
+  if (value.startsWith("-")) throw new RateCardNumberError("NEGATIVE", "Negative values are not allowed");
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!match) throw new RateCardNumberError("INVALID_FORMAT", "Enter a plain decimal without signs or exponents");
+  const fraction = match[2] ?? "";
+  if (fraction.length > 12) throw new RateCardNumberError("TOO_PRECISE", "At most 12 decimal places are allowed");
+  return parseI64Quantity(`${match[1]}${fraction.padEnd(12, "0")}`);
+}
+
+export function formatPicoAmount(value: string): string {
+  const formatted = formatPicoAmountString(parseI64Quantity(value));
+  if (formatted === null) throw new RateCardNumberError("INVALID_FORMAT", "Invalid saved amount");
+  return formatted;
+}
 
 export const parseFactorPpm = (raw: string): number =>
   parseScaledNonNegativeInteger(raw, 6, 10_000_000);

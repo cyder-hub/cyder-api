@@ -161,7 +161,7 @@ impl UsageQuantityKey {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UsageQuantitySource {
     ProviderReported,
@@ -170,7 +170,7 @@ pub enum UsageQuantitySource {
     CalculatedResidual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UsageUnknownReason {
     NotObserved,
@@ -225,7 +225,7 @@ pub enum UsageObservationSemantics {
     TerminalAbsolute,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UsageProducerProfileV2 {
     OpenAiConversation,
@@ -247,7 +247,7 @@ pub enum UsageProducerProfileV2 {
 }
 
 impl UsageProducerProfileV2 {
-    fn supports_scene(self, scene: BillingScene) -> bool {
+    pub(crate) fn supports_scene(self, scene: BillingScene) -> bool {
         match self {
             Self::OpenAiConversation
             | Self::OpenAiConversationImages
@@ -437,7 +437,7 @@ impl UsageComponentIdentity {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ImageResultClass {
     Preview,
@@ -445,7 +445,7 @@ pub enum ImageResultClass {
     Thought,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ImageResultSource {
     ProviderResponse,
@@ -453,7 +453,7 @@ pub enum ImageResultSource {
     GatewayDecoded,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ImageSpecSource {
     ProviderReported,
@@ -736,9 +736,32 @@ pub struct UsageComponentObservation {
     image_results: BTreeMap<ImageResultIdentity, ImageResultDraft>,
     issues: Vec<UsageV2Issue>,
     terminal_observed: bool,
+    // Transient decoder evidence only; it is not a V2/V22 persisted field.
+    execution_observed: bool,
 }
 
 impl UsageComponentObservation {
+    /// Wire Token meters report all-modality totals. Keep that meaning in the
+    /// V22 projection instead of labeling the total as a text-only partition.
+    /// Native producers continue to use `new` and report their actual splits.
+    pub fn new_all_modality_token_totals(
+        identity: UsageComponentIdentity,
+        producer_profile: UsageProducerProfileV2,
+    ) -> Result<Self, UsageV2Error> {
+        let mut observation = Self::new(identity, producer_profile)?;
+        observation.quantities = observation
+            .quantities
+            .into_values()
+            .map(|mut q| {
+                if q.key.measure == UsageMeasure::Token {
+                    q.key.modality = UsageModality::All;
+                }
+                (q.key, q)
+            })
+            .collect();
+        Ok(observation)
+    }
+
     pub fn new(
         identity: UsageComponentIdentity,
         producer_profile: UsageProducerProfileV2,
@@ -769,6 +792,7 @@ impl UsageComponentObservation {
             image_results: BTreeMap::new(),
             issues: Vec::new(),
             terminal_observed: false,
+            execution_observed: false,
         })
     }
 
@@ -782,6 +806,14 @@ impl UsageComponentObservation {
 
     pub fn observe_terminal(&mut self) {
         self.terminal_observed = true;
+    }
+
+    pub fn observe_execution(&mut self) {
+        self.execution_observed = true;
+    }
+
+    pub const fn execution_observed(&self) -> bool {
+        self.execution_observed
     }
 
     /// Merges a native decoder overlay for the same component without

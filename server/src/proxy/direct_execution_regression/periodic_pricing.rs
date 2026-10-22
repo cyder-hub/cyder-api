@@ -1,16 +1,14 @@
 use super::r_periodic_boundary::{install_periodic_card, profile, schedule_payload};
 use super::*;
 use cyder_database::{
-    catalog_v2::rate_card_json::RateCardJsonRepository,
+    catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as RateCardJsonRepository,
     pricing_schedule::PricingScheduleRepository, statistics::StatisticsRepository,
-    terminal_v21::TerminalStoreV21,
 };
-use cyder_domain::cost::accounting::CostAttribution;
 use cyder_domain::cost::rate_card::{
     CurrencyCode,
-    v4::{
-        RateCardAggregateV4, RateCardRootV4, RateCardVersionV4, ScheduledPricingV4,
-        ValidatedPricingPayloadV4,
+    v5::{
+        RateCardAggregateV5, RateCardRootV5, RateCardVersionV5, ScheduledPricingV5,
+        ValidatedPricingPayloadV5,
     },
 };
 
@@ -26,64 +24,77 @@ async fn assert_persisted_price(
     matched: bool,
 ) -> Vec<u8> {
     fixture
-        .assert_v21(request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.to_owned())
-        .await
-        .unwrap();
-    let components = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
-        .await
-        .unwrap();
-    assert_eq!(components.len(), 1);
-    let component = &components[0];
-    assert_eq!(component.rate_card_id, Some(card_id));
-    assert_eq!(component.rate_card_version_id, Some(card_version_id));
-    assert_eq!(component.rate_card_schema_version, Some(4));
-    assert_eq!(component.source_amount_picos, Some(amount_picos));
-    let schedule = component
+    let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.to_owned(),
+    )
+    .await
+    .unwrap();
+    assert!(saved.billing.tool.is_none());
+    assert_eq!(
+        saved.billing.rate_card_version_id.unwrap().get(),
+        card_version_id
+    );
+    let (card_root, card_version) = RateCardJsonRepository::get_version(
+        fixture.database(),
+        card_version_id,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(card_root.id, card_id);
+    assert_eq!(card_version.pricing_schema_version, 5);
+    assert_eq!(card_version.schedule_id, Some(schedule_id));
+    assert_eq!(saved.summary.data.pricing_amount_picos, Some(amount_picos));
+    let schedule = saved
+        .billing
         .schedule
         .as_ref()
         .expect("persisted schedule reference");
-    assert_eq!(schedule.schedule_id, schedule_id);
-    assert_eq!(schedule.version_id, schedule_version_id);
-    assert_eq!(schedule.digest, schedule_digest);
+    assert_eq!(schedule.schedule_version_id.get(), schedule_version_id);
     assert_eq!(schedule.matched, matched);
-    let lines = QueryV2Repository::load_cost_lines(fixture.database(), record.record_id)
-        .await
-        .unwrap();
-    assert_eq!(lines.len(), 1);
+    let (schedule_root, schedule_version) = PricingScheduleRepository::get_version(
+        fixture.database(),
+        schedule_version_id,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(schedule_root.id, schedule_id);
+    assert_eq!(schedule_version.payload_digest.to_hex(), schedule_digest);
+    let charge = saved
+        .billing
+        .request_charge
+        .as_ref()
+        .expect("saved request charge");
+    assert_eq!(charge.unit_amount_picos.get(), amount_picos);
+    assert_eq!(charge.amount_picos.get(), amount_picos);
     assert_eq!(
-        (
-            lines[0].quantity.parse::<i64>().unwrap(),
-            lines[0].unit_amount_picos,
-            lines[0].amount_picos
-        ),
-        (1, amount_picos, amount_picos)
-    );
-    let settlement =
-        QueryV2Repository::load_credit_settlement(fixture.database(), record.record_id)
-            .await
+        saved
+            .pricing_amounts()
             .unwrap()
-            .expect("settlement");
-    assert_eq!(settlement.status, "PARTIALLY_SETTLED", "{settlement:?}");
-    assert_eq!(settlement.converted_amount_picos, Some(amount_picos));
-    assert_eq!(settlement.components.len(), 1);
-    assert_eq!(
-        settlement.components[0].source_amount_picos,
-        Some(amount_picos)
+            .0
+            .subtotal_after_picos
+            .unwrap()
+            .get(),
+        amount_picos
     );
     assert_eq!(
-        settlement.components[0].issue_code.as_deref(),
-        Some("UNRATED_COMPONENT")
+        saved.summary.data.wallet_settlement_status,
+        "PARTIALLY_SETTLED"
     );
-    let (fingerprint, debit_count, debit_amount_picos) =
-        crate::persistence_fixture::sqlite_cost_evidence(
-            fixture.database.database_url(),
-            record.record_id,
-        );
-    assert_eq!(debit_count, 1);
-    assert_eq!(debit_amount_picos, -amount_picos);
-    fingerprint
+    assert_eq!(saved.summary.data.wallet_amount_picos, amount_picos);
+    assert!(
+        saved.summary.data.primary_pricing_issue_flags != 0,
+        "unpriced tokens remain unknown"
+    );
+    assert_eq!(
+        super::accounting::native_debits(fixture, request_id).await,
+        vec![-amount_picos]
+    );
+    serde_json::to_vec(&saved.billing).unwrap()
 }
 
 #[tokio::test]
@@ -128,12 +139,12 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         .unwrap();
     let second_card_id = runtime.id_generator().generate_id();
     let second_card_version_id = runtime.id_generator().generate_id();
-    let pricing = ValidatedPricingPayloadV4::try_new(
+    let pricing = ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
         Some(schedule_id),
-        PricingPayloadV4 {
+        PricingPayloadV5 {
             standard: None,
-            scheduled: Some(ScheduledPricingV4 {
+            scheduled: Some(ScheduledPricingV5 {
                 default_profile: profile(40),
                 alternate_profile: profile(50),
             }),
@@ -142,8 +153,8 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
     .unwrap();
     RateCardJsonRepository::insert_with_initial_version(
         runtime,
-        RateCardAggregateV4 {
-            root: RateCardRootV4 {
+        RateCardAggregateV5 {
+            root: RateCardRootV5 {
                 id: second_card_id,
                 name_key: "route periodic card second".into(),
                 name: "Route periodic card second".into(),
@@ -155,11 +166,11 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
                 created_at: 1,
                 updated_at: 1,
             },
-            versions: vec![RateCardVersionV4 {
+            versions: vec![RateCardVersionV5 {
                 id: second_card_version_id,
                 rate_card_id: second_card_id,
                 effective_from: 20,
-                pricing_schema_version: 4,
+                pricing_schema_version: 5,
                 schedule_id: Some(schedule_id),
                 pricing_payload: pricing.canonical().into(),
                 payload_hash: pricing.digest(),
@@ -333,10 +344,13 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         )
         .await;
         assert_ne!(fingerprint, fingerprints[index]);
-        let record = QueryV2Repository::get_request(fixture.database(), request_id)
-            .await
-            .unwrap();
-        last_prior_received_at = last_prior_received_at.max(record.received_at);
+        let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_request(
+            fixture.database(),
+            request_id,
+        )
+        .await
+        .unwrap();
+        last_prior_received_at = last_prior_received_at.max(record.record.received_at);
     }
     for card_id in [first_card_id, second_card_id] {
         let retained =
@@ -344,7 +358,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
                 .await
                 .unwrap();
         assert_eq!(retained.versions.len(), 1);
-        assert_eq!(retained.versions[0].pricing_schema_version, 4);
+        assert_eq!(retained.versions[0].pricing_schema_version, 5);
         assert_eq!(retained.versions[0].schedule_id, Some(schedule_id));
     }
 
@@ -388,44 +402,67 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
-        let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-            .await
-            .unwrap();
-        let components =
-            QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
-                .await
-                .unwrap();
-        assert_eq!(components.len(), 1);
-        assert_eq!(components[0].source_amount_picos, Some(20));
-        assert_eq!(components[0].rate_card_id, Some(first_card_id));
+        let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+            fixture.database(),
+            request_id.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(saved.billing.tool.is_none());
+        assert_eq!(saved.summary.data.pricing_amount_picos, Some(20));
         assert_eq!(
-            components[0].rate_card_version_id,
-            Some(first_card_version_id)
+            saved.billing.rate_card_version_id.unwrap().get(),
+            first_card_version_id
         );
-        assert_eq!(components[0].rate_card_schema_version, Some(4));
-        let schedule = components[0].schedule.as_ref().unwrap();
-        assert_eq!(schedule.version_id, second_schedule_version_id);
-        assert_eq!(schedule.digest, second_schedule_digest);
-        assert!(!schedule.matched);
-        assert_eq!(components[0].wallet_debit_enabled, mode.requires_wallet());
+        let (card_root, card_version) = RateCardJsonRepository::get_version(
+            fixture.database(),
+            first_card_version_id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(card_root.id, first_card_id);
+        assert_eq!(card_version.pricing_schema_version, 5);
+        let schedule = saved.billing.schedule.as_ref().unwrap();
         assert_eq!(
-            components[0].cost_attribution,
-            if mode.includes_cost() {
-                CostAttribution::Included
+            schedule.schedule_version_id.get(),
+            second_schedule_version_id
+        );
+        assert!(!schedule.matched);
+        let (_, selected_schedule) = PricingScheduleRepository::get_version(
+            fixture.database(),
+            second_schedule_version_id,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            selected_schedule.payload_digest.to_hex(),
+            second_schedule_digest
+        );
+        assert_eq!(
+            saved.history.primary.as_ref().unwrap().accounting_mode,
+            mode
+        );
+        assert_eq!(
+            saved.summary.data.cost_amount_picos,
+            Some(if mode.includes_cost() { 20 } else { 0 })
+        );
+        assert_eq!(
+            saved.summary.data.wallet_amount_picos,
+            if mode.requires_wallet() { 20 } else { 0 }
+        );
+        assert_eq!(
+            super::accounting::native_debits(&fixture, &request_id).await,
+            if mode.requires_wallet() {
+                vec![-20]
             } else {
-                CostAttribution::Excluded
+                vec![]
             }
         );
-        let summary = TerminalStoreV21::load_summary(fixture.database(), request_id)
-            .await
-            .unwrap();
-        assert_eq!(summary.debit_count, i64::from(mode.requires_wallet()));
-        let stored = crate::persistence_fixture::sqlite_cost_fingerprint(
-            fixture.database.database_url(),
-            record.record_id,
-        );
+        let stored = serde_json::to_vec(&saved.billing).unwrap();
         assert_ne!(stored, fingerprints[0]);
         mode_fingerprints.push(stored);
     }
@@ -440,9 +477,8 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state
-        .admin()
-        .auth
-        .bootstrap("schedule accounting statistics password")
+        .auth()
+        .bootstrap_admin("schedule accounting statistics password")
         .await
         .unwrap();
     let page = super::accounting::manager_usage(
@@ -454,7 +490,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         json!({}),
     )
     .await;
-    assert_eq!(page["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(page["current"]["totals"]["requests"]["total"], "4");
     assert_eq!(
         super::accounting::statistics_money(&page)["known_usd_picos"],
         "80"
@@ -468,12 +504,15 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         json!({}),
     )
     .await;
-    assert_eq!(debit["current"]["totals"]["requests"]["total"], 4);
+    assert_eq!(debit["current"]["totals"]["requests"]["total"], "4");
     assert_eq!(
         debit["current"]["totals"]["wallet"]["currencies"]["USD"]["known_requests"],
-        2
+        "2"
     );
-    assert_eq!(debit["current"]["totals"]["wallet"]["excluded_requests"], 2);
+    assert_eq!(
+        debit["current"]["totals"]["wallet"]["excluded_requests"],
+        "2"
+    );
     assert_eq!(
         super::accounting::statistics_money(&debit)["known_usd_picos"],
         "40"

@@ -52,46 +52,46 @@ async fn assert_rated_settlement(
     measure: &str,
 ) {
     fixture
-        .assert_v21(request_id, operation, "SUCCESS", true)
+        .assert_v22(request_id, operation, "SUCCESS", true)
         .await;
-    let request =
-        QueryV2Repository::get_request(fixture.app_state.database(), request_id.to_owned())
-            .await
-            .unwrap();
+    let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.to_owned(),
+    )
+    .await
+    .unwrap();
+    let data = &detail.summary.data;
     assert_eq!(
-        request.settlement_status.as_deref(),
-        Some("SETTLED"),
-        "{operation} request={request:?}"
+        data.wallet_settlement_status, "SETTLED",
+        "{operation} detail={detail:?}"
     );
+    assert_eq!(data.pricing_amount_picos, Some(expected_amount_picos));
+    assert_eq!(data.pricing_usd_amount_picos, Some(expected_amount_picos));
+    assert_eq!(data.wallet_amount_picos, expected_amount_picos);
+    assert!(detail.billing.tool.is_none());
+    assert_eq!(data.pricing_status, "RATED");
+    assert_eq!(data.pricing_currency_code.as_deref(), Some("USD"));
     assert_eq!(
-        request.cost.known_source_amount_picos,
-        Some(expected_amount_picos)
+        detail
+            .pricing_amounts()
+            .unwrap()
+            .0
+            .subtotal_after_picos
+            .unwrap()
+            .get(),
+        expected_amount_picos
     );
-    assert_eq!(request.cost.usd_amount_picos, Some(expected_amount_picos));
-    let costs =
-        QueryV2Repository::load_cost_components(fixture.app_state.database(), request.record_id)
-            .await
-            .unwrap();
-    assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].rating_status, "RATED");
-    assert_eq!(costs[0].source_currency_code.as_deref(), Some("USD"));
-    assert_eq!(costs[0].source_amount_picos, Some(expected_amount_picos));
-    let quantities =
-        QueryV2Repository::load_usage_quantities(fixture.app_state.database(), request.record_id)
-            .await
-            .unwrap();
     assert!(
-        quantities.iter().any(|quantity| {
-            quantity.component_ordinal == 1
-                && quantity.measure == measure
-                && quantity.accounting_role == "CHARGEABLE"
-                && quantity
-                    .quantity
-                    .as_deref()
-                    .map(|v| v.parse::<i64>().unwrap())
-                    == Some(expected_quantity)
-        }),
-        "missing {measure}={expected_quantity}: {quantities:?}"
+        detail
+            .billing
+            .usage
+            .iter()
+            .any(|q| serde_json::to_value(q.measure).unwrap() == measure
+                && q.accounting_role
+                    == Some(cyder_domain::request_evidence::v22::BillingUsageRoleV22::Chargeable)
+                && q.quantity.map(|n| n.get()) == Some(expected_quantity)),
+        "missing {measure}={expected_quantity}: {:?}",
+        detail.billing.usage
     );
 }
 
@@ -192,16 +192,16 @@ async fn siliconflow_all_scenes_share_one_exact_v17_cost_and_credit_chain_per_di
     let expected_total = completed.iter().map(|entry| entry.2).sum::<i64>();
     assert_eq!(expected_total, 1_200_000_000_680);
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos - expected_total
+        after.amounts().available(),
+        before.amounts().available() - expected_total
     );
     assert_eq!(
-        after.projection.consumed_amount_picos,
-        before.projection.consumed_amount_picos + expected_total
+        after.amounts().consumed(),
+        before.amounts().consumed() + expected_total
     );
-    assert_eq!(after.projection.unknown_exposure_count, 0);
+    assert_eq!(after.amounts().unknown_exposure_count(), 0);
     assert!(
-        after.projection.available_amount_picos < 0,
+        after.amounts().available() < 0,
         "positive admission may settle to a truthful negative terminal balance"
     );
 
@@ -270,40 +270,49 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
-        .await
-        .unwrap();
-    let mut costs =
-        QueryV2Repository::load_cost_components(fixture.app_state.database(), request.record_id)
-            .await
-            .unwrap();
-    costs.sort_by_key(|component| component.component_ordinal);
+    let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        request.settlement_status.as_deref(),
-        Some("SETTLED"),
-        "request={request:?} costs={costs:?}"
+        detail.summary.data.wallet_settlement_status, "SETTLED",
+        "{detail:?}"
     );
-    assert_eq!(request.cost.known_source_amount_picos, Some(33));
-    assert_eq!(costs.len(), 2);
-    assert_eq!(costs[0].model_id, fixture.physical_model_id);
-    assert_eq!(costs[0].source_amount_picos, Some(26));
-    assert_eq!(costs[1].model_id, tool_id);
-    assert_eq!(costs[1].source_amount_picos, Some(7));
+    assert_eq!(detail.summary.data.pricing_amount_picos, Some(33));
+    assert_eq!(
+        detail.summary.record.model_id,
+        Some(fixture.physical_model_id)
+    );
+    assert_eq!(detail.summary.display.tool_model_id, Some(tool_id));
+    let (primary, tool) = detail.pricing_amounts().unwrap();
+    assert_eq!(primary.subtotal_after_picos.unwrap().get(), 26);
+    assert_eq!(tool.unwrap().subtotal_after_picos.unwrap().get(), 7);
+    assert_eq!(
+        detail
+            .billing
+            .tool
+            .as_ref()
+            .unwrap()
+            .wallet_amount_picos
+            .unwrap()
+            .get(),
+        7
+    );
+    assert_eq!(detail.summary.data.wallet_amount_picos, 33);
     let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos - 33
+        after.amounts().available(),
+        before.amounts().available() - 33
     );
-    assert_eq!(
-        after.projection.consumed_amount_picos,
-        before.projection.consumed_amount_picos + 33
-    );
-    assert_eq!(after.projection.unknown_exposure_count, 0);
+    assert_eq!(after.amounts().consumed(), before.amounts().consumed() + 33);
+    assert_eq!(after.amounts().unknown_exposure_count(), 0);
 
     upstream.stop().await;
     fixture.close().await;

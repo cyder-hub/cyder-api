@@ -16,8 +16,12 @@ use diesel::{
 };
 use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 
+pub(crate) mod current;
 pub(crate) mod database_refactor_phase1;
+pub(crate) mod database_refactor_phase2;
 pub(crate) mod facts_only;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod historical_fixture;
 pub(crate) mod statistics_summary;
 pub(crate) mod statistics_summary_state;
 mod user_foundation;
@@ -99,6 +103,7 @@ enum MigrationState {
     OperationsNotifications,
     Summary,
     FactsOnly27,
+    Source28,
     Current,
 }
 
@@ -112,9 +117,9 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration {:?}; expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration ({} steps); expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
-            self.versions,
+            self.versions.len(),
             R101_BASELINE_VERSION,
             R103_POLICY_VERSION,
             R102_INCREMENT_VERSION,
@@ -142,7 +147,8 @@ impl fmt::Display for MigrationRegistrationError {
             OPERATIONS_NOTIFICATIONS_VERSION,
             statistics_summary::VERSION,
             facts_only::VERSION,
-            database_refactor_phase1::sqlite::VERSION
+            database_refactor_phase1::sqlite::VERSION,
+            database_refactor_phase2::VERSION
         )
     }
 }
@@ -210,8 +216,9 @@ fn classify_versions(
         (facts_only::VERSION, MigrationState::FactsOnly27),
         (
             database_refactor_phase1::sqlite::VERSION,
-            MigrationState::Current,
+            MigrationState::Source28,
         ),
+        (database_refactor_phase2::VERSION, MigrationState::Current),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -310,11 +317,12 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::OperationsNotifications
             | MigrationState::Summary
             | MigrationState::FactsOnly27
+            | MigrationState::Source28
             | MigrationState::Current
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, or 28-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, or 29-step registration").into())
     }
 }
 
@@ -352,7 +360,7 @@ enum MigrationTarget {
     Summary,
     FactsOnly27,
     Current,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Historical(MigrationState),
 }
 
@@ -432,14 +440,7 @@ fn run_sqlite_migrations_to_target(
     target: MigrationTarget,
 ) -> MigrationBootstrapResult {
     if target == MigrationTarget::Current {
-        return database_refactor_phase1::sqlite::apply(
-            connection,
-            generator,
-            currency,
-            chrono::Utc::now().timestamp_millis(),
-            database_refactor_phase1::prepare::FailurePoint::None,
-        )
-        .map(|_| ());
+        return current::sqlite(connection, generator, currency);
     }
     let origin = sqlite_migration_state(connection)?;
     require_supported_origin(origin)?;
@@ -457,7 +458,7 @@ fn run_sqlite_migrations_to_target(
             }
         }
         tx.batch_execute("PRAGMA legacy_alter_table = ON;")?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::SourceCurrent)
             && sqlite_migration_state(tx)? == MigrationState::SourceCurrent
         {
@@ -474,7 +475,7 @@ fn run_sqlite_migrations_to_target(
             user_foundation::audit_sqlite(tx, keys.len())?;
             tx.batch_execute("DROP TABLE user_foundation_map;")?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserFoundation)
             && sqlite_migration_state(tx)? == MigrationState::UserFoundation
         {
@@ -495,7 +496,7 @@ fn run_sqlite_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
             user_login::finish_sqlite(tx, manager_count).map_err(std::io::Error::other)?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserLogin)
             && sqlite_migration_state(tx)? == MigrationState::UserLogin
         {
@@ -510,7 +511,7 @@ fn run_sqlite_migrations_to_target(
                 .ok_or_else(|| std::io::Error::other("User console migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserConsole)
             && sqlite_migration_state(tx)? == MigrationState::UserConsole
         {
@@ -527,7 +528,7 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::SensitiveContent)
             && sqlite_migration_state(tx)? == MigrationState::SensitiveContent
         {
@@ -540,7 +541,7 @@ fn run_sqlite_migrations_to_target(
                 .ok_or_else(|| std::io::Error::other("User roles migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserRoles)
             && sqlite_migration_state(tx)? == MigrationState::UserRoles
         {
@@ -555,7 +556,7 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::SelfStatistics)
             && sqlite_migration_state(tx)? == MigrationState::SelfStatistics
         {
@@ -570,7 +571,7 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::OperationAudit)
             && sqlite_migration_state(tx)? == MigrationState::OperationAudit
         {
@@ -587,7 +588,7 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::OperationsStatistics)
             && sqlite_migration_state(tx)? == MigrationState::OperationsStatistics
         {
@@ -604,7 +605,7 @@ fn run_sqlite_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::OperationsNotifications)
             && sqlite_migration_state(tx)? == MigrationState::OperationsNotifications
         {
@@ -644,7 +645,7 @@ fn run_sqlite_migrations_to_target(
             MigrationTarget::FactsOnly27 => MigrationState::FactsOnly27,
             MigrationTarget::Summary => MigrationState::Summary,
             MigrationTarget::Notifications => MigrationState::OperationsNotifications,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             MigrationTarget::Historical(state) => state,
         };
         if sqlite_migration_state(tx)? != expected {
@@ -704,14 +705,7 @@ fn run_postgres_migrations_to_target(
     target: MigrationTarget,
 ) -> MigrationBootstrapResult {
     if target == MigrationTarget::Current {
-        return database_refactor_phase1::postgres::apply(
-            connection,
-            generator,
-            currency,
-            chrono::Utc::now().timestamp_millis(),
-            database_refactor_phase1::prepare::FailurePoint::None,
-        )
-        .map(|_| ());
+        return current::postgres(connection, generator, currency);
     }
     let origin = postgres_migration_state(connection)?;
     require_supported_origin(origin)?;
@@ -725,7 +719,7 @@ fn run_postgres_migrations_to_target(
                 tx.run_migration(migration.as_ref())?;
             }
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::SourceCurrent)
             && postgres_migration_state(tx)? == MigrationState::SourceCurrent
         {
@@ -741,7 +735,7 @@ fn run_postgres_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
             user_foundation::audit_postgres(tx, keys.len())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserFoundation)
             && postgres_migration_state(tx)? == MigrationState::UserFoundation
         {
@@ -762,7 +756,7 @@ fn run_postgres_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
             user_login::finish_postgres(tx, manager_count).map_err(std::io::Error::other)?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserLogin)
             && postgres_migration_state(tx)? == MigrationState::UserLogin
         {
@@ -777,7 +771,7 @@ fn run_postgres_migrations_to_target(
                 .ok_or_else(|| std::io::Error::other("User console migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserConsole)
             && postgres_migration_state(tx)? == MigrationState::UserConsole
         {
@@ -794,7 +788,7 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::SensitiveContent)
             && postgres_migration_state(tx)? == MigrationState::SensitiveContent
         {
@@ -807,7 +801,7 @@ fn run_postgres_migrations_to_target(
                 .ok_or_else(|| std::io::Error::other("User roles migration asset is missing"))?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::UserRoles)
             && postgres_migration_state(tx)? == MigrationState::UserRoles
         {
@@ -822,7 +816,7 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::SelfStatistics)
             && postgres_migration_state(tx)? == MigrationState::SelfStatistics
         {
@@ -837,7 +831,7 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::OperationAudit)
             && postgres_migration_state(tx)? == MigrationState::OperationAudit
         {
@@ -854,7 +848,7 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::OperationsStatistics)
             && postgres_migration_state(tx)? == MigrationState::OperationsStatistics
         {
@@ -871,7 +865,7 @@ fn run_postgres_migrations_to_target(
                 })?;
             tx.run_migration(migration.as_ref())?;
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if target == MigrationTarget::Historical(MigrationState::OperationsNotifications)
             && postgres_migration_state(tx)? == MigrationState::OperationsNotifications
         {
@@ -911,7 +905,7 @@ fn run_postgres_migrations_to_target(
             MigrationTarget::FactsOnly27 => MigrationState::FactsOnly27,
             MigrationTarget::Summary => MigrationState::Summary,
             MigrationTarget::Notifications => MigrationState::OperationsNotifications,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             MigrationTarget::Historical(state) => state,
         };
         if postgres_migration_state(tx)? != expected {
@@ -1336,9 +1330,21 @@ mod tests {
             let mut registered28 = current.into_iter().map(str::to_owned).collect::<Vec<_>>();
             registered28.push(database_refactor_phase1::sqlite::VERSION.to_string());
             assert_eq!(
-                classify_versions(backend, registered28).unwrap(),
+                classify_versions(backend, registered28.clone()).unwrap(),
+                MigrationState::Source28
+            );
+            registered28.push(database_refactor_phase2::VERSION.to_string());
+            assert_eq!(
+                classify_versions(backend, registered28.clone()).unwrap(),
                 MigrationState::Current
             );
+            for count in 0..=29 {
+                let state = classify_versions(backend, registered28[..count].to_vec()).unwrap();
+                assert_eq!(
+                    require_supported_origin(state).is_ok(),
+                    count == 0 || count >= 16
+                );
+            }
             for invalid in [
                 vec![R103_POLICY_VERSION.into()],
                 vec![R101_BASELINE_VERSION.into(), R102_INCREMENT_VERSION.into()],

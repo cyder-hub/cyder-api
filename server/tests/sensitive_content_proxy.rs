@@ -43,7 +43,7 @@ use cyder_domain::{
 use diesel::{
     Connection, QueryableByName, RunQueryDsl,
     connection::SimpleConnection,
-    sql_types::{BigInt, Text},
+    sql_types::{BigInt, Nullable, Text},
 };
 use futures::StreamExt;
 use serde_json::{Value, json};
@@ -370,7 +370,7 @@ async fn assert_stream_artifacts_on(
     let (record, rows) = wait_artifacts(state, db, label).await;
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
     for (direction, quantity) in [("INPUT", 3), ("OUTPUT", 2)] {
-        let observations=diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_usage_quantity WHERE request_record_id={} AND measure='TOKEN' AND direction='{direction}' AND availability='KNOWN' AND quantity={quantity} AND source IN ('PROVIDER_REPORTED','GATEWAY_OBSERVED')",record.record_id))
+        let observations=diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_record_data d,json_each(d.billing_json,'$.usage') u WHERE d.request_record_id={} AND json_extract(u.value,'$.measure')='TOKEN' AND json_extract(u.value,'$.direction')='{direction}' AND CAST(json_extract(u.value,'$.quantity') AS TEXT)='{quantity}' AND json_extract(u.value,'$.source') IN ('PROVIDER_REPORTED','GATEWAY_OBSERVED')",record.record_id))
             .get_result::<CountRow>(&mut connection).unwrap().value;
         assert!(
             observations > 0,
@@ -383,14 +383,18 @@ async fn assert_stream_artifacts_on(
         "{label}: {}",
         String::from_utf8_lossy(&bytes)
     );
+    let response_artifact = rows
+        .iter()
+        .find(|row| row.artifact_kind == "DOWNSTREAM_RESPONSE")
+        .unwrap();
+    assert_eq!(response_artifact.object_state, "PRESENT");
     assert_eq!(
-        rows.iter()
-            .find(|(k, _)| k == "DOWNSTREAM_RESPONSE")
-            .unwrap()
-            .1["manifest"]["capture_outcome"],
-        "COMPLETE",
-        "{label}: {}",
-        String::from_utf8_lossy(&bytes)
+        response_artifact.partial_reason, None,
+        "{label}: {response_artifact:?}"
+    );
+    assert_eq!(
+        response_artifact.failure_code, None,
+        "{label}: {response_artifact:?}"
     );
     assert_eq!(
         artifact_bytes(root, &rows, "UPSTREAM_REQUEST"),
@@ -407,12 +411,18 @@ async fn assert_stream_artifacts_on(
     bytes
 }
 
-#[derive(QueryableByName)]
+#[derive(Debug, QueryableByName)]
 struct ArtifactRow {
     #[diesel(sql_type=Text)]
     artifact_kind: String,
     #[diesel(sql_type=Text)]
-    manifest_payload: String,
+    request_id: String,
+    #[diesel(sql_type=Text)]
+    object_state: String,
+    #[diesel(sql_type=Nullable<Text>)]
+    partial_reason: Option<String>,
+    #[diesel(sql_type=Nullable<Text>)]
+    failure_code: Option<String>,
 }
 #[derive(QueryableByName)]
 struct RecordRow {
@@ -432,11 +442,7 @@ struct CountRow {
     #[diesel(sql_type=BigInt)]
     value: i64,
 }
-async fn wait_artifacts(
-    state: &AppState,
-    db: &str,
-    label: &str,
-) -> (RecordRow, Vec<(String, Value)>) {
+async fn wait_artifacts(state: &AppState, db: &str, label: &str) -> (RecordRow, Vec<ArtifactRow>) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         // A terminal SSE frame ends the browser Body before the worker's
@@ -461,38 +467,41 @@ async fn wait_artifacts(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-fn artifacts(db: &str, label: &str) -> (RecordRow, Vec<(String, Value)>) {
+fn artifacts(db: &str, label: &str) -> (RecordRow, Vec<ArtifactRow>) {
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
-    let record=diesel::sql_query(format!("SELECT r.record_id,r.request_id,r.status,r.terminal_stage,d.upstream_outcome FROM request_record r JOIN request_record_detail d ON d.request_record_id=r.record_id WHERE r.client_request_id='{}'",escaped(label)))
+    let record=diesel::sql_query(format!("SELECT r.record_id,r.request_id,r.status,json_extract(d.detail_json,'$.terminal_stage') AS terminal_stage,r.upstream_outcome FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.client_request_id='{}'",escaped(label)))
         .get_result::<RecordRow>(&mut connection).unwrap_or_else(|error|panic!("V6 request {label} was not persisted: {error}"));
     let rows = diesel::sql_query(format!(
-        "SELECT artifact_kind,manifest_payload FROM request_artifact WHERE request_record_id={}",
+        "SELECT a.artifact_kind,r.request_id,a.object_state,a.partial_reason,a.failure_code FROM request_artifact a JOIN request_record r ON r.record_id=a.request_record_id WHERE a.request_record_id={}",
         record.record_id
     ))
     .load::<ArtifactRow>(&mut connection)
-    .unwrap()
-    .into_iter()
-    .map(|r| {
-        (
-            r.artifact_kind,
-            serde_json::from_str(&r.manifest_payload).unwrap(),
-        )
-    })
-    .collect();
+    .unwrap();
     (record, rows)
 }
-fn artifact_bytes(root: &Path, rows: &[(String, Value)], kind: &str) -> Vec<u8> {
+fn artifact_bytes(root: &Path, rows: &[ArtifactRow], kind: &str) -> Vec<u8> {
     artifact_bytes_with_outcome(root, rows, kind, "COMPLETE")
 }
 fn artifact_bytes_with_outcome(
     root: &Path,
-    rows: &[(String, Value)],
+    rows: &[ArtifactRow],
     kind: &str,
     outcome: &str,
 ) -> Vec<u8> {
-    let manifest = &rows.iter().find(|(k, _)| k == kind).unwrap().1["manifest"];
-    assert_eq!(manifest["capture_outcome"], outcome, "{kind}: {manifest}");
-    let file = fs::File::open(root.join(manifest["object_key"].as_str().unwrap())).unwrap();
+    let artifact = rows.iter().find(|row| row.artifact_kind == kind).unwrap();
+    assert!(matches!(outcome, "COMPLETE" | "PARTIAL"));
+    assert_eq!(artifact.object_state, "PRESENT", "{kind}: {artifact:?}");
+    assert_eq!(artifact.failure_code, None, "{kind}: {artifact:?}");
+    assert_eq!(
+        artifact.partial_reason.is_none(),
+        outcome == "COMPLETE",
+        "{kind}: {artifact:?}"
+    );
+    use cyder_domain::request_evidence::{ArtifactKindV4, ArtifactObjectKeyV1, RequestRecordId};
+    let request = RequestRecordId::parse(&artifact.request_id).unwrap();
+    let artifact_kind: ArtifactKindV4 = serde_json::from_value(json!(kind)).unwrap();
+    let key = ArtifactObjectKeyV1::for_request(&request, artifact_kind);
+    let file = fs::File::open(root.join(key.as_str())).unwrap();
     let mut decoded = Vec::new();
     flate2::read::GzDecoder::new(file)
         .read_to_end(&mut decoded)
@@ -533,11 +542,18 @@ async fn assert_pre_dispatch(
     assert_eq!(record.terminal_stage, "PRE_DISPATCH");
     assert_eq!(record.upstream_outcome, "NOT_DISPATCHED");
     assert!(
-        rows.iter().all(|(k, _)| !k.starts_with("UPSTREAM_")),
+        rows.iter()
+            .all(|row| !row.artifact_kind.starts_with("UPSTREAM_")),
         "{label}: invented upstream Artifact"
     );
-    assert!(rows.iter().any(|(k, _)| k == "DOWNSTREAM_REQUEST"));
-    assert!(rows.iter().any(|(k, _)| k == "DOWNSTREAM_RESPONSE"));
+    assert!(
+        rows.iter()
+            .any(|row| row.artifact_kind == "DOWNSTREAM_REQUEST")
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.artifact_kind == "DOWNSTREAM_RESPONSE")
+    );
 }
 
 #[test]
@@ -621,6 +637,31 @@ async fn run_production_fixture() {
             .await
             .unwrap(),
     );
+    // Set up local FX before starting owners: this gateway regression must
+    // never race or depend on the automatic external ECB refresh path.
+    use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Fx;
+    let control = Fx::control(&database).await.unwrap();
+    Fx::toggle(
+        &database,
+        control.pair(),
+        false,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    let control = Fx::control(&database).await.unwrap();
+    Fx::manual(
+        &database,
+        control.pair(),
+        cyder_domain::fx::v2::FxFactCandidateV2::manual(
+            cyder_domain::fx::FxRatio::try_new(7, 1).unwrap(),
+            None,
+        )
+        .unwrap(),
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
     let state = create_app_state(Arc::clone(&database), generator).await;
     state.start_background_workers().await.unwrap();
     let router = create_application_router(

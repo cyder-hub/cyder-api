@@ -191,13 +191,25 @@ async fn production_management_operation_matrix_and_member_selector() {
         .await
         .unwrap(),
     );
-    let fx = cyder_database::fx_rate::FxRateRepository::load_source_state(&database)
-        .await
-        .unwrap();
-    cyder_database::fx_rate::FxRateRepository::configure_automatic_source(
+    use cyder_database::fx_rate::v2::FxRateRepositoryV2;
+    let control = FxRateRepositoryV2::control(&database).await.unwrap();
+    FxRateRepositoryV2::toggle(
         &database,
-        fx.revision,
+        control.pair(),
         false,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    let control = FxRateRepositoryV2::control(&database).await.unwrap();
+    FxRateRepositoryV2::manual(
+        &database,
+        control.pair(),
+        cyder_domain::fx::v2::FxFactCandidateV2::manual(
+            cyder_domain::fx::FxRatio::try_new(7, 1).unwrap(),
+            None,
+        )
+        .unwrap(),
         chrono::Utc::now().timestamp_millis(),
     )
     .await
@@ -532,9 +544,32 @@ async fn production_management_operation_matrix_and_member_selector() {
     )
     .await;
     credit::verify(&router, &database, &admin_access, manager, user, *user_id).await;
+    assert_eq!(
+        send(
+            &router,
+            request(
+                Method::GET,
+                "/api/me/request-records/00000000-0000-0000-0000-999999999999",
+                Some(user),
+                None
+            )
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
     operations_key::verify(&router, &db_url, &admin_access, manager, user).await;
     connection::verify(&router, &admin_access, manager, user).await;
-    errors::verify(&router, &db_url, &admin_access, manager, user, *user_id).await;
+    errors::verify(
+        &router,
+        &database,
+        &db_url,
+        &admin_access,
+        manager,
+        user,
+        *user_id,
+    )
+    .await;
     let before = business_snapshot(&db_url);
     let last_audit = latest_audit_id(&db_url);
     for (method, path, body) in [

@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4, normalize_url};
+use cyder_domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4};
 use cyder_domain::user::UserIdentity;
 use std::{future::Future, sync::Arc};
 
@@ -383,13 +383,14 @@ impl OperationAdapter {
             })?;
         let original_headers = request.headers().clone();
         let downstream_method = request.method().as_str().to_string();
-        let downstream_request_url = normalize_url(
+        let downstream_request_url = cyder_domain::request_evidence::v22::CapturedUrlV22::capture(
             request
                 .uri()
                 .path_and_query()
                 .map(|value| value.as_str())
                 .unwrap_or_else(|| request.uri().path()),
-        );
+        )
+        .ok();
         if downstream_request_url.is_none() {
             crate::warn_event!(
                 "persistence.request_record_normalization_rejected",

@@ -2,7 +2,7 @@
 //! Background read path as fact/quality pages. No Secret payload is selected.
 use super::{
     OperationsCostFact, OperationsEvidenceRepository, OperationsReadBudget, budget,
-    source::cost_predicate,
+    source::cost_source_sql,
 };
 use crate::{
     error::PersistenceError,
@@ -103,9 +103,9 @@ impl OperationsEvidenceRepository {
                 "invalid operations scan time".into(),
             )));
         }
-        let predicate = cost_predicate(category)?;
         let backend = database.backend();
         let guard = budget::sql_guard(database);
+        let sources = cost_source_sql(category, guard)?;
         let remaining = budget.remaining_ms(backend)?;
         let mut caller = budget.caller_guard();
         let owner = budget.owner_guard();
@@ -115,9 +115,9 @@ impl OperationsEvidenceRepository {
                 conn.transaction::<_,PersistenceError,_>(async move |conn| {
                     if backend==DatabaseBackendKind::Postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await?;}
                     timeout_statement!(conn,budget,backend);
-                    let summary=diesel_async::RunQueryDsl::get_result::<CostRow>(diesel::sql_query(format!("SELECT COUNT(*) AS count,MIN(r.persisted_at) AS oldest_ms FROM request_record r WHERE r.persisted_at<=$1 AND CASE WHEN {guard} THEN ({predicate}) ELSE FALSE END")).bind::<BigInt,_>(now_ms),&mut *conn).await?;
+                    let summary=diesel_async::RunQueryDsl::get_result::<CostRow>(diesel::sql_query(format!("SELECT COUNT(*) AS count,MIN(r.persisted_at) AS oldest_ms FROM {sources} WHERE r.persisted_at<=$1 AND {guard}")).bind::<BigInt,_>(now_ms),&mut *conn).await?;
                     timeout_statement!(conn,budget,backend);
-                    let samples=diesel_async::RunQueryDsl::load::<OperationsCostFact>(diesel::sql_query(format!("SELECT r.record_id,r.request_id,r.persisted_at AS observed_at_ms FROM request_record r WHERE r.persisted_at<=$1 AND CASE WHEN {guard} THEN ({predicate}) ELSE FALSE END ORDER BY r.record_id LIMIT {MAX_SAMPLE_REQUESTS}")).bind::<BigInt,_>(now_ms),&mut *conn).await?;
+                    let samples=diesel_async::RunQueryDsl::load::<OperationsCostFact>(diesel::sql_query(format!("SELECT r.record_id,r.request_id,r.persisted_at AS observed_at_ms FROM {sources} WHERE r.persisted_at<=$1 AND {guard} ORDER BY r.record_id LIMIT {MAX_SAMPLE_REQUESTS}")).bind::<BigInt,_>(now_ms),&mut *conn).await?;
                     if summary.count<0 || summary.oldest_ms.is_some_and(|t|t<0||t>now_ms) || (summary.count==0)!=summary.oldest_ms.is_none() || samples.len()!=usize::try_from(summary.count).unwrap_or(usize::MAX).min(MAX_SAMPLE_REQUESTS) || samples.iter().any(|fact|fact.record_id<=0||fact.observed_at_ms<0||fact.observed_at_ms>now_ms||RequestRecordId::parse(fact.request_id.clone()).is_err()) {return Err(invalid());}
                     Ok(OperationsCostSnapshot{count:summary.count as u64,oldest_ms:summary.oldest_ms,samples})
                 }).await

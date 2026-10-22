@@ -222,8 +222,11 @@ macro_rules! paired_integrity {
     ($sq:ident, $pg:ident, $case:ident) => {
         #[tokio::test]
         async fn $sq() {
-            $case(TestDatabase::new_sqlite_default(concat!(stringify!($sq), ".sqlite")).await)
-                .await;
+            $case(
+                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sq), ".sqlite"))
+                    .await,
+            )
+            .await;
         }
         #[tokio::test]
         #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
@@ -235,7 +238,7 @@ macro_rules! paired_integrity {
                 "cyder_database_refactor_phase1_test",
                 "postgres",
             );
-            $case(TestDatabase::new_postgres(&url).await).await;
+            $case(TestDatabase::new_postgres_source16(&url).await).await;
         }
     };
 }
@@ -484,7 +487,7 @@ async fn postgres17_opposite_component_models_preserve_both_financial_graphs() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     let [forward, reverse] = opposite_model_requests(&db).await;
     let before = wallet_balance(&db);
     db.execute_batch("CREATE FUNCTION financial_request_tag() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM set_config('application_name','phase1-financial-'||NEW.record_id::text,true); RETURN NEW; END $$; CREATE TRIGGER financial_request_tag BEFORE INSERT ON request_record FOR EACH ROW EXECUTE FUNCTION financial_request_tag();").await.unwrap();

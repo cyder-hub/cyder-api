@@ -1,14 +1,7 @@
 //! User search over persisted readonly credential masks without secret access.
 
-use diesel::{
-    QueryableByName,
-    sql_types::{BigInt, Nullable, Text},
-};
-
-use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
-
-use super::{UserAccountRow, UserAccountSnapshot, UserRepository, UserRepositoryError};
-
+use super::{UserRepository, UserRepositoryError};
+use crate::runtime::DatabaseRuntime;
 #[derive(Clone, Debug)]
 pub struct UserSearch {
     pub name: Option<String>,
@@ -28,21 +21,9 @@ impl Default for UserSearch {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UserSearchPage {
-    pub users: Vec<UserAccountSnapshot>,
-    pub total: i64,
-}
+pub type UserSearchPage = super::v2::UserPageV2;
 
-#[derive(QueryableByName)]
-struct CountRow {
-    #[diesel(sql_type = BigInt)]
-    value: i64,
-}
-
-const SEARCH_FILTER: &str = "($1 IS NULL OR lower(u.username) LIKE $1 ESCAPE '!' OR lower(u.nickname) LIKE $1 ESCAPE '!') AND ($2 IS NULL OR EXISTS(SELECT 1 FROM api_key k JOIN api_key_credential c ON c.api_key_id=k.id WHERE k.user_id=u.id AND lower(c.key_mask) LIKE $2 ESCAPE '!'))";
-
-fn pattern(value: Option<String>, before: bool, after: bool) -> Option<String> {
+pub(super) fn pattern(value: Option<String>, before: bool, after: bool) -> Option<String> {
     value.and_then(|value| {
         let trimmed = value.trim();
         if trimmed.is_empty() {
@@ -69,36 +50,7 @@ impl UserRepository {
     pub async fn search(
         database: &DatabaseRuntime,
         filter: UserSearch,
-    ) -> Result<UserSearchPage, UserRepositoryError> {
-        if !(1..=100).contains(&filter.limit) || filter.offset < 0 {
-            return Err(UserRepositoryError::InvalidSearch(
-                "invalid page bounds".into(),
-            ));
-        }
-        let name = pattern(filter.name, true, true);
-        let mask = pattern(filter.key_mask, true, true);
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-            Box::pin(async move {
-                let (total, rows) = async_db_execute!(connection as conn, no_models, {
-                    let total = diesel_async::RunQueryDsl::get_result::<CountRow>(
-                        diesel::sql_query(format!("SELECT COUNT(*) AS value FROM users u WHERE {SEARCH_FILTER}"))
-                            .bind::<Nullable<Text>,_>(name.clone())
-                            .bind::<Nullable<Text>,_>(mask.clone()), &mut **conn,
-                    ).await?.value;
-                    let rows = diesel_async::RunQueryDsl::load::<UserAccountRow>(
-                        diesel::sql_query(format!("{} WHERE {SEARCH_FILTER} ORDER BY u.username,u.id LIMIT $3 OFFSET $4", super::USER_ACCOUNT_SELECT))
-                            .bind::<Nullable<Text>,_>(name)
-                            .bind::<Nullable<Text>,_>(mask)
-                            .bind::<BigInt,_>(filter.limit)
-                            .bind::<BigInt,_>(filter.offset), &mut **conn,
-                    ).await?;
-                    Ok::<_, UserRepositoryError>((total, rows))
-                })?;
-                Ok(UserSearchPage {
-                    users: rows.into_iter().map(UserAccountRow::decode).collect::<Result<_,_>>()?,
-                    total,
-                })
-            })
-        }).await
+    ) -> Result<super::v2::UserPageV2, UserRepositoryError> {
+        super::v2::UserRepositoryV2::search(database, filter).await
     }
 }

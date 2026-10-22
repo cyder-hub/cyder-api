@@ -19,15 +19,15 @@ fn search_pattern(search: &str) -> String {
 fn options_cte(kind: StatisticsSelfOptionKind) -> String {
     let (identity, label, extra, partition) = match kind {
         StatisticsSelfOptionKind::Physical => (
-            "e.model_id",
-            "e.public_name",
-            "JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY'",
+            "r.model_id",
+            "mv.public_name",
+            "JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id",
             "id",
         ),
         StatisticsSelfOptionKind::Logical => (
             "r.logical_model_id",
-            "COALESCE(lv.public_name,rd.base_requested_model_name,r.requested_model_name)",
-            "LEFT JOIN request_record_detail rd ON rd.request_record_id=r.record_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id",
+            "lv.public_name",
+            "JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id",
             "id",
         ),
         StatisticsSelfOptionKind::ApiKey => ("r.api_key_id", "a.name", "", "id"),

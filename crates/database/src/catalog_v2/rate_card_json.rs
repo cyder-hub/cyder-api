@@ -1,5 +1,7 @@
 //! Current V4 JSON Rate Card persistence; no legacy graph reader or publication counters.
 
+pub mod v5;
+
 use crate::operation_audit::{
     DatabaseMutationAudit,
     mutation::{MutationAudit, append_mutation_audit},

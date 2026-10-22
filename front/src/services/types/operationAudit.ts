@@ -149,7 +149,8 @@ export type OperationTarget =
   | { kind: "PROVIDER_CREDENTIAL" | "PHYSICAL_MODEL"; provider_id: number; id: number }
   | { kind: "REQUEST_PATCH"; provider_id: number; model_id: number | null; id: number }
   | { kind: "PRICING_ADJUSTMENT"; model_id: number; id: number }
-  | { kind: "USER_KEY" | "USER_WALLET" | "USER_PLAN"; user_id: number; id: number }
+  | { kind: "USER_KEY"; user_id: number; id: number }
+  | { kind: "USER_WALLET" | "USER_PLAN"; user_id: number; id?: number }
   | { kind: "DIAGNOSTICS"; provider_id: number; model_id: number }
   | { kind: "REQUEST_ARTIFACT"; request_id: string; artifact_kind: "DOWNSTREAM_REQUEST" | "UPSTREAM_REQUEST" | "UPSTREAM_RESPONSE" | "DOWNSTREAM_RESPONSE" }
   | { kind: "FX" | "GROUP_POLICY" | "KEY_POLICY" | "DIAGNOSTIC_SETTINGS" | "STATISTICS" | "MODEL_BATCH" | "COST_ANALYSIS" | "NOTIFICATION_SETTINGS" };

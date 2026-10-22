@@ -6,19 +6,19 @@ pub(crate) use cyder_domain::enums::{ExecutionStage, ProxyErrorCode, TimeoutPhas
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CreditBalanceResponseDetail {
     currency: &'static str,
-    available_amount_micros: i64,
+    available_amount_picos: i64,
     next_replenishment_at: Option<i64>,
 }
 
 impl CreditBalanceResponseDetail {
     pub(crate) const fn new(
         currency: &'static str,
-        available_amount_micros: i64,
+        available_amount_picos: i64,
         next_replenishment_at: Option<i64>,
     ) -> Self {
         Self {
             currency,
-            available_amount_micros,
+            available_amount_picos,
             next_replenishment_at,
         }
     }
@@ -27,8 +27,8 @@ impl CreditBalanceResponseDetail {
         self.currency
     }
 
-    pub(crate) const fn available_amount_micros(self) -> i64 {
-        self.available_amount_micros
+    pub(crate) const fn available_amount_picos(self) -> i64 {
+        self.available_amount_picos
     }
 
     pub(crate) const fn next_replenishment_at(self) -> Option<i64> {

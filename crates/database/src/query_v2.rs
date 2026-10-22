@@ -4,8 +4,11 @@
 //! before they are joined to a request so a request with hosted tools still
 //! contributes exactly one request to pagination and statistics.
 
+#[path = "query_v2/self_records.rs"]
 mod self_records;
+#[path = "query_v2/self_wallet_pricing.rs"]
 mod self_wallet_pricing;
+#[path = "query_v2/usd.rs"]
 pub(crate) mod usd;
 pub use self_records::{
     UserRequestFilterOptionV1, UserRequestFilterOptionsV1, UserRequestFiltersV1, UserRequestPageV1,
@@ -31,6 +34,7 @@ use crate::{
 };
 use cyder_domain::api_key::{ApiKeyQuotaRollup, ApiKeyQuotaWindowKind, ApiKeyRollupBaseline};
 
+#[path = "query_v2/record_quantities.rs"]
 mod record_quantities;
 
 const MAX_PAGE_SIZE: i64 = 100;
@@ -326,24 +330,7 @@ pub struct RequestDiagnosticV2 {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct RequestStatV2 {
-    pub request_count: i64,
-    pub success_count: i64,
-    pub error_count: i64,
-    pub cancelled_count: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ProviderRuntimeV2 {
-    pub provider_id: i64,
-    pub request_count: i64,
-    pub success_count: i64,
-    pub error_count: i64,
-    pub cancelled_count: i64,
-    pub last_request_at: Option<i64>,
-    pub last_error_at: Option<i64>,
-}
+pub use crate::query_v2::{ProviderRuntimeV2, RequestStatV2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UsdWriteOutcome {

@@ -292,7 +292,7 @@ mod tests {
 
     #[tokio::test]
     async fn admission_does_not_consume_a_concurrency_lease() {
-        let database = TestDatabase::new_sqlite_default("r102-governance.sqlite").await;
+        let database = TestDatabase::new_sqlite_facts_only27("r102-governance.sqlite").await;
         let service = ApiKeyGovernanceService::new_with_clock(
             database.runtime(),
             Arc::new(MemoryApiKeyRuntimeStore::default()),

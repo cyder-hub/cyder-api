@@ -1,145 +1,170 @@
-use std::collections::BTreeMap;
-
 use super::*;
-use crate::service::{admin::mutation::AdminMutationRunner, catalog::CatalogService};
-use chrono::NaiveDate;
-use cyder_database::{
-    TestDatabase,
-    fx_rate::{FxAutomaticObservationInput, FxRateRepository},
+use crate::service::catalog::CatalogService;
+use chrono::{NaiveDate, Utc};
+use cyder_database::TestDatabase;
+use cyder_domain::{
+    fx::v2::{FxRefreshErrorCodeV2, FxRefreshStatusV2},
+    system_setting::{SystemSetting, SystemSettingValue},
 };
-use cyder_domain::fx::{FxObservationCandidate, FxRatio};
 
-fn source_state(
-    automatic_enabled: bool,
-    last_success_at: Option<i64>,
-    last_error_code: Option<&str>,
-) -> PersistedFxRateSourceState {
-    PersistedFxRateSourceState {
-        automatic_enabled,
-        revision: 3,
-        last_attempt_at: last_success_at,
-        last_success_at,
-        last_error_code: last_error_code.map(str::to_string),
-        updated_at: 1,
+fn state(
+    enabled: bool,
+    source: Option<FxSourceV2>,
+    success: Option<i64>,
+    error: bool,
+) -> FxRateState {
+    let setting =
+        SystemSetting::initialize(SystemSettingValue::FxAutomaticEnabled(enabled), 0).unwrap();
+    let candidate = source.map(|s| match s {
+        FxSourceV2::Manual => {
+            FxFactCandidateV2::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap()
+        }
+        FxSourceV2::Ecb => {
+            let d = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
+            FxFactCandidateV2::ecb(
+                d,
+                FxRatio::try_new(1, 1).unwrap(),
+                d,
+                FxRatio::try_new(7, 1).unwrap(),
+            )
+            .unwrap()
+        }
+    });
+    let control = FxControlStateV2::try_new(
+        setting,
+        candidate.map(|c| FxRateFactV2::try_new(1, c, 0).unwrap()),
+    )
+    .unwrap();
+    let mut refresh = FxRefreshStatusV2::default();
+    if let Some(at) = success {
+        refresh.begin(at).unwrap();
+        refresh.succeeded(at).unwrap();
     }
+    if error {
+        let at = success.unwrap_or(0) + 1;
+        refresh.begin(at).unwrap();
+        refresh
+            .failed(at, FxRefreshErrorCodeV2::FetchTimeout)
+            .unwrap();
+    }
+    FxRateState { control, refresh }
 }
-
 #[test]
 fn health_projector_covers_all_closed_states_and_exact_stale_boundary() {
-    assert_eq!(
-        project_status(source_state(true, None, None), None, None, None, 1).health,
-        FxSourceHealth::Missing
-    );
-    assert_eq!(
-        project_status(
-            source_state(true, None, Some("FETCH_TIMEOUT")),
-            None,
-            None,
-            None,
-            1
-        )
-        .health,
-        FxSourceHealth::FetchFailed
-    );
-    assert_eq!(
-        project_status(source_state(false, None, None), None, None, None, 1).health,
-        FxSourceHealth::Disabled
-    );
-    assert_eq!(
-        project_status(
-            source_state(true, Some(1), None),
-            Some(2),
-            Some(3),
-            Some(FxObservationKind::Manual),
-            1
-        )
-        .health,
-        FxSourceHealth::ManualOverride
-    );
-    assert_eq!(
-        project_status(
-            source_state(true, Some(1), None),
-            Some(2),
-            Some(3),
-            Some(FxObservationKind::Automatic),
+    for (state, now, want) in [
+        (state(true, None, None, false), 1, FxSourceHealth::Missing),
+        (
+            state(true, None, None, true),
+            1,
+            FxSourceHealth::FetchFailed,
+        ),
+        (
+            state(false, Some(FxSourceV2::Ecb), None, false),
+            1,
+            FxSourceHealth::Disabled,
+        ),
+        (
+            state(false, Some(FxSourceV2::Manual), None, false),
+            1,
+            FxSourceHealth::ManualOverride,
+        ),
+        (
+            state(true, Some(FxSourceV2::Ecb), None, false),
+            1,
+            FxSourceHealth::NotRefreshed,
+        ),
+        (
+            state(true, Some(FxSourceV2::Ecb), Some(1), false),
             1 + FX_STALE_AFTER_MS,
-        )
-        .health,
-        FxSourceHealth::Healthy
-    );
-    assert_eq!(
-        project_status(
-            source_state(true, Some(1), None),
-            Some(2),
-            Some(3),
-            Some(FxObservationKind::Automatic),
+            FxSourceHealth::Healthy,
+        ),
+        (
+            state(true, Some(FxSourceV2::Ecb), Some(1), false),
             2 + FX_STALE_AFTER_MS,
-        )
-        .health,
-        FxSourceHealth::Stale
-    );
-    assert_eq!(
-        project_status(
-            source_state(true, Some(1), Some("FETCH_TIMEOUT")),
-            Some(2),
-            Some(3),
-            Some(FxObservationKind::Automatic),
+            FxSourceHealth::Stale,
+        ),
+        (
+            state(true, Some(FxSourceV2::Ecb), Some(1), true),
             2,
-        )
-        .health,
-        FxSourceHealth::FetchFailed
+            FxSourceHealth::FetchFailed,
+        ),
+    ] {
+        let projected = project_status(&state, now);
+        assert_eq!(projected.health, want);
+        assert_eq!(projected.revision, state.control.pair().revision());
+        assert_eq!(
+            projected.current_fact_id,
+            state.control.pair().current_fact_id()
+        );
+    }
+    let persisted = project_status(&state(true, Some(FxSourceV2::Ecb), None, false), 1234);
+    assert!(
+        persisted.last_attempt_at.is_none()
+            && persisted.last_success_at.is_none()
+            && persisted.stale_age_ms.is_none()
     );
 }
-
+async fn service(db: &TestDatabase) -> (FxRateAdminService, Arc<AdminMutationRunner>) {
+    let runner = Arc::new(AdminMutationRunner::new(Arc::new(
+        CatalogService::new(db.runtime(), true).await,
+    )));
+    (
+        FxRateAdminService::new(
+            runner.clone(),
+            Arc::new(FxRateService::new(
+                db.runtime(),
+                Arc::new(reqwest::Client::new()),
+            )),
+        ),
+        runner,
+    )
+}
 #[tokio::test]
-async fn manual_mutation_is_cancellation_safe_and_emits_events_no_reason_or_rate() {
-    let database = TestDatabase::new_sqlite_default("r76-fx-admin-service.sqlite").await;
-    let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
-    let runner = Arc::new(AdminMutationRunner::new(catalog));
-    let service = FxRateAdminService::new(
-        Arc::clone(&runner),
-        Arc::new(FxRateService::new(
-            database.runtime(),
-            Arc::new(reqwest::Client::new()),
-        )),
-        CostAnalysisTimezone::parse("UTC").unwrap(),
-    );
-    assert_eq!(
-        service.status_at(1).await.unwrap().health,
-        FxSourceHealth::Missing
-    );
-    let result = service
-        .record_manual(RecordManualFxRateCommand {
-            operation_id: Uuid::parse_str("018f4f52-b6a1-7b5d-b5a1-010203040510").unwrap(),
-            base_currency: CurrencyCode::parse("USD").unwrap(),
-            quote_currency: CurrencyCode::parse("CNY").unwrap(),
-            rate_picos: 7_250_000_000_000,
-            reason: "private operator evidence".to_string(),
-        })
-        .await
-        .unwrap();
-    assert!(result.created);
+async fn manual_change_and_noop_emit_only_actual_change_events_without_private_inputs() {
+    let db = TestDatabase::new_sqlite_default("phase2-fx-admin-manual.sqlite").await;
+    let (service, runner) = service(&db).await;
+    let command = RecordManualFxRateCommand {
+        expected_revision: 0,
+        expected_fact_id: None,
+        rate_picos: 7_250_000_000_000,
+        reason: Some("private operator evidence".into()),
+    };
+    let result = service.record_manual(command.clone()).await.unwrap();
+    assert!(result.created && result.changed);
     assert_eq!(result.status.health, FxSourceHealth::ManualOverride);
+    assert!(!result.status.automatic_enabled);
+    assert_eq!(result.status.revision, 1);
+    assert_eq!(
+        (
+            result.fact.rate_numerator.as_str(),
+            result.fact.rate_denominator.as_str()
+        ),
+        ("29", "4")
+    );
     let events = runner.drain_mutation_events();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].event_name(), "manager.fx_rate_manual_recorded");
-    let field_names = events[0]
-        .fields()
-        .iter()
-        .map(|field| field.key())
-        .collect::<Vec<_>>();
     assert_eq!(
-        field_names,
-        vec!["base_currency", "quote_currency", "fact_id", "revision"]
+        events[0]
+            .fields()
+            .iter()
+            .map(|f| f.key())
+            .collect::<Vec<_>>(),
+        ["base_currency", "quote_currency", "fact_id", "revision"]
     );
     assert!(
         events[0]
             .fields()
             .iter()
-            .all(|field| !field.value().contains("private operator evidence"))
+            .all(|f| !f.value().contains("private operator evidence")
+                && !f.value().contains("7250000000000"))
     );
+    let retry = service.record_manual(command).await.unwrap();
+    assert!(!retry.created && !retry.changed);
+    assert_eq!(retry.fact, result.fact);
+    assert!(runner.drain_mutation_events().is_empty());
+    db.runtime().close_and_drain().await;
 }
-
 #[test]
 fn fx_rate_mutation_event_keys_are_operation_specific_and_exhaustive() {
     assert_eq!(
@@ -147,94 +172,148 @@ fn fx_rate_mutation_event_keys_are_operation_specific_and_exhaustive() {
             FxRateMutationEventKind::ManualRecorded,
             FxRateMutationEventKind::AutomaticSourceEnabled,
             FxRateMutationEventKind::AutomaticSourceDisabled,
-            FxRateMutationEventKind::RefreshCompleted,
+            FxRateMutationEventKind::RefreshCompleted
         ]
         .map(FxRateMutationEventKind::event_name),
         [
             "manager.fx_rate_manual_recorded",
             "manager.fx_rate_automatic_source_enabled",
             "manager.fx_rate_automatic_source_disabled",
-            "manager.fx_rate_refresh_completed",
+            "manager.fx_rate_refresh_completed"
         ]
-    );
+    )
 }
-
-fn automatic_input(at: i64, cny_numerator: i64, marker: u8) -> FxAutomaticObservationInput {
-    let legs = [
-        (
-            CurrencyCode::parse("CNY").unwrap(),
-            FxRatio::try_new(cny_numerator, 4).unwrap(),
-        ),
-        (
-            CurrencyCode::parse("USD").unwrap(),
-            FxRatio::try_new(5, 4).unwrap(),
-        ),
-        (
-            CurrencyCode::parse("JPY").unwrap(),
-            FxRatio::try_new(150, 1).unwrap(),
-        ),
-        (
-            CurrencyCode::parse("GBP").unwrap(),
-            FxRatio::try_new(4, 5).unwrap(),
-        ),
-    ]
-    .into_iter()
-    .collect::<BTreeMap<_, _>>();
-    let date = NaiveDate::from_ymd_opt(2026, 8, 24).unwrap();
-    let candidate = FxObservationCandidate::ecb(date, date, at, &legs).unwrap();
-    FxAutomaticObservationInput::try_new(candidate, at, at, [marker; 32]).unwrap()
-}
-
 #[tokio::test]
-async fn current_rates_choose_each_pair_without_global_page_or_float_inversion() {
-    let database = TestDatabase::new_sqlite_default("r76-fx-current-rates.sqlite").await;
-    for (index, at) in [100, 200, 300, 400, 500, 600].into_iter().enumerate() {
-        FxRateRepository::append_automatic(
-            database.runtime().as_ref(),
-            automatic_input(at, 35 + index as i64, index as u8 + 1),
+async fn current_rates_return_one_effective_fact_and_exact_inverse_without_history_graph() {
+    let db = TestDatabase::new_sqlite_default("phase2-fx-admin-current.sqlite").await;
+    let at = Utc::now().timestamp_millis() - 1000;
+    let date = NaiveDate::from_ymd_opt(2026, 10, 20).unwrap();
+    let mut last = None;
+    for index in 0..6 {
+        let state = Repository::control(&db).await.unwrap();
+        let c = FxFactCandidateV2::ecb(
+            date,
+            FxRatio::try_new(5, 4).unwrap(),
+            date,
+            FxRatio::try_new(35 + index, 4).unwrap(),
         )
-        .await
         .unwrap();
+        let r = Repository::publish_automatic(&db, state.begin_automatic().unwrap(), c, at + index)
+            .await
+            .unwrap();
+        last = r.state.current().cloned();
     }
-    FxRateRepository::append_automatic(
-        database.runtime().as_ref(),
-        automatic_input(i64::MAX / 2, 999, 99),
+    let state = Repository::control(&db).await.unwrap();
+    Repository::publish_automatic(
+        &db,
+        state.begin_automatic().unwrap(),
+        FxFactCandidateV2::ecb(
+            date,
+            FxRatio::try_new(1, 1).unwrap(),
+            date,
+            FxRatio::try_new(999, 1).unwrap(),
+        )
+        .unwrap(),
+        i64::MAX / 2,
     )
     .await
     .unwrap();
-
-    let catalog = Arc::new(CatalogService::new(database.runtime(), true).await);
-    let runner = Arc::new(AdminMutationRunner::new(catalog));
-    let service = FxRateAdminService::new(
-        Arc::clone(&runner),
-        Arc::new(FxRateService::new(
-            database.runtime(),
-            Arc::new(reqwest::Client::new()),
-        )),
-        CostAnalysisTimezone::parse("UTC").unwrap(),
+    let (service, _) = service(&db).await;
+    let result = service.current().await.unwrap();
+    let current = result.current.unwrap();
+    assert_eq!(current.id, last.unwrap().id());
+    assert_eq!(
+        (
+            current.rate_numerator.as_str(),
+            current.rate_denominator.as_str()
+        ),
+        ("8", "1")
     );
-    let current = service.current().await.unwrap();
-    assert_eq!(current.pairs.len(), 4);
+    let inverse = result.inverse.unwrap();
+    assert_eq!(
+        (
+            inverse.rate_numerator.as_str(),
+            inverse.rate_denominator.as_str()
+        ),
+        ("1", "8")
+    );
+    let json = serde_json::to_value(service.current().await.unwrap()).unwrap();
+    assert!(json.get("pairs").is_none());
+    assert!(json["current"].get("observation_id").is_none());
+    assert!(json["current"].get("derivation").is_none());
+    db.runtime().close_and_drain().await;
+}
 
-    let cny = &current.pairs[0];
-    assert_eq!(cny.base_currency, "USD");
-    assert_eq!(cny.quote_currency, "CNY");
-    assert_eq!(cny.status, FxCurrentPairStatus::Available);
-    assert_eq!(cny.history.len(), 5);
-    assert_eq!(cny.current.as_ref().unwrap().observed_at, 600);
-    assert_eq!(cny.current.as_ref().unwrap().rate_numerator, "8");
-    assert_eq!(cny.current.as_ref().unwrap().rate_denominator, "1");
-    assert_eq!(cny.history[4].observed_at, 200);
+#[tokio::test]
+async fn configuration_noop_preserves_verified_actor_permission_checks() {
+    use crate::service::admin::model::audit_tests::actor;
+    use cyder_domain::user::UserOperation;
+    let db = TestDatabase::new_sqlite_default("phase2-fx-actor-permission.sqlite").await;
+    let (service, runner) = service(&db).await;
+    for enabled in [true, false] {
+        let result = service
+            .configure_automatic_source_audited(
+                &actor(UserOperation::ProviderManagement),
+                ConfigureAutomaticFxSourceCommand {
+                    expected_revision: 0,
+                    expected_fact_id: None,
+                    enabled,
+                },
+            )
+            .await;
+        assert!(
+            matches!(result, Err(FxRateAdminError::AuditUnavailable(_))),
+            "both no-op and mutation require PricingManagement"
+        );
+    }
+    let state = service.status().await.unwrap();
+    assert!(state.automatic_enabled);
+    assert_eq!(state.revision, 0);
+    assert!(state.current_fact_id.is_none());
+    assert!(runner.drain_mutation_events().is_empty());
+    db.runtime().close_and_drain().await;
+}
 
-    let eur = &current.pairs[1];
-    assert_eq!(eur.current.as_ref().unwrap().source_base_currency, "EUR");
-    assert_eq!(eur.current.as_ref().unwrap().source_quote_currency, "USD");
-    assert!(eur.current.as_ref().unwrap().inverted);
-    assert_eq!(eur.current.as_ref().unwrap().rate_numerator, "4");
-    assert_eq!(eur.current.as_ref().unwrap().rate_denominator, "5");
-    assert!(current.pairs.iter().all(|pair| {
-        pair.current
-            .as_ref()
-            .is_some_and(|point| point.observed_at < i64::MAX / 2)
-    }));
+#[tokio::test]
+async fn complete_toggle_target_returns_actual_pair_without_overflowing_stale_expected_revision() {
+    use crate::service::admin::model::audit_tests::actor;
+    use cyder_domain::user::UserOperation;
+    let db = TestDatabase::new_sqlite_default("phase2-fx-noop-max-revision.sqlite").await;
+    let (service, runner) = service(&db).await;
+    let principal = actor(UserOperation::PricingManagement);
+    let outcome = service
+        .configure_automatic_source_audited(
+            &principal,
+            ConfigureAutomaticFxSourceCommand {
+                expected_revision: i64::MAX,
+                expected_fact_id: Some(i64::MAX),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.outcome, FxRefreshResultKind::Unchanged);
+    assert_eq!(outcome.status.revision, 0);
+    assert!(outcome.status.current_fact_id.is_none());
+    assert!(
+        outcome.status.last_attempt_at.is_none(),
+        "complete targets do not fetch"
+    );
+    let changed = service
+        .configure_automatic_source_audited(
+            &principal,
+            ConfigureAutomaticFxSourceCommand {
+                expected_revision: i64::MAX,
+                expected_fact_id: Some(i64::MAX),
+                enabled: false,
+            },
+        )
+        .await;
+    assert!(matches!(
+        changed,
+        Err(FxRateAdminError::SourceStateConflict)
+    ));
+    assert_eq!(service.status().await.unwrap(), outcome.status);
+    assert!(runner.drain_mutation_events().is_empty());
+    db.runtime().close_and_drain().await;
 }

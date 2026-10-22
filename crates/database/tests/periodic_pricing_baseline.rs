@@ -67,7 +67,8 @@ fn retained_snapshot(connection: &mut SqliteConnection) -> String {
 
 #[tokio::test]
 async fn retained_v2_timeline_and_settled_finance_survive_full_current_schema() {
-    let database = TestDatabase::new_sqlite_default("retained-periodic-pricing.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("retained-periodic-pricing.sqlite").await;
     fixture::seed(&database).await;
     let now = fixture::at("2026-09-23T00:00:00Z");
     let card = CatalogV2Repository::get_rate_card(&database, fixture::RATE_CARD_ID, now)

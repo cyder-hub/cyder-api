@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, extname, normalize } from "node:path";
 import { productionConsole, root, wait } from "./helpers/productionConsole.mjs";
-import { addPricingTier as addTier, createEmptyPricingV4Editor, buildPricingV4Payload } from "../../src/pages/rate-card/composables/pricingProfileV4Editor.ts";
+import { addPricingTier as addTier, createEmptyPricingV5Editor, buildPricingV5Payload } from "../../src/pages/rate-card/composables/pricingProfileV5Editor.ts";
 
 const temporary = mkdtempSync(join(tmpdir(), "cyder-phase1-pricing-component-"));
 const dist = join(temporary, "dist"), frontRoot = join(root, "front");
@@ -32,7 +32,7 @@ try {
   const now = Date.now();
   const calendarPayload = { timezone: "America/New_York", rules: [{ rule_key: "weekend", name: "Weekend hour", day_kind: "SATURDAY_AND_SUNDAY", intervals: [{ start_minute: 60, end_minute: 120 }] }], include_dates: [{ date: "2026-12-31", rule_key: "weekend" }], exclude_dates: ["2026-11-02"] };
   let calendar = ok(await api("POST", "/api/admin/pricing-schedule/", { name: "Current calendar", description: null, effective_from: now - 120000, payload: calendarPayload }, access), "calendar seed through real API");
-  const image = createEmptyPricingV4Editor("IMAGE_GENERATION");
+  const image = createEmptyPricingV5Editor("IMAGE_GENERATION");
   image.mode = "SCHEDULED"; image.scheduleId = calendar.id; image.effectiveFromUtc = new Date(now - 60000).toISOString();
   addTier(image); image.tiers[0].threshold = "100";
   for (const band of [image.base, ...image.tiers]) for (const item of band.items) { item.flatPrimaryAmount = "0.000000000001"; item.flatAlternateAmount = "0.000000000002"; }
@@ -41,7 +41,7 @@ try {
     Object.assign(item.specRows[0], { width: "1024", height: "1024", primaryAmount: "0.123456789012", alternateAmount: "0.023456789012" });
     item.specDefaultEnabled = true; item.specPrimaryDefaultAmount = "0.345678901234"; item.specAlternateDefaultAmount = "0.045678901234";
   }
-  const built = buildPricingV4Payload(image, "IMAGE_GENERATION", now - 86400000); assert.equal(built.ok, true);
+  const built = buildPricingV5Payload(image, "IMAGE_GENERATION", now - 86400000); assert.equal(built.ok, true);
   let card = ok(await api("POST", "/api/admin/rate-card", { name: "Current V4 images", description: null, scene: "IMAGE_GENERATION", currency_code: "USD", pricing_schema_version: 4, effective_from: built.effectiveFrom, schedule_id: built.scheduleId, pricing: built.pricing }, access), "V4 scheduled spec/tier card");
   const originalPrice = structuredClone(card.versions[0].pricing);
   const provider = ok(await api("POST", "/api/admin/provider", { name: "Pricing Provider", provider_key: "pricing-provider", channel_type: "OPENAI", channel_config: { channel_type: "OPENAI", config: { base_url_override: "http://127.0.0.1:9/v1", use_proxy: false, generation_api_policy: { default_api: "chat_completions", disabled_apis: [] } } } }, access), "Provider");

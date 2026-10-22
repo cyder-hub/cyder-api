@@ -40,6 +40,16 @@ tempfile = "3.24.0"
 tokio = { version = "1.49.0", features = ["full", "test-util"] }
 
 [[test]]
+name = "database_refactor_phase2_migration"
+path = "tests/database_refactor_phase2_migration.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_fx"
+path = "tests/phase2_fx.rs"
+required-features = ["test-support"]
+
+[[test]]
 name = "pre1_operation_audit"
 path = "tests/pre1_operation_audit.rs"
 
@@ -298,4 +308,43 @@ required-features = ["test-support"]
 [[test]]
 name = "phase1_sensitive_hit_only"
 path = "tests/phase1_sensitive_hit_only.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_wallet"
+path = "tests/phase2_wallet.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_replenishment"
+path = "tests/phase2_replenishment.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_users"
+path = "tests/phase2_users.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_dispatch_selection"
+path = "tests/phase2_dispatch_selection.rs"
+
+[[test]]
+name = "phase2_terminal"
+path = "tests/phase2_terminal.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_requests"
+path = "tests/phase2_requests.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_statistics"
+path = "tests/phase2_statistics.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase2_compatibility"
+path = "tests/phase2_compatibility.rs"
 required-features = ["test-support"]

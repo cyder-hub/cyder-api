@@ -83,7 +83,7 @@ pub enum ManagerApiError {
     UserCommandSavedResultUnavailable {
         user_id: i64,
         resource: crate::service::admin::user::UserSavedResource,
-        id: i64,
+        id: Option<i64>,
         revision: i64,
     },
     UserGroupRevisionConflict,
@@ -208,7 +208,7 @@ impl From<crate::service::user_keys::UserKeyCommandError> for ManagerApiError {
             } => Self::UserCommandSavedResultUnavailable {
                 user_id,
                 resource: crate::service::admin::user::UserSavedResource::Key,
-                id: key_id,
+                id: Some(key_id),
                 revision,
             },
         }
@@ -288,6 +288,7 @@ impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError 
 
 impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::user::UserAdminError) -> Self {
+        #[cfg(test)]
         use crate::service::admin::credit_account::{
             CreditAccountAdminError, CreditAccountAdminFailure,
         };
@@ -296,6 +297,7 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
         use cyder_database::user::UserRepositoryError;
         fn repository(error: UserRepositoryError) -> ManagerApiError {
             match error {
+                UserRepositoryError::Plan(error) => plan(error),
                 UserRepositoryError::InvalidUser(error) => {
                     ManagerApiError::ParamInvalid(Some(error.to_string()))
                 }
@@ -356,6 +358,29 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                 UserRepositoryError::Runtime(error) => error.into(),
             }
         }
+        fn plan(
+            error: cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2,
+        ) -> ManagerApiError {
+            use cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2 as E;
+            use cyder_domain::credit::v2::CreditErrorV2 as D;
+            match error {
+                E::UserNotFound(id) | E::PlanNotFound(id) => {
+                    ManagerApiError::NotFound(Some(format!("User or plan {id} was not found")))
+                }
+                E::Domain(D::Conflict) => {
+                    ManagerApiError::DatabaseDup(Some("plan configuration revision changed".into()))
+                }
+                E::Domain(D::Overflow) => {
+                    ManagerApiError::ParamInvalid(Some("plan amount or revision overflows".into()))
+                }
+                E::Domain(D::Integrity(_)) | E::Database(_) => {
+                    ManagerApiError::DatabaseFatal(Some("plan aggregate is inconsistent".into()))
+                }
+                E::Persistence(error) => error.into(),
+                E::Domain(error) => ManagerApiError::ParamInvalid(Some(error.to_string())),
+            }
+        }
+        #[cfg(test)]
         fn replenishment(
             error: cyder_database::credit_replenishment::CreditReplenishmentRepositoryError,
         ) -> ManagerApiError {
@@ -451,8 +476,11 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             }
             UserAdminError::Repository(error) => repository(error),
             UserAdminError::Persistence(error) => error.into(),
+            UserAdminError::Plan(error) => plan(error),
+            #[cfg(test)]
             UserAdminError::Replenishment(error) => replenishment(error),
             UserAdminError::Policy(UserPolicyUpdateError::Repository(error)) => repository(error),
+            #[cfg(test)]
             UserAdminError::Policy(UserPolicyUpdateError::Replenishment(error)) => {
                 replenishment(error)
             }
@@ -515,7 +543,7 @@ impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiEr
             RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RateCardAdminError::NotFound(message) => Self::NotFound(message),
             RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
-            RateCardAdminError::ContractV4(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::ContractV5(error) => Self::ParamInvalid(Some(error.to_string())),
             RateCardAdminError::Lifecycle(error) => Self::ParamInvalid(Some(error.to_string())),
             RateCardAdminError::ScheduleCatalog(error) => Self::StoreError(Some(error.to_string())),
             RateCardAdminError::Internal(error) => Self::StoreError(Some(error)),
@@ -1240,7 +1268,11 @@ impl IntoResponse for ManagerApiError {
                         (1550, "USER_KEY_COMMITTED_RESULT_UNAVAILABLE", "USER_KEY")
                     }
                 };
-                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":code,"symbol":symbol,"msg":"User command saved; read back current state before a new command","committed":true,"resource":{"type":kind,"user_id":user_id,"id":id,"revision":revision}}))).into_response();
+                let mut resource = json!({"type":kind,"user_id":user_id,"revision":revision});
+                if let Some(id) = id {
+                    resource["id"] = json!(id);
+                }
+                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"code":code,"symbol":symbol,"msg":"User command saved; read back current state before a new command","committed":true,"resource":resource}))).into_response();
             }
             ManagerApiError::RuntimeSyncFailed(resource) => {
                 let resource = match resource {
@@ -1431,6 +1463,35 @@ mod tests {
 
     use super::{ManagerApiError, ManagerLogicalModelTargetReference, ManagerRuntimeSyncResource};
     use cyder_database::error::PersistenceError;
+
+    #[tokio::test]
+    async fn saved_user_children_preserve_real_key_ids_and_user_owned_wallet_plan_identity() {
+        use crate::service::admin::user::{UserAdminError, UserSavedResource};
+        for (kind, id, code) in [
+            (UserSavedResource::Wallet, None, 1548),
+            (UserSavedResource::Plan, None, 1549),
+            (UserSavedResource::Key, Some(99), 1550),
+        ] {
+            let response = ManagerApiError::from(UserAdminError::SavedCommand {
+                user_id: 7,
+                resource: kind,
+                id,
+                revision: 3,
+            })
+            .into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = to_bytes(response.into_body(), 2048).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(json["code"], code);
+            assert_eq!(json["committed"], true);
+            assert_eq!(json["resource"]["user_id"], 7);
+            assert_eq!(json["resource"]["revision"], 3);
+            assert_eq!(
+                json["resource"].get("id").cloned(),
+                id.map(serde_json::Value::from)
+            );
+        }
+    }
 
     #[tokio::test]
     async fn phase1_provider_credential_conflict_returns_409_with_actual_identity_and_revision() {

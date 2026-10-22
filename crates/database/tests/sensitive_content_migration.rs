@@ -5,13 +5,13 @@ use cyder_database::TestDatabase;
 
 #[tokio::test]
 async fn sqlite_sensitive_content_upgrade_preserves_history_and_is_idempotent() {
-    let database = TestDatabase::new_sqlite_default("sensitive-upgrade.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("sensitive-upgrade.sqlite").await;
     fixture::assert_upgrade(&database).await;
     database.runtime().close_and_drain().await;
 }
 #[tokio::test]
 async fn sqlite_sensitive_content_failed_tail_rolls_back_both_tables_and_registration() {
-    let database = TestDatabase::new_sqlite_default("sensitive-rollback.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("sensitive-rollback.sqlite").await;
     fixture::assert_rollback(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -19,7 +19,8 @@ async fn sqlite_sensitive_content_failed_tail_rolls_back_both_tables_and_registr
 async fn sqlite_sensitive_content_supported_16_17_18_origins_reach_current_schema() {
     for steps in 16..=18 {
         let database =
-            TestDatabase::new_sqlite_default(&format!("sensitive-origin-{steps}.sqlite")).await;
+            TestDatabase::new_sqlite_source16_default(&format!("sensitive-origin-{steps}.sqlite"))
+                .await;
         fixture::install(&database, steps).await;
         drop(fixture::start(&database).unwrap());
         assert_eq!(fixture::markers(&database).len(), 27);
@@ -42,7 +43,8 @@ async fn sqlite_sensitive_content_unknown_and_broken_registrations_are_rejected(
             "DELETE FROM __diesel_schema_migrations WHERE version='20260929120000'",
         ),
     ] {
-        let database = TestDatabase::new_sqlite_default(&format!("sensitive-{name}.sqlite")).await;
+        let database =
+            TestDatabase::new_sqlite_source16_default(&format!("sensitive-{name}.sqlite")).await;
         fixture::current(&database).await;
         database.execute_batch(sql).await.unwrap();
         let before = fixture::markers(&database);
@@ -70,7 +72,7 @@ fn sqlite_sensitive_content_empty_startup_reaches_current_schema_without_enablin
             .get_result::<Count>(&mut conn)
             .unwrap()
             .count,
-        28
+        29
     );
     assert_eq!(
         diesel::sql_query("SELECT COUNT(*) AS count FROM user_sensitive_content_policy")

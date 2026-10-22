@@ -13,6 +13,7 @@ try {
   const provider = (key) => ({ provider_key: key, name: key, is_enabled: true, channel_type: "OPENAI", channel_config: config, credential_selection_mode: "QUEUE" });
   const auxiliary = app.ok(await app.api("POST", "/api/admin/provider", provider("model-audit-fault-fixture"), admin.access_token), "auxiliary fixture");
   const target = app.ok(await app.api("POST", "/api/admin/provider", provider("browser-audited-model-provider"), admin.access_token), "target Provider");
+  const auxiliaryVersion = database(app.dbPath,"import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT current_version_id FROM provider WHERE id=?',(int(sys.argv[2]),)).fetchone()[0]));c.close()",[String(auxiliary.id)]);
   const page = await app.tab();
   await page.login("admin", password);
   await page.navigate(`/app/admin/provider/edit/${target.id}`);
@@ -24,8 +25,8 @@ try {
   database(app.dbPath, String.raw`import sqlite3,sys
 c=sqlite3.connect(sys.argv[1]); aux=int(sys.argv[2]); assert c.execute('SELECT COUNT(*) FROM provider WHERE id=?',(aux,)).fetchone()[0]==1
 c.executescript(f"""CREATE TRIGGER browser_model_catalog_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND NEW.phase='COMMITTED' AND (SELECT operation_kind FROM operation_audit WHERE id=NEW.operation_id)='MODEL_CREATE' BEGIN
-INSERT INTO provider_version(id,provider_id,version_no,name,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
-SELECT 90000002,provider_id,version_no+1,name,is_enabled,credential_selection_mode,created_at,channel_type,2,json_set(config_json,'$.fixture_invalid',1) FROM provider_version WHERE id=(SELECT current_version_id FROM provider WHERE id={aux});
+INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
+SELECT 90000002,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,2,json_set(config_json,'$.fixture_invalid',1) FROM provider_version WHERE id=(SELECT current_version_id FROM provider WHERE id={aux});
 UPDATE provider SET current_version_id=90000002,revision=revision+1 WHERE id={aux}; END;"""); c.close()`, [String(auxiliary.id)]);
   const before = page.requests.length;
   await page.click("[role=dialog] button", messages.common.save);
@@ -44,7 +45,7 @@ print(json.dumps({'id':m[0][0],'revision':m[0][1],'profiles':c.execute('SELECT C
   assert.equal(page.requests.slice(before).filter(({ url, method }) => method === "POST" && new URL(url).pathname === "/api/admin/model").length, 1, "committed creation is not replayed");
   assert.ok(await page.eval("document.body.textContent.includes('browser-audited-model')"), "readback retains the saved Model identity");
   database(app.dbPath, String.raw`import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]); c.execute('DROP TRIGGER browser_model_catalog_fault'); c.execute('UPDATE provider SET current_version_id=? WHERE id=?',(int(sys.argv[2]),int(sys.argv[3]))); c.commit(); c.close()`, [String(auxiliary.current_version_id), String(auxiliary.id)]);
+c=sqlite3.connect(sys.argv[1]); c.execute('DROP TRIGGER browser_model_catalog_fault'); c.execute('UPDATE provider SET current_version_id=? WHERE id=?',(int(sys.argv[2]),int(sys.argv[3]))); c.commit(); c.close()`, [String(auxiliaryVersion), String(auxiliary.id)]);
   await page.navigate(`/app/admin/model/edit/${saved.id}`);
   await page.wait("document.querySelector('#upstream_model_name')?.value === 'browser-audited-model'", "saved Model edit readback");
   await page.viewport(390, 844);

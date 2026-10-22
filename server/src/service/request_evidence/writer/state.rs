@@ -370,11 +370,12 @@ impl WriterShared {
         outcome: EvidenceSubmissionOutcome,
         attempt_count: u32,
         error_category: Option<EvidenceErrorCategory>,
+        post_commit_notification: bool,
     ) {
         let now = now_ms();
         let mut gap_reason = None;
         let mut task_tick_succeeded = false;
-        let mut completes_sequence = true;
+        let mut completes_sequence = !post_commit_notification;
         let mut state = self
             .state
             .lock()

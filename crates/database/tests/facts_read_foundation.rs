@@ -252,12 +252,12 @@ async fn matrix(db: &TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_fact_read_is_bounded_exact_owned_and_snapshot_consistent() {
-    matrix(&TestDatabase::new_sqlite_default("facts-read-foundation.sqlite").await).await;
+    matrix(&TestDatabase::new_sqlite_source16_default("facts-read-foundation.sqlite").await).await;
 }
 #[tokio::test]
 #[ignore = "requires named loopback PG17 cyder_facts_read_foundation_test"]
 async fn postgres17_fact_read_is_bounded_exact_owned_and_snapshot_consistent() {
     let url = fixture::baseline::accounting::dedicated_postgres_url(PG_NAME);
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_NAME, "postgres");
-    matrix(&TestDatabase::new_postgres(&url).await).await;
+    matrix(&TestDatabase::new_postgres_source16(&url).await).await;
 }

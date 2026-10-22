@@ -1,6 +1,6 @@
-//! Current V21 financial read columns, independent of repository projections. Nullable
-//! amounts remain distinct from zero and binary evidence uses identical hex on
-//! both engines. Generated ledger IDs are checked separately within each DB.
+//! Current29 financial facts and price configuration, independent of read DTOs.
+//! Every selected column comes from the approved manifest. JSON arrays preserve
+//! NULL and exact integer text; Artifact lifecycle has a separate runtime owner.
 
 use cyder_database::{TestDatabase, runtime::DatabaseBackendKind};
 use diesel::{
@@ -27,37 +27,72 @@ pub fn rows(database: &TestDatabase, sql: &str) -> Vec<String> {
 }
 
 pub fn finance(database: &TestDatabase) -> Value {
-    let hex = |column: &str| match database.backend() {
-        DatabaseBackendKind::Sqlite => format!("lower(hex({column}))"),
-        DatabaseBackendKind::Postgres => format!("encode({column},'hex')"),
-    };
-    let mut value = json!({});
-    let queries = [
-        ("requests", format!("SELECT record_id || ':' || evidence_schema_version || ':' || status || ':' || received_at || ':' || persisted_at || ':' || {} || ':' || {} AS value FROM request_record ORDER BY record_id",hex("evidence_content_sha256"),hex("canonical_request_sha256"))),
-        ("cost_facts", format!("SELECT request_record_id || ':' || schema_version || ':' || status || ':' || pricing_at || ':' || {} || ':' || {} AS value FROM cost_fact ORDER BY request_record_id",hex("input_fingerprint"),hex("canonical_sha256"))),
-        ("components", "SELECT request_record_id || ':' || component_ordinal || ':' || status || ':' || billing_mode || ':' || COALESCE(currency_code,'~') || ':' || COALESCE(CAST(known_subtotal_picos AS TEXT),'~') || ':' || COALESCE(CAST(adjusted_subtotal_picos AS TEXT),'~') || ':' || COALESCE(CAST(rate_card_id AS TEXT),'~') || ':' || COALESCE(CAST(rate_card_version_id AS TEXT),'~') || ':' || COALESCE(price_profile,'~') AS value FROM cost_component ORDER BY request_record_id,component_ordinal".into()),
-        ("lines", "SELECT request_record_id || ':' || component_ordinal || ':' || line_ordinal || ':' || selector_kind || ':' || quantity || ':' || pricing_quantity || ':' || unit_amount_picos || ':' || amount_picos AS value FROM cost_line ORDER BY request_record_id,component_ordinal,line_ordinal".into()),
-        ("settlements", "SELECT request_record_id || ':' || schema_version || ':' || credit_account_id || ':' || status || ':' || account_currency_code || ':' || COALESCE(CAST(converted_amount_picos AS TEXT),'~') || ':' || CASE WHEN unknown_exposure_added THEN '1' ELSE '0' END AS value FROM credit_settlement ORDER BY request_record_id".into()),
-        ("settlement_components", "SELECT request_record_id || ':' || component_ordinal || ':' || COALESCE(source_currency_code,'~') || ':' || COALESCE(CAST(source_amount_picos AS TEXT),'~') || ':' || COALESCE(fx_kind,'~') || ':' || COALESCE(CAST(fx_rate_fact_id AS TEXT),'~') || ':' || COALESCE(CAST(fx_numerator AS TEXT),'~') || ':' || COALESCE(CAST(fx_denominator AS TEXT),'~') || ':' || account_currency_code || ':' || COALESCE(CAST(converted_amount_picos AS TEXT),'~') || ':' || COALESCE(issue_code,'~') AS value FROM credit_settlement_component ORDER BY request_record_id,component_ordinal".into()),
-        ("ledger", "SELECT COALESCE(CAST(request_record_id AS TEXT),'~') || ':' || credit_account_id || ':' || kind || ':' || amount_picos AS value FROM credit_transaction ORDER BY COALESCE(request_record_id,-1),id".into()),
-        ("accounts", "SELECT a.id || ':' || a.currency_code || ':' || a.status || ':' || b.revision || ':' || b.available_amount_picos || ':' || b.consumed_amount_picos || ':' || b.unknown_exposure_count AS value FROM credit_account a JOIN credit_balance_projection b ON b.credit_account_id=a.id ORDER BY a.id".into()),
-        ("fx", "SELECT id || ':' || observation_id || ':' || base_currency || ':' || quote_currency || ':' || rate_numerator || ':' || rate_denominator || ':' || effective_at AS value FROM fx_rate_fact ORDER BY id".into()),
-        ("rate_versions", format!("SELECT id || ':' || rate_card_id || ':' || effective_from || ':' || pricing_schema_version || ':' || {} AS value FROM rate_card_version ORDER BY id",hex("canonical_sha256"))),
-        ("schedule_versions", format!("SELECT id || ':' || schedule_id || ':' || effective_from || ':' || schedule_payload || ':' || {} AS value FROM pricing_schedule_version ORDER BY id",hex("canonical_sha256"))),
-        ("schedule_refs", format!("SELECT request_record_id || ':' || component_ordinal || ':' || rate_card_id || ':' || rate_card_version_id || ':' || schedule_id || ':' || schedule_version_id || ':' || {} || ':' || CASE WHEN matched THEN '1' ELSE '0' END AS value FROM cost_component_schedule_ref ORDER BY request_record_id,component_ordinal",hex("schedule_sha256"))),
-        ("retained_profiles", "SELECT id || ':' || profile_id || ':' || accounting_mode || ':' || COALESCE(CAST(rate_card_id AS TEXT),'~') AS value FROM model_billing_profile_version ORDER BY id".into()),
-        ("deleted_models", "SELECT id || ':' || current_public_name || ':' || deleted_at AS value FROM model WHERE deleted_at IS NOT NULL ORDER BY id".into()),
-        ("totals", "SELECT 'requests:' || COUNT(*) AS value FROM request_record UNION ALL SELECT 'amount:' || currency_code || ':' || SUM(adjusted_subtotal_picos) AS value FROM cost_component WHERE currency_code IS NOT NULL GROUP BY currency_code ORDER BY value".into()),
-    ];
-    for (name, sql) in queries {
-        value[name] = json!(rows(database, &sql));
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../crates/database/tests/fixtures/database_refactor_phase2/target-manifest.json"
+    ))
+    .unwrap();
+    let mut snapshot = json!({});
+    for table in [
+        "request_record",
+        "request_record_data",
+        "request_record_tool",
+        "credit_account",
+        "credit_transaction",
+        "credit_adjustment_receipt",
+        "credit_replenishment_plan",
+        "credit_replenishment_plan_version",
+        "credit_replenishment_cycle",
+        "fx_rate_fact",
+        "rate_card",
+        "rate_card_version",
+        "pricing_schedule",
+        "pricing_schedule_version",
+        "model_billing_profile_version",
+        "model",
+    ] {
+        let columns = manifest["tables"][table]["columns"].as_array().unwrap();
+        let expressions = columns
+            .iter()
+            .map(|column| {
+                let name = column["name"].as_str().unwrap();
+                let quoted = format!("\"{name}\"");
+                match (database.backend(), column["sqlite_type"].as_str().unwrap()) {
+                    (DatabaseBackendKind::Sqlite, "BLOB") => format!(
+                        "CASE WHEN {quoted} IS NULL THEN NULL ELSE lower(hex({quoted})) END"
+                    ),
+                    (DatabaseBackendKind::Postgres, "BLOB") => format!("encode({quoted},'hex')"),
+                    _ => quoted,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut keys = columns
+            .iter()
+            .filter_map(|column| {
+                let position = column["pk_position"].as_u64().unwrap();
+                (position > 0).then(|| (position, column["name"].as_str().unwrap()))
+            })
+            .collect::<Vec<_>>();
+        keys.sort_by_key(|key| key.0);
+        assert!(
+            !keys.is_empty(),
+            "snapshot requires a stable key for {table}"
+        );
+        let order = keys
+            .iter()
+            .map(|(_, name)| format!("\"{name}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        let array = match database.backend() {
+            DatabaseBackendKind::Sqlite => "json_array",
+            DatabaseBackendKind::Postgres => "json_build_array",
+        };
+        snapshot[table] = json!(rows(
+            database,
+            &format!(
+                "SELECT CAST({array}({expressions}) AS TEXT) AS value FROM \"{table}\" ORDER BY {order}"
+            )
+        ));
     }
-    value
-}
-
-pub fn ledger_ids(database: &TestDatabase) -> Vec<String> {
-    rows(
-        database,
-        "SELECT request_record_id || ':' || id AS value FROM credit_transaction ORDER BY request_record_id",
-    )
+    snapshot
 }

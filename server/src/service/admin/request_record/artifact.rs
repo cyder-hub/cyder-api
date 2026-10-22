@@ -18,21 +18,21 @@ pub(crate) enum RequestArtifactAccessOpenError {
 }
 
 impl super::RequestRecordReadService {
-    /// The controller obtains this immutable persisted manifest through
+    /// The controller obtains this immutable persisted metadata through
     /// `artifact`, preserving existence and negotiation error precedence.
     /// Access admission and the object-opening side effect belong here.
     pub(crate) async fn open_artifact_for_access(
         &self,
         actor: &VerifiedOperationActor,
         request_id: cyder_domain::request_evidence::RequestRecordId,
-        artifact: PersistedRequestArtifactV4,
+        artifact: PersistedRequestArtifactV22,
         encoding: ArtifactReadEncoding,
         reader: &ArtifactReader,
     ) -> Result<SensitiveAccess<ArtifactReadStream>, RequestArtifactAccessOpenError> {
-        if artifact.initial_manifest.request_id() != &request_id {
+        if artifact.request_id != request_id {
             return Err(ArtifactReadOpenError::Corrupt.into());
         }
-        let artifact_kind = artifact.initial_manifest.artifact_kind();
+        let artifact_kind = artifact.metadata.artifact_kind;
         let guard = self
             .operation_audit
             .start_sensitive_access(
@@ -60,13 +60,14 @@ impl super::RequestRecordReadService {
 }
 
 use {
-    cyder_database::request_artifact::{PersistedRequestArtifactV4, RequestArtifactRecordContext},
+    cyder_database::request_artifact::v22::{
+        PersistedRequestArtifactV22, RequestArtifactRecordContextV22,
+    },
     cyder_domain::enums::ActualResponseMode,
     cyder_domain::request_evidence::{
-        ARTIFACT_SCHEMA_VERSION_V4, ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV4,
-        ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
-        ArtifactObjectStateV4, ArtifactPartialReasonV4, ArtifactStorageBackendV4,
-        ArtifactStorageFormatV1,
+        ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4,
+        ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4, ArtifactObjectStateV4,
+        ArtifactPartialReasonV4, ArtifactStorageBackendV4, ArtifactStorageFormatV1,
     },
 };
 
@@ -88,12 +89,11 @@ struct RequestArtifactMetadataView {
     object_state: ArtifactObjectStateV4,
     captured_at: i64,
     object_state_updated_at: i64,
-    last_verified_at: Option<i64>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestArtifactListView {
-    artifact_schema_version: u32,
+    record_format_version: u32,
     request_id: String,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<i32>,
@@ -101,9 +101,9 @@ pub(crate) struct RequestArtifactListView {
 }
 
 impl RequestArtifactListView {
-    pub(super) fn from_context(request_id: &str, context: RequestArtifactRecordContext) -> Self {
+    pub(super) fn from_context(request_id: &str, context: RequestArtifactRecordContextV22) -> Self {
         Self {
-            artifact_schema_version: ARTIFACT_SCHEMA_VERSION_V4,
+            record_format_version: context.record_format_version,
             request_id: request_id.to_string(),
             actual_response_mode: context.actual_response_mode,
             downstream_http_status: context.downstream_http_status,
@@ -112,27 +112,28 @@ impl RequestArtifactListView {
     }
 }
 
-impl From<PersistedRequestArtifactV4> for RequestArtifactMetadataView {
-    fn from(artifact: PersistedRequestArtifactV4) -> Self {
-        let manifest = artifact.initial_manifest;
+impl From<PersistedRequestArtifactV22> for RequestArtifactMetadataView {
+    fn from(artifact: PersistedRequestArtifactV22) -> Self {
+        let metadata = artifact.metadata;
         Self {
-            artifact_kind: manifest.artifact_kind(),
-            capture_outcome: manifest.capture_outcome(),
-            partial_reason: manifest.partial_reason(),
-            failure_code: manifest.failure_code(),
-            body_representation: manifest.body_representation(),
-            storage_format: manifest.storage_format(),
-            content_type: manifest.content_type(),
-            content_encoding: manifest.content_encoding(),
-            original_size_bytes: manifest.original_size_bytes(),
-            stored_size_bytes: manifest.stored_size_bytes(),
-            content_sha256: manifest.content_sha256().map(str::to_string),
-            object_sha256: manifest.object_sha256().map(str::to_string),
-            storage_backend: manifest.storage_backend(),
-            object_state: artifact.object_state,
-            captured_at: manifest.captured_at(),
-            object_state_updated_at: artifact.object_state_updated_at,
-            last_verified_at: artifact.last_verified_at,
+            artifact_kind: metadata.artifact_kind,
+            capture_outcome: metadata.capture_outcome(),
+            partial_reason: metadata.partial_reason,
+            failure_code: metadata.failure_code,
+            body_representation: ArtifactBodyRepresentationV1::ExactApplicationBodyV1,
+            storage_format: metadata
+                .storage_backend
+                .map(|_| ArtifactStorageFormatV1::GzipV1),
+            content_type: metadata.content_type,
+            content_encoding: metadata.content_encoding,
+            original_size_bytes: metadata.original_size_bytes.map(|v| v.get()),
+            stored_size_bytes: metadata.stored_size_bytes.map(|v| v.get()),
+            content_sha256: metadata.content_sha256,
+            object_sha256: metadata.object_sha256,
+            storage_backend: metadata.storage_backend,
+            object_state: metadata.object_state,
+            captured_at: metadata.captured_at,
+            object_state_updated_at: metadata.object_state_updated_at,
         }
     }
 }

@@ -17,14 +17,11 @@ use std::collections::BTreeMap;
 
 use {
     crate::service::{
-        admin::{
-            cost_fact::{CostFactAdminError, CostFactView},
-            request_record::{
-                RequestArtifactContentReadError, RequestArtifactListReadError,
-                RequestArtifactListView, RequestDiagnosticTimelineView, RequestRecordDetailView,
-                RequestRecordListFiltersInput, RequestRecordListInput, RequestRecordListView,
-                RequestRecordSourceFilter,
-            },
+        admin::request_record::{
+            RequestArtifactContentReadError, RequestArtifactListReadError, RequestArtifactListView,
+            RequestDiagnosticFactsV22, RequestRecordDetailView, RequestRecordListFiltersInput,
+            RequestRecordListInput, RequestRecordListView, RequestRecordReadError,
+            RequestRecordSourceFilter,
         },
         app_state::{AppState, StateRouter},
         artifact::{ArtifactReadEncoding, ArtifactReadOpenError, ArtifactReadStreamError},
@@ -35,7 +32,7 @@ use {
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
-    cyder_domain::request_evidence::v21::EVIDENCE_ENVELOPE_SCHEMA_VERSION_V21,
+    cyder_domain::request_evidence::v22::RECORD_FORMAT_VERSION_V22,
     cyder_domain::request_evidence::{
         ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
         ArtifactKindV4, ArtifactStorageBackendV4, EvidenceGapReason, RequestRecordId,

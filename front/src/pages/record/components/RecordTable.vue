@@ -31,7 +31,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-1">
                 <p class="min-w-0 truncate text-sm font-semibold">{{ record.requested_model_name }}</p>
-                <RecordDiagnosticHint v-if="record.diagnostic" :diagnostic="record.diagnostic" />
+                <RecordDiagnosticHint v-if="record.request_source === 'ADMIN_DIAGNOSTIC'" :record="record" />
               </div>
             </div>
             <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
@@ -46,9 +46,10 @@
             <CompactValue :label="t('recordPage.table.user')" :value="record.user_name" />
             <CompactValue :label="t('recordPage.detail.fields.apiKey')" :value="`${record.api_key_name} · ${record.api_key_mask}`" mono />
             <CompactValue v-if="record.provider_name" :label="t('recordPage.detail.fields.provider')" :value="record.provider_name" />
+            <CompactValue :label="t('recordV22.upstreamReportedModel')" :value="record.upstream_reported_model ?? '—'" />
             <CompactValue v-if="usageSummary(record)" :label="t('recordPage.table.usage')" :value="usageSummary(record)" mono />
             <CompactValue :label="t('recordPage.table.duration')" :value="timingSummary(record)" mono />
-            <CompactValue :label="t('recordPage.table.cost')" :value="cost(record)" mono />
+            <CompactValue :label="t(`recordV22.metrics.${moneyMetric}`)" :value="cost(record)" mono />
             <CompactValue :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
           </dl>
         </div>
@@ -62,9 +63,10 @@
               <TableHead>{{ t("recordPage.table.operation") }}</TableHead>
               <TableHead>{{ t("recordPage.table.user") }}</TableHead>
               <TableHead>{{ t("recordPage.table.outcome") }}</TableHead>
+              <TableHead>{{ t("recordV22.upstreamReportedModel") }}</TableHead>
               <TableHead>{{ t("recordPage.table.usage") }}</TableHead>
               <TableHead>{{ t("recordPage.table.duration") }}</TableHead>
-              <TableHead>{{ t("recordPage.table.cost") }}</TableHead>
+              <TableHead>{{ t(`recordV22.metrics.${moneyMetric}`) }}</TableHead>
               <TableHead>{{ t("recordPage.table.time") }}</TableHead>
               <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
             </TableRow>
@@ -83,7 +85,7 @@
               <TableCell>
                 <div class="flex items-center gap-1">
                   <p class="min-w-0 max-w-64 truncate text-sm font-medium">{{ record.requested_model_name }}</p>
-                  <RecordDiagnosticHint v-if="record.diagnostic" :diagnostic="record.diagnostic" />
+                  <RecordDiagnosticHint v-if="record.request_source === 'ADMIN_DIAGNOSTIC'" :record="record" />
                   <RecordModelIdentityHint :record="record" />
                 </div>
                 <p v-if="record.provider_name" class="mt-1 text-xs text-muted-foreground">{{ record.provider_name }}</p>
@@ -94,6 +96,7 @@
                 <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
                 <p v-if="record.error_code" class="mt-1 text-xs text-destructive">{{ enumLabel(record.error_code) }}</p>
               </TableCell>
+              <TableCell class="max-w-44 break-words text-xs">{{ record.upstream_reported_model ?? "—" }}</TableCell>
               <TableCell class="text-xs">
                 <p v-if="usageSummary(record)" class="whitespace-nowrap font-mono text-foreground">{{ usageSummary(record) }}</p>
               </TableCell>
@@ -160,9 +163,9 @@ import {
   PaginationPrevious,
 } from "@/components/ui/pagination";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { RequestRecordListItem } from "@/services/types";
+import type { RequestRecordListItem, RequestMoneyMetric } from "@/services/types";
 import { formatDate, formatMilliseconds, getStatusBadgeVariant } from "../composables/recordFormat";
-import { formatPicoAmount, formatPicoAmountString } from "../composables/costPresentation";
+import { requestMoney } from "../composables/costPresentation";
 import { buildRecordModelIdentity } from "../composables/recordModelIdentity";
 import {
   calculateRecordCacheRate,
@@ -172,7 +175,7 @@ import {
 import RecordModelIdentityHint from "./RecordModelIdentityHint.vue";
 import RecordDiagnosticHint from "./RecordDiagnosticHint.vue";
 
-defineProps<{
+const props = withDefaults(defineProps<{
   records: RequestRecordListItem[];
   loading: boolean;
   loadingMore: boolean;
@@ -180,14 +183,15 @@ defineProps<{
   currentPage: number;
   pageSize: number;
   total: number;
-}>();
+  moneyMetric?: RequestMoneyMetric;
+}>(), { moneyMetric: "VALUATION" });
 defineEmits<{ open: [requestId: string]; page: [page: number]; retry: [] }>();
 
 const { t, te } = useI18n();
 const enumLabel = (value: string | null) => {
   if (!value) return t("common.notAvailable");
   const key = `recordPage.diagnostics.enum.${value}`;
-  return te(key) ? t(key) : value;
+  return te(key) ? t(key) : t("common.notAvailable");
 };
 const integer = (value: number | string) => new Intl.NumberFormat().format(typeof value === "string" ? BigInt(value) : value);
 const modelIdentity = (record: RequestRecordListItem) =>
@@ -199,7 +203,6 @@ const identityText = (
 const usageSummary = (record: RequestRecordListItem) =>
   [
     ...buildRecordUsageMetrics(record)
-      .filter((item) => BigInt(item.value) > 0n)
       .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: integer(item.value) })),
     (() => {
       const rate = calculateRecordCacheRate(
@@ -213,30 +216,12 @@ const timingSummary = (record: RequestRecordListItem) =>
   buildRecordTimingMetrics(record)
     .map((item) => item.unit === "ms"
       ? t(`recordV2.timingMetric.${item.key}`, { value: formatMilliseconds(item.value) })
-      : t(`recordV2.timingMetric.${item.key}`, { value: item.value.toFixed(1) }))
+      : t(`recordV2.timingMetric.${item.key}`, { value: item.value >= 0.1 ? item.value.toFixed(1) : item.value.toPrecision(2) }))
     .join(" · ");
 const cost = (record: RequestRecordListItem) => {
-  const summary = record.cost;
-  if (!summary.rating_status) return t("common.notAvailable");
-  if (summary.rating_status === "FREE" || summary.rating_status === "NOT_BILLABLE") return t("recordV2.legacyUnvalued");
-  if (summary.single_source_currency && summary.known_source_amount_picos != null) {
-    const amount = formatPicoAmountString(summary.known_source_amount_picos_exact, summary.single_source_currency)
-      ?? formatPicoAmount(summary.known_source_amount_picos, summary.single_source_currency)
-      ?? t("common.notAvailable");
-    return summary.rating_status === "RATED" && summary.unknown_component_count === 0
-      ? amount
-      : t("recordV2.partialValuation", { amount });
-  }
-  if (summary.component_count > 1 && !summary.single_source_currency) {
-    return summary.usd_amount_picos == null
-      ? t("recordV2.mixedCurrencies")
-      : `${t("recordV2.mixedCurrencies")} · ${
-        summary.rating_status === "RATED" && summary.unknown_component_count === 0
-          ? formatPicoAmountString(summary.usd_amount_picos_exact, "USD") ?? formatPicoAmount(summary.usd_amount_picos, "USD")
-          : t("recordV2.partialValuation", { amount: formatPicoAmountString(summary.usd_amount_picos_exact, "USD") ?? formatPicoAmount(summary.usd_amount_picos, "USD") })
-      }`;
-  }
-  return enumLabel(summary.rating_status);
+  const summary = requestMoney(record, props.moneyMetric);
+  const amount = summary.amount ?? t("recordV22.unknownAmount");
+  return `${amount}${summary.usd ? ` · ${summary.usd}` : ""} · ${t(`recordV22.status.${summary.status}`)}`;
 };
 
 const CompactValue = defineComponent({

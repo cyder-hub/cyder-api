@@ -4,3 +4,4 @@
 //! the typed, bounded facts that may be persisted, rated, and audited.
 
 pub mod v2;
+pub mod v22;

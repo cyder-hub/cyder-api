@@ -18,7 +18,7 @@ const VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lF
 const EPOCH: &str = "018fa7d8-6a00-7c9a-8f7e-111111111111";
 
 async fn install(database: &TestDatabase) -> i64 {
-    fixture::install(database, fixture::Case::retained()).await;
+    fixture::install_current_upgrade_source(database, fixture::Case::retained()).await;
     assert!(
         database
             .apply_candidate_user_login(AccountCurrency::Usd, NOW, CandidateFailure::None)
@@ -266,45 +266,62 @@ async fn assert_replace_revoke_race(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_capacity_and_cas() {
-    let database = TestDatabase::new_sqlite_default("user-key-policy-capacity.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-key-policy-capacity.sqlite").await;
     assert_capacity_and_cas(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_concurrent_issue_and_policy_change() {
-    let database = TestDatabase::new_sqlite_default("user-key-policy-race.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-key-policy-race.sqlite").await;
     assert_concurrent_issue_and_policy_change(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_replace_and_revoke_commit_in_one_order() {
-    let database = TestDatabase::new_sqlite_default("user-key-policy-replace-revoke.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-key-policy-replace-revoke.sqlite").await;
     assert_replace_revoke_race(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_capacity_and_cas() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_capacity_and_cas(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_concurrent_issue_and_policy_change() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_concurrent_issue_and_policy_change(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_replace_and_revoke_commit_in_one_order() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_replace_revoke_race(&database).await;
 }

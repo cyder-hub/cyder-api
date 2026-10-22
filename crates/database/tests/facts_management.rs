@@ -563,12 +563,13 @@ async fn ranking_matrix(db: &TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_fact_ranks_match_domain_all_views_metrics_pages_and_wide_tokens() {
-    ranking_matrix(&TestDatabase::new_sqlite_default("facts-management.sqlite").await).await;
+    ranking_matrix(&TestDatabase::new_sqlite_source16_default("facts-management.sqlite").await)
+        .await;
 }
 #[tokio::test]
 #[ignore = "requires named loopback PG17 cyder_facts_management_test"]
 async fn postgres17_fact_ranks_match_domain_all_views_metrics_pages_and_wide_tokens() {
     let url = fixture::baseline::accounting::dedicated_postgres_url(PG_NAME);
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_NAME, "postgres");
-    ranking_matrix(&TestDatabase::new_postgres(&url).await).await;
+    ranking_matrix(&TestDatabase::new_postgres_source16(&url).await).await;
 }

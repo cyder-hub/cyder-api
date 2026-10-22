@@ -63,40 +63,50 @@ export interface OperationsOptions {
 
 export interface OperationsQualityQuantile {
   lower_ms:number; upper_ms:number | null; overflow:boolean;
-  sample_count:number; rank:number; unstable:boolean;
+  sample_count:string; rank:string; unstable:boolean;
 }
 export interface OperationsQualityMetric {
-  valid_samples:number; missing_samples:number; not_applicable_samples:number;
+  valid_samples:string; missing_samples:string; not_applicable_samples:string;
   sum_ms:string; min_ms:number | null; max_ms:number | null;
   mean_ms:{numerator:string;denominator:string} | null;
   p95:OperationsQualityQuantile | null; p99:OperationsQualityQuantile | null;
 }
-export interface OperationsGapCounts {
-  unpriced:number; unknown_usage:number; missing_fx:number; pending_settlement:number;
-  uncertain_settlement:number; unclassified_policy:number;
+export interface OperationsOutputRate {
+  output_tokens:string; interval_ms:string; valid_samples:string; missing_samples:string; not_applicable_samples:string;
+  tokens_per_second:{numerator:string;denominator:string} | null;
 }
+export interface OperationsGapCounts { unpriced:string; unknown_usage:string; uncertain_settlement:string }
 export interface OperationsMoneyTotals {
   source_picos:Record<string,string>; known_usd_picos:string; usd_value_picos:string | null;
-  known_source_components:number; known_usd_components:number; unknown_amount_components:number;
-  excluded_components:number; affected_requests:number; affected_components:number;
+  known_source_components:string; known_usd_components:string; unknown_amount_components:string;
+  excluded_components:string; affected_requests:string; affected_components:string;
   request_gaps:OperationsGapCounts; component_gaps:OperationsGapCounts; complete:boolean;
 }
 export interface OperationsWalletTotals {
-  currencies:Record<string,{known_debit_picos:string;known_requests:number;unknown_requests:number;pending_requests:number;partial_requests:number}>;
-  unknown_requests:number; pending_requests:number; excluded_requests:number;
+  currencies:Record<string,{known_debit_picos:string;known_requests:string;unknown_requests:string;partial_requests:string}>;
+  unknown_requests:string; excluded_requests:string;
+}
+export interface OperationsUsageTotals {
+  known_token_lower_bound:import("./statistics").StatisticsKnownQuantity;
+  input_tokens:import("./statistics").StatisticsKnownQuantity;
+  cache_read_input_tokens:import("./statistics").StatisticsKnownQuantity;
+  output_tokens:import("./statistics").StatisticsKnownQuantity;
+  input_images:import("./statistics").StatisticsKnownQuantity;
+  output_images:import("./statistics").StatisticsKnownQuantity;
+  cache_ratio:{read_tokens:string;total_input_tokens:string;valid_samples:string};
 }
 export interface OperationsTotals {
-  requests:{total:number;success:number;error:number;cancelled:number};
-  component_count:number;
+  requests:{total:string;success:string;error:string;cancelled:string};
+  owner_count:string; usage:OperationsUsageTotals;
   tokens:import("./statistics").StatisticsTokenTotals;
-  quantities:{key:{measure:string;direction:string;modality:string;cache:string;purpose:string;scope:string};quantity:import("./statistics").StatisticsKnownQuantity}[];
+  quantities:{key:{measure:string;direction:string;modality:string;cache_kind:string;purpose:string};quantity:import("./statistics").StatisticsKnownQuantity}[];
   valuation:OperationsMoneyTotals; cost:OperationsMoneyTotals;
-  wallet:OperationsWalletTotals | null; wallet_usd:OperationsMoneyTotals | null;
+  wallet:OperationsWalletTotals | null; wallet_usd:OperationsMoneyTotals;
   quality:{
     scope:"PARENT_REQUEST"; definition:OperationsDefinition;
     total_duration:OperationsQualityMetric; first_response:OperationsQualityMetric; ttft:OperationsQualityMetric;
-    output_rate:{output_tokens:string;interval_ms:string;valid_samples:number;missing_samples:number;not_applicable_samples:number;tokens_per_second:{numerator:string;denominator:string} | null};
-    invalid_timing_count:number; upstream_429_count:number; upstream_availability_failure_count:number;
+    generation_output_rate:OperationsOutputRate; end_to_end_output_rate:OperationsOutputRate;
+    invalid_timing_count:string; upstream_429_count:string; upstream_availability_failure_count:string;
   };
 }
 export interface OperationsPeriod {
@@ -115,7 +125,8 @@ export interface OperationsStatisticsPage {
   view:OperationsView; grouping:OperationsGrouping; metric:import("./statistics").StatisticsMoneyMetric; filters:OperationsFilters;
   granularity:import("./statistics").StatisticsGranularity;
   resources:{providers:number;models:number;users:number;enabled_users:number};
-  lifetime:{request_count:number;success_count:number;error_count:number;cancelled_count:number;uncached_input_sum:string;cache_write_input_sum:string;cache_read_input_sum:string;output_sum:string;cache_ratio_read_sum:string;cache_ratio_input_sum:string;cache_ratio_valid_count:number};
+  lifetime:{request_count:string;success_count:string;error_count:string;cancelled_count:string;input_sum:string;known_token_lower_bound:string;cache_read_input_sum:string;output_sum:string;cache_ratio_read_sum:string;cache_ratio_input_sum:string;cache_ratio_valid_count:string};
+  include_usage_details:boolean;
   current:OperationsPeriod; previous:OperationsPeriod | null;
   comparison:{comparable:boolean;reasons:"PREVIOUS_UNAVAILABLE"[];previous_unavailable:"BEFORE_EPOCH"|"EMPTY_CALENDAR_PERIOD"|null;length_differs:boolean;adjustments:{ambiguous_offset_resolved:boolean;nonexistent_time_shifted:boolean;end_clamped_to_period:boolean;length_differs:boolean};requests:OperationsChange;output_tokens:OperationsChange;known_usd_picos:OperationsChange};
   models:{total:number;limit:number;offset:number;order:OperationsOrder;items:OperationsModelRow[]};
@@ -125,7 +136,7 @@ export type OperationsOrder = "REQUESTS" | "OUTPUT_TOKENS" | "MONEY";
 export interface OperationsUsageRequest {
   range?:import("./statistics").StatisticsRange; preset?:import("./statistics").StatisticsPreset;
   view?:OperationsView; grouping?:OperationsGrouping; metric?:import("./statistics").StatisticsMoneyMetric;
-  filters?:OperationsFilters; model_page?:{limit?:number;offset?:number};order?:OperationsOrder;expected_definition?:OperationsDefinition;
+  filters?:OperationsFilters; model_page?:{limit?:number;offset?:number};order?:OperationsOrder;include_usage_details?:boolean;expected_definition?:OperationsDefinition;
 }
 export interface OperationsHomeRequest {
   metric?:"VALUATION"|"COST";view?:OperationsView;grouping?:OperationsGrouping;

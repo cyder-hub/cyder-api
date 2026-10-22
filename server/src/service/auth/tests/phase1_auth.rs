@@ -6,9 +6,13 @@ mod migration;
 
 #[tokio::test]
 async fn phase1_auth_bootstrap_creates_policy_wallet_and_millisecond_session() {
-    let db = TestDatabase::new_sqlite_default("phase1-auth-bootstrap.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-auth-bootstrap.sqlite").await;
     db.apply_phase1_sqlite_for_test(NOW * 1000, cyder_database::Phase1MigrationFailure::None)
         .unwrap();
+    cyder_database::test_support::source28::assert_boundary(&db);
+    // Current authentication creates native wallets only after the real29 upgrade.
+    // The separate upgrade test below still exercises token/TOTP retention at28.
+    db.upgrade_to_current_boundary_for_test().unwrap();
     let auth = service(&db);
     assert_eq!(auth.bootstrap_status().await, Ok(false));
     let token = auth
@@ -41,7 +45,7 @@ async fn phase1_auth_bootstrap_creates_policy_wallet_and_millisecond_session() {
     assert_eq!(
         migration::rows(
             &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_account WHERE status='OPEN'"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_account w JOIN users u ON u.id=w.user_id WHERE u.role='admin' AND u.is_enabled=TRUE AND w.currency_code='USD' AND w.available_amount_picos=0 AND w.consumed_amount_picos=0 AND w.unknown_exposure_count=0 AND w.revision=0"
         ),
         ["1"]
     );
@@ -52,7 +56,7 @@ async fn phase1_auth_bootstrap_creates_policy_wallet_and_millisecond_session() {
 
 #[tokio::test]
 async fn phase1_auth_upgrade_keeps_old_refresh_identity_and_totp_bytes() {
-    let db = TestDatabase::new_sqlite_default("phase1-auth-upgrade.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-auth-upgrade.sqlite").await;
     migration::seed_source27(&db).await;
     let auth = service(&db);
     let admin = migration::rows(
@@ -170,6 +174,8 @@ async fn phase1_auth_upgrade_keeps_old_refresh_identity_and_totp_bytes() {
 #[tokio::test]
 async fn phase1_auth_preserves_subsecond_writes_and_exact_expiry_boundary() {
     let db = TestDatabase::new_sqlite_phase1_for_test("phase1-auth-clock.sqlite", NOW * 1000).await;
+    cyder_database::test_support::source28::assert_boundary(&db);
+    db.upgrade_to_current_boundary_for_test().unwrap();
     let mut auth = service(&db);
     let clock = Arc::new(AtomicI64::new(NOW * 1000 + 123));
     let database_clock = clock.clone();

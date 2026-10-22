@@ -10,7 +10,7 @@ import type {
   ManualFxRateResult,
 } from "@/services/types";
 import { normalizeError } from "@/utils/error";
-import { committedFxSourceRevision, getFxHttpErrorCode } from "./fxRateState";
+import { committedFxSourceRevision, fxStatePair, getFxHttpErrorCode } from "./fxRateState";
 
 export function useFxRateData() {
   const status = ref<FxRateStatus | null>(null);
@@ -22,15 +22,17 @@ export function useFxRateData() {
   const facts = ref<FxRateFact[]>([]);
   const factsLoading = ref(false);
   const factsError = ref("");
-  const nextCursor = ref<{ observedAt: number; id: number } | null>(null);
+  const nextCursor = ref<{ effectiveAt: number; id: number } | null>(null);
   let statusGeneration = 0;
   let currentGeneration = 0;
   let factGeneration = 0;
 
   const latestFact = computed(() =>
-    status.value?.latest_fact_id == null
+    status.value?.current_fact_id == null
       ? null
-      : facts.value.find((fact) => fact.id === status.value?.latest_fact_id) ?? null,
+      : currentRates.value?.current?.id === status.value.current_fact_id
+        ? currentRates.value.current
+        : facts.value.find((fact) => fact.id === status.value?.current_fact_id) ?? null,
   );
 
   async function loadStatus() {
@@ -84,12 +86,12 @@ export function useFxRateData() {
         new Map(loaded.map((fact) => [fact.id, fact])).values(),
       ).sort(
         (left, right) =>
-          right.observed_at - left.observed_at || right.id - left.id,
+          right.effective_at - left.effective_at || right.id - left.id,
       );
       nextCursor.value =
-        page.next_cursor_observed_at !== null && page.next_cursor_id !== null
+        page.next_cursor_effective_at !== null && page.next_cursor_id !== null
           ? {
-              observedAt: page.next_cursor_observed_at,
+              effectiveAt: page.next_cursor_effective_at,
               id: page.next_cursor_id,
             }
           : null;
@@ -113,7 +115,7 @@ export function useFxRateData() {
     const fact = await fxRateService.getFxRateFact(factId);
     facts.value = [...facts.value, fact].sort(
       (left, right) =>
-        right.observed_at - left.observed_at || right.id - left.id,
+        right.effective_at - left.effective_at || right.id - left.id,
     );
     return fact;
   }
@@ -133,7 +135,7 @@ export function useFxRateData() {
     } catch (error: unknown) {
       if (committedFxSourceRevision(error) !== null) await reconcile();
       else if (getFxHttpErrorCode(error) === 1524 || getFxHttpErrorCode(error) === 1525) {
-        await loadStatus().catch(() => undefined);
+        await reconcile();
       }
       throw error;
     }
@@ -145,9 +147,10 @@ export function useFxRateData() {
 
   function configureAutomatic(enabled: boolean) {
     if (!status.value) throw new Error("FX status is unavailable");
+    const expected = fxStatePair(status.value);
     return runMutation(() =>
       fxRateService.configureAutomaticFxSource(
-        status.value?.source_state.revision ?? 0,
+        expected,
         enabled,
       ),
     );

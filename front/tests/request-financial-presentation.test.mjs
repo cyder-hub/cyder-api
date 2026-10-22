@@ -1,119 +1,55 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestFinancialPresentation } from "../src/pages/record/composables/costPresentation.ts";
+import { requestFinancialPresentation, requestMoney, requestUsdShares } from "../src/pages/record/composables/costPresentation.ts";
+const record = (extra = {}) => ({ pricing_currency_code: "CNY", pricing_amount_picos: "9007199254740993", pricing_usd_amount_picos: "1286742750677285", cost_amount_picos: "10", cost_usd_amount_picos: "1", wallet_currency_code: "USD", wallet_amount_picos: "7", wallet_usd_amount_picos: "7", pricing_status: "RATED", cost_status: "RATED", wallet_settlement_status: "SETTLED", tool_model_version_id: null, ...extra });
 
-const component = (ordinal, valuation, currency, attribution, wallet) => ({
-  component_ordinal: ordinal,
-  valuation_amount_picos: valuation,
-  source_currency_code: currency,
-  rating_status: "RATED",
-  cost_attribution: attribution,
-  wallet_debit_enabled: wallet,
+test("valuation, cost and actual ledger debit use three independent saved raw and USD amounts", () => {
+  const view = requestFinancialPresentation(record());
+  assert.equal(view.valuation.amount, "CNY 9007.199254740993");
+  assert.equal(view.valuation.usd, "USD 1286.742750677285");
+  assert.equal(view.cost.amount, "CNY 0.00000000001");
+  assert.equal(view.cost.usd, "USD 0.000000000001");
+  assert.equal(view.wallet.amount, "USD 0.000000000007");
+  assert.equal(view.wallet.complete, true);
+  assert.equal(requestMoney(record(), "COST").picos, "10");
 });
 
-test("valuation, cost and actual ledger debit remain separate across mixed and retained components", () => {
-  const view = requestFinancialPresentation({
-    cost_components: [
-      component(0, "9007199254740993", "USD", "EXCLUDED", false),
-      component(1, "20", "EUR", "EXCLUDED", true),
-      component(2, null, "EUR", "INCLUDED", false),
-      component(3, "7", "USD", "INCLUDED", true),
-      component(4, null, null, "UNCLASSIFIED", false),
-      component(5, "5", "USD", "UNCLASSIFIED", true),
-    ],
-    wallet_debit: {
-      account_currency_code: "USD",
-      amount_picos: "12",
-      breakdown_complete: true,
-      components: [
-        { component_ordinal: 1, amount_picos: "5" },
-        { component_ordinal: 3, amount_picos: "7" },
-      ],
-    },
-  });
-  assert.deepEqual(view.valuation.amounts, [
-    { currency: "EUR", amount: "EUR 0.00000000002" },
-    { currency: "USD", amount: "USD 9007.199254741005" },
-  ]);
-  assert.equal(view.valuation.unknownComponents, 2);
-  assert.deepEqual(view.cost.amounts, [
-    { currency: "USD", amount: "USD 0.000000000007" },
-  ]);
-  assert.equal(view.cost.unknownComponents, 1);
-  assert.equal(view.unclassifiedComponents, 2);
-  assert.equal(view.walletDebit, "USD 0.000000000012");
-  assert.equal(view.components[3].walletDebit, "USD 0.000000000007");
-  assert.equal(view.components[4].valuation, null);
+test("prices and legacy settlement projections cannot invent an actual debit", () => {
+  const view = requestFinancialPresentation(record({ wallet_amount_picos: null, wallet_usd_amount_picos: null, wallet_settlement_status: "UNSETTLED", credit_settlement: { converted_amount_picos: 100 } }));
+  assert.equal(view.wallet.amount, null);
+  assert.equal(view.wallet.usd, null);
+  assert.equal(view.wallet.complete, false);
+  assert.equal(view.valuation.amount, "CNY 9007.199254740993");
 });
 
-test("settlement without a persisted debit never appears as wallet consumption", () => {
-  const view = requestFinancialPresentation({
-    cost_components: [component(0, "100", "USD", "INCLUDED", true)],
-    credit_settlement: { converted_amount_picos: 100 },
-    wallet_debit: null,
-  });
-  assert.equal(view.walletDebit, null);
-  assert.equal(view.components[0].walletDebit, null);
-  assert.equal(view.components[0].valuation, "USD 0.0000000001");
+test("known zero actual debit survives every settlement completeness state independently", () => {
+  for (const status of ["SETTLED", "PARTIALLY_SETTLED", "UNSETTLED", "NOT_REQUIRED"]) {
+    const wallet = requestFinancialPresentation(record({ wallet_currency_code: "USD", wallet_amount_picos: "0", wallet_usd_amount_picos: "0", wallet_settlement_status: status })).wallet;
+    assert.equal(wallet.amount, "USD 0.00");
+    assert.equal(wallet.usd, "USD 0.00");
+    assert.equal(wallet.complete, status === "SETTLED" || status === "NOT_REQUIRED");
+  }
 });
 
-test("a fully settled explicit zero is distinct from a missing or partial settlement", () => {
-  const base = {
-    cost_components: [component(0, "0", "USD", "INCLUDED", true)],
-    wallet_debit: null,
-  };
-  const settled = requestFinancialPresentation({
-    ...base,
-    credit_settlement: {
-      status: "SETTLED",
-      account_currency_code: "USD",
-      converted_amount_picos: 0,
-      components: [{ component_ordinal: 0, converted_amount_picos: 0 }],
-    },
-  });
-  assert.equal(settled.walletDebit, "USD 0.00");
-  assert.equal(settled.components[0].walletDebit, "USD 0.00");
-  const partial = requestFinancialPresentation({
-    ...base,
-    credit_settlement: { status: "PARTIALLY_SETTLED", account_currency_code: "USD", converted_amount_picos: 0, components: [] },
-  });
-  assert.equal(partial.walletDebit, null);
+test("native USD owner shares conserve each saved metric with a mixed-currency actual tool", () => {
+  const input = record({ tool_model_version_id: "9", primary_pricing_status: "RATED", primary_cost_status: "NOT_BILLABLE", pricing_usd_amount_picos: "50", cost_usd_amount_picos: "4", wallet_usd_amount_picos: "5", tool_pricing_usd_amount_picos: "40", tool_cost_usd_amount_picos: "4", tool_wallet_usd_amount_picos: "2" });
+  assert.deepEqual(requestUsdShares(input, "VALUATION"), { primary: "10", tool: "40" });
+  assert.deepEqual(requestUsdShares(input, "COST"), { primary: "0", tool: "4" });
+  assert.deepEqual(requestUsdShares(input, "WALLET_DEBIT"), { primary: "3", tool: "2" });
+  assert.deepEqual(requestUsdShares(record(), "VALUATION"), { primary: "1286742750677285", tool: null });
 });
 
-test("USD views use their own immutable kind and cost filters valuation components", () => {
-  const view = requestFinancialPresentation({
-    cost_components: [
-      component(0, "10", "USD", "INCLUDED", true),
-      component(1, "20", "EUR", "EXCLUDED", false),
-    ],
-    wallet_debit: { account_currency_code: "USD", amount_picos: "5", breakdown_complete: true, components: [{ component_ordinal: 0, amount_picos: "5" }] },
-    valuation_usd: {
-      amount_kind: "VALUATION", schema_version: 3, source_coverage: "COMPLETE", usd_amount_picos: "50",
-      components: [
-        { component_ordinal: 0, usd_amount_picos: "10", source_currency_code: "USD", source_amount_picos: "10", missing_reason: null },
-        { component_ordinal: 1, usd_amount_picos: "40", source_currency_code: "EUR", source_amount_picos: "20", missing_reason: null },
-      ],
-    },
-    wallet_usd: {
-      amount_kind: "WALLET_DEBIT", schema_version: 3, source_coverage: "COMPLETE", usd_amount_picos: "5",
-      components: [{ component_ordinal: 0, usd_amount_picos: "5", source_currency_code: "USD", source_amount_picos: "5", missing_reason: null }],
-    },
-  });
-  assert.equal(view.valuationUsd.amount, "USD 0.00000000005");
-  assert.equal(view.costUsd.amount, "USD 0.00000000001");
-  assert.equal(view.walletUsd.amount, "USD 0.000000000005");
-  assert.equal(view.walletUsd.unknownComponents, 0);
+test("unknown primary share is not a false zero when the tool supplies the known request subtotal", () => {
+  const input = record({ tool_model_version_id: "9", primary_pricing_status: "UNRATED", primary_cost_status: "RATING_FAILED", pricing_usd_amount_picos: "50", cost_usd_amount_picos: "4", tool_pricing_usd_amount_picos: "50", tool_cost_usd_amount_picos: "4", wallet_usd_amount_picos: "0", tool_wallet_usd_amount_picos: "0", wallet_settlement_status: "UNSETTLED" });
+  assert.deepEqual(requestUsdShares(input, "VALUATION"), { primary: null, tool: "50" });
+  assert.deepEqual(requestUsdShares(input, "COST"), { primary: null, tool: "4" });
+  assert.deepEqual(requestUsdShares(input, "WALLET_DEBIT"), { primary: "0", tool: "0" });
 });
 
-test("retained FREE zero in a V2 USD row is not shown as known valuation", () => {
-  const view = requestFinancialPresentation({
-    cost_components: [{ ...component(0, null, "USD", "UNCLASSIFIED", false), valuation_applicable: false }],
-    wallet_debit: null,
-    valuation_usd: {
-      amount_kind: "VALUATION", schema_version: 2, source_coverage: "COMPLETE", usd_amount_picos: "0",
-      components: [{ component_ordinal: 0, source_currency_code: "USD", source_amount_picos: "0", usd_amount_picos: "0", missing_reason: null }],
-    },
-  });
-  assert.equal(view.valuationUsd.amount, null);
-  assert.equal(view.costUsd.amount, null);
+test("old FREE component and V2 USD zero do not fill missing native facts", () => {
+  const view = requestFinancialPresentation(record({ pricing_amount_picos: null, pricing_usd_amount_picos: null, cost_amount_picos: null, cost_usd_amount_picos: null, pricing_status: "UNRATED", cost_status: "UNRATED", cost_components: [{ rating_status: "FREE", valuation_amount_picos: "0" }], valuation_usd: { schema_version: 2, usd_amount_picos: "0" } }));
+  assert.equal(view.valuation.amount, null);
+  assert.equal(view.valuation.usd, null);
+  assert.equal(view.cost.amount, null);
+  assert.equal(view.cost.usd, null);
 });

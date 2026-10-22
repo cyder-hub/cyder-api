@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Badge } from "@/components/ui/badge";
-import type { PricingPayloadV4, RateCardVersionDetail } from "@/services/types";
+import type { PricingPayloadV5, RateCardVersionDetail } from "@/services/types";
 import RateCardPriceMatrix from "./RateCardPriceMatrix.vue";
 
 const props = defineProps<{
   version?: RateCardVersionDetail;
-  pricing?: PricingPayloadV4;
+  pricing?: PricingPayloadV5;
   scheduleId?: number | null;
   currency: string;
 }>();

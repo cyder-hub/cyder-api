@@ -95,10 +95,6 @@ fn map_credit_failure(error: CreditAdmissionError) -> BillingPreflightFailure {
         CreditAdmissionError::AccountNotFound => {
             BillingPreflightFailure::new(BillingPreflightFailureKind::CreditAccountMissing)
         }
-        CreditAdmissionError::Closed(snapshot) => BillingPreflightFailure::with_credit(
-            BillingPreflightFailureKind::CreditAccountClosed,
-            snapshot,
-        ),
         CreditAdmissionError::Exhausted(snapshot) => BillingPreflightFailure::with_credit(
             BillingPreflightFailureKind::CreditBalanceExhausted,
             snapshot,

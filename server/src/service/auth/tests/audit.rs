@@ -58,7 +58,8 @@ async fn await_phases(database: &TestDatabase, kind: &str, expected: &[&str]) {
 
 #[tokio::test]
 async fn create_audit_and_publication_finish_after_the_http_caller_is_cancelled() {
-    let database = TestDatabase::new_sqlite_default("owned-user-create-audit.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("owned-user-create-audit.sqlite").await;
     let (mut service, _admin, actor) = setup(&database).await;
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -105,7 +106,8 @@ async fn create_audit_and_publication_finish_after_the_http_caller_is_cancelled(
 
 #[tokio::test]
 async fn user_create_reports_saved_identity_and_keeps_commit_when_publication_fails() {
-    let database = TestDatabase::new_sqlite_default("user-create-saved-audit.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-create-saved-audit.sqlite").await;
     let (mut service, _admin, actor) = setup(&database).await;
     service.publish_user =
         Arc::new(|_| Box::pin(async { Err("synthetic publication failure".into()) }));

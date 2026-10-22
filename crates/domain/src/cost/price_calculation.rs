@@ -19,6 +19,7 @@ use serde::Serialize;
 
 pub mod input;
 pub mod v4;
+pub mod v5;
 
 /// A calculation image needs a specification and disposition, never model or request identity.
 /// The optional native label is copied to the result line for production evidence compatibility.

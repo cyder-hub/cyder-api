@@ -4,9 +4,8 @@ use super::StatisticsBucketRange;
 use crate::error::PersistenceError;
 use cyder_domain::{
     enums::RequestOperation,
-    statistics::self_statistics::{
-        SelfStatisticsFilters, SelfStatisticsGroup, SelfStatisticsTotals,
-    },
+    statistics::self_statistics::{SelfStatisticsFilters, SelfStatisticsGroup},
+    statistics::v22::PersonalTotalsV22 as SelfStatisticsTotals,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

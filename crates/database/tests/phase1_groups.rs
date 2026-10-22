@@ -26,7 +26,7 @@ fn draft(name: &str, enabled: bool, rules: Vec<GroupModelRule>) -> GroupDraft {
     }
 }
 async fn user(db: &TestDatabase) -> i64 {
-    UserRepository::create_with_account(
+    UserRepository::create_source28_with_account(
         &db.runtime(),
         CreateUserInput {
             username: "group_owner".into(),
@@ -82,7 +82,7 @@ async fn concurrent_deltas(db: TestDatabase) {
         before
     );
     assert_eq!(
-        UserRepository::get(&runtime, owner)
+        UserRepository::get_retiring_source28(&runtime, owner)
             .await
             .unwrap()
             .user

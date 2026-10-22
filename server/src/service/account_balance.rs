@@ -5,17 +5,13 @@ use cyder_database::{
     runtime::DatabaseRuntime,
     user::{UserKeyRepository, UserRepository},
 };
-use cyder_domain::{
-    api_key::hash_api_key,
-    credit::{AccountCurrency, format_picos_decimal},
-    enums::CreditAccountStatus,
-};
+use cyder_domain::{api_key::hash_api_key, credit::AccountCurrency};
 
 use crate::service::app_state::AppState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AccountBalanceView {
-    pub(crate) balance: String,
+    pub(crate) balance_picos: String,
     pub(crate) currency: AccountCurrency,
 }
 
@@ -63,14 +59,12 @@ impl AccountBalanceService {
         let account = UserRepository::get(&self.database, key.user_id)
             .await
             .map_err(|_| AccountBalanceError::AccountUnavailable)?;
-        if account.account_id != key.account_id
-            || account.account_status != CreditAccountStatus::Open
-        {
+        if account.wallet.user_id() != key.user_id {
             return Err(AccountBalanceError::AccountUnavailable);
         }
         Ok(AccountBalanceView {
-            balance: format_picos_decimal(account.available_amount_picos),
-            currency: account.currency,
+            balance_picos: account.wallet.amounts().available().to_string(),
+            currency: account.wallet.currency(),
         })
     }
 }

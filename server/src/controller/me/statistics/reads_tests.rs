@@ -15,23 +15,9 @@ use cyder_database::{
     api_key::ApiKeyIssuance,
     startup::StartupDatabaseConnection,
     statistics::StatisticsRepository,
-    terminal_v21::{TerminalRequestInputV21, TerminalStoreV21},
     user::{CreateUserKeyInput, UserKeyRepository, UserKeySnapshot},
 };
-use cyder_domain::{
-    credit::AccountCurrency,
-    enums::{DownstreamProtocol, RequestOperation},
-    request_evidence::{
-        RequestRecordId,
-        v17::{
-            EvidenceTerminalStageV17, EvidenceTerminalStatusV17, EvidenceTerminalV17,
-            RequestRecordV17,
-        },
-        v21::{CapturedCredentialIdentityV21, EvidenceEnvelopeV21, EvidenceEnvelopeV21Input},
-    },
-    usage::v2::RequestUsageFact,
-    user::UserIdentity,
-};
+use cyder_domain::credit::AccountCurrency;
 use serde_json::json;
 use std::time::Duration;
 
@@ -41,75 +27,13 @@ async fn cancelled(
     key: &UserKeySnapshot,
     received_at: i64,
 ) {
-    let record = RequestRecordV17::try_new(RequestRecordV17 {
-        request_id: RequestRecordId::parse(uuid::Uuid::new_v4().to_string()).unwrap(),
-        api_key_id: key.id,
-        operation: RequestOperation::Conversation,
-        downstream_protocol: DownstreamProtocol::Openai,
-        execution: None,
-        terminal: EvidenceTerminalV17 {
-            status: EvidenceTerminalStatusV17::Cancelled,
-            stage: EvidenceTerminalStageV17::PreDispatch,
-            downstream_formed: false,
-        },
-    })
+    assert_eq!(owner.user_id(), key.user_id);
+    cyder_database::terminal_v22::TerminalStoreV22::persist(
+        database,
+        crate::current_statistics_fixture::cancelled(database, key, received_at),
+    )
+    .await
     .unwrap();
-    let graph_input = EvidenceEnvelopeV21Input {
-        user_identity: UserIdentity::try_new(owner.user_id(), owner.view().username).unwrap(),
-        credentials: CapturedCredentialIdentityV21 {
-            api_key_credential_id: key.credential_id,
-            provider: None,
-        },
-        request_record: record,
-        usage_fact: RequestUsageFact::not_applicable(),
-        rating_context: None,
-        cost_fact: None,
-        terminal_credit: None,
-        diagnostics: vec![],
-        artifact_initial_manifests: vec![],
-    };
-    let envelope = EvidenceEnvelopeV21::try_new(graph_input).unwrap();
-    let graph = TerminalRequestInputV21 {
-        record_id: database.runtime().id_generator().generate_id(),
-        client_request_id: None,
-        client_ip: Some("127.0.0.1".into()),
-        logical_model_id: None,
-        logical_model_version_id: None,
-        requested_model_name: "unidentified-call".into(),
-        base_requested_model_name: Some("unidentified-call".into()),
-        resolved_patch_suffix: None,
-        requested_model_namespace: "PHYSICAL".into(),
-        requested_model_variant: "BASE".into(),
-        visibility: "not_visible".into(),
-        upstream_outcome: "NOT_DISPATCHED".into(),
-        actual_response_mode: "NOT_FORMED".into(),
-        error_code: Some("REQUEST_CANCELLED".into()),
-        received_at,
-        persisted_at: received_at + 1,
-        total_duration_ms: 1,
-        upstream_request_sent_after_ms: None,
-        first_response_body_after_ms: None,
-        first_token_after_ms: None,
-        upstream_request_sent_at: None,
-        upstream_response_headers_after_ms: None,
-        upstream_first_body_chunk_after_ms: None,
-        max_upstream_response_idle_ms: None,
-        downstream_route_id: "openai.chat".into(),
-        upstream_http_status: None,
-        downstream_http_status: None,
-        error_http_status: None,
-        timeout_phase: None,
-        retry_after_seconds: None,
-        error_summary: Some("SECRET_UPSTREAM_FAILURE".into()),
-        error_summary_truncated: Some(false),
-        error_summary_original_bytes: Some(23),
-        channel: None,
-        diagnostic_context: None,
-        billing_profiles: vec![],
-        envelope,
-        sensitive_content_summary: None,
-    };
-    TerminalStoreV21::persist(database, graph).await.unwrap();
 }
 
 async fn verify(database: &TestDatabase) {
@@ -197,7 +121,10 @@ async fn verify(database: &TestDatabase) {
     .await;
     assert_eq!(initial.0, StatusCode::OK, "{initial:?}");
     assert_eq!(initial.1["data"]["query_complete"], true);
-    assert!(initial.1["data"]["totals"]["wallet"]["complete_debit_picos"].is_null());
+    assert_eq!(
+        initial.1["data"]["totals"]["wallet"]["complete_debit_picos"],
+        "0"
+    );
     for (access, subject, key) in &users {
         let response = send(
             &router,
@@ -211,9 +138,9 @@ async fn verify(database: &TestDatabase) {
         .await;
         assert_eq!(response.0, StatusCode::OK, "{response:?}");
         let view = &response.1["data"];
-        assert_eq!(view["totals"]["requests"]["total"], 1);
-        assert_eq!(view["totals"]["requests"]["failed"], 1);
-        assert_eq!(view["totals"]["requests"]["cancelled"], 1);
+        assert_eq!(view["totals"]["requests"]["total"], "1");
+        assert_eq!(view["totals"]["requests"]["failed"], "1");
+        assert_eq!(view["totals"]["requests"]["cancelled"], "1");
         assert_eq!(
             view["totals"]["wallet"]["currency"],
             if subject.user_id() == users[0].1.user_id() {
@@ -222,8 +149,8 @@ async fn verify(database: &TestDatabase) {
                 "CNY"
             }
         );
-        assert_eq!(view["totals"]["wallet"]["state"], "UNKNOWN");
-        assert_eq!(view["totals"]["wallet"]["unknown_requests"], 1);
+        assert_eq!(view["totals"]["wallet"]["state"], "KNOWN");
+        assert_eq!(view["totals"]["wallet"]["unknown_requests"], "0");
         assert_eq!(view["physical"]["items"][0]["kind"], "UNKNOWN");
         assert_eq!(view["logical"]["items"][0]["kind"], "UNKNOWN");
         assert_eq!(view["query_complete"], true);
@@ -275,7 +202,7 @@ async fn verify(database: &TestDatabase) {
         )
         .await;
         assert_eq!(empty.0, StatusCode::OK, "{empty:?}");
-        assert_eq!(empty.1["data"]["totals"]["requests"]["total"], 0);
+        assert_eq!(empty.1["data"]["totals"]["requests"]["total"], "0");
     }
     for bad in [
         json!({"user_id":users[1].1.user_id()}),

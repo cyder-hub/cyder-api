@@ -271,7 +271,7 @@ export function validateArtifactList(
         value.downstream_http_status != null &&
         statusIsValid;
   if (
-    value.artifact_schema_version !== 4 ||
+    value.record_format_version !== 22 ||
     value.request_id !== requestId ||
     value.artifacts.length > REQUEST_ARTIFACT_KINDS.length ||
     !actualFactsAreValid
@@ -300,7 +300,7 @@ export function validateArtifactList(
     throw new Error("request Artifact metadata is not canonically ordered");
   }
   if (value.artifacts.some((artifact) => !artifactContractIsValid(artifact))) {
-    throw new Error("request Artifact metadata contains an invalid v4 manifest");
+    throw new Error("request Artifact metadata contains an invalid native Artifact facts");
   }
   return {
     ...value,
@@ -324,8 +324,7 @@ function artifactContractIsValid(artifact: RequestArtifactMetadata): boolean {
     !CONTENT_ENCODINGS.has(artifact.content_encoding) ||
     !OBJECT_STATES.has(artifact.object_state) ||
     !isNonNegativeInteger(artifact.captured_at) ||
-    !isNonNegativeInteger(artifact.object_state_updated_at) ||
-    !isNullableNonNegativeInteger(artifact.last_verified_at)
+    !isNonNegativeInteger(artifact.object_state_updated_at)
   ) {
     return false;
   }
@@ -341,8 +340,7 @@ function artifactContractIsValid(artifact: RequestArtifactMetadata): boolean {
       artifact.content_sha256 == null &&
       artifact.object_sha256 == null &&
       artifact.storage_backend == null &&
-      artifact.object_state === "NOT_CREATED" &&
-      artifact.last_verified_at == null
+      artifact.object_state === "NOT_CREATED"
     );
   }
 

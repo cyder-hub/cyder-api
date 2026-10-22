@@ -7,7 +7,7 @@ use super::*;
 use crate::{DatabaseIoConfig, TestDatabase};
 
 async fn sqlite_database(name: &str, pool_size: u32) -> TestDatabase {
-    TestDatabase::new_sqlite(name, pool_size, DatabaseIoConfig::default()).await
+    TestDatabase::new_sqlite_source16(name, pool_size, DatabaseIoConfig::default()).await
 }
 
 async fn insert_api_key(database: &TestDatabase, id: i64) {

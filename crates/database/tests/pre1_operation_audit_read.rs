@@ -360,10 +360,11 @@ async fn contract(db: &TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_read_scope_filters_counts_options_links_and_stable_cursor_precede_payloads() {
-    contract(&TestDatabase::new_sqlite_default("audit-permission-reads.sqlite").await).await;
+    contract(&TestDatabase::new_sqlite_source16_default("audit-permission-reads.sqlite").await)
+        .await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_read_scope_filters_counts_options_links_and_stable_cursor_precede_payloads() {
-    contract(&TestDatabase::new_postgres(&pg_url()).await).await;
+    contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

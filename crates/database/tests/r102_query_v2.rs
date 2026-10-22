@@ -30,7 +30,8 @@ const FIXTURE_SQL: &str = include_str!("fixtures/r102_query_v2.sql");
 #[tokio::test]
 async fn empty_current_database_supports_facts_and_retained_transform_diagnostics() {
     use cyder_database::query_v2::QueryV2Repository;
-    let database = TestDatabase::new_sqlite_default("r102-empty-dashboard-stats.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-empty-dashboard-stats.sqlite").await;
     drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(database.database_url(),std::time::Duration::from_secs(5),database.runtime().id_generator(),cyder_domain::credit::AccountCurrency::Usd).unwrap());
     let overview =
         cyder_database::statistics::StatisticsRepository::management_facts_overview(&database)
@@ -72,7 +73,7 @@ async fn empty_current_database_supports_facts_and_retained_transform_diagnostic
 
 #[tokio::test]
 async fn catalog_v2_model_graph_round_trips_through_the_current_schema() {
-    let database = TestDatabase::new_sqlite_default("r102-catalog-v2.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("r102-catalog-v2.sqlite").await;
     database.upgrade_to_current_boundary_for_test().unwrap();
     database
         .execute_batch(
@@ -168,7 +169,8 @@ async fn catalog_v2_model_graph_round_trips_through_the_current_schema() {
 
 #[tokio::test]
 async fn scheduled_rate_card_round_trips_when_alternate_profile_sorts_first() {
-    let database = TestDatabase::new_sqlite_default("r102-scheduled-rate-card.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-scheduled-rate-card.sqlite").await;
     let profile = |amount_picos| PriceProfileV2 {
         tier_basis: None,
         base: PriceBandV2 {
@@ -242,7 +244,8 @@ async fn scheduled_rate_card_round_trips_when_alternate_profile_sorts_first() {
 
 #[tokio::test]
 async fn free_billing_profile_retains_only_its_scene_rate_card_binding() {
-    let database = TestDatabase::new_sqlite_default("r102-free-rate-card-binding.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-free-rate-card-binding.sqlite").await;
     database
         .execute_batch(
             "BEGIN;
@@ -271,7 +274,7 @@ async fn free_billing_profile_retains_only_its_scene_rate_card_binding() {
 
 #[tokio::test]
 async fn request_cost_and_keyset_preserve_one_request_and_immutable_legacy_usd() {
-    let database = TestDatabase::new_sqlite_default("r102-query-v2.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("r102-query-v2.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database
         .execute_batch(
@@ -406,7 +409,8 @@ async fn request_cost_and_keyset_preserve_one_request_and_immutable_legacy_usd()
 
 #[tokio::test]
 async fn numbered_request_list_applies_current_filters_and_stable_snapshot_paging() {
-    let database = TestDatabase::new_sqlite_default("r102-request-numbered-page.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-request-numbered-page.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database
         .execute_batch(
@@ -531,7 +535,8 @@ async fn numbered_request_list_applies_current_filters_and_stable_snapshot_pagin
 
 #[tokio::test]
 async fn request_cost_lines_expose_the_rate_card_unit_price_and_amount() {
-    let database = TestDatabase::new_sqlite_default("r102-request-cost-lines.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-request-cost-lines.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database
         .execute_batch(
@@ -585,7 +590,8 @@ async fn request_cost_lines_expose_the_rate_card_unit_price_and_amount() {
 
 #[tokio::test]
 async fn request_summary_reports_logical_physical_and_upstream_model_identity() {
-    let database = TestDatabase::new_sqlite_default("r102-request-model-identity.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-request-model-identity.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database
         .execute_batch(
@@ -697,7 +703,7 @@ async fn postgres17_query_v2_aggregates_decode_as_i64_across_operator_projection
         POSTGRES_DATABASE,
         POSTGRES_USER,
     );
-    let database = TestDatabase::new_postgres(&database_url).await;
+    let database = TestDatabase::new_postgres_source16(&database_url).await;
     database
         .execute_batch(FIXTURE_SQL.replace("X'", "'\\x"))
         .await
@@ -755,7 +761,7 @@ async fn postgres17_query_v2_aggregates_decode_as_i64_across_operator_projection
 
 #[tokio::test]
 async fn usd_projection_resolves_pricing_time_fx_and_freezes_missing_fx() {
-    let converted = TestDatabase::new_sqlite_default("r102-query-v2-usd-fx.sqlite").await;
+    let converted = TestDatabase::new_sqlite_source16_default("r102-query-v2-usd-fx.sqlite").await;
     converted.execute_batch(FIXTURE_SQL).await.unwrap();
     converted
         .execute_batch(
@@ -791,7 +797,8 @@ async fn usd_projection_resolves_pricing_time_fx_and_freezes_missing_fx() {
     assert_eq!(components[0].usd_amount_picos, Some(400));
     converted.runtime().close_and_drain().await;
 
-    let missing = TestDatabase::new_sqlite_default("r102-query-v2-usd-missing.sqlite").await;
+    let missing =
+        TestDatabase::new_sqlite_source16_default("r102-query-v2-usd-missing.sqlite").await;
     missing.execute_batch(FIXTURE_SQL).await.unwrap();
     assert_eq!(
         QueryV2Repository::install_historical_usd_facts_for_test(&missing, 1002, 121000)
@@ -845,7 +852,7 @@ async fn usd_projection_resolves_pricing_time_fx_and_freezes_missing_fx() {
 
 #[tokio::test]
 async fn wallet_usd_uses_actual_debit_and_keeps_request_cardinality() {
-    let database = TestDatabase::new_sqlite_default("r102-wallet-usd-kind.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("r102-wallet-usd-kind.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database.execute_batch("BEGIN;
         INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at)
@@ -908,7 +915,7 @@ async fn wallet_usd_uses_actual_debit_and_keeps_request_cardinality() {
 
 #[tokio::test]
 async fn wallet_usd_distinguishes_settled_zero_from_missing_debit() {
-    let database = TestDatabase::new_sqlite_default("r102-wallet-usd-zero.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("r102-wallet-usd-zero.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database.execute_batch("BEGIN;
         INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at)
@@ -943,7 +950,8 @@ async fn wallet_usd_distinguishes_settled_zero_from_missing_debit() {
 
 #[tokio::test]
 async fn wallet_usd_rejects_settlement_that_does_not_reconcile_to_ledger() {
-    let database = TestDatabase::new_sqlite_default("r102-wallet-usd-mismatch.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-wallet-usd-mismatch.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database.execute_batch("BEGIN;
         INSERT INTO credit_account(id,api_key_id,currency_code,status,revision,created_at,updated_at)
@@ -975,7 +983,7 @@ async fn postgres17_wallet_usd_uses_ledger_and_preserves_component_count() {
     const POSTGRES_DATABASE: &str = "cyder_r102_schema";
     let database_url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL URL");
     TestDatabase::reset_dedicated_postgres17_schema(&database_url, POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&database_url).await;
+    let database = TestDatabase::new_postgres_source16(&database_url).await;
     database
         .execute_batch(FIXTURE_SQL.replace("X'", "'\\x"))
         .await
@@ -1017,7 +1025,8 @@ async fn postgres17_wallet_usd_uses_ledger_and_preserves_component_count() {
 
 #[tokio::test]
 async fn manager_request_projection_preserves_terminal_outcome_boundaries() {
-    let database = TestDatabase::new_sqlite_default("r102-query-v2-terminal-states.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r102-query-v2-terminal-states.sqlite").await;
     database.execute_batch(FIXTURE_SQL).await.unwrap();
     database
         .execute_batch(

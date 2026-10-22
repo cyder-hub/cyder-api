@@ -1,6 +1,5 @@
 use cyder_domain::request_evidence::{
     ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, TransformSegmentV3,
-    normalize_url,
 };
 use std::sync::Arc;
 
@@ -25,8 +24,8 @@ use {
             },
             materializer::{
                 apply_gateway_request_identity, apply_provider_authentication,
-                materialize_images_request, materialize_utility_request,
-                prepare_generation_request,
+                materialize_images_request_observed, materialize_utility_request,
+                prepare_generation_request_observed,
             },
             request_patch::{
                 record_runtime_request_patch_diagnostics, runtime_request_patch_trace_from_plan,
@@ -242,7 +241,14 @@ pub(in crate::proxy) async fn execute_request(
             {
                 return fail_before_send(&app_state, evidence_context, error).await;
             }
-            match prepare_generation_request(&target, is_stream, &original_headers).await {
+            match prepare_generation_request_observed(
+                &target,
+                is_stream,
+                &original_headers,
+                Some(&evidence_context.evidence),
+            )
+            .await
+            {
                 Ok(mut prepared) => {
                     let body = prepared.take_body();
                     match sensitive
@@ -277,12 +283,13 @@ pub(in crate::proxy) async fn execute_request(
             raw_body: _,
             attachments,
             content_type: _,
-        } => match materialize_images_request(
+        } => match materialize_images_request_observed(
             &target,
             &request,
             &attachments,
             &original_headers,
             app_state.max_body_size(),
+            Some(&evidence_context.evidence),
         )
         .await
         {
@@ -290,7 +297,8 @@ pub(in crate::proxy) async fn execute_request(
             Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
         },
     };
-    let upstream_request_url = normalize_url(&materialized.final_url);
+    let upstream_request_url =
+        cyder_domain::request_evidence::v22::CapturedUrlV22::capture(&materialized.final_url).ok();
     if upstream_request_url.is_none() {
         crate::warn_event!(
             "persistence.request_record_normalization_rejected",

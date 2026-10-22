@@ -288,6 +288,43 @@ impl SiliconflowImagesResponse {
         self.urls.len()
     }
 
+    /// Each observed member of the native images array keeps its own identity.
+    /// A requested batch size and platform cost metadata cannot create results.
+    pub fn usage_observation(
+        &self,
+        identity: cyder_domain::usage::v2::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
+    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
+        use cyder_domain::usage::v2::*;
+        let mut observation =
+            UsageComponentObservation::new(identity, UsageProducerProfileV2::OpenAiImages)
+                .map_err(|_| ImagesResponseError::InvalidUsage)?;
+        observation
+            .observe_quantity(
+                IMAGE_OUTPUT_FINAL,
+                u64::try_from(self.urls.len()).map_err(|_| ImagesResponseError::Overflow)?,
+                UsageQuantitySource::ProviderReported,
+                UsageAccountingRole::Chargeable,
+                UsageObservationSemantics::TerminalAbsolute,
+            )
+            .map_err(|_| ImagesResponseError::InvalidUsage)?;
+        for index in 0..self.urls.len() {
+            observation
+                .observe_image_result(
+                    ImageResultIdentity::new("siliconflow.images", (index + 1).to_string())
+                        .map_err(|_| ImagesResponseError::InvalidUsage)?,
+                    ImageResultClass::Final,
+                    ImageResultSource::ProviderResponse,
+                    image_spec.cloned(),
+                    true,
+                    false,
+                )
+                .map_err(|_| ImagesResponseError::InvalidUsage)?;
+        }
+        observation.observe_terminal();
+        Ok(observation)
+    }
+
     pub fn project_openai(
         &self,
         received_at_utc_seconds: i64,
@@ -315,6 +352,48 @@ impl SiliconflowImagesResponse {
 mod tests {
     use super::*;
     use crate::images::{ImagesOperation, ImagesRequest, MultipartImagesRequest};
+
+    #[test]
+    fn native_images_usage_retains_each_actual_result_without_inventing_tokens() {
+        use cyder_domain::{
+            model::BillingScene,
+            usage::{v2::*, v22::normalize_request_usage_v22},
+        };
+        let response = SiliconflowImagesResponse::parse(include_bytes!(
+            "transform/testdata/r106_r108/siliconflow-images-response.json"
+        ))
+        .unwrap();
+        let identity = UsageComponentIdentity::new(
+            1,
+            UsageComponentRole::Primary,
+            BillingScene::ImageGeneration,
+            1,
+            2,
+            3,
+            "public",
+            "upstream",
+        )
+        .unwrap();
+        let mut request = RequestUsageObservation::default();
+        request
+            .add_component(response.usage_observation(identity, None).unwrap())
+            .unwrap();
+        let facts = request.freeze(UsageFactFinality::Final).unwrap();
+        assert_eq!(facts.components()[0].image_results().len(), 2);
+        for image in facts.components()[0].image_results() {
+            assert!(image.upstream_produced);
+            assert!(!image.downstream_materialized);
+            assert_eq!(image.source, ImageResultSource::ProviderResponse);
+        }
+        let native = normalize_request_usage_v22(&facts).unwrap();
+        assert_eq!(native.primary().images().len(), 2);
+        assert_ne!(
+            native.primary().images()[0].result_id,
+            native.primary().images()[1].result_id
+        );
+        assert_eq!(native.summary().known_output_images.unwrap().get(), 2);
+        assert_eq!(native.summary().known_output_tokens, None);
+    }
 
     #[test]
     fn generation_maps_only_documented_fields_and_delivery_constraint() {

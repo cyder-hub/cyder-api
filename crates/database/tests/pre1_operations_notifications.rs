@@ -100,15 +100,40 @@ async fn sqlite_startup_secret_cas_accepts_noncanonical_json_and_rejects_stale_p
     startup_secret_payload_cas(&database(false).await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_startup_secret_cas_accepts_noncanonical_json_and_rejects_stale_payload() {
     startup_secret_payload_cas(&database(true).await).await;
 }
 
+fn native_finance(db: &TestDatabase) -> Vec<Vec<String>> {
+    ["SELECT CAST(request_record_id AS TEXT)||':'||COALESCE(CAST(cost_amount_picos AS TEXT),'UNKNOWN')||':'||billing_json AS value FROM request_record_data ORDER BY request_record_id",
+    "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id",
+    "SELECT CAST(user_id AS TEXT)||':'||CAST(available_amount_picos AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY user_id"].iter().map(|sql|rows(db,sql)).collect()
+}
 async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
-    previous::install_21(db).await;
-    start_source27(db);
-    let before = finance(db);
+    start(db);
+    use cyder_database::{
+        terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
+        test_support::phase2_terminal as native,
+    };
+    use cyder_domain::cost::accounting::AccountingMode;
+    native::seed(db, AccountingMode::CostOnly, false).await;
+    for id in 10001..10005 {
+        let input = native::input_with_output(id, AccountingMode::CostOnly, None, 1);
+        TerminalStoreV22::persist(
+            db,
+            TerminalRequestInputV22::new(
+                input.terminal().clone(),
+                input.usage().clone(),
+                input.pricing().cloned().map(Box::new),
+                None,
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    let before = native_finance(db);
     let end_ms = rows(
         db,
         "SELECT CAST(MAX(received_at+total_duration_ms)+1 AS TEXT) AS value FROM request_record",
@@ -249,7 +274,6 @@ async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
     for category in [
         CostGapKind::MissingPrice,
         CostGapKind::UnknownUsage,
-        CostGapKind::MissingFx,
         CostGapKind::PendingSettlement,
     ] {
         let page = OperationsEvidenceRepository::unresolved_cost(
@@ -282,8 +306,33 @@ async fn source_cursor_and_unresolved_history(db: &TestDatabase) {
             page.facts.into_iter().take(3).collect::<Vec<_>>()
         );
     }
+    for category in [CostGapKind::MissingFx, CostGapKind::PendingProjection] {
+        assert!(
+            OperationsEvidenceRepository::unresolved_cost(
+                db,
+                OperationsCostQuery {
+                    category,
+                    after_id: 0,
+                    now_ms,
+                    limit: 1
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            OperationsEvidenceRepository::cost_snapshot_with_budget(
+                db,
+                category,
+                now_ms,
+                OperationsReadBudget::default()
+            )
+            .await
+            .is_err()
+        );
+    }
     assert_eq!(
-        finance(db),
+        native_finance(db),
         before,
         "evaluation reads and derived marker work never alter financial/source facts"
     );
@@ -294,7 +343,7 @@ async fn sqlite_evaluation_source_cursor_and_old_unresolved_cost() {
     source_cursor_and_unresolved_history(&database(false).await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_evaluation_source_cursor_and_old_unresolved_cost() {
     source_cursor_and_unresolved_history(&database(true).await).await;
 }
@@ -396,7 +445,7 @@ async fn sqlite_evaluation_sql_budget_and_backend_completion() {
     source_budget_and_backend_completion(&database(false).await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_evaluation_sql_budget_and_backend_completion() {
     source_budget_and_backend_completion(&database(true).await).await;
 }
@@ -655,7 +704,7 @@ async fn sqlite_event_notice_sequence_and_audited_resend_are_atomic() {
     event_notice_sequence_and_atomic_resend(&database(false).await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_event_notice_sequence_and_audited_resend_are_atomic() {
     event_notice_sequence_and_atomic_resend(&database(true).await).await;
 }
@@ -819,26 +868,16 @@ async fn basic(db: &TestDatabase) {
 }
 async fn database(postgres: bool) -> TestDatabase {
     if !postgres {
-        return TestDatabase::new_sqlite_default("operations-notifications.sqlite").await;
+        return TestDatabase::new_sqlite_source16_default("operations-notifications.sqlite").await;
     }
-    const NAME: &str = "cyder_pre1_operations_notifications_test";
-    let url = std::env::var("CYDER_TEST_POSTGRES_URL")
-        .expect("dedicated loopback PostgreSQL 17 URL required");
-    let address = url
-        .strip_prefix("postgres://")
-        .or_else(|| url.strip_prefix("postgresql://"))
-        .unwrap();
-    let (authority, name) = address.split_once('/').unwrap();
-    let (credential, host) = authority.rsplit_once('@').unwrap();
-    assert!(credential == "postgres" || credential.starts_with("postgres:"));
-    assert!(
-        host.strip_prefix("127.0.0.1:")
-            .and_then(|v| v.parse::<u16>().ok())
-            .is_some_and(|v| v > 0)
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("owned phase2 PostgreSQL URL");
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
     );
-    assert_eq!(name, NAME);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, NAME, "postgres");
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     assert_eq!(db.backend(), DatabaseBackendKind::Postgres);
     db
 }
@@ -847,7 +886,7 @@ async fn sqlite_atomic_event_outbox_dedup_claim_and_acceptance() {
     basic(&database(false).await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_atomic_event_outbox_dedup_claim_and_acceptance() {
     basic(&database(true).await).await;
 }
@@ -2283,7 +2322,7 @@ async fn sqlite_event_write_budget_rolls_back_locked_work_and_reuses_connection(
     event_budget_and_locked_transaction(&database(false).await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_event_write_budget_rolls_back_locked_work_and_reuses_connection() {
     event_budget_and_locked_transaction(&database(true).await).await;
 }
@@ -2638,7 +2677,7 @@ async fn sqlite_management_test_audit_rollback_and_idempotent_read_snapshot() {
     management_test_atomic_snapshot(&database(false).await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_management_test_audit_rollback_and_idempotent_read_snapshot() {
     management_test_atomic_snapshot(&database(true).await).await;
 }

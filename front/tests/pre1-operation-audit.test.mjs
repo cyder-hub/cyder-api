@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { acceptAccountSubject, clearAccountSubject } from "../src/services/accountScope.ts";
 import { createOperationAuditState } from "../src/pages/operation-audit/operationAuditState.ts";
-import { auditRouteQuery, auditTimeRange, operationLabel, operationSummaryFields, operationTargetLocation, parseAuditRoute, phaseMeaning } from "../src/pages/operation-audit/operationAuditPresentation.ts";
+import { auditRouteQuery, auditTimeRange, operationLabel, operationSummaryFields, operationTargetLocation, parseAuditRoute, phaseMeaning, targetLabel } from "../src/pages/operation-audit/operationAuditPresentation.ts";
 import { OPERATION_KINDS, OPERATION_PHASES, OPERATION_RESULTS, TARGET_KINDS } from "../src/services/types/operationAudit.ts";
 import { mayEnterManagementRoute, permittedManagementItems } from "../src/router/management-permissions.ts";
 import { RouteName } from "../src/router/route-names.ts";
@@ -151,4 +151,25 @@ test("shared route filters use absolute ranges and reject malformed identities a
   assert.equal(auditTimeRange("bad-date", ""), null); assert.equal(auditTimeRange("2026-10-03T12:00", "2026-10-03T11:00"), null);
   assert.deepEqual(auditTimeRange("", ""), { from_ms: undefined, to_ms: undefined });
   assert.equal(auditTimeRange("2026-10-03T11:00", "2026-10-03T12:00").to_ms - auditTimeRange("2026-10-03T11:00", "2026-10-03T12:00").from_ms, 3_600_000);
+});
+
+
+test("wallet and plan histories keep old identities while current targets link by User", () => {
+  for (const kind of ["USER_WALLET", "USER_PLAN"]) {
+    for (const id of [undefined, 902]) {
+      const target = { kind, user_id: 42, ...(id === undefined ? {} : { id }) };
+      const label = targetLabel(target, t);
+      assert.ok(label.includes("#42"));
+      assert.equal(label.includes("#902"), id !== undefined);
+      assert.ok(!label.includes("undefined"));
+      const item = { ...record(), permission: "WALLET_MANAGEMENT", target };
+      assert.deepEqual(operationTargetLocation(item, subject()), { name: RouteName.UserDetail, params: { id: 42 } });
+      assert.equal(operationTargetLocation(item, subject("manager")), null);
+    }
+  }
+  const oldFx = operationSummaryFields({ kind: "FX", base_currency: "EUR", quote_currency: "JPY", rate_numerator: "161", rate_denominator: "1", automatic_enabled: null }, t, "en-US");
+  assert.ok(oldFx.some(field => field.value === "EUR"));
+  assert.ok(oldFx.some(field => field.value === "JPY"));
+  const cleared = { ...record(), target: { kind: "REQUEST_ARTIFACT", request_id: "df166ad4-d43d-4ae5-a0f9-a88edb7d494e", artifact_kind: "UPSTREAM_RESPONSE" } };
+  assert.deepEqual(operationTargetLocation(cleared, subject("manager")), { name: RouteName.Record, query: { request_id: cleared.target.request_id, record_tab: "overview" } });
 });

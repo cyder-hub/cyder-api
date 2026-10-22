@@ -191,3 +191,11 @@ pub fn ownership_issues(database: &TestDatabase) -> Vec<String> {
         "SELECT k.id || ':missing account' AS value FROM api_key k LEFT JOIN credit_account a ON a.api_key_id=k.id WHERE a.id IS NULL ORDER BY k.id",
     )
 }
+
+#[path = "../current_user_source16.rs"]
+mod current_user_source16;
+/// User/Key/wallet migration input for Current identity tests. The default
+/// frozen financial seed above retains its original bytes and semantics.
+pub async fn seed_current_upgrade_source(database: &TestDatabase) {
+    current_user_source16::seed(database).await
+}

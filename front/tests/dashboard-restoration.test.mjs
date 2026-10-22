@@ -46,6 +46,9 @@ test("dashboard home uses one statistics response for four simultaneous groups a
 
 test("request rows expose API usage quantities and latency evidence", () => {
   const record = {
+    primary_output_tokens: "25",
+    upstream_request_sent_after_ms: 100,
+    actual_response_mode: "STREAMING",
     known_input_tokens: 100,
     known_cache_read_input_tokens: 40,
     known_output_tokens: 25,
@@ -62,11 +65,11 @@ test("request rows expose API usage quantities and latency evidence", () => {
     { key: "outputImages", value: 2 },
   ]);
   assert.equal(calculateRecordCacheRate(40, 100), 0.4);
-  assert.equal(calculateRecordCacheRate(0, 100), null);
-  assert.equal(calculateRecordTokensPerSecond(25, 200, 1_200), 25);
+  assert.equal(calculateRecordCacheRate(0, 100), 0);
+  assert.deepEqual(calculateRecordTokensPerSecond(record), { value: 24, approximate: false });
   assert.deepEqual(buildRecordTimingMetrics(record), [
     { key: "ttft", value: 200, unit: "ms" },
-    { key: "tps", value: 25, unit: "tokensPerSecond" },
+    { key: "tps", value: 24, unit: "tokensPerSecond" },
     { key: "total", value: 1_200, unit: "ms" },
   ]);
 });

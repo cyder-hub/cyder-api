@@ -1,54 +1,46 @@
 use super::*;
 use cyder_database::{
-    catalog_v2::{CatalogV2Repository as Catalog, rate_card_json::RateCardJsonRepository as Cards},
-    fx_rate::{FxManualObservationInput, FxRateRepository as Fx},
+    catalog_v2::{
+        CatalogV2Repository as Catalog, rate_card_json::v5::RateCardPricingRepositoryV5 as Cards,
+    },
+    fx_rate::v2::FxRateRepositoryV2 as Fx,
     operation_audit::DatabaseMutationAudit,
     pricing_schedule::current::PricingScheduleRepositoryV2 as Schedule,
     provider::ProviderRepository,
 };
-use cyder_domain::cost::{pricing_schedule::v2::*, rate_card::v4::*};
+use cyder_domain::cost::{pricing_schedule::v2::*, rate_card::v5::*};
 use cyder_domain::{
     cost::{
         pricing_schedule::{
-            BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingScheduleAggregateV1,
-            PricingSchedulePayloadV1, PricingScheduleRootV1, PricingScheduleVersionV1,
+            BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1,
             ValidatedPricingScheduleV1,
         },
         rate_card::{
             ChargeTrigger, CurrencyCode,
-            v2::{
-                PriceBandV2, PriceItemV2, PriceProfileV2, PriceSelectorV2, PricingAdjustmentV2,
-                RateCardRootV2, UnitPriceV2,
-            },
-            v3::{
-                PricingPayloadV3, RateCardAggregateMixed, RateCardVersionAny, RateCardVersionV3,
-                ValidatedPricingPayloadV3,
-            },
+            v2::{PriceSelectorV2, PricingAdjustmentV2},
         },
     },
-    fx::{FxRatePair, FxRatio},
+    fx::FxRatio,
     model::BillingScene,
 };
+
 use provider::{count, fail_audit};
 
 fn usd() -> CurrencyCode {
     CurrencyCode::parse("USD").unwrap()
 }
-fn pricing() -> ValidatedPricingPayloadV4 {
-    ValidatedPricingPayloadV4::try_new(
+fn pricing() -> ValidatedPricingPayloadV5 {
+    ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
         None,
-        PricingPayloadV4 {
-            standard: Some(PriceProfileV4 {
-                tier_mode: TierModeV4::None,
-                base: PriceBandV2 {
+        PricingPayloadV5 {
+            standard: Some(PriceProfileV5 {
+                tier_mode: TierModeV5::None,
+                base: PriceBandV5 {
                     min_basis_quantity: 0,
-                    items: vec![PriceItemV2 {
+                    items: vec![PriceItemV5 {
                         selector: PriceSelectorV2::RequestCount,
-                        unit_price: UnitPriceV2::Flat {
-                            amount_picos: 123,
-                            pricing_quantity: 1,
-                        },
+                        unit_price: UnitPriceV5::Flat { amount_picos: 123 },
                         charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
                     }],
                 },
@@ -59,10 +51,10 @@ fn pricing() -> ValidatedPricingPayloadV4 {
     )
     .unwrap()
 }
-fn card() -> RateCardAggregateV4 {
+fn card() -> RateCardAggregateV5 {
     let payload = pricing();
-    RateCardAggregateV4 {
-        root: RateCardRootV4 {
+    RateCardAggregateV5 {
+        root: RateCardRootV5 {
             id: 60001,
             name_key: "private-card".into(),
             name: "private-card".into(),
@@ -74,11 +66,11 @@ fn card() -> RateCardAggregateV4 {
             created_at: 100,
             updated_at: 100,
         },
-        versions: vec![RateCardVersionV4 {
+        versions: vec![RateCardVersionV5 {
             id: 60002,
             rate_card_id: 60001,
             effective_from: 100,
-            pricing_schema_version: 4,
+            pricing_schema_version: 5,
             pricing_payload: payload.canonical().into(),
             schedule_id: None,
             payload_hash: payload.digest(),
@@ -173,7 +165,7 @@ async fn contract(db: &TestDatabase) {
         .await
         .unwrap();
     Catalog::insert_model(&rt, model::model()).await.unwrap();
-    let financial_before = count(db, "cost_fact", "1=1");
+    let financial_before = count(db, "request_record", "1=1");
     let target = OperationTarget::RateCard { id: 60001 };
     let create = audit(
         90001,
@@ -434,15 +426,15 @@ async fn contract(db: &TestDatabase) {
         .await
         .unwrap();
 
-    let pair = FxRatePair::try_new(usd(), CurrencyCode::parse("CNY").unwrap()).unwrap();
-    let ratio = FxRatio::try_new(7, 1).unwrap();
-    let input = FxManualObservationInput::try_new(
-        uuid::Uuid::new_v4(),
-        pair.clone(),
-        ratio,
-        "private-manual-reason",
-        100,
-        chrono::NaiveDate::from_ymd_opt(2026, 10, 2).unwrap(),
+    // Align this isolated setting with the fixed synthetic audit clock.
+    db.execute_batch(
+        "UPDATE system_setting SET updated_at=1 WHERE setting_key='fx.automatic_enabled'",
+    )
+    .await
+    .unwrap();
+    let input = cyder_domain::fx::v2::FxFactCandidateV2::manual(
+        FxRatio::try_new(7, 1).unwrap(),
+        Some("private-manual-reason"),
     )
     .unwrap();
     let manual = audit(
@@ -458,36 +450,34 @@ async fn contract(db: &TestDatabase) {
             automatic_enabled: None,
         },
     );
-    let before = Fx::load_source_state(&rt).await.unwrap();
-    let observations_before = count(db, "fx_rate_observation", "1=1");
+    let before = Fx::control(&rt).await.unwrap();
     let facts_before = count(db, "fx_rate_fact", "1=1");
     fail_audit(db, true).await;
     assert!(
-        Fx::append_manual_audited(&rt, input.clone(), manual.clone())
+        Fx::manual_audited(&rt, before.pair(), input.clone(), 100, manual.clone())
             .await
             .is_err()
     );
-    assert_eq!(count(db, "fx_rate_observation", "1=1"), observations_before);
     assert_eq!(count(db, "fx_rate_fact", "1=1"), facts_before);
-    assert_eq!(Fx::load_source_state(&rt).await.unwrap(), before);
+    assert_eq!(Fx::control(&rt).await.unwrap(), before);
     fail_audit(db, false).await;
-    let result = Fx::append_manual_audited(&rt, input.clone(), manual.clone())
+    let result = Fx::manual_audited(&rt, before.pair(), input.clone(), 100, manual.clone())
         .await
         .unwrap();
     assert!(result.created);
     assert!(
-        !Fx::append_manual_audited(&rt, input, manual)
+        !Fx::manual_audited(&rt, before.pair(), input, 100, manual)
             .await
             .unwrap()
             .created
     );
-    let current_state = result.source_state;
-    let enabled = !current_state.automatic_enabled;
+    let current_state = result.state;
+    let enabled = !current_state.automatic_enabled();
     let configure = audit(
         90012,
         OperationKind::FxSourceConfigure,
         OperationTarget::Fx {},
-        Some(current_state.revision + 1),
+        Some(current_state.setting().revision() + 1),
         AuditSummary::Fx {
             base_currency: None,
             quote_currency: None,
@@ -498,36 +488,28 @@ async fn contract(db: &TestDatabase) {
     );
     fail_audit(db, true).await;
     assert!(
-        Fx::configure_automatic_source_audited(
-            &rt,
-            current_state.revision,
-            enabled,
-            100,
-            configure.clone()
-        )
-        .await
-        .is_err()
+        Fx::toggle_audited(&rt, current_state.pair(), enabled, 100, configure.clone())
+            .await
+            .is_err()
     );
     fail_audit(db, false).await;
-    assert_eq!(Fx::load_source_state(&rt).await.unwrap(), current_state);
-    let configured = Fx::configure_automatic_source_audited(
-        &rt,
-        current_state.revision,
-        enabled,
-        100,
-        configure.clone(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(configured.revision, current_state.revision + 1);
-    // A no-op source command does not require or append a fictitious new revision.
+    assert_eq!(Fx::control(&rt).await.unwrap(), current_state);
+    let configured = Fx::toggle_audited(&rt, current_state.pair(), enabled, 100, configure.clone())
+        .await
+        .unwrap()
+        .state;
     assert_eq!(
-        Fx::configure_automatic_source_audited(&rt, configured.revision, enabled, 101, configure)
+        configured.setting().revision(),
+        current_state.setting().revision() + 1
+    );
+    assert_eq!(
+        Fx::toggle_audited(&rt, configured.pair(), enabled, 101, configure)
             .await
-            .unwrap(),
+            .unwrap()
+            .state,
         configured
     );
-    assert_eq!(count(db, "cost_fact", "1=1"), financial_before);
+    assert_eq!(count(db, "request_record", "1=1"), financial_before);
     assert_eq!(
         count(db, "operation_audit", "id BETWEEN 90001 AND 90012"),
         12
@@ -546,7 +528,7 @@ async fn contract(db: &TestDatabase) {
         let safe = serde_json::to_string(&record.operation).unwrap();
         assert!(!safe.contains("private-") && !safe.contains("Asia/Shanghai"));
     }
-    db.execute_batch("UPDATE fx_rate_source_state SET revision=9223372036854775807 WHERE id=1;")
+    db.execute_batch("UPDATE system_setting SET revision=9223372036854775807 WHERE setting_key='fx.automatic_enabled';")
         .await
         .unwrap();
     let max_noop = audit(
@@ -563,10 +545,18 @@ async fn contract(db: &TestDatabase) {
         },
     );
     assert_eq!(
-        Fx::configure_automatic_source_audited(&rt, i64::MAX, enabled, 101, max_noop)
-            .await
-            .unwrap()
-            .revision,
+        Fx::toggle_audited(
+            &rt,
+            Fx::control(&rt).await.unwrap().pair(),
+            enabled,
+            101,
+            max_noop
+        )
+        .await
+        .unwrap()
+        .state
+        .setting()
+        .revision(),
         i64::MAX
     );
     assert_eq!(count(db, "operation_audit", "id=90013"), 0);
@@ -574,11 +564,11 @@ async fn contract(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_pricing_schedule_adjustment_and_fx_commit_atomically_with_audit() {
-    contract(&TestDatabase::new_sqlite_default("pricing-audit.sqlite").await).await;
+    contract(&TestDatabase::new_sqlite_source16_default("pricing-audit.sqlite").await).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_pricing_schedule_adjustment_and_fx_commit_atomically_with_audit() {
-    contract(&TestDatabase::new_postgres(&pg_url()).await).await;
+    contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

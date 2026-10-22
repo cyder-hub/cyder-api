@@ -1,6 +1,6 @@
 use super::*;
 use cyder_database::{
-    credit_replenishment::user::UserCreditReplenishmentRepository as Plans,
+    credit_replenishment::v2::{PlanRepositoryV2 as Plans, PlanSaveV2},
     operation_audit::{DatabaseMutationAudit, SelfSecurityAudit},
     user::UserRepository,
     user_auth::{
@@ -200,10 +200,10 @@ fn state(db: &TestDatabase) -> Vec<Vec<String>> {
         "SELECT CAST(group_id AS TEXT)||':'||effect||':'||target_kind AS value FROM user_group_model_rule ORDER BY id",
         "SELECT CAST(user_id AS TEXT)||':'||CAST(group_id AS TEXT) AS value FROM user_group_member ORDER BY user_id,group_id",
         "SELECT setting_key||':'||value_json||':'||CAST(revision AS TEXT) AS value FROM system_setting WHERE setting_key='user.default_group_id'",
-        "SELECT CAST(id AS TEXT)||':'||CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY id",
+        "SELECT CAST(user_id AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY user_id",
         "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id",
-        "SELECT CAST(credit_account_id AS TEXT)||':'||CAST(available_amount_picos AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_balance_projection ORDER BY credit_account_id",
-        "SELECT CAST(id AS TEXT)||':'||COALESCE(CAST(next_scheduled_at AS TEXT),'NONE') AS value FROM credit_replenishment_plan ORDER BY id",
+        "SELECT CAST(user_id AS TEXT)||':'||CAST(available_amount_picos AS TEXT)||':'||CAST(revision AS TEXT) AS value FROM credit_account ORDER BY user_id",
+        "SELECT CAST(user_id AS TEXT)||':'||COALESCE(CAST(next_scheduled_at AS TEXT),'NONE') AS value FROM credit_replenishment_plan ORDER BY user_id",
         "SELECT CAST(id AS TEXT)||':'||local_cycle_key AS value FROM credit_replenishment_cycle ORDER BY id",
         "SELECT CAST(id AS TEXT) AS value FROM operation_audit ORDER BY id",
     ].into_iter().map(|sql| previous::rows(db, sql)).collect()
@@ -299,7 +299,7 @@ async fn contract(db: &TestDatabase) {
         )
     );
     let created = UserRepository::get(db, UID).await.unwrap();
-    assert_eq!(created.available_amount_picos, 25_000_000);
+    assert_eq!(created.wallet.amounts().available(), 25_000_000);
     let (sid, _) = current_session(db).await;
     atomic!(
         db,
@@ -629,28 +629,34 @@ async fn contract(db: &TestDatabase) {
     atomic!(
         db,
         98017,
-        Plans::update_user_authenticated_audited(
+        UserRepository::update_authenticated_audited(
             db,
             UID,
             2,
             (NOW + 110) * 1000,
             draft(false),
+            chrono_tz::UTC,
             user_audit(98017, OperationKind::UserUpdate, 3, Some(false), None, None)
         )
     );
-    Plans::replace(
+    Plans::save(
         db,
-        created.account_id,
-        0,
-        CreditReplenishmentPlanPayload {
-            mode: CreditReplenishmentMode::TopUpTo,
-            interval: CreditReplenishmentInterval::Daily,
-            grant_amount_micros: None,
-            cap_amount_micros: None,
-            target_amount_micros: Some(100),
+        PlanSaveV2 {
+            user_id: created.user.id(),
+            expected_revision: None,
+            initial_enabled: Some(true),
+            rules: cyder_domain::credit::v2::CreditPlanRulesV2::new(
+                cyder_domain::credit::v2::CreditTermsV2::try_new(
+                    CreditReplenishmentMode::TopUpTo,
+                    100_000_000,
+                    None,
+                )
+                .unwrap(),
+                CreditReplenishmentInterval::Daily,
+                chrono_tz::UTC,
+            ),
+            now: (NOW + 110) * 1000,
         },
-        chrono_tz::UTC,
-        (NOW + 110) * 1000,
     )
     .await
     .unwrap();
@@ -658,31 +664,44 @@ async fn contract(db: &TestDatabase) {
     let enabled = atomic!(
         db,
         98018,
-        Plans::update_user_authenticated_audited(
+        UserRepository::update_authenticated_audited(
             db,
             UID,
             3,
             (NOW + 120) * 1000,
             draft(true),
+            chrono_tz::UTC,
             user_audit(98018, OperationKind::UserUpdate, 4, Some(true), None, None)
         )
     );
-    assert!(enabled.update.reenabled && enabled.enable_cycle.is_some());
+    assert!(enabled.reenabled);
+    assert!(
+        Plans::get(db, UID)
+            .await
+            .unwrap()
+            .unwrap()
+            .plan
+            .next_scheduled_at()
+            .is_some()
+    );
     assert_eq!(count(db, "credit_transaction", "1=1"), ledger + 1);
     assert_eq!(
         UserRepository::get(db, UID)
             .await
             .unwrap()
-            .available_amount_picos,
+            .wallet
+            .amounts()
+            .available(),
         100_000_000
     );
     let before = state(db);
-    Plans::update_user_authenticated_audited(
+    UserRepository::update_authenticated_audited(
         db,
         UID,
         4,
         (NOW + 120) * 1000,
         draft(true),
+        chrono_tz::UTC,
         user_audit(98903, OperationKind::UserUpdate, 5, Some(true), None, None),
     )
     .await
@@ -697,10 +716,10 @@ async fn contract(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_security_group_and_reenable_evidence_share_each_business_transaction() {
-    contract(&TestDatabase::new_sqlite_default("security-audit.sqlite").await).await;
+    contract(&TestDatabase::new_sqlite_source16_default("security-audit.sqlite").await).await;
 }
 #[tokio::test]
 #[ignore = "requires the dedicated PostgreSQL 17 fixture; run explicitly with --ignored --test-threads=1"]
 async fn postgres17_security_group_and_reenable_evidence_share_each_business_transaction() {
-    contract(&TestDatabase::new_postgres(&pg_url()).await).await;
+    contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

@@ -132,13 +132,14 @@ async fn assert_failed_tail_rolls_back(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_upgrade_preserves_eighteen_step_data_and_enforces_policy_shape() {
-    let database = TestDatabase::new_sqlite_default("user-console-migration.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-console-migration.sqlite").await;
     assert_upgrade(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_failed_tail_rolls_back_and_can_retry() {
-    let database = TestDatabase::new_sqlite_default("user-console-tail-rollback.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-console-tail-rollback.sqlite").await;
     assert_failed_tail_rolls_back(&database).await;
 }
 
@@ -147,7 +148,7 @@ async fn sqlite_failed_tail_rolls_back_and_can_retry() {
 async fn postgres17_upgrade_preserves_eighteen_step_data_and_enforces_policy_shape() {
     let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_upgrade(&database).await;
 }
 
@@ -156,6 +157,6 @@ async fn postgres17_upgrade_preserves_eighteen_step_data_and_enforces_policy_sha
 async fn postgres17_failed_tail_rolls_back_and_can_retry() {
     let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_failed_tail_rolls_back(&database).await;
 }

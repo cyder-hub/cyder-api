@@ -42,17 +42,16 @@ use diesel_async::{
     sync_connection_wrapper::SyncConnectionWrapper,
 };
 
-const PG_DATABASE: &str = "cyder_pre1_operation_audit_test";
-
 async fn absent_sensitive_artifact(db: &TestDatabase) {
     start(db).unwrap();
-    let error = cyder_database::request_artifact::RequestArtifactV4Repository::get_record_context(
-        &db.runtime(),
-        "4f1cc9e5-12f7-45eb-a020-71a0b742fef5",
-    )
-    .await
-    .err()
-    .expect("absent Artifact request must have no persisted context");
+    let error =
+        cyder_database::request_artifact::v22::RequestArtifactRepositoryV22::get_record_context(
+            &db.runtime(),
+            "4f1cc9e5-12f7-45eb-a020-71a0b742fef5",
+        )
+        .await
+        .err()
+        .expect("absent Artifact request must have no persisted context");
     assert!(matches!(
         error,
         cyder_database::error::PersistenceError::NotFound(None)
@@ -77,32 +76,26 @@ async fn absent_sensitive_artifact(db: &TestDatabase) {
 #[tokio::test]
 async fn sqlite_absent_sensitive_artifact_does_not_become_storage_failure_or_access() {
     absent_sensitive_artifact(
-        &TestDatabase::new_sqlite_default("absent-artifact-audit.sqlite").await,
+        &TestDatabase::new_sqlite_source16_default("absent-artifact-audit.sqlite").await,
     )
     .await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_absent_sensitive_artifact_does_not_become_storage_failure_or_access() {
-    let db = TestDatabase::new_postgres(&pg_url()).await;
+    let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     absent_sensitive_artifact(&db).await;
 }
 
 fn pg_url() -> String {
-    let url = previous::previous::foundation::accounting::dedicated_postgres_url(PG_DATABASE);
-    let authority = url
-        .strip_prefix("postgres://")
-        .unwrap()
-        .split('/')
-        .next()
-        .unwrap();
-    assert_eq!(
-        authority.split(':').next(),
-        Some("postgres"),
-        "dedicated test user required"
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("owned PostgreSQL URL");
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
     );
-    TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DATABASE, "postgres");
     url
 }
 
@@ -130,7 +123,14 @@ fn start_source27(db: &TestDatabase) -> Result<(), String> {
 }
 
 async fn existing_22(db: &TestDatabase) {
-    previous::install(db, 19).await;
+    existing_22_inner(db, false).await;
+}
+async fn existing_22_inner(db: &TestDatabase, current: bool) {
+    if current {
+        previous::install_current_upgrade_source(db, 19).await;
+    } else {
+        previous::install(db, 19).await;
+    }
     let assets = match db.backend() {
         DatabaseBackendKind::Sqlite => [
             (
@@ -182,9 +182,9 @@ async fn existing_22(db: &TestDatabase) {
 }
 
 async fn current(db: &TestDatabase) {
-    existing_22(db).await;
+    existing_22_inner(db, true).await;
     start(db).unwrap();
-    assert_eq!(previous::markers(db).len(), 28);
+    assert_eq!(previous::markers(db).len(), 29);
 }
 
 fn scalar(db: &TestDatabase, sql: &str) -> i64 {
@@ -782,30 +782,30 @@ async fn ordering_and_links_contract(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_time_order_and_foreign_correlations_are_stable() {
-    let db = TestDatabase::new_sqlite_default("audit-links.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("audit-links.sqlite").await;
     ordering_and_links_contract(&db).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_time_order_and_foreign_correlations_are_stable() {
-    let db = TestDatabase::new_postgres(&pg_url()).await;
+    let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     ordering_and_links_contract(&db).await;
 }
 
 #[tokio::test]
 async fn sqlite_upgrade_failure_source_preservation_and_restart() {
-    let db = TestDatabase::new_sqlite_default("audit-upgrade.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("audit-upgrade.sqlite").await;
     migration_contract(&db).await;
 }
 #[tokio::test]
 async fn sqlite_business_and_audit_are_atomic_append_only_and_idempotent() {
-    let db = TestDatabase::new_sqlite_default("audit-atomic.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("audit-atomic.sqlite").await;
     atomic_contract(&db).await;
 }
 #[tokio::test]
 async fn sqlite_concurrent_stage_keys_and_read_scope_are_safe() {
-    let db = TestDatabase::new_sqlite_default("audit-concurrent.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("audit-concurrent.sqlite").await;
     concurrency_contract(&db).await;
 }
 #[tokio::test]
@@ -827,7 +827,7 @@ async fn sqlite_empty_startup_and_normal_projection_rejection() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_sqlite(dir, url, 5, DatabaseIoConfig::default()).await;
-    assert_eq!(previous::markers(&db).len(), 28);
+    assert_eq!(previous::markers(&db).len(), 29);
     // Empty tables conceal dangling schema references from foreign_key_check.
     // Verify the fresh production chain points at every actual final table.
     assert_eq!(
@@ -840,9 +840,16 @@ async fn sqlite_empty_startup_and_normal_projection_rejection() {
     assert_eq!(
         scalar(
             &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM pragma_foreign_key_list('cost_usd_component') WHERE \"table\"='cost_usd_fact'"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM pragma_foreign_key_list('request_record_data') WHERE \"table\"='request_record'"
         ),
-        2
+        1
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM pragma_foreign_key_list('request_record') WHERE \"table\"='request_record_data'"
+        ),
+        1
     );
     let mut conn = SyncConnectionWrapper::<SqliteConnection>::establish(db.database_url())
         .await
@@ -878,25 +885,25 @@ async fn sqlite_empty_startup_and_normal_projection_rejection() {
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_upgrade_failure_source_preservation_and_restart() {
-    let db = TestDatabase::new_postgres(&pg_url()).await;
+    let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     migration_contract(&db).await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_business_and_audit_are_atomic_append_only_and_idempotent() {
-    let db = TestDatabase::new_postgres(&pg_url()).await;
+    let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     atomic_contract(&db).await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_concurrent_stage_keys_and_read_scope_are_safe() {
-    let db = TestDatabase::new_postgres(&pg_url()).await;
+    let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     concurrency_contract(&db).await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_empty_startup_has_no_fabricated_audit() {
     let url = pg_url();
     let generator = cyder_domain::id::IdGenerator::new(0);
@@ -910,7 +917,7 @@ async fn postgres17_empty_startup_has_no_fabricated_audit() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_postgres(&url).await;
-    assert_eq!(previous::markers(&db).len(), 28);
+    assert_eq!(previous::markers(&db).len(), 29);
     assert_eq!(
         scalar(
             &db,

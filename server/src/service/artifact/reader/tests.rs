@@ -1,5 +1,164 @@
 use super::*;
 
+#[tokio::test]
+async fn phase2_mock_s3_backup_restores_independent_database_objects_and_verified_reads() {
+    use crate::service::artifact::ArtifactCaptureRequestV4;
+    use cyder_database::test_support::SqliteFixtureConnection;
+    use cyder_database::{
+        DatabaseIoConfig, TestDatabase,
+        terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
+        test_support::phase2_terminal,
+    };
+    use cyder_domain::{
+        cost::accounting::AccountingMode,
+        id::IdGenerator,
+        request_evidence::v22::{RequestArtifactV22, TerminalRecordV22},
+    };
+    use cyder_object_store::{ObjectKey, ObjectWriteCondition, ObjectWriteSpec};
+    use std::time::Duration;
+
+    let source = TestDatabase::new_sqlite_default("phase2-s3-restore-source.sqlite").await;
+    phase2_terminal::seed(&source, AccountingMode::CostOnly, false).await;
+    let value = phase2_terminal::input(1001, AccountingMode::CostOnly, None);
+    let id = value.terminal().input().record.request_id.clone();
+    let objects = Arc::new(cyder_object_store::test_support::InMemoryObjectStore::default());
+    let backend = Arc::new(ArtifactObjectBackend::in_memory_s3(
+        objects.clone(),
+        Duration::from_secs(5),
+        0,
+    ));
+    let config = crate::config::RequestArtifactConfig::default();
+    let writer = Arc::new(ArtifactWriter::start(backend, config.clone()).await);
+    let original = Bytes::from_static(b"{\"restore\":\"independent object\",\"counter\":7}");
+    let (manifest, ownership) = writer
+        .capture(
+            ArtifactCaptureRequestV4::try_new(
+                id.as_str(),
+                ArtifactKindV4::DownstreamResponse,
+                ArtifactContentTypeV4::Json,
+                ArtifactContentEncodingV4::Identity,
+                original.clone(),
+                105,
+            )
+            .unwrap(),
+        )
+        .resolve_for_finalization(&tokio_util::sync::CancellationToken::new())
+        .await
+        .into_parts();
+    let mut graph = value.terminal().input().clone();
+    graph.artifacts =
+        vec![RequestArtifactV22::from_capture(graph.record.record_id, &id, &manifest).unwrap()];
+    TerminalStoreV22::persist(
+        &source,
+        TerminalRequestInputV22::new(
+            TerminalRecordV22::try_new(graph).unwrap(),
+            value.usage().clone(),
+            value.pricing().cloned().map(Box::new),
+            None,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    drop(ownership);
+    assert!(writer.close_and_drain().await.completed);
+    assert!(source.runtime().close_and_drain().await.completed);
+
+    let directory = tempfile::tempdir().unwrap();
+    let backup_db = directory.path().join("matched-backup.sqlite");
+    let restored_db = directory.path().join("restored.sqlite");
+    let key = ObjectKey::parse(manifest.object_key().unwrap().as_str()).unwrap();
+    let stored_key = key.clone();
+    let source_url = source.database_url().to_owned();
+    let backup_path = backup_db.clone();
+    let restored_path = restored_db.clone();
+    let (object_backup, database_digest) = {
+        let mut bytes = Vec::new();
+        objects
+            .open_reader_blocking(&stored_key)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let mut connection = SqliteFixtureConnection::connect(&source_url).unwrap();
+        connection.vacuum_into(&backup_path).unwrap();
+        std::fs::copy(&backup_path, restored_path).unwrap();
+        let digest = Sha256::digest(std::fs::read(backup_path).unwrap());
+        // The backup must survive loss of the source object, not share its state.
+        objects.delete_blocking(&stored_key).unwrap();
+        (bytes, digest)
+    };
+    assert_eq!(
+        lower_digest(Sha256::digest(&object_backup)),
+        manifest.object_sha256().unwrap()
+    );
+
+    let database = Arc::new(
+        DatabaseRuntime::connect(
+            restored_db.to_str().unwrap(),
+            2,
+            DatabaseIoConfig::default(),
+            Arc::new(IdGenerator::new(31)),
+        )
+        .await
+        .unwrap(),
+    );
+    let restored = Arc::new(cyder_object_store::test_support::InMemoryObjectStore::default());
+    let backend = Arc::new(ArtifactObjectBackend::in_memory_s3(
+        restored.clone(),
+        Duration::from_secs(5),
+        0,
+    ));
+    let writer = Arc::new(ArtifactWriter::start(backend.clone(), config).await);
+    let reader = ArtifactReader::new(database.clone(), writer.clone(), backend);
+    assert!(matches!(
+        reader
+            .open(
+                id.clone(),
+                ArtifactKindV4::DownstreamResponse,
+                ArtifactReadEncoding::Identity
+            )
+            .await,
+        Err(ArtifactReadOpenError::Missing)
+    ));
+    tokio::task::spawn_blocking(move || {
+        let mut output = restored
+            .begin_write_blocking(ObjectWriteSpec::new(key, ObjectWriteCondition::IfAbsent))
+            .unwrap();
+        restored
+            .append_write_blocking(&mut output, &object_backup)
+            .unwrap();
+        restored.finish_write_blocking(output).unwrap();
+    })
+    .await
+    .unwrap();
+    let mut stream = reader
+        .open(
+            id,
+            ArtifactKindV4::DownstreamResponse,
+            ArtifactReadEncoding::Identity,
+        )
+        .await
+        .unwrap();
+    let verified = stream.verification();
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(chunk) = stream.next_chunk().await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        stream.wait_finished().await;
+    })
+    .await
+    .unwrap();
+    assert_eq!(bytes, original.as_ref());
+    assert!(verified.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(
+        database_digest,
+        Sha256::digest(std::fs::read(backup_db).unwrap())
+    );
+    assert!(writer.close_and_drain().await.completed);
+    assert!(database.close_and_drain().await.completed);
+}
+
 #[test]
 fn artifact_read_stream_debug_does_not_expose_content() {
     let (_tx, rx) = tokio::sync::mpsc::channel(1);

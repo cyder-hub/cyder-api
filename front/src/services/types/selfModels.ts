@@ -35,12 +35,11 @@ export interface SelfModelFilters {
 export interface SelfPriceItem {
   selector: PriceSelector;
   charge_trigger: ChargeTrigger | null;
-  pricing_quantity: number;
-  unit: "PRICED_QUANTITY";
-  flat_amount: string | null;
+  unit: "MILLION_TOKENS" | "ITEM";
+  flat_amount_picos: string | null;
   spec_dimensions: ImageSpecDimensions | null;
-  spec_rows: Array<{ spec: ImageSpecKey; amount: string }>;
-  unmatched_spec_default_amount: string | null;
+  spec_rows: Array<{ spec: ImageSpecKey; amount_picos: string }>;
+  unmatched_spec_default_amount_picos: string | null;
 }
 
 export interface SelfScenePrice {
@@ -54,7 +53,7 @@ export interface SelfScenePrice {
   adjustment_factor_ppm: number | null;
   valid_until: number | null;
   tier_basis: UsageQuantityKey | null;
-  bands: Array<{ min_basis_quantity: number; items: SelfPriceItem[] }>;
+  bands: Array<{ min_basis_quantity: string; items: SelfPriceItem[] }>;
 }
 
 export interface SelfModelPrices {

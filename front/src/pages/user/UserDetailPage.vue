@@ -15,16 +15,16 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import CreditMoneyInput from "@/components/credit/CreditMoneyInput.vue";
 import CreditPlanFields from "@/components/credit/CreditPlanFields.vue";
-import { buildCreditAdjustmentPayload, buildCreditPlanPayload, emptyCreditPlanDraft, formatCreditAmount, newCreditOperationId, planDraftFromPlan, type CreditPlanDraft } from "@/composables/creditAccountState";
-import { adjustUserWallet, disableUserPlan, getUser, getUserKey, getUserPlan, listUserKeys, replaceUserPlan, resetUserPassword, revealUserKey, revokeUserKey, rotateUserKey, setUserKeySecret, updateUser } from "@/services/users";
+import { buildCreditAdjustmentPayload, buildCreditPlanPayload, emptyCreditPlanDraft, newCreditOperationId, planDraftFromPlan, type CreditPlanDraft } from "@/composables/creditAccountState";
+import { adjustUserWallet, disableUserPlan, enableUserPlan, getUser, getUserKey, getUserPlan, listUserKeys, replaceUserPlan, resetUserPassword, revealUserKey, revokeUserKey, rotateUserKey, setUserKeySecret, updateUser } from "@/services/users";
 import { getUsageStatistics } from "@/services/statistics";
 import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
 import { confirm, toastController } from "@/services/uiFeedback";
 import type { CreditAdjustmentOperation } from "@/services/types/creditAccounts";
 import type { StatisticsPage } from "@/services/types/statistics";
-import type { User, UserKeyDetail, UserKeyIssued, UserKeyPage, UserPlan } from "@/services/types/users";
-import { formatIntegerString, formatPicoAmountString } from "@/utils/exactAmounts";
+import type { User, UserKeyDetail, UserKeyIssued, UserKeyPage, UserPlan, UserWalletAdjustment } from "@/services/types/users";
+import { formatIntegerString, formatPicoAmountString, isNegativePicoAmountString } from "@/utils/exactAmounts";
 import { tokenValueState } from "@/utils/statisticsPresentation";
 import { normalizeError } from "@/utils/error";
 import { buildUserUpdate, committedUserReceipt, committedUserChildReceipt, type UserChildCommittedReceipt } from "./userState";
@@ -68,6 +68,7 @@ const childSavedReadFailed = ref(false);
 const childSecretUnavailable = ref(false);
 const childSavedRevoked = ref(false);
 const walletOpen = ref(false);
+const lastAdjustment = ref<UserWalletAdjustment | null>(null);
 const adjustmentOperation = ref<CreditAdjustmentOperation>("ADD");
 const adjustmentAmount = ref("");
 const adjustmentReason = ref("");
@@ -86,11 +87,8 @@ const resetOutcomeUnknown = ref(false);
 const resetError = ref(false);
 const KEY_PAGE_SIZE = 20;
 const usageTokens = computed(() => {
-  const token = usage.value?.current.totals.tokens;
-  if (!token) return null;
-  return tokenValueState(token.total_known_lower_bound, [
-    token.uncached_input, token.cache_write_input, token.cache_read_input, token.output,
-  ]);
+  const quantity = usage.value?.current.totals.usage.known_token_lower_bound;
+  return quantity ? tokenValueState(quantity.known_sum, [quantity]) : null;
 });
 const usageWalletDebit = computed(() => {
   const currency = user.value?.wallet.currency_code;
@@ -100,7 +98,7 @@ const usageWalletDebit = computed(() => {
 const usageWalletPartial = computed(() => {
   const currency = user.value?.wallet.currency_code;
   const money = currency ? usage.value?.current.totals.wallet?.currencies[currency] : null;
-  return !!money && (money.unknown_requests > 0 || money.pending_requests > 0 || money.partial_requests > 0);
+  return !!money && (BigInt(money.unknown_requests) > 0n || BigInt(money.partial_requests) > 0n);
 });
 const formattedCount = (value: string | number) =>
   formatIntegerString(String(value), locale.value) ?? t("homeStats.noValidData");
@@ -266,8 +264,8 @@ async function adjustWallet() {
   try { payload = buildCreditAdjustmentPayload({ operationId: operationId.value, operation: adjustmentOperation.value, amount: adjustmentAmount.value, reason: adjustmentReason.value }); }
   catch { toastController.error(t("userPage.invalidAdjustment")); return; }
   busy.value = true;
-  try { const result = await adjustUserWallet(id, payload); if (!isCurrent(id) || !user.value) return; walletOpen.value = false; user.value = { ...user.value, wallet: result.wallet }; toastController.success(t("userPage.walletUpdated")); }
-  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_WALLET", user.value?.wallet.account_id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  try { const result = await adjustUserWallet(id, payload); if (!isCurrent(id) || !user.value) return; walletOpen.value = false; lastAdjustment.value = result; user.value = { ...user.value, wallet: result.wallet }; toastController.success(t("userPage.walletUpdated")); }
+  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_WALLET")) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 function openPlan() { if (childSavedPending.value) return; planDraft.value = planDraftFromPlan(plan.value); planOpen.value = true; }
@@ -279,14 +277,14 @@ async function savePlan() {
   catch { toastController.error(t("userPage.invalidPlan")); return; }
   busy.value = true;
   try {
-    const result = await replaceUserPlan(id, plan.value?.revision ?? 0, payload);
+    const result = await replaceUserPlan(id, plan.value?.revision ?? null, payload);
     if (!isCurrent(id)) return;
     plan.value = result; planOpen.value = false;
     try { await reloadUser(id); }
-    catch { if (isCurrent(id)) await childCommitted({ type: "USER_PLAN", userId: id, id: result.id, revision: result.revision }); return; }
+    catch { if (isCurrent(id)) await childCommitted({ type: "USER_PLAN", userId: id, revision: result.revision }); return; }
     if (isCurrent(id)) toastController.success(t("userPage.planSaved"));
   }
-  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_PLAN", undefined)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_PLAN")) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function disablePlan() {
@@ -296,7 +294,21 @@ async function disablePlan() {
   if (!currentPlan || !await confirm({ title: t("userPage.disablePlanConfirm"), confirmText: t("userPage.disablePlan") }) || !isCurrent(id)) return;
   busy.value = true;
   try { const result = await disableUserPlan(id, currentPlan.revision); if (!isCurrent(id)) return; plan.value = result; toastController.success(t("userPage.planDisabled")); }
-  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_PLAN", currentPlan.id)) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_PLAN")) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
+  finally { busy.value = false; }
+}
+async function enablePlan() {
+  if (childSavedPending.value || busy.value || !plan.value) return;
+  const id = userId.value, revision = plan.value.revision;
+  busy.value = true;
+  try {
+    const result = await enableUserPlan(id, revision);
+    if (!isCurrent(id)) return;
+    plan.value = result;
+    try { await reloadUser(id); }
+    catch { if (isCurrent(id)) await childCommitted({ type: "USER_PLAN", userId: id, revision: result.revision }); return; }
+    toastController.success(t("userPage.planEnabled"));
+  } catch (cause) { if (isCurrent(id) && !await handleChildSaved(cause, "USER_PLAN")) toastController.error(normalizeError(cause, t("common.unknownError")).message); }
   finally { busy.value = false; }
 }
 async function openKey(id: number) {
@@ -373,6 +385,7 @@ async function copySecret() {
 }
 function keyPageChange(delta: number) { keyPage.value += delta; void reloadKeys(); }
 function clearSensitiveState() {
+  lastAdjustment.value = null;
   issued.value = null; newSecret.value = ""; issuedPassword.value = null;
   childSavedReceipt.value = null; childSavedPending.value = false; childSavedReadFailed.value = false; childSecretUnavailable.value = false;
   keyDrawerOpen.value = false; keyDetail.value = null; keyEditorOpen.value = false; keyEditorDetail.value = null;
@@ -392,7 +405,7 @@ onMounted(load);
   <CrudPageLayout :title="user?.nickname ?? t('userPage.detail')" :loading="loading" :error="error">
     <template #navigation>
       <div v-if="childSavedReceipt" role="alert" class="space-y-2 border-b border-amber-200 py-3 text-sm text-amber-900">
-        <p>{{ t(childSavedReadFailed ? 'userPage.childSavedReadFailed' : 'userPage.childSaved', { id: childSavedReceipt.id }) }}</p>
+        <p>{{ t(childSavedReadFailed ? 'userPage.childSavedReadFailed' : 'userPage.childSaved') }}</p>
         <p v-if="childSecretUnavailable">{{ t('userPage.savedKeySecretUnavailable') }}</p>
         <Button v-if="childSavedPending" variant="outline" size="sm" :disabled="busy" @click="readSavedChild">{{ t('userPage.checkAgain') }}</Button>
       </div>
@@ -417,9 +430,13 @@ onMounted(load);
       <UserGroupMembershipSection :user-id="user.id" />
       <UserSecuritySection :key="user.id" :user="user" :refresh="reloadUser" />
       <section class="space-y-3 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.loginCredential") }}</h2><p class="mt-1 text-sm" :class="user.has_password ? 'text-gray-600' : 'text-amber-700'">{{ t(user.has_password ? 'userPage.passwordReady' : 'userPage.passwordMissing') }}</p><p class="text-xs text-gray-500">{{ t("userPage.credentialRevision", { revision: user.credential_revision }) }}</p></div><Button v-if="user.role !== 'admin'" variant="outline" :disabled="busy || resetError" @click="resetPassword">{{ t(user.has_password ? 'userPage.resetPassword' : 'userPage.initializePassword') }}</Button></div><div v-if="resetOutcomeUnknown" role="alert" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{{ t(resetError ? 'userPage.resetStatusUnavailable' : 'userPage.resetUnknown') }}</p><Button variant="outline" size="sm" :disabled="busy" @click="refreshPasswordStatus">{{ t("userPage.checkAgain") }}</Button></div></section>
-      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.wallet") }}</h2><p class="mt-1 text-2xl font-semibold tabular-nums">{{ formatCreditAmount(user.wallet.available_amount_micros, user.wallet.currency_code, user.wallet.available_sub_micro_nonzero) }}</p><p class="mt-1 text-xs text-gray-500">{{ t("userPage.consumed") }}: {{ formatCreditAmount(user.wallet.consumed_amount_micros, user.wallet.currency_code, user.wallet.consumed_sub_micro_nonzero) }}</p></div><Button variant="outline" :disabled="childSavedPending" @click="openWallet">{{ t("userPage.adjustWallet") }}</Button></div>
-        <p v-if="user.wallet.is_negative" class="text-sm text-red-700">{{ t("userPage.negativeBalance") }}</p><p v-if="user.wallet.unknown_exposure_count" class="text-xs text-amber-700">{{ t("userPage.unknownExposure", { count: user.wallet.unknown_exposure_count }) }}</p>
+      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.wallet") }}</h2><p class="mt-1 text-2xl font-semibold tabular-nums">{{ formatPicoAmountString(user.wallet.available_amount_picos, user.wallet.currency_code) }}</p><p class="mt-1 text-xs text-gray-500">{{ t("userPage.consumed") }}: {{ formatPicoAmountString(user.wallet.consumed_amount_picos, user.wallet.currency_code) }}</p></div><Button variant="outline" :disabled="childSavedPending" @click="openWallet">{{ t("userPage.adjustWallet") }}</Button></div>
+        <p v-if="isNegativePicoAmountString(user.wallet.available_amount_picos)" class="text-sm text-red-700">{{ t("userPage.negativeBalance") }}</p><p v-if="user.wallet.unknown_exposure_count" class="text-xs text-amber-700">{{ t("userPage.unknownExposure", { count: user.wallet.unknown_exposure_count }) }}</p>
       </section>
+      <dl v-if="lastAdjustment" class="grid grid-cols-1 gap-3 border-b border-gray-100 pb-4 text-sm sm:grid-cols-2" data-wallet-adjustment-receipt>
+        <div><dt class="text-xs text-gray-500">{{ t('userPage.adjustmentDelta') }}</dt><dd class="mt-1 tabular-nums">{{ formatPicoAmountString(lastAdjustment.applied_delta_picos, user.wallet.currency_code) }}</dd></div>
+        <div><dt class="text-xs text-gray-500">{{ t('userPage.adjustmentHistoricalResult') }}</dt><dd class="mt-1 tabular-nums">{{ formatPicoAmountString(lastAdjustment.resulting_available_amount_picos, user.wallet.currency_code) }}</dd></div>
+      </dl>
       <section id="user-usage-summary" class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div><h2 class="text-base font-semibold">{{ t("userPage.usageSummary") }}</h2><p class="text-xs text-gray-500">{{ t("userPage.lastThirtyDays") }}</p></div>
@@ -433,7 +450,20 @@ onMounted(load);
           <div class="rounded-lg bg-gray-50 p-3"><p class="text-xs text-gray-500">{{ t("userPage.knownWalletDebit") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ usageWalletDebit ?? t("homeStats.noValidData") }}<span v-if="usageWalletPartial" class="ml-1 text-xs font-normal text-amber-700">{{ t("homeStats.partial") }}</span></p></div>
         </div>
       </section>
-      <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.plan") }}</h2><p class="mt-1 text-sm text-gray-500">{{ plan ? `${t(`creditAccount.plan.modes.${plan.mode}`)} · ${t(`creditAccount.plan.intervals.${plan.interval}`)} · ${t(plan.enabled ? 'userPage.enabled' : 'userPage.disabled')}` : t("userPage.noPlan") }}</p><p v-if="plan?.next_scheduled_at" class="mt-1 text-xs text-gray-500">{{ t("userPage.nextGrant") }}: {{ new Date(plan.next_scheduled_at).toLocaleString() }}</p></div><div class="flex gap-2"><Button variant="outline" :disabled="childSavedPending" @click="openPlan">{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</Button><Button v-if="plan?.enabled" variant="outline" :disabled="busy || childSavedPending" @click="disablePlan">{{ t("userPage.disablePlan") }}</Button></div></div></section>
+      <section class="flex flex-col gap-4 rounded-xl border border-gray-200 p-4 sm:p-5">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div><h2 class="text-base font-semibold">{{ t("userPage.plan") }}</h2><p class="mt-1 text-sm text-gray-500">{{ plan ? `${t(`creditAccount.plan.modes.${plan.mode}`)} · ${t(`creditAccount.plan.intervals.${plan.interval}`)} · ${t(plan.enabled ? 'userPage.enabled' : 'userPage.disabled')}` : t("userPage.noPlan") }}</p></div>
+          <div class="flex flex-wrap gap-2"><Button variant="outline" :disabled="busy || childSavedPending" @click="openPlan">{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</Button><Button v-if="plan?.enabled" variant="outline" :disabled="busy || childSavedPending" @click="disablePlan">{{ t("userPage.disablePlan") }}</Button><Button v-else-if="plan" variant="outline" :disabled="busy || childSavedPending" @click="enablePlan">{{ t("userPage.enablePlan") }}</Button></div>
+        </div>
+        <dl v-if="plan" class="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
+          <div><dt class="text-xs text-gray-500">{{ t(plan.mode === 'FIXED_GRANT' ? 'creditAccount.plan.grantAmount' : 'creditAccount.plan.targetAmount') }}</dt><dd class="mt-1 break-all tabular-nums">{{ formatPicoAmountString(plan.amount_picos, user.wallet.currency_code) }}</dd></div>
+          <div v-if="plan.mode === 'FIXED_GRANT'"><dt class="text-xs text-gray-500">{{ t('creditAccount.plan.capAmount') }}</dt><dd class="mt-1 break-all tabular-nums">{{ plan.cap_amount_picos === null ? t('creditAccount.plan.noCap') : formatPicoAmountString(plan.cap_amount_picos, user.wallet.currency_code) }}</dd></div>
+          <div><dt class="text-xs text-gray-500">{{ t('selfCredit.timezone') }}</dt><dd class="mt-1">{{ plan.timezone }}</dd></div>
+          <div v-if="plan.next_scheduled_at !== null"><dt class="text-xs text-gray-500">{{ t('userPage.nextGrant') }}</dt><dd class="mt-1">{{ new Date(plan.next_scheduled_at).toLocaleString() }}</dd></div>
+        </dl>
+        <p v-if="plan && !user.is_enabled" class="text-sm text-gray-600">{{ t('userPage.planUserDisabled') }}</p>
+        <p v-else-if="plan && !plan.enabled" class="text-xs text-gray-500">{{ t('userPage.planEnableHelp') }}</p>
+      </section>
       <section class="space-y-4 rounded-xl border border-gray-200 p-4 sm:p-5"><div class="flex items-center justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.keys") }}</h2><p class="text-xs text-gray-500">{{ t("userPage.keyCount", { count: keys.total }) }}</p></div><Button :disabled="childSavedPending" @click="newKey">{{ t("userPage.issueKey") }}</Button></div>
         <p v-if="keys.total === 0" class="py-5 text-center text-sm text-gray-500">{{ t("userPage.noKeys") }}</p>
         <div v-for="key in keys.items" :key="key.id" class="flex flex-col gap-3 border-t border-gray-100 py-3 sm:flex-row sm:items-center sm:justify-between"><div><p class="font-medium">{{ key.name }}</p><p class="font-mono text-xs text-gray-500">{{ key.key_mask }}</p><p class="text-xs text-gray-500">{{ t(key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}<span v-if="key.expires_at"> · {{ t("userPage.expiresAt") }} {{ new Date(key.expires_at).toLocaleString() }}</span></p></div><Button variant="outline" size="sm" @click="openKey(key.id)">{{ t("userPage.manageKey") }}</Button></div>
@@ -441,8 +471,8 @@ onMounted(load);
       </section>
     </div>
     <template #modals>
-      <Dialog :open="walletOpen" @update:open="walletOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t("userPage.adjustWallet") }}</DialogTitle></DialogHeader><form id="wallet-adjust-form" class="space-y-4" @submit.prevent="adjustWallet"><div><Label for="wallet-operation">{{ t("userPage.operation") }}</Label><Select v-model="adjustmentOperation"><SelectTrigger id="wallet-operation" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ADD">{{ t("userPage.add") }}</SelectItem><SelectItem value="DEDUCT">{{ t("userPage.deduct") }}</SelectItem><SelectItem value="SET_TO">{{ t("userPage.setTo") }}</SelectItem></SelectContent></Select></div><CreditMoneyInput id="wallet-amount" v-model="adjustmentAmount" :label="t('userPage.amount')" :currency="user?.wallet.currency_code ?? 'CNY'" required /><div><Label for="wallet-reason">{{ t("userPage.reason") }}</Label><Textarea id="wallet-reason" v-model="adjustmentReason" maxlength="500" required class="mt-1" /></div></form><DialogFooter><Button variant="outline" @click="walletOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="wallet-adjust-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
-      <Dialog :open="planOpen" @update:open="planOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</DialogTitle></DialogHeader><form id="user-plan-form" @submit.prevent="savePlan"><CreditPlanFields id-prefix="user-plan" v-model="planDraft" :currency="user?.wallet.currency_code ?? 'CNY'" /></form><DialogFooter><Button variant="outline" @click="planOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="user-plan-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog :open="walletOpen" @update:open="walletOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t("userPage.adjustWallet") }}</DialogTitle></DialogHeader><form id="wallet-adjust-form" class="space-y-4" @submit.prevent="adjustWallet"><div><Label for="wallet-operation">{{ t("userPage.operation") }}</Label><Select v-model="adjustmentOperation" :disabled="busy"><SelectTrigger id="wallet-operation" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ADD">{{ t("userPage.add") }}</SelectItem><SelectItem value="DEDUCT">{{ t("userPage.deduct") }}</SelectItem><SelectItem value="SET_TO">{{ t("userPage.setTo") }}</SelectItem></SelectContent></Select></div><CreditMoneyInput id="wallet-amount" v-model="adjustmentAmount" :disabled="busy" :label="t('userPage.amount')" :currency="user?.wallet.currency_code ?? 'CNY'" required /><div><Label for="wallet-reason">{{ t("userPage.reason") }}</Label><Textarea id="wallet-reason" v-model="adjustmentReason" :disabled="busy" maxlength="500" required class="mt-1" /></div></form><DialogFooter><Button variant="outline" @click="walletOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="wallet-adjust-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog :open="planOpen" @update:open="planOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t(plan ? 'userPage.editPlan' : 'userPage.createPlan') }}</DialogTitle></DialogHeader><form id="user-plan-form" class="flex flex-col gap-4" @submit.prevent="savePlan"><p class="text-sm text-gray-500">{{ t("userPage.planSaveHelp") }}</p><CreditPlanFields id-prefix="user-plan" v-model="planDraft" :currency="user?.wallet.currency_code ?? 'CNY'" :disabled="busy" /></form><DialogFooter><Button variant="outline" @click="planOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="user-plan-form" :disabled="busy">{{ t("userPage.save") }}</Button></DialogFooter></DialogContent></Dialog>
       <UserKeyDialog v-if="user" :key="user.id" v-model:open="keyEditorOpen" :user-id="user.id" :detail="keyEditorDetail" @saved="keySaved" @committed="childCommitted" />
       <Drawer :open="keyDrawerOpen" @update:open="closeKey"><DrawerContent class="flex flex-col p-0"><DrawerHeader class="border-b border-gray-200 px-4 py-4"><DrawerTitle>{{ keyDetail?.key.name ?? t('userPage.keys') }}</DrawerTitle></DrawerHeader><div v-if="keyDetail" class="space-y-5 overflow-y-auto p-4 text-sm"><p class="font-mono text-xs text-gray-500">{{ keyDetail.key.key_mask }}</p><p>{{ t(keyDetail.key.is_enabled ? 'userPage.enabled' : 'userPage.disabled') }}</p><p v-if="keyDetail.key.description" class="text-gray-600">{{ keyDetail.key.description }}</p><p v-if="keyDetail.key.expires_at" class="text-gray-600">{{ t("userPage.expiresAt") }}: {{ new Date(keyDetail.key.expires_at).toLocaleString() }}</p><div class="flex flex-wrap gap-2"><Button variant="outline" size="sm" @click="editKey">{{ t("userPage.editKey") }}</Button><Button v-if="keyDetail.key.can_reveal" variant="outline" size="sm" :disabled="busy" @click="keyAction('reveal')">{{ t("userPage.reveal") }}</Button><Button variant="outline" size="sm" :disabled="busy" @click="keyAction('rotate')">{{ t("userPage.rotate") }}</Button><Button variant="outline" size="sm" @click="newSecret = ''; setSecretOpen = true">{{ t("userPage.setSecret") }}</Button><Button variant="destructive" size="sm" :disabled="busy" @click="keyAction('revoke')">{{ t("userPage.revoke") }}</Button></div></div></DrawerContent></Drawer>
       <Dialog :open="issued !== null" @update:open="() => undefined"><DialogContent layer="nested" :show-close-button="false" @escape-key-down.prevent @pointer-down-outside.prevent @interact-outside.prevent><DialogHeader><DialogTitle>{{ t("userPage.secretTitle") }}</DialogTitle></DialogHeader><p class="text-sm text-gray-500">{{ t(issued?.key.can_reveal ? 'userPage.secretRecoverable' : 'userPage.secretOneTime') }}</p><Textarea v-if="issued" :model-value="issued.api_key" readonly class="font-mono" /><DialogFooter><Button variant="outline" @click="copySecret">{{ t("userPage.copy") }}</Button><Button @click="issued = null">{{ t("userPage.secretAcknowledge") }}</Button></DialogFooter></DialogContent></Dialog>

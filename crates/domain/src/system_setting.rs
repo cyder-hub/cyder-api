@@ -5,6 +5,7 @@ use thiserror::Error;
 pub enum SystemSettingKey {
     UserMaxKeysPerUser,
     UserDefaultGroupId,
+    FxAutomaticEnabled,
 }
 
 impl SystemSettingKey {
@@ -12,6 +13,7 @@ impl SystemSettingKey {
         match self {
             Self::UserMaxKeysPerUser => "user.max_keys_per_user",
             Self::UserDefaultGroupId => "user.default_group_id",
+            Self::FxAutomaticEnabled => "fx.automatic_enabled",
         }
     }
 }
@@ -20,6 +22,7 @@ impl SystemSettingKey {
 pub enum SystemSettingValue {
     UserMaxKeysPerUser(i32),
     UserDefaultGroupId(Option<i64>),
+    FxAutomaticEnabled(bool),
 }
 
 impl SystemSettingValue {
@@ -27,6 +30,7 @@ impl SystemSettingValue {
         match self {
             Self::UserMaxKeysPerUser(_) => SystemSettingKey::UserMaxKeysPerUser,
             Self::UserDefaultGroupId(_) => SystemSettingKey::UserDefaultGroupId,
+            Self::FxAutomaticEnabled(_) => SystemSettingKey::FxAutomaticEnabled,
         }
     }
     pub fn canonical_json(self) -> String {
@@ -35,6 +39,7 @@ impl SystemSettingValue {
             Self::UserDefaultGroupId(value) => {
                 value.map_or_else(|| "null".into(), |id| id.to_string())
             }
+            Self::FxAutomaticEnabled(value) => value.to_string(),
         }
     }
     fn validate(self) -> Result<(), SystemSettingError> {
@@ -70,6 +75,14 @@ pub enum SystemSettingError {
 }
 
 impl SystemSetting {
+    /// New keys start at revision zero, independently of any retired source state.
+    pub fn initialize(
+        value: SystemSettingValue,
+        updated_at: i64,
+    ) -> Result<Self, SystemSettingError> {
+        Self::decode(value.key(), &value.canonical_json(), 1, 0, updated_at)
+    }
+
     pub fn decode(
         key: SystemSettingKey,
         value_json: &str,
@@ -89,6 +102,9 @@ impl SystemSetting {
                 )
             }
             SystemSettingKey::UserDefaultGroupId => SystemSettingValue::UserDefaultGroupId(
+                serde_json::from_str(value_json).map_err(|_| SystemSettingError::InvalidValue)?,
+            ),
+            SystemSettingKey::FxAutomaticEnabled => SystemSettingValue::FxAutomaticEnabled(
                 serde_json::from_str(value_json).map_err(|_| SystemSettingError::InvalidValue)?,
             ),
         };
@@ -169,6 +185,64 @@ impl TryFrom<SystemSetting> for DefaultGroupSetting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fx_setting_is_a_strict_boolean_in_the_shared_closed_registry() {
+        for enabled in [false, true] {
+            let s = SystemSetting::initialize(SystemSettingValue::FxAutomaticEnabled(enabled), 100)
+                .unwrap();
+            assert_eq!(s.key().as_str(), "fx.automatic_enabled");
+            assert_eq!(s.revision(), 0);
+            assert_eq!(s.value().canonical_json(), enabled.to_string());
+            assert_eq!(
+                SystemSetting::decode(s.key(), &format!(" {enabled} "), 1, 0, 100).unwrap(),
+                s
+            );
+            assert_eq!(
+                DefaultGroupSetting::try_from(s),
+                Err(SystemSettingError::WrongKind)
+            );
+        }
+        for raw in ["1", "0", "null", "\"true\"", "{}", "[]", "true false"] {
+            assert_eq!(
+                SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, raw, 1, 0, 100),
+                Err(SystemSettingError::InvalidValue)
+            );
+        }
+        assert!(
+            SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, "true", 2, 0, 100).is_err()
+        );
+        assert!(
+            SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, "true", 1, -1, 100)
+                .is_err()
+        );
+        assert!(
+            SystemSetting::initialize(SystemSettingValue::FxAutomaticEnabled(true), -1).is_err()
+        );
+    }
+
+    #[test]
+    fn fx_setting_revision_changes_only_with_boolean_value() {
+        let initial =
+            SystemSetting::initialize(SystemSettingValue::FxAutomaticEnabled(true), 100).unwrap();
+        assert_eq!(initial.change(0, 200, initial.value()).unwrap(), initial);
+        let off = initial
+            .change(0, 200, SystemSettingValue::FxAutomaticEnabled(false))
+            .unwrap();
+        assert_eq!((off.revision(), off.updated_at()), (1, 200));
+        assert_eq!(
+            off.change(0, 300, SystemSettingValue::FxAutomaticEnabled(true)),
+            Err(SystemSettingError::RevisionConflict)
+        );
+        assert_eq!(
+            off.change(1, 199, off.value()),
+            Err(SystemSettingError::InvalidState)
+        );
+        assert_eq!(
+            off.change(1, 300, SystemSettingValue::UserDefaultGroupId(None)),
+            Err(SystemSettingError::WrongKind)
+        );
+    }
+
     #[test]
     fn fixed_setting_keys_reject_bad_json_types_versions_and_values() {
         for value in [

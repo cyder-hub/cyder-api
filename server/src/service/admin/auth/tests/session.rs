@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn manager_auth_session_registry_tracks_mutations_and_restart_state() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-session-registry.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-session-registry.sqlite").await;
 
     (async {
         let service = test_auth_service(&test_db_context).await;
@@ -115,8 +115,10 @@ async fn manager_auth_session_registry_tracks_mutations_and_restart_state() {
 
 #[tokio::test]
 async fn manager_auth_session_registry_failure_degrades_only_manager_auth() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-session-registry-unavailable.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_source16_default(
+        "manager-auth-session-registry-unavailable.sqlite",
+    )
+    .await;
 
     (async {
         let service = test_auth_service(&test_db_context).await;
@@ -163,7 +165,8 @@ async fn manager_auth_session_registry_failure_degrades_only_manager_auth() {
 #[tokio::test]
 async fn manager_auth_session_registry_startup_cleans_expired_rows() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-session-registry-cleanup.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-session-registry-cleanup.sqlite")
+            .await;
 
     (async {
         let expired = ManagerAuthInstance::create_instance(
@@ -194,7 +197,8 @@ async fn manager_auth_session_registry_startup_cleans_expired_rows() {
 #[tokio::test]
 async fn manager_access_context_rejects_wrong_version_and_revoked_session() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-access-session-validation.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-access-session-validation.sqlite")
+            .await;
 
     (async {
         let service = test_auth_service(&test_db_context).await;
@@ -228,7 +232,7 @@ async fn manager_access_context_rejects_wrong_version_and_revoked_session() {
 #[tokio::test]
 async fn r97_manager_access_context_rejects_wrong_epoch_and_expired_session() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("r97-manager-auth-access-expiry.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("r97-manager-auth-access-expiry.sqlite").await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
 
     ({
@@ -269,7 +273,7 @@ async fn r97_manager_access_context_rejects_wrong_epoch_and_expired_session() {
 #[tokio::test]
 async fn manager_auth_refresh_rotation_has_one_winner_and_detects_replay() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-refresh-replay.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-refresh-replay.sqlite").await;
 
     (async {
         let service = Arc::new(test_auth_service(&test_db_context).await);
@@ -343,7 +347,7 @@ async fn manager_auth_refresh_rotation_has_one_winner_and_detects_replay() {
 #[tokio::test]
 async fn manager_auth_access_singleflight_returns_one_rotated_access_to_all_waiters() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-access-singleflight.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-access-singleflight.sqlite").await;
     let now = Arc::new(AtomicI64::new(crate::utils::auth::get_current_timestamp()));
 
     ({
@@ -426,8 +430,10 @@ async fn manager_auth_access_singleflight_returns_one_rotated_access_to_all_wait
 
 #[tokio::test]
 async fn manager_auth_access_cache_degrades_only_until_cached_access_expires() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("manager-auth-access-cache-storage-failure.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_source16_default(
+        "manager-auth-access-cache-storage-failure.sqlite",
+    )
+    .await;
     let now = Arc::new(AtomicI64::new(crate::utils::auth::get_current_timestamp()));
 
     ({
@@ -480,7 +486,8 @@ async fn manager_auth_access_cache_degrades_only_until_cached_access_expires() {
 
 #[tokio::test]
 async fn manager_auth_logout_all_revokes_every_active_session_and_clears_registry() {
-    let test_db_context = TestDatabase::new_sqlite_default("manager-auth-logout-all.sqlite").await;
+    let test_db_context =
+        TestDatabase::new_sqlite_source16_default("manager-auth-logout-all.sqlite").await;
 
     (async {
         let service = test_auth_service(&test_db_context).await;

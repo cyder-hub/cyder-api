@@ -17,7 +17,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(output, "## Product boundary\n").unwrap();
     writeln!(output, "- Administrator model: `{}`.", boundary.administrator_model).unwrap();
     writeln!(output, "- Maximum business dispatches per request: `{}`.", boundary.max_business_dispatches).unwrap();
-    writeln!(output, "- Evidence `{}`, Usage `{}`, Cost `{}`, Settlement `{}`, Artifact `{}`.", boundary.evidence_schema, boundary.usage_schema, boundary.cost_schema, boundary.settlement_schema, boundary.artifact_schema).unwrap();
+    writeln!(output, "- Evidence `{}`, normalized usage keys `{}`, saved cost `{}`, wallet settlement `{}`, Artifact manifest `{}`.", boundary.evidence_schema, boundary.usage_schema, boundary.cost_schema, boundary.settlement_schema, boundary.artifact_schema).unwrap();
     writeln!(output, "- Old business schema: `{}`.", boundary.old_business_schema).unwrap();
     writeln!(output, "- Evidence: {}.\n", boundary.evidence.join(", ")).unwrap();
 

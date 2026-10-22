@@ -134,12 +134,12 @@ async fn verify(db: &TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_native_wide_records_are_exact_bounded_and_read_only() {
-    verify(&TestDatabase::new_sqlite_default("facts-wide-records.sqlite").await).await;
+    verify(&TestDatabase::new_sqlite_source16_default("facts-wide-records.sqlite").await).await;
 }
 #[tokio::test]
 #[ignore = "requires guarded named loopback PostgreSQL 17 database"]
 async fn postgres17_native_wide_records_are_exact_bounded_and_read_only() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_facts_records_test", "postgres");
-    verify(&TestDatabase::new_postgres(&url).await).await;
+    verify(&TestDatabase::new_postgres_source16(&url).await).await;
 }

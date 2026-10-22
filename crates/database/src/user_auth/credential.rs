@@ -10,8 +10,7 @@ use cyder_domain::{
         UserCredentialRecord, UserCredentialState, UserCredentialStateError,
         validate_manager_credential_epoch,
     },
-    credit::{AccountCurrency, CreditAmountError, CreditBalanceProjection, ManagerAmountMicros},
-    enums::CreditTransactionKind,
+    credit::{AccountCurrency, CreditAmountError, ManagerAmountMicros},
     user::{UserError, UserIdentity, UserRole, UserRoot},
 };
 use diesel::{
@@ -60,14 +59,12 @@ pub struct BootstrapAdminInput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CreatedAuthenticatedUser {
     pub user_id: i64,
-    pub account_id: i64,
     pub credential_revision: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootstrappedAdmin {
     pub user_id: i64,
-    pub account_id: i64,
     pub session_id: i64,
     pub credential_revision: i64,
 }
@@ -244,7 +241,6 @@ impl UserAuthRepository {
         input: BootstrapAdminInput,
     ) -> Result<BootstrappedAdmin, UserAuthRepositoryError> {
         let user_id = database.id_generator().generate_id();
-        let account_id = database.id_generator().generate_id();
         let session_id = database.id_generator().generate_id();
         let user = UserRoot::create_admin_for_bootstrap(user_id, input.nickname, input.now_ms)?;
         let credential = UserCredentialState::bootstrap_admin(
@@ -291,16 +287,8 @@ impl UserAuthRepository {
                 ).await.map_err(map_insert_error)?;
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_admission_policy(user_id,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES($1,NULL,NULL,1,$2,$2)").bind::<BigInt,_>(user_id).bind::<BigInt,_>(state.created_at),&mut *conn).await?;
                 diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("INSERT INTO credit_account(id,user_id,currency_code,status,revision,created_at,updated_at) VALUES($1,$2,$3,'OPEN',0,$4,$4)")
-                        .bind::<BigInt,_>(account_id)
-                        .bind::<BigInt,_>(state.id)
-                        .bind::<Text,_>(currency.as_str())
-                        .bind::<BigInt,_>(state.created_at), &mut *conn,
-                ).await?;
-                diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES($1,0,0,0,0,$2)")
-                        .bind::<BigInt,_>(account_id)
-                        .bind::<BigInt,_>(state.created_at), &mut *conn,
+                    diesel::sql_query("INSERT INTO credit_account(user_id,currency_code,available_amount_picos,consumed_amount_picos,unknown_exposure_count,revision,updated_at) VALUES($1,$2,0,0,0,0,$3)")
+                        .bind::<BigInt,_>(state.id).bind::<Text,_>(currency.as_str()).bind::<BigInt,_>(state.created_at),&mut *conn,
                 ).await?;
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at) VALUES($1,$2,$3,1,$4,$5,$6,$6,$7,$8)")
@@ -316,7 +304,7 @@ impl UserAuthRepository {
                 if let Some(group)=default_group_id {
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_group_member(user_id,group_id) VALUES($1,$2)").bind::<BigInt,_>(user_id).bind::<BigInt,_>(group),&mut *conn).await?;
                 }
-                Ok(BootstrappedAdmin { user_id, account_id, session_id, credential_revision: 1 })
+                Ok(BootstrappedAdmin { user_id, session_id, credential_revision: 1 })
             })
         })).await
     }
@@ -376,7 +364,6 @@ impl UserAuthRepository {
         failure: CreateFailurePoint,
         audit: MutationAudit,
     ) -> Result<CreatedAuthenticatedUser, UserAuthRepositoryError> {
-        let account_id = database.id_generator().generate_id();
         let user = UserRoot::create(user_id, input.username, input.nickname, input.now_ms)?;
         let credential = UserCredentialState::new_user(
             user_id,
@@ -385,11 +372,6 @@ impl UserAuthRepository {
             input.now_ms,
         )?;
         let opening_picos = input.opening_balance.to_picos()?;
-        if opening_picos > 0 {
-            CreditBalanceProjection::default()
-                .apply_transaction(CreditTransactionKind::OpeningGrant, opening_picos)
-                .map_err(|_| UserAuthRepositoryError::Inconsistent)?;
-        }
         let ledger_id = (opening_picos > 0).then(|| database.id_generator().generate_id());
         let state = user.state();
         let verifier = credential
@@ -416,33 +398,23 @@ impl UserAuthRepository {
                         diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_admission_policy(user_id,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES($1,NULL,NULL,1,$2,$2)").bind::<BigInt,_>(state.id).bind::<BigInt,_>(state.created_at),&mut *conn).await?;
                         if failure == CreateFailurePoint::AfterUser { return Err(UserAuthRepositoryError::InjectedFailure("User")); }
                         diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO credit_account(id,user_id,currency_code,status,revision,created_at,updated_at) VALUES($1,$2,$3,'OPEN',0,$4,$4)")
-                                .bind::<BigInt,_>(account_id)
-                                .bind::<BigInt,_>(state.id)
-                                .bind::<Text,_>(currency.as_str())
-                                .bind::<BigInt,_>(state.created_at),
-                            &mut *conn,
+                            diesel::sql_query("INSERT INTO credit_account(user_id,currency_code,available_amount_picos,consumed_amount_picos,unknown_exposure_count,revision,updated_at) VALUES($1,$2,$3,0,0,$4,$5)")
+                                .bind::<BigInt,_>(state.id).bind::<Text,_>(currency.as_str()).bind::<BigInt,_>(opening_picos).bind::<BigInt,_>(i64::from(ledger_id.is_some())).bind::<BigInt,_>(state.created_at),&mut *conn,
                         ).await?;
                         if failure == CreateFailurePoint::AfterWallet { return Err(UserAuthRepositoryError::InjectedFailure("wallet")); }
                         if let Some(ledger_id) = ledger_id {
                             diesel_async::RunQueryDsl::execute(
-                                diesel::sql_query("INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,created_at) VALUES($1,$2,'OPENING_GRANT',$3,$4)")
+                                diesel::sql_query("INSERT INTO credit_transaction(id,user_id,kind,amount_picos,created_at) VALUES($1,$2,'OPENING_GRANT',$3,$4)")
                                     .bind::<BigInt,_>(ledger_id)
-                                    .bind::<BigInt,_>(account_id)
+                                    .bind::<BigInt,_>(state.id)
                                     .bind::<BigInt,_>(opening_picos)
                                     .bind::<BigInt,_>(state.created_at),
                                 &mut *conn,
                             ).await?;
                         }
                         if failure == CreateFailurePoint::AfterLedger { return Err(UserAuthRepositoryError::InjectedFailure("ledger")); }
-                        diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO credit_balance_projection(credit_account_id,revision,available_amount_picos,consumed_amount_picos,unknown_exposure_count,updated_at) VALUES($1,$2,$3,0,0,$4)")
-                                .bind::<BigInt,_>(account_id)
-                                .bind::<BigInt,_>(i64::from(ledger_id.is_some()))
-                                .bind::<BigInt,_>(opening_picos)
-                                .bind::<BigInt,_>(state.created_at),
-                            &mut *conn,
-                        ).await?;
+                        // Historical fault label retained for existing tests;
+                        // Current29 has no separate projection to initialize.
                         if failure == CreateFailurePoint::AfterProjection { return Err(UserAuthRepositoryError::InjectedFailure("projection")); }
                         if let Some(group_id) = default_group_id {
                             diesel_async::RunQueryDsl::execute(
@@ -459,7 +431,7 @@ impl UserAuthRepository {
                         audit.require_summary(&AuditSummary::User { is_enabled: Some(true), role: Some(UserRole::User), limits_changed: false,
                             credential_revision: Some(credential.credential_revision()) })?;
                         append_mutation_audit!(conn, audit);
-                        Ok(CreatedAuthenticatedUser { user_id, account_id, credential_revision: credential.credential_revision() })
+                        Ok(CreatedAuthenticatedUser { user_id, credential_revision: credential.credential_revision() })
                     })
                 })
             })

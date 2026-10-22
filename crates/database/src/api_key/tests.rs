@@ -147,7 +147,8 @@ fn create_payload_requires_credit_account_and_explicit_nullable_plan() {
 
 #[tokio::test]
 async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account() {
-    let database = TestDatabase::new_sqlite_default("r76-api-key-credit-aggregate.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r76-api-key-credit-aggregate.sqlite").await;
     let zero = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &aggregate_payload("aggregate-zero", 0, None),
@@ -281,7 +282,8 @@ async fn api_key_aggregate_create_rotate_disable_and_delete_preserve_one_account
 
 #[tokio::test]
 async fn r97_api_key_stale_revision_cannot_append_or_replace_current_version() {
-    let database = TestDatabase::new_sqlite_default("r97-api-key-stale-revision.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r97-api-key-stale-revision.sqlite").await;
     let created = ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &aggregate_payload("r97-before", 0, None),
@@ -328,7 +330,8 @@ async fn r97_api_key_stale_revision_cannot_append_or_replace_current_version() {
 
 #[tokio::test]
 async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
-    let database = TestDatabase::new_sqlite_default("r51-api-key-logical-acl.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r51-api-key-logical-acl.sqlite").await;
     database
         .execute_unbounded_fixture_batch(
             "BEGIN;
@@ -470,7 +473,8 @@ async fn api_key_aggregate_round_trips_logical_and_physical_acl_scopes() {
 
 #[tokio::test]
 async fn duplicate_secret_rolls_back_the_entire_second_credit_aggregate() {
-    let database = TestDatabase::new_sqlite_default("r76-api-key-credit-duplicate.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r76-api-key-credit-duplicate.sqlite").await;
     let secret = "cyder-duplicate-secret-contract";
     let first = ApiKeyIssuance::new(
         database.runtime().id_generator().generate_id(),
@@ -514,7 +518,8 @@ async fn duplicate_secret_rolls_back_the_entire_second_credit_aggregate() {
 
 #[tokio::test]
 async fn missing_hash_error_does_not_echo_authentication_material() {
-    let database = crate::TestDatabase::new_sqlite_default("api-key-hash-error.sqlite").await;
+    let database =
+        crate::TestDatabase::new_sqlite_source16_default("api-key-hash-error.sqlite").await;
     database.upgrade_to_current_boundary_for_test().unwrap();
     let hash = "f".repeat(64);
     let missing = crate::api_key::ApiKeyRepository::get_by_hash(database.runtime().as_ref(), &hash)
@@ -529,7 +534,8 @@ async fn missing_hash_error_does_not_echo_authentication_material() {
 #[tokio::test]
 async fn r54_availability_catalog_list_retains_disabled_and_expired_but_excludes_deleted_keys() {
     let database =
-        crate::TestDatabase::new_sqlite_default("r54-api-key-availability-catalog.sqlite").await;
+        crate::TestDatabase::new_sqlite_source16_default("r54-api-key-availability-catalog.sqlite")
+            .await;
     let mut active = aggregate_payload("r54-active", 0, None);
     active.default_action = Some(Action::Allow);
     let active = ApiKeyRepository::create_test_aggregate(database.runtime().as_ref(), &active)

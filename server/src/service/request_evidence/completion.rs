@@ -1,19 +1,19 @@
 use tokio::sync::oneshot;
 
+#[cfg(test)]
 use cyder_domain::usage::v2::{
     UsageAccountingRole, UsageDirection, UsageMeasure, UsageQuantityValue,
 };
 use cyder_domain::{
-    cost::{
-        rate_card::CurrencyCode,
-        rating::v4::{CostComponentStatusV4, CostFactStatusV4},
-    },
+    cost::rate_card::CurrencyCode,
     enums::{CreditSettlementStatus, ExecutionStage, RequestRecordStatus},
     model_diagnostics::{CostCompleteness, ExactPicos},
-    request_evidence::{
-        EvidenceErrorCategory, EvidenceGapReason, RequestRecordId, v17::EvidenceEnvelopeV17,
-        v18::EvidenceEnvelopeV18,
-    },
+    request_evidence::{EvidenceErrorCategory, EvidenceGapReason, RequestRecordId},
+};
+#[cfg(test)]
+use cyder_domain::{
+    cost::rating::v4::{CostComponentStatusV4, CostFactStatusV4},
+    request_evidence::{v17::EvidenceEnvelopeV17, v18::EvidenceEnvelopeV18},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,7 @@ impl RequestCompletionCost {
         }
     }
 
+    #[cfg(test)]
     fn from_envelope(envelope: &EvidenceEnvelopeV17) -> Self {
         Self::from_parts(
             envelope.request_record().execution.is_some(),
@@ -74,6 +75,7 @@ impl RequestCompletionCost {
         )
     }
 
+    #[cfg(test)]
     fn from_envelope_v18(envelope: &EvidenceEnvelopeV18) -> Self {
         Self::from_parts(
             envelope.request_record().execution.is_some(),
@@ -87,6 +89,7 @@ impl RequestCompletionCost {
         )
     }
 
+    #[cfg(test)]
     fn from_envelope_v19(
         envelope: &cyder_domain::request_evidence::v19::EvidenceEnvelopeV19,
     ) -> Self {
@@ -136,6 +139,7 @@ impl RequestCompletionCost {
                 .map(|terminal| terminal.settlement.status),
         }
     }
+    #[cfg(test)]
     fn from_envelope_v21(
         envelope: &cyder_domain::request_evidence::v21::EvidenceEnvelopeV21,
     ) -> Self {
@@ -186,6 +190,7 @@ impl RequestCompletionCost {
         }
     }
 
+    #[cfg(test)]
     fn from_parts(
         dispatched: bool,
         currency: Option<cyder_domain::cost::rate_card::CurrencyCode>,
@@ -277,10 +282,12 @@ pub(crate) struct RequestCompletionUsage {
 }
 
 impl RequestCompletionUsage {
+    #[cfg(test)]
     fn from_envelope(envelope: &EvidenceEnvelopeV17) -> Self {
         Self::from_usage_fact(envelope.usage_fact())
     }
 
+    #[cfg(test)]
     fn from_usage_fact(fact: &cyder_domain::usage::v2::RequestUsageFact) -> Self {
         fn total(
             fact: &cyder_domain::usage::v2::RequestUsageFact,
@@ -391,6 +398,7 @@ impl RequestCompletionNotifier {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn set_envelope(&mut self, envelope: &EvidenceEnvelopeV17) {
         self.cost = RequestCompletionCost::from_envelope(envelope);
         self.usage = RequestCompletionUsage::from_envelope(envelope);
@@ -398,6 +406,7 @@ impl RequestCompletionNotifier {
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);
     }
 
+    #[cfg(test)]
     pub(super) fn set_envelope_v18(&mut self, envelope: &EvidenceEnvelopeV18) {
         self.cost = RequestCompletionCost::from_envelope_v18(envelope);
         self.usage = RequestCompletionUsage::from_usage_fact(envelope.usage_fact());
@@ -405,6 +414,7 @@ impl RequestCompletionNotifier {
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);
     }
 
+    #[cfg(test)]
     pub(super) fn set_envelope_v19(
         &mut self,
         envelope: &cyder_domain::request_evidence::v19::EvidenceEnvelopeV19,
@@ -414,12 +424,72 @@ impl RequestCompletionNotifier {
         self.fallback_reason = EvidenceGapReason::WorkerPanicked;
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);
     }
+    #[cfg(test)]
     pub(super) fn set_envelope_v21(
         &mut self,
         envelope: &cyder_domain::request_evidence::v21::EvidenceEnvelopeV21,
     ) {
         self.cost = RequestCompletionCost::from_envelope_v21(envelope);
         self.usage = RequestCompletionUsage::from_usage_fact(envelope.usage_fact());
+        self.fallback_reason = EvidenceGapReason::WorkerPanicked;
+        self.fallback_category = Some(EvidenceErrorCategory::Invariant);
+    }
+
+    pub(super) fn set_terminal_v22(
+        &mut self,
+        terminal: &cyder_domain::request_evidence::v22::TerminalRecordV22,
+    ) {
+        use cyder_domain::request_evidence::v22::{
+            MoneyCurrencyV22, PricingStatusV22 as P, WalletSettlementStatusV22 as W,
+        };
+        let input = terminal.input();
+        let data = &input.data;
+        self.cost = if data.upstream_request_sent_after_ms.is_none() {
+            RequestCompletionCost::not_applicable()
+        } else {
+            let statuses = if let Some(tool) = &input.tool {
+                vec![tool.primary_cost_status, tool.tool_cost_status]
+            } else {
+                vec![data.cost_status]
+            };
+            RequestCompletionCost {
+                applicability: RequestCompletionCostApplicability::Applicable,
+                currency: data.pricing_currency_code.map(|c| {
+                    CurrencyCode::parse(match c {
+                        MoneyCurrencyV22::Usd => "USD",
+                        MoneyCurrencyV22::Cny => "CNY",
+                    })
+                    .expect("native currency")
+                }),
+                amount_picos: data.cost_amount_picos.map(|n| {
+                    ExactPicos::try_new(i128::from(n.get())).expect("validated native picos")
+                }),
+                completeness: match data.cost_status {
+                    P::Rated | P::NotBillable => CostCompleteness::Complete,
+                    P::PartiallyRated => CostCompleteness::Partial,
+                    _ => CostCompleteness::Unknown,
+                },
+                component_count: statuses.len() as u16,
+                unknown_component_count: statuses
+                    .iter()
+                    .filter(|s| matches!(s, P::Unrated | P::RatingFailed))
+                    .count() as u16,
+                incomplete_component_count: statuses
+                    .iter()
+                    .filter(|s| !matches!(s, P::Rated | P::NotBillable))
+                    .count() as u16,
+                settlement_status: match data.wallet_settlement_status {
+                    W::NotRequired => None,
+                    W::Settled => Some(CreditSettlementStatus::Settled),
+                    W::PartiallySettled => Some(CreditSettlementStatus::PartiallySettled),
+                    W::Unsettled => Some(CreditSettlementStatus::Unsettled),
+                },
+            }
+        };
+        self.usage = RequestCompletionUsage {
+            input_tokens: data.known_input_tokens.map(|n| n.get() as u64),
+            output_tokens: data.known_output_tokens.map(|n| n.get() as u64),
+        };
         self.fallback_reason = EvidenceGapReason::WorkerPanicked;
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);
     }

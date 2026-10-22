@@ -11,14 +11,9 @@ mod user_transition;
 
 use std::collections::BTreeMap;
 
-use cyder_database::{
-    TestDatabase,
-    runtime::DatabaseBackendKind,
-    user::{UserWalletAdjustmentInput, UserWalletRepository},
-};
-use cyder_domain::credit::{AccountCurrency, CreditAdjustmentOperation, ManagerAmountMicros};
+use cyder_database::{TestDatabase, runtime::DatabaseBackendKind};
+use cyder_domain::credit::AccountCurrency;
 use serde_json::Value;
-use uuid::Uuid;
 
 use foundation::accounting::snapshot::rows;
 
@@ -52,8 +47,19 @@ impl Case {
 }
 
 pub async fn install(database: &TestDatabase, case: Case) -> Option<Value> {
+    install_inner(database, case, false).await
+}
+/// Opt-in valid Provider construction for tests that really upgrade to Current.
+pub async fn install_current_upgrade_source(database: &TestDatabase, case: Case) -> Option<Value> {
+    install_inner(database, case, true).await
+}
+async fn install_inner(database: &TestDatabase, case: Case, valid_provider: bool) -> Option<Value> {
     let before = if case.with_users {
-        foundation::seed(database).await;
+        if valid_provider {
+            foundation::seed_current_upgrade_source(database).await;
+        } else {
+            foundation::seed(database).await;
+        }
         Some(foundation::snapshot(database))
     } else {
         None
@@ -101,20 +107,14 @@ pub async fn install(database: &TestDatabase, case: Case) -> Option<Value> {
 
 async fn add_negative_wallet(database: &TestDatabase) {
     let user_id = create_source17_user(database, false).await;
-    let debit = UserWalletRepository::adjust(
-        database,
-        UserWalletAdjustmentInput {
-            user_id,
-            operation_id: Uuid::parse_str("018f4f52-b6a1-7b5d-b5a1-010203040721").unwrap(),
-            operation: CreditAdjustmentOperation::Deduct,
-            amount: ManagerAmountMicros::try_new(2).unwrap(),
-            reason: "frozen negative balance".into(),
-            created_at: 1_700_000_000_001,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(debit.receipt.resulting_available_amount_picos, -2_000_000);
+    // This is an explicit frozen17 producer, never a call to the Current wallet.
+    let transaction_id = database.runtime().id_generator().generate_id();
+    database.execute_batch(format!("INSERT INTO credit_adjustment_receipt(operation_id,credit_account_id,operation,requested_amount_picos,applied_delta_picos,resulting_available_amount_picos,balance_revision,reason,created_at) SELECT '018f4f52-b6a1-7b5d-b5a1-010203040721',id,'DEDUCT',2000000,-2000000,-2000000,1,'frozen negative balance',1700000000001 FROM credit_account WHERE user_id={user_id}; INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,manager_operation_id,created_at) SELECT {transaction_id},id,'MANUAL_DEDUCT',-2000000,'018f4f52-b6a1-7b5d-b5a1-010203040721',1700000000001 FROM credit_account WHERE user_id={user_id}; UPDATE credit_balance_projection SET available_amount_picos=-2000000,revision=1,updated_at=1700000000001 WHERE credit_account_id=(SELECT id FROM credit_account WHERE user_id={user_id});")).await.unwrap();
+    assert!(
+        user_wallets(database)
+            .iter()
+            .any(|row| row == "debt_fixture:CNY:-2000000")
+    );
 }
 
 /// Frozen source17 fixture setup must not call a current-schema constructor.

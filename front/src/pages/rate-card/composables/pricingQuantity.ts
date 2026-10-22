@@ -6,18 +6,10 @@ import { formatNumberValue } from "@/utils/number";
  * request count is always priced per request, token selectors per million
  * tokens, image selectors per image.
  */
-export function usePricingQuantityText(): (
-  selectorId: string,
-  quantity: number,
-) => string {
+export function usePricingQuantityText(): (selectorId: string) => string {
   const { t } = useI18n();
-  return (selectorId: string, quantity: number): string => {
-    const value = formatNumberValue(quantity);
-    if (selectorId === "request") {
-      return t("rateCardV2.perRequest", { quantity: value });
-    }
-    return selectorId.startsWith("token_")
-      ? t("rateCardV2.perTokens", { quantity: value })
-      : t("rateCardV2.perImages", { quantity: value });
+  return (selectorId: string): string => {
+    const quantity = formatNumberValue(selectorId.startsWith("token_") ? 1_000_000 : 1);
+    return t(selectorId === "request" ? "rateCardV2.perRequest" : selectorId.startsWith("token_") ? "rateCardV2.perTokens" : "rateCardV2.perImages", { quantity });
   };
 }

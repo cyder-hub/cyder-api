@@ -13,7 +13,7 @@ use std::time::Duration;
 
 mod boundary;
 
-fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTarget {
+pub(super) fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTarget {
     AccountingDispatchTarget {
         request_id: "00000000-0000-0000-0000-000000006601".into(),
         api_key_id: 2,
@@ -22,7 +22,7 @@ fn dispatch(mode: AccountingMode, binding: Option<i64>) -> AccountingDispatchTar
     }
 }
 
-async fn account(db: &TestDatabase, status: &str, balance: i64) -> i64 {
+pub(super) async fn account(db: &TestDatabase, status: &str, balance: i64) -> i64 {
     use cyder_database::{
         api_key::ApiKeyIssuance,
         user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
@@ -55,9 +55,14 @@ async fn account(db: &TestDatabase, status: &str, balance: i64) -> i64 {
     .await
     .unwrap();
     if status == "CLOSED" {
-        db.execute_batch(format!("UPDATE credit_account SET status='CLOSED',closed_at=1,updated_at=1,revision=revision+1 WHERE id={}",owner.account_id)).await.unwrap();
+        db.execute_batch(format!(
+            "DELETE FROM credit_account WHERE user_id={}",
+            owner.wallet.user_id()
+        ))
+        .await
+        .unwrap();
     }
-    owner.account_id
+    owner.wallet.user_id()
 }
 
 #[tokio::test]
@@ -65,21 +70,21 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
     for (case, expected) in [
         (0, BillingPreflightFailureKind::CreditAccountMissing),
         (1, BillingPreflightFailureKind::CreditBalanceExhausted),
-        (2, BillingPreflightFailureKind::CreditAccountClosed),
+        (2, BillingPreflightFailureKind::CreditAccountMissing),
         (3, BillingPreflightFailureKind::CreditUnavailable),
     ] {
-        let db = TestDatabase::new_sqlite_phase1_for_test(
-            "accounting-no-wallet.sqlite",
-            1_800_000_000_000,
-        )
-        .await;
-        card(&db, "EUR", 20).await;
+        let db = TestDatabase::new_sqlite_default("accounting-no-wallet.sqlite").await;
+        card(&db, "CNY", 20).await;
         if case == 1 {
             account(&db, "OPEN", 0).await;
         }
         if case == 2 {
-            account(&db, "CLOSED", 100).await;
+            account(&db, "CLOSED", 0).await;
         }
+        if case == 3 {
+            account(&db, "OPEN", 0).await;
+        }
+        seed_fx(&db, chrono::Utc::now().timestamp_millis()).await;
         let state = create_test_app_state(db.clone()).await;
         if case == 3 {
             db.execute_batch("DROP TABLE credit_account").await.unwrap();
@@ -88,7 +93,7 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
             let mut resolved = resolve_dispatch_accounting_context(
                 &state,
                 dispatch(mode, Some(100)),
-                100,
+                1_900_000_000_000,
                 Instant::now() + Duration::from_secs(1),
             )
             .await
@@ -101,7 +106,7 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
         let rejected = resolve_dispatch_accounting_context(
             &state,
             dispatch(AccountingMode::WalletOnly, Some(100)),
-            100,
+            1_900_000_000_000,
             Instant::now() + Duration::from_secs(1),
         )
         .await;
@@ -112,13 +117,10 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
 
 #[tokio::test]
 async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_price_failure() {
-    let db = TestDatabase::new_sqlite_phase1_for_test(
-        "accounting-mixed-admission.sqlite",
-        1_800_000_000_000,
-    )
-    .await;
+    let db = TestDatabase::new_sqlite_default("accounting-mixed-admission.sqlite").await;
     card(&db, "USD", 20).await;
     let account_id = account(&db, "OPEN", 100).await;
+    seed_fx(&db, chrono::Utc::now().timestamp_millis()).await;
     let state = create_test_app_state(db.clone()).await;
     let mut request = dispatch(AccountingMode::WalletOnly, Some(100));
     let mut tool = target(AccountingMode::CostOnly, None);
@@ -141,7 +143,7 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
     let mut resolved = resolve_dispatch_accounting_context(
         &state,
         request,
-        100,
+        1_900_000_000_000,
         Instant::now() + Duration::from_secs(1),
     )
     .await
@@ -149,7 +151,7 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
     assert_eq!(resolved.snapshot().rating.components().len(), 2);
     assert_eq!(
         resolved.snapshot().rating.components()[1].pricing,
-        FrozenComponentPricingV2::Unavailable(PricingUnavailableReason::MissingBinding)
+        ComponentPriceV22::Unavailable(PricingUnavailableReason::MissingBinding)
     );
     assert_eq!(
         state
@@ -171,7 +173,7 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
     let rejected = resolve_dispatch_accounting_context(
         &state,
         dispatch(AccountingMode::WalletAndCost, Some(999)),
-        100,
+        1_900_000_000_000,
         Instant::now() + Duration::from_secs(1),
     )
     .await;
@@ -192,28 +194,28 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
 
 #[tokio::test]
 async fn exhausted_price_budget_downgrades_non_wallet_valuation_but_never_wallet_admission() {
-    let db =
-        TestDatabase::new_sqlite_phase1_for_test("accounting-budget.sqlite", 1_800_000_000_000)
-            .await;
+    let db = TestDatabase::new_sqlite_default("accounting-budget.sqlite").await;
     card(&db, "USD", 20).await;
+    let fx = seed_fx(&db, chrono::Utc::now().timestamp_millis()).await;
     let state = create_test_app_state(db).await;
-    let resolved = resolve_dispatch_accounting_context(
+    let resolved = resolve_dispatch_accounting_context_with_fx(
         &state,
         dispatch(AccountingMode::CostOnly, Some(100)),
-        100,
+        1_900_000_000_000,
         Instant::now(),
+        Some(fx),
     )
     .await
     .unwrap();
     assert_eq!(
         resolved.snapshot().rating.components()[0].pricing,
-        FrozenComponentPricingV2::Unavailable(PricingUnavailableReason::LookupTimeout)
+        ComponentPriceV22::Unavailable(PricingUnavailableReason::LookupTimeout)
     );
     let deadline = Instant::now();
     let rejected = resolve_dispatch_accounting_context(
         &state,
         dispatch(AccountingMode::WalletOnly, Some(100)),
-        100,
+        1_900_000_000_000,
         deadline,
     )
     .await;
@@ -250,4 +252,25 @@ fn readiness_only_requires_binding_when_wallet_policy_is_enabled() {
         project_model_accounting_readiness(None),
         ModelAccountingReadiness::MissingRateCardBinding
     );
+}
+
+pub(super) fn boundary_fx() -> FxRateFactV2 {
+    use cyder_domain::fx::{FxRatio, v2::FxFactCandidateV2};
+    FxRateFactV2::try_new(
+        900,
+        FxFactCandidateV2::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
+        1,
+    )
+    .unwrap()
+}
+pub(super) async fn seed_fx(db: &TestDatabase, at: i64) -> FxRateFactV2 {
+    use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Fx;
+    let state = Fx::control(db).await.unwrap();
+    Fx::manual(db, state.pair(), boundary_fx().candidate().clone(), at)
+        .await
+        .unwrap()
+        .state
+        .current()
+        .unwrap()
+        .clone()
 }

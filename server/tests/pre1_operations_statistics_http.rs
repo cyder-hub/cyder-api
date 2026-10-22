@@ -178,13 +178,25 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
         .await
         .unwrap(),
     );
-    let fx = cyder_database::fx_rate::FxRateRepository::load_source_state(&database)
-        .await
-        .unwrap();
-    cyder_database::fx_rate::FxRateRepository::configure_automatic_source(
+    use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Fx;
+    let fx = Fx::control(&database).await.unwrap();
+    Fx::toggle(
         &database,
-        fx.revision,
+        fx.pair(),
         false,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+    let control = Fx::control(&database).await.unwrap();
+    Fx::manual(
+        &database,
+        control.pair(),
+        cyder_domain::fx::v2::FxFactCandidateV2::manual(
+            cyder_domain::fx::FxRatio::try_new(7, 1).unwrap(),
+            None,
+        )
+        .unwrap(),
         chrono::Utc::now().timestamp_millis(),
     )
     .await
@@ -371,10 +383,10 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
     let names=diesel::sql_query("SELECT name AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='__diesel_schema_migrations'")
         .load::<TableName>(&mut connection).unwrap().into_iter().map(|r|r.value).collect::<std::collections::BTreeSet<_>>();
     let target: serde_json::Value = serde_json::from_str(include_str!(
-        "../../crates/database/tests/fixtures/database_refactor_phase1/target-manifest.json"
+        "../../crates/database/tests/fixtures/database_refactor_phase2/target-manifest.json"
     ))
     .unwrap();
-    assert_eq!(names.len(), 73);
+    assert_eq!(names.len(), 55);
     assert_eq!(
         names,
         target["tables"]
@@ -503,15 +515,15 @@ async fn verify_operations_reads(
         model_name: String,
     }
     let mut conn = diesel::SqliteConnection::establish(db).unwrap();
-    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,e.model_id,e.provider_id,r.request_id,kv.name AS key_name,e.public_name AS model_name FROM request_record r JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY' JOIN api_key kv ON kv.id=r.api_key_id WHERE r.evidence_schema_version=21 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
+    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,r.model_id,r.provider_id,r.request_id,kv.name AS key_name,m.public_name AS model_name FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_version m ON m.id=r.model_version_id JOIN api_key kv ON kv.id=r.api_key_id WHERE d.record_format_version=22 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
     assert!(
         !roots.is_empty(),
-        "production diagnostic supplied real V21 evidence"
+        "production diagnostic supplied real V22 evidence"
     );
     drop(conn);
     let root = &roots[0];
     let range = json!({"start_ms":chrono::Utc::now().timestamp_millis()-86_400_000,"end_ms":chrono::Utc::now().timestamp_millis()});
-    let definition = json!({"statistics_epoch":3,"quality_version":1,"histogram_version":1});
+    let definition = json!({"statistics_epoch":3,"quality_version":2,"histogram_version":1});
     let before = business_snapshot(db);
     for actor in [admin, manager] {
         for path in [
@@ -688,7 +700,6 @@ async fn verify_operations_reads(
             assert_eq!(conflict["definition"], definition);
         }
         for payload in [
-            json!({"range":range,"kind":"API_KEY","view":"COMPONENT","metric":"WALLET_DEBIT"}),
             json!({"range":range,"kind":"API_KEY","filters":{"api_key_id":"01"}}),
             json!({"range":range,"kind":"API_KEY","filters":{"credential":true}}),
             json!({"range":range,"kind":"API_KEY","page":{"limit":101}}),

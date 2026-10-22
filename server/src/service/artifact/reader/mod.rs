@@ -16,7 +16,7 @@ use super::{
 };
 use {
     cyder_database::{
-        request_artifact::{PersistedRequestArtifactV4, RequestArtifactV4Repository},
+        request_artifact::v22::{PersistedRequestArtifactV22, RequestArtifactRepositoryV22},
         runtime::DatabaseRuntime,
     },
     cyder_domain::enums::{ActualResponseMode, RequestOperation},
@@ -44,7 +44,7 @@ pub(crate) struct ArtifactReadStream {
 }
 
 impl ArtifactReadStream {
-    /// Set only after integrity verification and its lifecycle write succeed,
+    /// Set only after integrity verification and its lifecycle check or recovery succeed,
     /// before the withheld final chunk can be released to the HTTP consumer.
     pub(crate) fn verification(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.verified)
@@ -104,7 +104,7 @@ impl ArtifactReader {
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         let context =
-            RequestArtifactV4Repository::get_record_context(&self.database, request_id.as_str())
+            RequestArtifactRepositoryV22::get_record_context(&self.database, request_id.as_str())
                 .await
                 .map_err(|error| match error {
                     cyder_database::error::PersistenceError::NotFound(_) => {
@@ -115,7 +115,7 @@ impl ArtifactReader {
         let artifact = context
             .artifacts
             .into_iter()
-            .find(|artifact| artifact.initial_manifest.artifact_kind() == artifact_kind)
+            .find(|artifact| artifact.metadata.artifact_kind == artifact_kind)
             .ok_or(ArtifactReadOpenError::StageNotFormed {
                 operation: context.operation,
                 actual_response_mode: context.actual_response_mode,
@@ -127,7 +127,7 @@ impl ArtifactReader {
     pub(crate) async fn open_persisted(
         &self,
         request_id: RequestRecordId,
-        artifact: PersistedRequestArtifactV4,
+        artifact: PersistedRequestArtifactV22,
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         let prepared =
@@ -189,61 +189,54 @@ impl ArtifactReader {
     fn prepare_persisted(
         &self,
         request_id: &RequestRecordId,
-        artifact: &PersistedRequestArtifactV4,
+        artifact: &PersistedRequestArtifactV22,
         expected_backend: ArtifactStorageBackendV4,
     ) -> Result<ArtifactPreparedRead, ArtifactReadOpenError> {
-        let manifest = &artifact.initial_manifest;
-        if manifest.request_id() != request_id {
+        let metadata = &artifact.metadata;
+        if &artifact.request_id != request_id || metadata.validate_for_request(request_id).is_err()
+        {
             return Err(ArtifactReadOpenError::Corrupt);
         }
-        let artifact_kind = manifest.artifact_kind();
-        if manifest.capture_outcome() == ArtifactCaptureOutcomeV4::Failed {
-            return Err(ArtifactReadOpenError::CaptureFailed(
-                manifest
-                    .failure_code()
-                    .expect("failed Artifact manifest must contain a failure code"),
-            ));
+        let artifact_kind = metadata.artifact_kind;
+        if let Some(failure) = metadata.failure_code {
+            return Err(ArtifactReadOpenError::CaptureFailed(failure));
         }
         if !artifact_lifecycle_allows_read(self.writer.runtime_snapshot().lifecycle) {
             return Err(ArtifactReadOpenError::StorageUnavailable);
         }
-        if artifact.object_state == ArtifactObjectStateV4::Corrupt {
+        if metadata.object_state == ArtifactObjectStateV4::Corrupt
+            || metadata.storage_backend != Some(expected_backend)
+        {
             return Err(ArtifactReadOpenError::Corrupt);
         }
-        if manifest.storage_backend() != Some(expected_backend) {
-            return Err(ArtifactReadOpenError::Corrupt);
-        }
-        let expected_stored_size = u64::try_from(
-            manifest
-                .stored_size_bytes()
-                .expect("complete Artifact manifest must contain stored size"),
-        )
-        .map_err(|_| ArtifactReadOpenError::Corrupt)?;
-        let expected_original_size = u64::try_from(
-            manifest
-                .original_size_bytes()
-                .expect("complete Artifact manifest must contain original size"),
-        )
-        .map_err(|_| ArtifactReadOpenError::Corrupt)?;
         Ok(ArtifactPreparedRead {
             artifact_kind,
-            object_key: manifest
-                .object_key()
-                .expect("complete Artifact manifest must contain Object Key")
-                .clone(),
-            expected_stored_size,
-            expected_original_size,
-            expected_object_sha256: manifest
-                .object_sha256()
-                .expect("complete Artifact manifest must contain object hash")
-                .to_string(),
-            expected_content_sha256: manifest
-                .content_sha256()
-                .expect("complete Artifact manifest must contain content hash")
-                .to_string(),
-            previous_state: artifact.object_state,
-            content_type: manifest.content_type(),
-            source_content_encoding: manifest.content_encoding(),
+            object_key: ArtifactObjectKeyV1::for_request(request_id, artifact_kind),
+            expected_stored_size: u64::try_from(
+                metadata
+                    .stored_size_bytes
+                    .ok_or(ArtifactReadOpenError::Corrupt)?
+                    .get(),
+            )
+            .map_err(|_| ArtifactReadOpenError::Corrupt)?,
+            expected_original_size: u64::try_from(
+                metadata
+                    .original_size_bytes
+                    .ok_or(ArtifactReadOpenError::Corrupt)?
+                    .get(),
+            )
+            .map_err(|_| ArtifactReadOpenError::Corrupt)?,
+            expected_object_sha256: metadata
+                .object_sha256
+                .clone()
+                .ok_or(ArtifactReadOpenError::Corrupt)?,
+            expected_content_sha256: metadata
+                .content_sha256
+                .clone()
+                .ok_or(ArtifactReadOpenError::Corrupt)?,
+            previous_state: metadata.object_state,
+            content_type: metadata.content_type,
+            source_content_encoding: metadata.content_encoding,
         })
     }
 
@@ -256,7 +249,7 @@ impl ArtifactReader {
         if previous_state != ArtifactObjectStateV4::Present {
             return Ok(());
         }
-        if RequestArtifactV4Repository::transition_state(
+        if RequestArtifactRepositoryV22::transition_state(
             &self.database,
             request_id,
             artifact_kind,
@@ -279,7 +272,7 @@ impl ArtifactReader {
         artifact_kind: ArtifactKindV4,
         previous_state: ArtifactObjectStateV4,
     ) -> Result<(), ArtifactReadOpenError> {
-        if RequestArtifactV4Repository::transition_state(
+        if RequestArtifactRepositoryV22::transition_state(
             &self.database,
             request_id,
             artifact_kind,
@@ -349,7 +342,7 @@ impl ArtifactReader {
             let at = now_millis();
             let (lifecycle_result, terminal) = match outcome {
                 BlockingReadOutcome::Verified(tail) => (
-                    RequestArtifactV4Repository::verify_state(
+                    RequestArtifactRepositoryV22::verify_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,
@@ -360,7 +353,7 @@ impl ArtifactReader {
                     tail.map(Ok),
                 ),
                 BlockingReadOutcome::Corrupt => (
-                    RequestArtifactV4Repository::transition_state(
+                    RequestArtifactRepositoryV22::transition_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,

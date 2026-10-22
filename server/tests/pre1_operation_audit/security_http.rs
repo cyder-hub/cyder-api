@@ -193,7 +193,10 @@ pub(super) async fn contract(
     let created = command(router, admin, "/api/admin/user", "user_create", create).await;
     let id = created["user"]["id"].as_i64().unwrap();
     assert_eq!(created["user"]["credential_revision"], 1);
-    assert_eq!(created["user"]["wallet"]["available_amount_micros"], 25);
+    assert_eq!(
+        created["user"]["wallet"]["available_amount_picos"],
+        "25000000"
+    );
     let updated=call(router,Some(admin),Method::PUT,&format!("/api/admin/user/{id}"),json!({"expected_revision":0,"expected_policy_revision":1,"nickname":"private-renamed-nickname","is_enabled":true,"rate_limit_rpm":7,"max_concurrent_requests":2})).await;
     assert_eq!(updated["revision"], 1);
     for (revision, rpm) in [(0, 7), (1, 0)] {

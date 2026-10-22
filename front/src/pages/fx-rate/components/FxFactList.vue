@@ -3,13 +3,13 @@ import { useI18n } from "vue-i18n";
 import { Loader2 } from "lucide-vue-next";
 
 import SectionHeader from "@/components/SectionHeader.vue";
-import { Badge } from "@/components/ui/badge";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { FxRateFact } from "@/services/types";
 import { formatTimestamp } from "@/utils/datetime";
 import {
-  derivationLabelKey,
+  fxSourceLabelKey,
   formatFxRatio,
 } from "../composables/fxRateState";
 
@@ -47,29 +47,29 @@ function handleContinuation() {
       <div class="divide-y divide-gray-100 md:hidden">
         <article v-for="fact in facts" :id="`fx-fact-${fact.id}`" :key="fact.id" :data-fx-fact-id="fact.id" class="space-y-3 p-4 scroll-mt-4" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
           <div class="flex items-start justify-between gap-3">
-            <div><p class="text-sm font-semibold text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p><p class="mt-1 text-xs text-gray-500">{{ fact.source.toUpperCase() }}</p></div>
-            <Badge class="bg-gray-50 text-gray-700">{{ t(derivationLabelKey(fact.derivation)) }}</Badge>
+            <div><p class="text-sm font-semibold text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p><p class="mt-1 text-xs text-gray-500">{{ t(fxSourceLabelKey(fact.source)) }}</p></div>
+
           </div>
           <dl class="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
             <div><dt class="text-gray-400">{{ t("fxRatePage.facts.ratio") }}</dt><dd class="mt-0.5 break-all font-mono text-gray-800">{{ formatFxRatio(fact.rate_numerator, fact.rate_denominator) }}</dd></div>
-            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.providerDate") }}</dt><dd class="mt-0.5 text-gray-800">{{ fact.provider_date ?? t("common.notAvailable") }}</dd></div>
-            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.publishedAt") }}</dt><dd class="mt-0.5 text-gray-800">{{ fact.published_at == null ? t("common.notAvailable") : formatDate(fact.published_at) }}</dd></div>
-            <div><dt class="text-gray-400">{{ t("fxRatePage.facts.fetchedAt") }}</dt><dd class="mt-0.5 text-gray-800">{{ formatDate(fact.observed_at) }}</dd></div>
+            <div v-if="fact.provider_date"><dt class="text-gray-400">{{ t("fxRatePage.facts.providerDate") }}</dt><dd class="mt-0.5 text-gray-800">{{ fact.provider_date }}</dd></div>
+
+            <div><dt class="text-gray-400">{{ t("fxRatePage.current.effectiveAt") }}</dt><dd class="mt-0.5 text-gray-800">{{ formatDate(fact.effective_at) }}</dd></div>
           </dl>
-          <p v-if="fact.manual_reason" class="truncate text-xs text-gray-500" :title="fact.manual_reason">{{ fact.manual_reason }}</p>
+          <Popover v-if="fact.manual_reason"><PopoverTrigger as-child><Button variant="ghost" size="sm">{{ t("fxRatePage.facts.reason") }}</Button></PopoverTrigger><PopoverContent class="max-h-64 overflow-y-auto break-words text-sm">{{ fact.manual_reason }}</PopoverContent></Popover>
         </article>
       </div>
       <div class="hidden overflow-hidden md:block">
         <Table scroll container-class="h-auto max-h-[36rem]" class="min-w-[860px] text-xs">
-          <TableHeader sticky><TableRow class="bg-gray-50 hover:bg-gray-50"><TableHead>{{ t("fxRatePage.facts.pair") }}</TableHead><TableHead>{{ t("fxRatePage.facts.source") }}</TableHead><TableHead>{{ t("fxRatePage.facts.ratio") }}</TableHead><TableHead>{{ t("fxRatePage.facts.derivation") }}</TableHead><TableHead>{{ t("fxRatePage.facts.observed") }}</TableHead><TableHead>{{ t("fxRatePage.facts.reason") }}</TableHead></TableRow></TableHeader>
+          <TableHeader sticky><TableRow class="bg-gray-50 hover:bg-gray-50"><TableHead>{{ t("fxRatePage.facts.pair") }}</TableHead><TableHead>{{ t("fxRatePage.facts.source") }}</TableHead><TableHead>{{ t("fxRatePage.facts.ratio") }}</TableHead><TableHead>{{ t("fxRatePage.current.effectiveAt") }}</TableHead><TableHead>{{ t("fxRatePage.facts.reason") }}</TableHead></TableRow></TableHeader>
           <TableBody>
             <TableRow v-for="fact in facts" :id="`fx-fact-${fact.id}`" :key="fact.id" :data-fx-fact-id="fact.id" class="scroll-mt-4 align-top" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
               <TableCell><p class="font-medium text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p></TableCell>
-              <TableCell class="text-gray-700"><p>{{ fact.source.toUpperCase() }}</p><p class="mt-1">{{ fact.observation_kind }}</p></TableCell>
+              <TableCell class="text-gray-700"><p>{{ t(fxSourceLabelKey(fact.source)) }}</p></TableCell>
               <TableCell class="max-w-64 break-all font-mono text-gray-800">{{ formatFxRatio(fact.rate_numerator, fact.rate_denominator) }}</TableCell>
-              <TableCell class="text-gray-700">{{ t(derivationLabelKey(fact.derivation)) }}</TableCell>
-              <TableCell class="text-gray-700"><p>{{ fact.provider_date ?? t("common.notAvailable") }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.publishedShort") }} {{ fact.published_at == null ? t("common.notAvailable") : formatDate(fact.published_at) }}</p><p class="mt-1 text-gray-400">{{ t("fxRatePage.facts.fetchedShort") }} {{ formatDate(fact.observed_at) }}</p></TableCell>
-              <TableCell class="max-w-56 text-gray-600"><p v-if="fact.manual_reason" class="truncate" :title="fact.manual_reason">{{ fact.manual_reason }}</p></TableCell>
+
+              <TableCell class="text-gray-700"><p>{{ formatDate(fact.effective_at) }}</p><p v-if="fact.provider_date" class="mt-1 text-gray-400">{{ t("fxRatePage.facts.providerDate") }} {{ fact.provider_date }}</p></TableCell>
+              <TableCell class="max-w-56 text-gray-600"><Popover v-if="fact.manual_reason"><PopoverTrigger as-child><Button variant="ghost" size="sm">{{ t("common.view") }}</Button></PopoverTrigger><PopoverContent class="max-h-64 overflow-y-auto break-words text-sm">{{ fact.manual_reason }}</PopoverContent></Popover></TableCell>
             </TableRow>
           </TableBody>
         </Table>

@@ -29,8 +29,8 @@ export function recordOptionLabel(option: { kind: "PHYSICAL" | "LOGICAL"; name: 
 }
 
 export function recordConsumptionText(value: { state: string; currency: string | null; amount: string | null }): string {
-  if ((value.state === "DEBITED" || value.state === "ZERO") && value.currency !== null && value.amount !== null) {
-    return `${value.currency} ${value.amount}`;
+  if (value.amount !== null) {
+    return value.currency === null ? value.amount : `${value.currency} ${value.amount}`;
   }
   return value.state;
 }

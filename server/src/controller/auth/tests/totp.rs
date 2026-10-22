@@ -3,7 +3,8 @@ use super::*;
 #[tokio::test]
 async fn auth_http_totp_enrollment_status_and_two_stage_login_contract() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-totp-login-enrollment.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-totp-login-enrollment.sqlite")
+            .await;
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
@@ -160,7 +161,7 @@ async fn auth_http_totp_enrollment_status_and_two_stage_login_contract() {
 #[tokio::test]
 async fn auth_http_totp_replacement_rotates_epoch_session_and_recovery_material() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-totp-replacement.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-totp-replacement.sqlite").await;
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
@@ -297,7 +298,7 @@ async fn auth_http_totp_replacement_rotates_epoch_session_and_recovery_material(
 #[tokio::test]
 async fn auth_http_totp_disable_returns_disabled_access_and_clears_recovery_codes() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-totp-disable.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-totp-disable.sqlite").await;
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;
@@ -358,7 +359,7 @@ async fn auth_http_totp_disable_returns_disabled_access_and_clears_recovery_code
 #[tokio::test]
 async fn auth_http_password_reauth_contract_tracks_access_state() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-password-reauth.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-password-reauth.sqlite").await;
     assert!(user_transition::apply(&test_db_context, false).unwrap());
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
@@ -492,7 +493,7 @@ async fn auth_http_password_reauth_contract_tracks_access_state() {
 #[tokio::test]
 async fn auth_http_totp_recovery_consumes_code_revokes_sessions_and_returns_one_new_session() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-totp-recovery.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-totp-recovery.sqlite").await;
     (async {
         let (app_state, now) = create_totp_test_app_state(test_db_context.clone()).await;
         let enrolled = enroll_totp_over_http(&app_state, now.load(Ordering::SeqCst) - 30).await;

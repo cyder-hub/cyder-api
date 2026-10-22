@@ -1,5 +1,6 @@
 import type {
-  FxRateDerivation,
+  FxRateStatus,
+  FxStatePair,
   FxSourceHealth,
   ManualFxRatePayload,
 } from "@/services/types";
@@ -7,15 +8,12 @@ import type {
 const MAX_I64 = 9_223_372_036_854_775_807n;
 
 export type FxRateInputErrorCode =
-  | "CURRENCY_REQUIRED"
-  | "CURRENCY_INVALID"
-  | "PAIR_SAME"
+  | "STATE_REQUIRED"
   | "RATE_REQUIRED"
   | "RATE_INVALID"
   | "RATE_TOO_PRECISE"
   | "RATE_TOO_LARGE"
   | "RATE_POSITIVE"
-  | "REASON_REQUIRED"
   | "REASON_TOO_LONG";
 
 export class FxRateInputError extends Error {
@@ -29,6 +27,7 @@ export class FxRateInputError extends Error {
 
 export const FX_SOURCE_HEALTHS: FxSourceHealth[] = [
   "MISSING",
+  "NOT_REFRESHED",
   "HEALTHY",
   "STALE",
   "FETCH_FAILED",
@@ -71,39 +70,39 @@ export function parseFxRatePicos(raw: string): string {
   return picos.toString();
 }
 
-function normalizeCurrency(raw: string): string {
-  const value = raw.trim().toUpperCase();
-  if (!value) throw new FxRateInputError("CURRENCY_REQUIRED");
-  if (!/^[A-Z]{3}$/.test(value)) {
-    throw new FxRateInputError("CURRENCY_INVALID");
+export function fxStatePair(status: FxRateStatus): FxStatePair {
+  if (!Number.isSafeInteger(status.revision) || status.revision < 0 ||
+      (status.current_fact_id !== null && (!Number.isSafeInteger(status.current_fact_id) || status.current_fact_id <= 0))) {
+    throw new FxRateInputError("STATE_REQUIRED");
   }
-  return value;
+  return { expected_revision: status.revision, expected_fact_id: status.current_fact_id };
 }
 
-export function buildManualFxRatePayload(input: {
-  operationId: string;
-  baseCurrency: string;
-  quoteCurrency: string;
-  rate: string;
-  reason: string;
-}): ManualFxRatePayload {
-  const base = normalizeCurrency(input.baseCurrency);
-  const quote = normalizeCurrency(input.quoteCurrency);
-  if (base === quote) throw new FxRateInputError("PAIR_SAME");
-  const reason = input.reason.trim();
-  if (!reason) throw new FxRateInputError("REASON_REQUIRED");
-  if ([...reason].length > 500) throw new FxRateInputError("REASON_TOO_LONG");
+export function fxAvailability(status: FxRateStatus) {
   return {
-    operation_id: input.operationId,
-    base_currency: base,
-    quote_currency: quote,
-    rate_picos: parseFxRatePicos(input.rate),
-    reason,
+    blocked: status.current_fact_id === null,
+    descriptionKey: status.current_fact_id === null
+      ? "fxRatePage.availability.initialize"
+      : status.last_error_code !== null
+        ? "fxRatePage.availability.retainedAfterFailure"
+        : status.health === "NOT_REFRESHED"
+          ? "fxRatePage.availability.notRefreshed"
+          : "fxRatePage.availability.ready",
   };
 }
 
-export function newFxOperationId(): string {
-  return globalThis.crypto.randomUUID();
+export function buildManualFxRatePayload(input: {
+  expected: FxStatePair;
+  rate: string;
+  reason: string;
+}): ManualFxRatePayload {
+  const reason = input.reason.trim();
+  if ([...reason].length > 500) throw new FxRateInputError("REASON_TOO_LONG");
+  return {
+    ...input.expected,
+    rate_picos: parseFxRatePicos(input.rate),
+    ...(reason ? { reason } : {}),
+  };
 }
 
 export function formatFxRatio(numerator: string, denominator: string): string {
@@ -145,15 +144,8 @@ export function formatFxDecimal(
   return `${negative ? "-" : ""}${whole}${fraction ? `.${fraction}` : ""}${truncated ? "…" : ""}`;
 }
 
-export function derivationLabelKey(derivation: FxRateDerivation): string {
-  switch (derivation) {
-    case "DIRECT":
-      return "fxRatePage.derivation.DIRECT";
-    case "INVERSE":
-      return "fxRatePage.derivation.INVERSE";
-    case "CROSS":
-      return "fxRatePage.derivation.CROSS";
-  }
+export function fxSourceLabelKey(source: "ECB" | "MANUAL"): string {
+  return `fxRatePage.sources.${source}`;
 }
 
 export function getFxHttpErrorCode(error: unknown): number | null {
@@ -181,7 +173,8 @@ export function safeFxProviderErrorKey(code: string | null): string | null {
     case "PARSE_LIMIT":
     case "PARSE_RATE":
     case "PARSE_TARGET_MISSING":
-    case "NORMALIZE_OBSERVATION":
+    case "NORMALIZE_FACT":
+    case "PERSISTENCE":
       return `fxRatePage.providerErrors.${code}`;
     default:
       return code ? "fxRatePage.providerErrors.UNKNOWN" : null;

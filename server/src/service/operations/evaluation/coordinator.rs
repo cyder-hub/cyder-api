@@ -451,10 +451,9 @@ const OWNERS: [OperationsOwner; 13] = [
     OperationsOwner::DatabaseRuntime,
     OperationsOwner::ArtifactStorage,
 ];
-const COSTS: [CostGapKind; 4] = [
+const COSTS: [CostGapKind; 3] = [
     CostGapKind::MissingPrice,
     CostGapKind::UnknownUsage,
-    CostGapKind::MissingFx,
     CostGapKind::PendingSettlement,
 ];
 impl Coordinator {

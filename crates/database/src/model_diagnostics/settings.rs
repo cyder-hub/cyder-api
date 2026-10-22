@@ -275,7 +275,8 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_diagnostic_settings_are_single_row_and_revision_guarded() {
-        let database = TestDatabase::new_sqlite_default("diagnostic-settings.sqlite").await;
+        let database =
+            TestDatabase::new_sqlite_source16_default("diagnostic-settings.sqlite").await;
         exercise_settings_contract(&database).await;
     }
 

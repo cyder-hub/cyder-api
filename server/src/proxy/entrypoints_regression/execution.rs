@@ -78,14 +78,17 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
             bodies.push(json_body(response).await);
             assert_eq!(upstream.requests().await.len(), call + 1, "{path}");
             let summary = fixture.request_summary(&request_id).await;
-            assert_eq!(summary.operation, "CONVERSATION");
-            assert_eq!(summary.status, "SUCCESS");
-            assert_eq!(summary.request_count, 1);
-            assert_eq!(summary.requested_model_name, fixture.requested_model());
+            assert_eq!(summary.record.operation, "CONVERSATION");
+            assert_eq!(summary.record.status, "SUCCESS");
+            assert_eq!(summary.record.request_id, request_id);
+            assert_eq!(
+                summary.record.requested_model_name.as_deref(),
+                Some(fixture.requested_model())
+            );
             summaries.push(summary);
-            let page = QueryV2Repository::list_requests_numbered(
+            let page = cyder_database::query_v2::v22::RequestQueryRepositoryV22::list_numbered(
                 fixture.database(),
-                cyder_database::query_v2::RequestListFiltersV2 {
+                cyder_database::query_v2::v22::RequestFiltersV22 {
                     request_id: Some(request_id.clone()),
                     downstream_protocol: Some(protocol.into()),
                     ..Default::default()
@@ -102,26 +105,46 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
                 "{path} must persist {protocol} identity"
             );
             fixture
-                .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+                .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
                 .await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed semantic JSON: {api:?}");
         assert_eq!(
-            summaries[0].known_input_tokens,
-            summaries[1].known_input_tokens
+            summaries[0].data.known_input_tokens,
+            summaries[1].data.known_input_tokens
         );
         assert_eq!(
-            summaries[0].known_output_tokens,
-            summaries[1].known_output_tokens
+            summaries[0].data.known_output_tokens,
+            summaries[1].data.known_output_tokens
         );
         assert_eq!(
-            summaries[0].usage_completeness,
-            summaries[1].usage_completeness
+            summaries[0].data.usage_status,
+            summaries[1].data.usage_status
         );
-        assert_eq!(summaries[0].cost, summaries[1].cost);
         assert_eq!(
-            summaries[0].settlement_status,
-            summaries[1].settlement_status
+            (
+                summaries[0].data.pricing_currency_code.as_deref(),
+                summaries[0].data.pricing_amount_picos,
+                summaries[0].data.pricing_usd_amount_picos,
+                summaries[0].data.cost_amount_picos,
+                summaries[0].data.cost_usd_amount_picos,
+                summaries[0].data.pricing_status.as_str(),
+                summaries[0].data.cost_status.as_str()
+            ),
+            (
+                summaries[1].data.pricing_currency_code.as_deref(),
+                summaries[1].data.pricing_amount_picos,
+                summaries[1].data.pricing_usd_amount_picos,
+                summaries[1].data.cost_amount_picos,
+                summaries[1].data.cost_usd_amount_picos,
+                summaries[1].data.pricing_status.as_str(),
+                summaries[1].data.cost_status.as_str()
+            )
+        );
+        assert_eq!(summaries[0].tool, summaries[1].tool);
+        assert_eq!(
+            summaries[0].data.wallet_settlement_status,
+            summaries[1].data.wallet_settlement_status
         );
         let requests = upstream.requests().await;
         assert_eq!(requests.len(), 2);
@@ -181,7 +204,7 @@ async fn downstream_api_execution_utility_and_image_aliases_keep_operation_and_f
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             bodies.push(json_body(response).await);
             assert_eq!(upstream.requests().await.len(), call + 1);
-            fixture.assert_v21(&request_id, operation, "SUCCESS", true).await;
+            fixture.assert_v22(&request_id, operation, "SUCCESS", true).await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed utility/Image JSON: {operation}");
         let requests = upstream.requests().await;
@@ -225,7 +248,7 @@ async fn downstream_api_execution_multipart_edit_aliases_preserve_attachment_byt
         bodies.push(json_body(response).await);
         assert_eq!(upstream.requests().await.len(), call + 1);
         fixture
-            .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+            .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
             .await;
     }
     assert_eq!(bodies[0], bodies[1]);
@@ -301,9 +324,9 @@ async fn downstream_api_execution_four_wires_stream_through_both_entries() {
             outputs.push(output);
             assert_eq!(upstream.requests().await.len(), call + 1);
             let summary = fixture.request_summary(&request_id).await;
-            assert_eq!(summary.operation, "CONVERSATION");
-            assert_eq!(summary.status, "SUCCESS", "{path}");
-            assert_eq!(summary.request_count, 1);
+            assert_eq!(summary.record.operation, "CONVERSATION");
+            assert_eq!(summary.record.status, "SUCCESS", "{path}");
+            assert_eq!(summary.record.request_id, request_id);
         }
         assert_eq!(outputs[0], outputs[1], "SSE framing or semantic drift: {api:?}");
         fixture.close().await;
@@ -358,16 +381,21 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
         1
     );
     fixture
-        .assert_v21(&first_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&first_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let limited_summary = fixture.request_summary(&limited_id).await;
-    assert_eq!(limited_summary.request_count, 1);
-    assert_eq!(limited_summary.status, "ERROR");
+    assert_eq!(limited_summary.record.request_id, limited_id);
+    assert_eq!(limited_summary.record.status, "ERROR");
     assert!(
-        QueryV2Repository::load_usage_quantities(fixture.database(), limited_summary.record_id)
-            .await
-            .unwrap()
-            .is_empty()
+        cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+            fixture.database(),
+            limited_id.clone()
+        )
+        .await
+        .unwrap()
+        .billing
+        .usage
+        .is_empty()
     );
 
     update_directory_key(
@@ -383,8 +411,8 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     assert_eq!(upstream.requests().await.len(), 1);
     let denied_summary = fixture.request_summary(&denied_id).await;
-    assert_eq!(denied_summary.status, "ERROR");
-    assert_eq!(denied_summary.request_count, 1);
+    assert_eq!(denied_summary.record.status, "ERROR");
+    assert_eq!(denied_summary.record.request_id, denied_id);
     fixture.close().await;
     upstream.stop().await;
 }
@@ -445,8 +473,8 @@ async fn downstream_api_execution_pending_stream_releases_shared_concurrency_and
     assert!(String::from_utf8_lossy(&chunk).contains("response.created"));
     drop(stream);
     let summary = fixture.request_summary(&first_id).await;
-    assert_eq!(summary.status, "CANCELLED");
-    assert_eq!(summary.request_count, 1);
+    assert_eq!(summary.record.status, "CANCELLED");
+    assert_eq!(summary.record.request_id, first_id);
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let snapshot = fixture
@@ -508,9 +536,9 @@ async fn downstream_api_execution_upstream_error_and_shutdown_keep_single_comple
         errors.push(json_body(response).await);
         assert_eq!(upstream.requests().await.len(), call + 1);
         let summary = fixture.request_summary(&request_id).await;
-        assert_eq!(summary.operation, "CONVERSATION");
-        assert_eq!(summary.status, "ERROR");
-        assert_eq!(summary.request_count, 1);
+        assert_eq!(summary.record.operation, "CONVERSATION");
+        assert_eq!(summary.record.status, "ERROR");
+        assert_eq!(summary.record.request_id, request_id);
         assert_eq!(observer.events_for("proxy.request_completed").len(), 1);
     }
     assert_eq!(errors[0], errors[1]);

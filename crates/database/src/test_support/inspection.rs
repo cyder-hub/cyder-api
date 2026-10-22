@@ -42,4 +42,35 @@ impl SqliteFixtureConnection {
     pub fn batch_execute(&mut self, statement: &str) -> Result<(), diesel::result::Error> {
         self.connection.batch_execute(statement)
     }
+
+    pub fn immediate_batch(&mut self, statement: &str) -> Result<(), diesel::result::Error> {
+        self.connection
+            .immediate_transaction(|conn| conn.batch_execute(statement))
+    }
+
+    pub fn vacuum_into(
+        &mut self,
+        destination: &std::path::Path,
+    ) -> Result<(), diesel::result::Error> {
+        assert!(
+            !destination.exists(),
+            "fixture backup must not overwrite a file"
+        );
+        diesel::sql_query("VACUUM INTO $1")
+            .bind::<diesel::sql_types::Text, _>(destination.to_str().unwrap())
+            .execute(&mut self.connection)?;
+        Ok(())
+    }
+
+    pub fn historical_prefix(&mut self, steps: usize) -> Result<(), String> {
+        super::phase2_preparation::historical_sqlite(&mut self.connection, steps)
+    }
+
+    pub fn migrate_current(
+        &mut self,
+        now: i64,
+        fault: super::phase2_preparation::FailurePoint,
+    ) -> Result<(), String> {
+        super::phase2_preparation::current_sqlite(&mut self.connection, now, fault)
+    }
 }

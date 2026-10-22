@@ -241,7 +241,7 @@ mod tests {
         fixture(database("retention_step").await).await;
     }
     #[tokio::test]
-    #[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+    #[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
     async fn postgres17_retention_step_stops_during_draining_and_cleans_current_batch() {
         fixture(postgres_database().await).await;
     }

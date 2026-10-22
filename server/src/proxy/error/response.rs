@@ -400,10 +400,10 @@ struct GoogleRpcErrorInfoMetadata<'a> {
     cyder_code: &'a str,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Serialize)]
 struct CreditBalanceDetail {
     currency: &'static str,
-    available_amount_micros: i64,
+    available_amount_picos: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_replenishment_at: Option<i64>,
 }
@@ -412,7 +412,7 @@ impl From<CreditBalanceResponseDetail> for CreditBalanceDetail {
     fn from(detail: CreditBalanceResponseDetail) -> Self {
         Self {
             currency: detail.currency(),
-            available_amount_micros: detail.available_amount_micros(),
+            available_amount_picos: detail.available_amount_picos().to_string(),
             next_replenishment_at: detail.next_replenishment_at(),
         }
     }
@@ -423,7 +423,7 @@ struct GeminiCreditBalanceDetail {
     #[serde(rename = "@type")]
     detail_type: &'static str,
     currency: &'static str,
-    available_amount_micros: i64,
+    available_amount_picos: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_replenishment_at: Option<i64>,
 }
@@ -447,7 +447,7 @@ fn gemini_error_details<'a>(
             GeminiCreditBalanceDetail {
                 detail_type: "type.googleapis.com/cyder.gateway.CreditBalance",
                 currency: detail.currency(),
-                available_amount_micros: detail.available_amount_micros(),
+                available_amount_picos: detail.available_amount_picos().to_string(),
                 next_replenishment_at: detail.next_replenishment_at(),
             },
         ));

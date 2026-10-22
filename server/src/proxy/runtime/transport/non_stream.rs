@@ -262,6 +262,17 @@ fn observe_native_v2_usage(
                 })
         }),
         ProxyResponseMode::Images {
+            siliconflow: true, ..
+        } => evidence.usage_component_identity(1).and_then(|identity| {
+            cyder_transform::siliconflow_images::SiliconflowImagesResponse::parse(body)
+                .ok()
+                .and_then(|response| {
+                    response
+                        .usage_observation(identity, evidence.component_image_spec(1).as_ref())
+                        .ok()
+                })
+        }),
+        ProxyResponseMode::Images {
             openrouter: true, ..
         } => evidence.usage_component_identity(1).and_then(|identity| {
             cyder_transform::openrouter_images::OpenrouterImagesResponse::parse(body)
@@ -351,6 +362,51 @@ fn observe_native_v2_usage(
                     false,
                 )
                 .ok()?;
+            observation.observe_terminal();
+            Some(observation)
+        }),
+        ProxyResponseMode::Conversation {
+            native_image_output: true,
+            upstream_protocol: cyder_domain::enums::UpstreamProtocol::Openai,
+            ..
+        } => evidence.usage_component_identity(1).and_then(|identity| {
+            let response: serde_json::Value = serde_json::from_slice(body).ok()?;
+            if channel_api.channel_type == cyder_domain::channel::ChannelType::NewApi {
+                cyder_transform::newapi_images::validate_newapi_chat_images(&response).ok()?;
+            }
+            // These are occurrences in the captured image carrier, independent of provider Usage.
+            let count = cyder_transform::materialized_response_output_image_count(
+                &response,
+                cyder_domain::enums::UpstreamProtocol::Openai,
+            )?;
+            let count = u64::try_from(count).ok()?;
+            let mut observation = UsageComponentObservation::new(
+                identity,
+                UsageProducerProfileV2::OpenAiConversationImages,
+            )
+            .ok()?;
+            observation
+                .observe_quantity(
+                    IMAGE_OUTPUT_FINAL,
+                    count,
+                    UsageQuantitySource::GatewayObserved,
+                    UsageAccountingRole::Chargeable,
+                    UsageObservationSemantics::TerminalAbsolute,
+                )
+                .ok()?;
+            for ordinal in 0..count {
+                observation
+                    .observe_image_result(
+                        ImageResultIdentity::new("gateway.output", (ordinal + 1).to_string())
+                            .ok()?,
+                        ImageResultClass::Final,
+                        ImageResultSource::GatewayDecoded,
+                        None,
+                        true,
+                        false,
+                    )
+                    .ok()?;
+            }
             observation.observe_terminal();
             Some(observation)
         }),

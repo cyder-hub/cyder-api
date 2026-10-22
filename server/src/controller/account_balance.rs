@@ -8,7 +8,6 @@ use axum::{
     routing::get,
 };
 use serde::Serialize;
-use serde_json::value::RawValue;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::service::{
@@ -18,22 +17,15 @@ use crate::service::{
 
 #[derive(Debug, Serialize)]
 struct AccountBalanceResponse {
-    balance: String,
-    balance_number: Box<RawValue>,
+    balance_picos: String,
     currency: cyder_domain::credit::AccountCurrency,
 }
-
-impl TryFrom<AccountBalanceView> for AccountBalanceResponse {
-    type Error = AccountBalanceHttpError;
-
-    fn try_from(view: AccountBalanceView) -> Result<Self, Self::Error> {
-        let balance_number = RawValue::from_string(view.balance.clone())
-            .map_err(|_| AccountBalanceHttpError::service_unavailable())?;
-        Ok(Self {
-            balance: view.balance,
-            balance_number,
+impl From<AccountBalanceView> for AccountBalanceResponse {
+    fn from(view: AccountBalanceView) -> Self {
+        Self {
+            balance_picos: view.balance_picos,
             currency: view.currency,
-        })
+        }
     }
 }
 
@@ -151,7 +143,7 @@ async fn account_balance(
         .query(&app_state, api_key)
         .await
         .map_err(AccountBalanceHttpError::from)?;
-    Ok(Json(AccountBalanceResponse::try_from(view)?))
+    Ok(Json(AccountBalanceResponse::from(view)))
 }
 
 fn bearer_candidate(headers: &HeaderMap) -> Option<&str> {

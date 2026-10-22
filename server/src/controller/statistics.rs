@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(context["data"]["max_range_days"], MAX_STATISTICS_RANGE_DAYS);
         assert_eq!(
             context["data"]["operations_definition"],
-            json!({"statistics_epoch":3,"quality_version":1,"histogram_version":1})
+            json!({"statistics_epoch":3,"quality_version":2,"histogram_version":1})
         );
         assert!(context["data"].get("options").is_none());
         let (status, _) = send_direct(
@@ -526,14 +526,14 @@ mod tests {
             let data = &result["data"];
             assert_eq!(data["view"], "REQUEST");
             assert_eq!(data["metric"], "COST");
-            assert_eq!(data["current"]["totals"]["requests"]["total"], 0);
+            assert_eq!(data["current"]["totals"]["requests"]["total"], "0");
             assert_eq!(
                 data["current"]["totals"]["tokens"]["total_known_lower_bound"],
                 "0"
             );
             assert_eq!(
                 data["current"]["totals"]["quality"]["ttft"]["valid_samples"],
-                0
+                "0"
             );
             assert!(data["current"]["totals"]["quality"]["ttft"]["p99"].is_null());
             assert!(data["current"].get("projection").is_none());
@@ -566,10 +566,6 @@ mod tests {
             ),
             (
                 "/statistics/usage",
-                json!({"range":range,"view":"COMPONENT","metric":"WALLET_DEBIT"}),
-            ),
-            (
-                "/statistics/usage",
                 json!({"range":range,"filters":{"wallet":"DEBIT"}}),
             ),
             (
@@ -585,20 +581,6 @@ mod tests {
 
     async fn verify_usage_http_against_retained_facts(database: &TestDatabase) {
         let key = crate::current_statistics_fixture::seed(database).await;
-        let usd = "INSERT INTO cost_usd_fact(request_record_id,schema_version,source_coverage,usd_amount_picos,input_fingerprint,canonical_sha256,capture_source,created_at,amount_kind) VALUES (1001,2,'PARTIAL',100,X'41',X'51','BACKFILL',132001,'VALUATION'),(1002,2,'COMPLETE',200,X'42',X'52','BACKFILL',132002,'VALUATION'); INSERT INTO cost_usd_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,usd_amount_picos,missing_reason,amount_kind) VALUES (1001,0,'USD',100,100,NULL,'VALUATION'),(1001,1,'EUR',NULL,NULL,'AMOUNT_UNKNOWN','VALUATION'),(1002,0,'EUR',200,200,NULL,'VALUATION');";
-        let mut usd = usd.to_owned();
-        for byte in ["41", "51", "42", "52"] {
-            usd = usd.replace(&format!("X'{byte}'"), &format!("X'{}'", byte.repeat(32)));
-        }
-        database
-            .execute_batch(if database.database_url().starts_with("postgres") {
-                usd.replace("X'", "'\\x")
-            } else {
-                usd.to_owned()
-            })
-            .await
-            .unwrap();
-
         use cyder_domain::statistics::operations::*;
         let app_state = create_test_app_state(database.clone()).await;
         use cyder_database::statistics::facts::{FactReadPlan, StatisticsFacts};
@@ -617,7 +599,8 @@ mod tests {
                     end_ms: 300_000,
                 }],
             )
-            .unwrap(),
+            .unwrap()
+            .with_usage(),
             vec![],
             |rows, source| {
                 rows.push(source);
@@ -666,13 +649,13 @@ mod tests {
                         .sum::<u64>();
                     let tokens = contributions
                         .iter()
-                        .map(|c| c.total.usage.tokens.total_known_lower_bound().unwrap())
+                        .map(|c| c.total.usage.usage.known_token_lower_bound.known_sum)
                         .sum::<u128>();
                     let usd = contributions
                         .iter()
                         .map(|c| c.total.money.valuation.known_usd_picos)
                         .sum::<i128>();
-                    let payload = json!({"range":{"start_ms":0,"end_ms":300_000},"view":view,"grouping":grouping,"filters":filters});
+                    let payload = json!({"range":{"start_ms":0,"end_ms":300_000},"view":view,"grouping":grouping,"filters":filters,"include_usage_details":true});
                     let (status, result) = send_direct(
                         &app_state,
                         Method::POST,
@@ -682,7 +665,11 @@ mod tests {
                     .await;
                     assert_eq!(status, StatusCode::OK, "{result}");
                     let totals = &result["data"]["current"]["totals"];
-                    assert_eq!(totals["requests"]["total"], count, "{selected:?}");
+                    assert_eq!(
+                        totals["requests"]["total"],
+                        count.to_string(),
+                        "{selected:?}"
+                    );
                     assert_eq!(
                         totals["tokens"]["total_known_lower_bound"],
                         tokens.to_string()

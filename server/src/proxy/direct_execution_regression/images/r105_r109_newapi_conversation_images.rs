@@ -10,17 +10,17 @@ fn image_capabilities() -> ModelCapabilitySet {
     ])
 }
 
-async fn image_results(
+async fn request_detail(
     fixture: &ImageRouterFixture,
     request_id: &str,
-) -> Vec<cyder_database::query_v2::RequestImageResultV2> {
-    fixture.app_state.flush_request_records().await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.to_owned())
-        .await
-        .unwrap();
-    QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap()
+) -> cyder_database::query_v2::v22::RequestDetailV22 {
+    fixture.committed_terminal(request_id).await;
+    cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.to_owned(),
+    )
+    .await
+    .unwrap()
 }
 
 #[tokio::test]
@@ -55,25 +55,25 @@ async fn newapi_responses_hosted_tool_uses_local_binding_and_one_dispatch() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
+        let detail = request_detail(&fixture, &request_id).await;
         assert_eq!(
-            image_results(&fixture, &request_id)
-                .await
+            detail.summary.record.model_id,
+            Some(fixture.physical_model_id)
+        );
+        assert!(detail.billing.billing_profile_version_id.is_some());
+        let tool = detail.billing.tool.as_ref().unwrap();
+        assert_eq!(
+            tool.images
                 .iter()
-                .filter(|i| i.component_ordinal == 2 && i.result_class == "FINAL")
+                .filter(
+                    |image| image.result_class == cyder_domain::usage::v2::ImageResultClass::Final
+                )
                 .count(),
             1
         );
-        let record = QueryV2Repository::get_request(fixture.database(), request_id)
-            .await
-            .unwrap();
-        let components =
-            QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
-                .await
-                .unwrap();
-        assert_eq!(components.len(), 2);
-        assert_eq!(components[1].model_id, tool_id);
+        assert_eq!(detail.summary.display.tool_model_id, Some(tool_id));
     }
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 2);
@@ -144,10 +144,12 @@ async fn newapi_chat_native_images_are_counted_without_fetching_urls() {
         2
     );
     assert_eq!(
-        image_results(&fixture, &request_id)
+        request_detail(&fixture, &request_id)
             .await
+            .billing
+            .images
             .iter()
-            .filter(|i| i.result_class == "FINAL")
+            .filter(|i| i.result_class == cyder_domain::usage::v2::ImageResultClass::Final)
             .count(),
         2
     );
@@ -202,10 +204,12 @@ async fn newapi_gemini_native_image_and_sse_final_are_counted_once() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        image_results(&fixture, &request_id)
+        request_detail(&fixture, &request_id)
             .await
+            .billing
+            .images
             .iter()
-            .filter(|i| i.result_class == "FINAL")
+            .filter(|i| i.result_class == cyder_domain::usage::v2::ImageResultClass::Final)
             .count(),
         1
     );
@@ -236,10 +240,12 @@ async fn newapi_gemini_native_image_and_sse_final_are_counted_once() {
         .unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("finishReason"));
     assert_eq!(
-        image_results(&fixture, &request_id)
+        request_detail(&fixture, &request_id)
             .await
+            .billing
+            .images
             .iter()
-            .filter(|i| i.result_class == "FINAL")
+            .filter(|i| i.result_class == cyder_domain::usage::v2::ImageResultClass::Final)
             .count(),
         1
     );
@@ -282,7 +288,15 @@ async fn newapi_invalid_chat_image_bytes_fail_without_final_image_fact() {
     .await;
     let (response,request_id)=fixture.post_json("/openai/v1/chat/completions",json!({"model":fixture.requested_model,"messages":[{"role":"user","content":"draw"}],"modalities":["image"]})).await;
     assert!(!response.status().is_success());
-    assert!(image_results(&fixture, &request_id).await.is_empty());
+    let detail = request_detail(&fixture, &request_id).await;
+    assert!(detail.billing.images.is_empty());
+    assert!(
+        detail
+            .billing
+            .tool
+            .as_ref()
+            .is_none_or(|tool| tool.images.is_empty())
+    );
     assert_eq!(upstream.requests().await.len(), 1);
     upstream.stop().await;
     fixture.close().await;
@@ -304,7 +318,15 @@ async fn newapi_responses_invalid_hosted_image_bytes_fail_without_tool_image_fac
         .await;
     let (response,request_id)=fixture.post_json("/openai/v1/responses",json!({"model":fixture.requested_model,"input":"draw","tools":[{"type":"image_generation"}]})).await;
     assert!(!response.status().is_success());
-    assert!(image_results(&fixture, &request_id).await.is_empty());
+    let detail = request_detail(&fixture, &request_id).await;
+    assert!(detail.billing.images.is_empty());
+    assert!(
+        detail
+            .billing
+            .tool
+            .as_ref()
+            .is_none_or(|tool| tool.images.is_empty())
+    );
     assert_eq!(upstream.requests().await.len(), 1);
     upstream.stop().await;
     fixture.close().await;
@@ -395,13 +417,17 @@ async fn newapi_responses_stream_deduplicates_tool_final() {
         String::from_utf8_lossy(&bytes)
     );
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     assert_eq!(
-        image_results(&fixture, &request_id)
+        request_detail(&fixture, &request_id)
             .await
+            .billing
+            .tool
+            .unwrap()
+            .images
             .iter()
-            .filter(|i| i.component_ordinal == 2 && i.result_class == "FINAL")
+            .filter(|i| i.result_class == cyder_domain::usage::v2::ImageResultClass::Final)
             .count(),
         1
     );

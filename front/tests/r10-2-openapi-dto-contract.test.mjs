@@ -57,45 +57,18 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
     assert.match(rateDoc, new RegExp(`\\b${value}\\b`));
     assert.match(rateTypes, new RegExp(`\\b${value}\\b`));
   }
-  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, const: 4 \}/);
-  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, enum: \[4\] \}/);
+  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, const: 5 \}/);
+  assert.match(rateDoc, /pricing_schema_version: \{ type: integer, enum: \[5\] \}/);
 
-  for (const field of [
-    "usage_quantities",
-    "image_results",
-    "cost_components",
-    "cost_lines",
-    "unit_amount_picos",
-    "credit_settlement",
-    "diagnostics_schema_version",
-    "artifact_schema_version",
-    "requested_model_name",
-    "logical_model_name",
-    "physical_model_name",
-    "upstream_model_name",
-  ]) {
+  // Native documents and DTOs share the saved format-22 contract.
+  for (const field of ["requested_model_name", "logical_model_name", "physical_model_name", "upstream_model_name", "record_format_version"]) {
     assert.match(recordDoc, new RegExp(`\\b${field}\\b`));
     assert.match(recordTypes, new RegExp(`\\b${field}\\b`));
   }
-  assert.match(recordDoc, /diagnostics_schema_version: \{ type: integer, const: 17 \}/);
-  assert.match(recordDoc, /artifact_schema_version: \{ type: integer, const: 4 \}/);
-
-  for (const field of [
-    "known_source_amount_picos_exact",
-    "usd_amount_picos_exact",
-    "valuation_amount_picos",
-    "valuation_applicable",
-    "wallet_debit_enabled",
-    "cost_attribution",
-    "wallet_debit",
-    "valuation_usd",
-    "wallet_usd",
-    "breakdown_complete",
-    "amount_kind",
-  ]) {
-    assert.match(recordDoc, new RegExp(`\\b${field}\\b`));
-    assert.match(recordTypes, new RegExp(`\\b${field}\\b`));
-  }
+  assert.match(recordDoc, /record_format_version: \{ type: integer, const: 22 \}/);
+  for (const field of ["billing", "pricing_amount_picos", "cost_amount_picos", "wallet_amount_picos", "pricing_usd_amount_picos", "cost_usd_amount_picos", "wallet_usd_amount_picos", "wallet_settlement_status", "tool_pricing", "has_pricing_adjustment"]) assert.match(recordTypes, new RegExp(`\\b${field}\\b`));
+  for (const field of ["billing", "pricing_amount_picos", "cost_amount_picos", "wallet_amount_picos", "pricing_usd_amount_picos", "cost_usd_amount_picos", "wallet_usd_amount_picos", "wallet_settlement_status", "tool_pricing", "has_pricing_adjustment"]) assert.match(recordDoc, new RegExp(`\\b${field}\\b`));
+  for (const retired of ["usage_quantities", "image_results", "cost_components", "cost_lines", "credit_settlement", "valuation_usd", "wallet_usd", "breakdown_complete", "diagnostics_schema_version"]) assert.doesNotMatch(recordTypes + recordDoc, new RegExp(`\\b${retired}\\b`));
 
   for (const route of ["context", "resolve-range", "home", "usage", "options"]) {
     assert.match(statisticsDoc, new RegExp(`statistics/${route}`));

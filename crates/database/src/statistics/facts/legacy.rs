@@ -8,8 +8,9 @@ use crate::{
     statistics::StatisticsRepository,
 };
 use cyder_domain::{
+    request_evidence::v22::UsageDimensionV22,
     statistics::{StatisticsRange, operations::*},
-    usage::v2::{UsageFactCompleteness, UsageFactFinality, UsageQuantityKey, UsageQuantityValue},
+    usage::v2::{UsageFactCompleteness, UsageFactFinality},
 };
 use diesel::{
     QueryableByName,
@@ -91,7 +92,7 @@ impl From<Provider> for ProviderRuntimeV2 {
 }
 const OVERVIEW: &str = "SELECT (SELECT COUNT(*) FROM provider WHERE deleted_at IS NULL) AS provider_count,(SELECT COUNT(*) FROM provider p JOIN provider_version v ON v.id=p.current_version_id WHERE p.deleted_at IS NULL AND v.is_enabled=TRUE) AS enabled_provider_count,(SELECT COUNT(*) FROM model WHERE deleted_at IS NULL) AS model_count,(SELECT COUNT(*) FROM model m JOIN model_version v ON v.id=m.current_version_id WHERE m.deleted_at IS NULL AND v.is_enabled=TRUE) AS enabled_model_count,(SELECT COUNT(*) FROM provider_credential WHERE deleted_at IS NULL) AS provider_credential_count,(SELECT COUNT(*) FROM provider_credential WHERE deleted_at IS NULL AND is_enabled=TRUE) AS enabled_provider_credential_count,(SELECT COUNT(*) FROM users) AS user_count,(SELECT COUNT(*) FROM users WHERE is_enabled=TRUE) AS enabled_user_count";
 const COUNTS: &str = "SELECT COUNT(*) AS request_count,COUNT(CASE WHEN status='SUCCESS' THEN 1 END) AS success_count,COUNT(CASE WHEN status='ERROR' THEN 1 END) AS error_count,COUNT(CASE WHEN status='CANCELLED' THEN 1 END) AS cancelled_count FROM request_record WHERE received_at >= $1 AND received_at < $2";
-const PROVIDERS: &str = "SELECT c.provider_id,COUNT(DISTINCT r.record_id) AS request_count,COUNT(DISTINCT CASE WHEN r.status='SUCCESS' THEN r.record_id END) AS success_count,COUNT(DISTINCT CASE WHEN r.status='ERROR' THEN r.record_id END) AS error_count,COUNT(DISTINCT CASE WHEN r.status='CANCELLED' THEN r.record_id END) AS cancelled_count,MAX(r.received_at) AS last_request_at,MAX(CASE WHEN r.status='ERROR' THEN r.received_at END) AS last_error_at FROM request_record r JOIN request_execution_component c ON c.request_record_id=r.record_id AND c.component_role='PRIMARY' WHERE r.received_at >= $1 AND r.received_at < $2 GROUP BY c.provider_id ORDER BY c.provider_id";
+const PROVIDERS: &str = "SELECT r.provider_id,COUNT(*) AS request_count,COUNT(CASE WHEN r.status='SUCCESS' THEN 1 END) AS success_count,COUNT(CASE WHEN r.status='ERROR' THEN 1 END) AS error_count,COUNT(CASE WHEN r.status='CANCELLED' THEN 1 END) AS cancelled_count,MAX(r.received_at) AS last_request_at,MAX(CASE WHEN r.status='ERROR' THEN r.received_at END) AS last_error_at FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id IS NOT NULL AND d.upstream_request_sent_after_ms IS NOT NULL AND r.received_at >= $1 AND r.received_at < $2 GROUP BY r.provider_id ORDER BY r.provider_id";
 
 pub fn validate_management_range(from: i64, to: i64) -> Result<(), PersistenceError> {
     if from < 0 || to < from {
@@ -258,7 +259,6 @@ pub struct FactUsageMetric {
     pub modality: String,
     pub cache_kind: String,
     pub purpose: String,
-    pub accounting_scope: String,
     pub known_quantity_sum: String,
     pub known_count: u64,
     pub unknown_count: u64,
@@ -280,31 +280,25 @@ fn add(target: &mut u64, value: u64) -> Result<(), PersistenceError> {
     Ok(())
 }
 fn fold_usage(
-    totals: &mut BTreeMap<UsageQuantityKey, UsageTotal>,
+    totals: &mut BTreeMap<UsageDimensionV22, UsageTotal>,
     source: FactSnapshot,
 ) -> Result<(), PersistenceError> {
     // Closed key enums contain at most 2*3*3*5*6*2=1080 combinations;
     // validate() reduces that set further. No identities enter this map.
     let mut seen = BTreeSet::new();
-    for quantity in source
-        .request
-        .components()
-        .iter()
-        .flat_map(|c| &c.identity().quantities)
-    {
-        let total = totals.entry(quantity.key).or_default();
-        match quantity.value {
-            UsageQuantityValue::Known { quantity, .. } => {
-                total.sum = total
-                    .sum
-                    .checked_add(u128::from(quantity))
-                    .ok_or_else(|| integrity("legacy usage sum overflow"))?;
-                add(&mut total.known, 1)?;
-            }
-            UsageQuantityValue::Unknown { .. } => add(&mut total.unknown, 1)?,
-            UsageQuantityValue::NotApplicable => {}
+    for quantity in &source.usage_quantities {
+        let key = quantity.dimension();
+        let total = totals.entry(key).or_default();
+        if let Some(value) = quantity.quantity {
+            total.sum = total
+                .sum
+                .checked_add(value.get() as u128)
+                .ok_or_else(|| integrity("native usage sum overflow"))?;
+            add(&mut total.known, 1)?;
+        } else {
+            add(&mut total.unknown, 1)?;
         }
-        if seen.insert(quantity.key) {
+        if seen.insert(key) {
             add(
                 &mut total.partial,
                 u64::from(source.usage_completeness == Some(UsageFactCompleteness::Partial)),
@@ -350,25 +344,25 @@ impl StatisticsRepository {
                 }],
             )?
         };
-        let mut items = StatisticsFacts::fold(database, plan, BTreeMap::new(), fold_usage)
-            .await?
-            .into_iter()
-            .map(|(key, v)| {
-                Ok(FactUsageMetric {
-                    measure: wire(key.measure)?,
-                    direction: wire(key.direction)?,
-                    modality: wire(key.modality)?,
-                    cache_kind: wire(key.cache)?,
-                    purpose: wire(key.purpose)?,
-                    accounting_scope: wire(key.scope)?,
-                    known_quantity_sum: v.sum.to_string(),
-                    known_count: v.known,
-                    unknown_count: v.unknown,
-                    partial_fact_count: v.partial,
-                    non_final_fact_count: v.non_final,
+        let mut items =
+            StatisticsFacts::fold(database, plan.with_usage(), BTreeMap::new(), fold_usage)
+                .await?
+                .into_iter()
+                .map(|(key, v)| {
+                    Ok(FactUsageMetric {
+                        measure: wire(key.measure)?,
+                        direction: wire(key.direction)?,
+                        modality: wire(key.modality)?,
+                        cache_kind: wire(key.cache_kind)?,
+                        purpose: wire(key.purpose)?,
+                        known_quantity_sum: v.sum.to_string(),
+                        known_count: v.known,
+                        unknown_count: v.unknown,
+                        partial_fact_count: v.partial,
+                        non_final_fact_count: v.non_final,
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>, PersistenceError>>()?;
+                .collect::<Result<Vec<_>, PersistenceError>>()?;
         items.sort_by(|a, b| {
             (
                 &a.measure,
@@ -376,7 +370,6 @@ impl StatisticsRepository {
                 &a.modality,
                 &a.cache_kind,
                 &a.purpose,
-                &a.accounting_scope,
             )
                 .cmp(&(
                     &b.measure,
@@ -384,7 +377,6 @@ impl StatisticsRepository {
                     &b.modality,
                     &b.cache_kind,
                     &b.purpose,
-                    &b.accounting_scope,
                 ))
         });
         Ok(items)

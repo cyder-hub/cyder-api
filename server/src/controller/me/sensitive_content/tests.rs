@@ -556,8 +556,10 @@ async fn sensitive_content_preview_uses_current_draft_without_any_persistent_req
     }
     for table in [
         "request_record",
-        "request_usage_fact",
-        "cost_fact",
+        "request_record_data",
+        "request_record_tool",
+        "request_diagnostic_context",
+        "request_sensitive_content_summary",
         "request_artifact",
     ] {
         assert_eq!(

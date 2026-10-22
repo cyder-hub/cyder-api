@@ -11,7 +11,7 @@ use cyder_database::{
     TestDatabase,
     api_key::ApiKeyIssuance,
     catalog_v2::CatalogV2Repository,
-    query_v2::{QueryV2Repository, UserRequestFiltersV1},
+    query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22},
     startup::StartupDatabaseConnection,
     statistics::{StatisticsBucketRange, StatisticsRepository},
     user::{CreateUserKeyInput, UserKeyRepository},
@@ -36,7 +36,11 @@ async fn assert_catalog_and_group_reads(database: &TestDatabase) {
         .unwrap(),
     );
     database.refresh_statistics_schema_boundary();
-    let mut seed_sql = current_catalog::sql(database.backend());
+    let mut seed_sql = current_catalog::sql(database.backend())
+        .replace("logical-target", "retained-physical")
+        .replace("'direct'", "'other-physical'")
+        .replace("hidden-logical-upstream", "SECRET_UPSTREAM_MODEL")
+        .replace("hidden-direct-upstream", "SECRET_OTHER_UPSTREAM");
     if database.backend() == cyder_database::runtime::DatabaseBackendKind::Postgres {
         seed_sql = seed_sql.replace("zeroblob(32)", "decode(repeat('00',32),'hex')");
     }
@@ -94,7 +98,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         username: username.into(), nickname: username.into(), currency,
         opening_balance: ManagerAmountMicros::try_new(1_000_000).unwrap(),
         password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
-        credential_epoch: epoch.into(), now_ms: 1_800_000_000_000,
+        credential_epoch: epoch.into(), now_ms: 1,
     }
     };
     let a = UserAuthRepository::create_user(
@@ -130,7 +134,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
                     description: None,
                     is_enabled: true,
                     expires_at: None,
-                    created_at: 1_800_000_000_000,
+                    created_at: 1,
                 },
                 &ApiKeyIssuance::new(id, &format!("cyder-read-{label}-{id}"), None),
             )
@@ -140,52 +144,223 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     };
     let a_key = issue(a.user_id, "a-key").await;
     let b_key = issue(b.user_id, "b-key").await;
-    let mut request_sql = format!("BEGIN;
-        INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_credential_id,logical_model_id,logical_model_version_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,first_token_after_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
-        VALUES
-        (1001,'00000000-0000-0000-0000-000000001001',{a_user},'reader_a',{a_key},{a_credential},40,41,'CONVERSATION','OPENAI','old-logical-public','LOGICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',120000,120010,10,6,21,X'0101010101010101010101010101010101010101010101010101010101010101',X'1111111111111111111111111111111111111111111111111111111111111111'),
-        (1002,'00000000-0000-0000-0000-000000001002',{b_user},'reader_b',{b_key},{b_credential},NULL,NULL,'CONVERSATION','OPENAI','other-private-model','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible',119000,119020,20,NULL,21,X'0202020202020202020202020202020202020202020202020202020202020202',X'1212121212121212121212121212121212121212121212121212121212121212'),
-        (1003,'00000000-0000-0000-0000-000000001003',{a_user},'reader_a',{a_key},{a_credential},NULL,NULL,'CONVERSATION','OPENAI','old-logical-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible',118000,118020,20,NULL,21,X'0303030303030303030303030303030303030303030303030303030303030303',X'1313131313131313131313131313131313131313131313131313131313131313');
-        INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode,error_summary)
-        VALUES(1001,'openai.chat','SUCCEEDED','NON_STREAMING',NULL),(1002,'openai.chat','FAILED','NON_STREAMING','SECRET_UPSTREAM_ERROR'),(1003,'openai.chat','FAILED','NON_STREAMING','SECRET_A_UPSTREAM_ERROR');
-        INSERT INTO request_execution_component(request_record_id,component_ordinal,component_role,billing_scene,provider_id,provider_version_id,model_id,model_version_id,public_name,upstream_model_name,billing_profile_id,billing_profile_version_id,producer_profile,usage_finality)
-        VALUES(1001,0,'PRIMARY','CONVERSATION',1,2,20,21,'retained-physical','SECRET_UPSTREAM_MODEL',30,31,'OPENAI_CHAT','FINAL'),
-              (1002,0,'PRIMARY','CONVERSATION',1,2,10,11,'other-physical','SECRET_OTHER_UPSTREAM',32,33,'OPENAI_CHAT','FINAL'),
-              (1003,0,'PRIMARY','CONVERSATION',1,2,20,21,'retained-physical','SECRET_UPSTREAM_MODEL',30,31,'OPENAI_CHAT','FINAL');
-        INSERT INTO request_usage_fact(request_record_id,schema_version,applicability,completeness,finality,request_count,known_token_lower_bound,producer_profile,created_at)
-        VALUES(1001,2,'APPLICABLE','PARTIAL','FINAL',1,15,'OPENAI_CHAT',120010);
-        INSERT INTO request_usage_quantity(request_record_id,component_ordinal,quantity_ordinal,measure,direction,modality,cache_kind,purpose,observation_scope,accounting_role,availability,quantity,source)
-        VALUES(1001,0,0,'TOKEN','INPUT','TEXT','UNCACHED','STANDARD','COMPONENT','BILLABLE_LEAF','KNOWN',15,'PROVIDER_REPORTED');
-        INSERT INTO cost_fact(request_record_id,schema_version,status,pricing_at,input_fingerprint,canonical_sha256,created_at)
-        VALUES(1001,7,'RATED',120000,X'2121212121212121212121212121212121212121212121212121212121212121',X'3131313131313131313131313131313131313131313131313131313131313131',120010);
-        INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mode,billing_scene,currency_code,known_subtotal_picos,adjusted_subtotal_picos,rate_card_id,rate_card_version_id,price_profile)
-        VALUES(1001,0,'RATED','WALLET_ONLY','CONVERSATION','USD',100,100,100,101,'DEFAULT');
-        INSERT INTO cost_line(request_record_id,component_ordinal,line_ordinal,selector_kind,measure,direction,modality,cache_kind,purpose,observation_scope,quantity,pricing_quantity,unit_amount_picos,amount_picos,unit_price_source)
-        VALUES(1001,0,0,'USAGE','TOKEN','INPUT','TEXT','UNCACHED','STANDARD','COMPONENT',15,15,100,100,'FLAT');
-        INSERT INTO credit_settlement(request_record_id,schema_version,api_key_id,credit_account_id,status,account_currency_code,converted_amount_picos,unknown_exposure_added,created_at)
-        VALUES(1001,3,{a_key},{a_account},'SETTLED','USD',100,FALSE,120010);
-        INSERT INTO credit_settlement_component(request_record_id,component_ordinal,source_currency_code,source_amount_picos,account_currency_code,converted_amount_picos)
-        VALUES(1001,0,'USD',100,'USD',100);
-        INSERT INTO credit_transaction(id,credit_account_id,kind,amount_picos,request_record_id,created_at)
-        VALUES(9001,{a_account},'COST_DEBIT',-100,1001,120010);
-        COMMIT;",
-        a_user=a.user_id,a_account=a.account_id,a_key=a_key.id,a_credential=a_key.credential_id,
-        b_user=b.user_id,b_key=b_key.id,b_credential=b_key.credential_id,
-    );
-    if database.backend() == cyder_database::runtime::DatabaseBackendKind::Postgres {
-        for hex in ["01", "02", "03", "11", "12", "13", "21", "31"] {
-            request_sql = request_sql.replace(
-                &format!("X'{}'", hex.repeat(32)),
-                &format!("decode('{}','hex')", hex.repeat(32)),
-            );
+    use cyder_database::{
+        catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5,
+        terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
+    };
+    use cyder_domain::{
+        cost::{rate_card::v5::ValidatedPricingPayloadV5, rating::v22::*},
+        fx::FxRatio,
+        request_evidence::v22::*,
+        usage::{v2::*, v22::*},
+    };
+    use serde_json::json;
+    let secret = if database.backend() == cyder_database::runtime::DatabaseBackendKind::Postgres {
+        "decode('01','hex'),decode('02','hex')"
+    } else {
+        "X'01',X'02'"
+    };
+    database.execute_transactional_fixture_batch(format!("INSERT INTO provider_credential(id,provider_id,credential_form,key_mask,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,created_at,updated_at,revision) VALUES(3,1,'API_KEY','synthetic-provider',{secret},1,'fixture-fingerprint','fixture-hmac',TRUE,1,1,1);
+        INSERT INTO fx_rate_fact VALUES(500,'USD','CNY',7,1,'MANUAL',NULL,NULL,1);
+        INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at) VALUES(34,30,20,'VALUATION_ONLY',NULL,1);")).await.unwrap();
+    let (_, card_version) = RateCardPricingRepositoryV5::get_version(&runtime, 101, 120_000)
+        .await
+        .unwrap();
+    let payload = ValidatedPricingPayloadV5::decode(
+        BillingScene::Conversation,
+        5,
+        None,
+        &card_version.pricing_payload,
+        card_version.payload_hash,
+    )
+    .unwrap();
+    let id = |n| FactIdV22::try_new(n).unwrap();
+    let amount = |n: Option<i64>| n.map(|n| NonnegativeV22::try_new(n).unwrap());
+    // Failed and next-day calls retain an earlier unbound valuation profile.
+    // Their unknown prices cannot create wallet debits.
+    for (record, user, key, model, version, profile, mode, logical, success, received, persisted) in [
+        (
+            1001,
+            &a,
+            &a_key,
+            20,
+            21,
+            31,
+            AccountingMode::WalletOnly,
+            true,
+            true,
+            120000,
+            120010,
+        ),
+        (
+            1002,
+            &b,
+            &b_key,
+            10,
+            11,
+            33,
+            AccountingMode::ValuationOnly,
+            false,
+            false,
+            119000,
+            119020,
+        ),
+        (
+            1003,
+            &a,
+            &a_key,
+            20,
+            21,
+            34,
+            AccountingMode::ValuationOnly,
+            false,
+            false,
+            118000,
+            118020,
+        ),
+        (
+            1004,
+            &a,
+            &a_key,
+            20,
+            21,
+            34,
+            AccountingMode::ValuationOnly,
+            false,
+            true,
+            86520000,
+            86520010,
+        ),
+    ] {
+        let (name, upstream) = if model == 20 {
+            ("retained-physical", "SECRET_UPSTREAM_MODEL")
+        } else {
+            ("other-physical", "SECRET_OTHER_UPSTREAM")
+        };
+        let owner = FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
+            model_version_id: id(version),
+            billing_profile_version_id: id(profile),
+            scene: BillingScene::Conversation,
+            mode,
+            card: (record == 1001).then(|| {
+                FrozenRateCardV5::try_new(
+                    id(101),
+                    MoneyCurrencyV22::Usd,
+                    payload.clone(),
+                    1,
+                    None,
+                    received,
+                )
+                .unwrap()
+            }),
+            adjustment: None,
+            token_contract: TokenPriceContractV22::WireTotals,
+            image_namespaces: ImageSpecNamespacesV22::default(),
+            dispatch_issues: vec![],
+        })
+        .unwrap();
+        let pricing = FrozenRequestPricingV22::try_new(
+            received,
+            owner,
+            None,
+            mode.requires_wallet().then_some(MoneyCurrencyV22::Usd),
+            FrozenRequestFxV22::try_new(id(500), FxRatio::try_new(7, 1).unwrap(), 1).unwrap(),
+        )
+        .unwrap();
+        let identity = UsageComponentIdentity::new(
+            1,
+            UsageComponentRole::Primary,
+            BillingScene::Conversation,
+            1,
+            model,
+            version,
+            name,
+            upstream,
+        )
+        .unwrap();
+        let mut observed =
+            UsageComponentObservation::new(identity, UsageProducerProfileV2::OpenAiConversation)
+                .unwrap();
+        if record == 1001 {
+            observed
+                .observe_quantity(
+                    TOKEN_INPUT_STANDARD,
+                    15,
+                    UsageQuantitySource::ProviderReported,
+                    UsageAccountingRole::Chargeable,
+                    UsageObservationSemantics::TerminalAbsolute,
+                )
+                .unwrap();
         }
+        if success {
+            observed.observe_terminal();
+        }
+        let mut observation = RequestUsageObservation::default();
+        observation.add_component(observed).unwrap();
+        let usage = normalize_request_usage_v22(
+            &observation
+                .freeze(if success {
+                    UsageFactFinality::Final
+                } else {
+                    UsageFactFinality::NonFinal
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        let rated = rate_request_v22(usage.clone(), Some(&pricing)).unwrap();
+        let r = &rated;
+        let record_row = serde_json::from_value(json!({
+            "record_id":record.to_string(),"request_id":format!("00000000-0000-0000-0000-{record:012}"),
+            "user_id":user.user_id.to_string(),"api_key_id":key.id.to_string(),"api_key_credential_id":key.credential_id.to_string(),
+            "logical_model_id":logical.then_some(id(40)),"logical_model_version_id":logical.then_some(id(41)),
+            "model_id":model.to_string(),"model_version_id":version.to_string(),"provider_id":"1","provider_version_id":"2","provider_credential_id":"3",
+            "api_id":"chat_completions","requested_model_name":if logical {"old-logical-public"} else if record==1004 {"next-day-history"} else {name},
+            "operation":"CONVERSATION","downstream_protocol":"OPENAI","status":if success {"SUCCESS"} else {"ERROR"},
+            "visibility":if success {"body_started"} else {"not_visible"},"upstream_outcome":if success {"SUCCEEDED"} else {"FAILED"},
+            "actual_response_mode":"NON_STREAMING","upstream_http_status":if success {200} else {502},
+            "error_code":(!success).then_some("upstream_service_error"),
+            "received_at":received,"persisted_at":persisted,"total_duration_ms":persisted-received
+        })).unwrap();
+        let data = serde_json::from_value(json!({
+            "request_record_id":record.to_string(),"record_format_version":22,"upstream_request_sent_after_ms":0,
+            "first_response_body_after_ms":success.then_some(0),
+            "usage_status":r.usage_summary.usage_status,"known_token_lower_bound":r.usage_summary.known_token_lower_bound,
+            "known_input_tokens":r.usage_summary.known_input_tokens,"known_cache_read_input_tokens":r.usage_summary.known_cache_read_input_tokens,
+            "known_output_tokens":r.usage_summary.known_output_tokens,"known_input_images":r.usage_summary.known_input_images,
+            "known_output_images":r.usage_summary.known_output_images,"primary_output_tokens":r.usage_summary.primary_output_tokens,
+            "pricing_currency_code":r.money.pricing_currency_code,"wallet_currency_code":r.money.wallet_currency_code,
+            "pricing_amount_picos":amount(r.money.pricing_amount_picos),"cost_amount_picos":amount(r.money.cost_amount_picos),
+            "wallet_amount_picos":amount(Some(r.money.wallet_amount_picos)),"pricing_usd_amount_picos":amount(r.money.pricing_usd_amount_picos),
+            "cost_usd_amount_picos":amount(r.money.cost_usd_amount_picos),"wallet_usd_amount_picos":amount(r.money.wallet_usd_amount_picos),
+            "pricing_status":r.money.pricing_status,"cost_status":r.money.cost_status,"wallet_settlement_status":r.money.wallet_settlement_status,
+            "has_pricing_adjustment":r.money.has_pricing_adjustment,"primary_pricing_issue_flags":r.money.primary_pricing_issue_flags,
+            "detail_json":{"terminal_stage":if success {"DOWNSTREAM_DELIVERY"} else {"UPSTREAM"},
+                "upstream_request_sent_at":received,"actual_upstream_method":"POST","actual_upstream_url":"https://synthetic.invalid/chat",
+                "request_contract":"CHAT_COMPLETIONS","rules_version":6,"producer_profile":UsageProducerProfileV2::OpenAiConversation,
+                "error_summary":(!success).then_some("SECRET_UPSTREAM_ERROR")},"billing_json":r.billing
+        })).unwrap();
+        let terminal = TerminalRecordV22::try_new(TerminalRecordInputV22 {
+            record: record_row,
+            data,
+            tool: None,
+            artifacts: vec![],
+        })
+        .unwrap();
+        TerminalStoreV22::persist(
+            &runtime,
+            TerminalRequestInputV22::new(terminal, usage, Some(Box::new(pricing)), None, None),
+        )
+        .await
+        .unwrap();
     }
-    database.execute_batch(request_sql).await.unwrap();
-    let a_page = QueryV2Repository::list_user_requests(
+    let a_page = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1::default(),
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22::default()
+        },
         120_100,
+        None,
         None,
         20,
     )
@@ -194,38 +369,60 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     assert_eq!(a_page.total, 2);
     assert_eq!(a_page.items.len(), 2);
     assert_eq!(
-        a_page.items[0].request_id,
+        a_page.items[0].record.request_id,
         "00000000-0000-0000-0000-000000001001"
     );
-    assert_eq!(a_page.items[0].api_key_name, "a-key");
-    assert_eq!(a_page.items[0].known_input_tokens, Some("15".into()));
-    assert_eq!(a_page.items[0].wallet_debit_delta_picos, Some(-100));
+    assert_eq!(a_page.items[0].display.api_key_name, "a-key");
+    assert_eq!(a_page.items[0].data.known_input_tokens, Some(15));
+    assert_eq!(a_page.items[0].data.wallet_amount_picos, 100);
     assert_eq!(
-        a_page.items[0].wallet_debit_currency.as_deref(),
+        a_page.items[0].data.wallet_currency_code.as_deref(),
         Some("USD")
     );
     assert_eq!(
-        a_page.items[0].settlement_status.as_deref(),
-        Some("SETTLED")
+        a_page.items[0].data.wallet_settlement_status,
+        "PARTIALLY_SETTLED"
     );
     assert_eq!(
-        QueryV2Repository::load_cost_lines(&runtime, 1001)
-            .await
-            .unwrap()[0]
-            .amount_picos,
+        RequestQueryRepositoryV22::get_user_detail(
+            &runtime,
+            a.user_id,
+            "00000000-0000-0000-0000-000000001001".into()
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .billing
+        .request_charge
+        .unwrap()
+        .amount_picos
+        .get(),
         100
     );
     assert_eq!(
-        a_page.items[0].physical_model_name.as_deref(),
+        a_page.items[0].display.physical_model_name.as_deref(),
         Some("retained-physical")
     );
-    assert!(!format!("{a_page:?}").contains("SECRET_"));
-    assert_eq!(a_page.items[1].usage_completeness, None);
-    let earlier_snapshot = QueryV2Repository::list_user_requests(
+    assert_eq!(
+        a_page.items[0].display.upstream_model_name.as_deref(),
+        Some("SECRET_UPSTREAM_MODEL")
+    );
+    assert!(
+        !format!("{a_page:?}").contains("SECRET_UPSTREAM_ERROR"),
+        "lists do not read error JSON; personal HTTP separately verifies the safe DTO"
+    );
+    assert_eq!(
+        a_page.items[1].data.usage_status.as_deref(),
+        Some("NON_FINAL")
+    );
+    let earlier_snapshot = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1::default(),
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22::default()
+        },
         120_005,
+        None,
         None,
         20,
     )
@@ -233,14 +430,17 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .unwrap();
     assert_eq!(earlier_snapshot.total, 1);
     assert_eq!(
-        earlier_snapshot.items[0].request_id,
+        earlier_snapshot.items[0].record.request_id,
         "00000000-0000-0000-0000-000000001003"
     );
-    let first = QueryV2Repository::list_user_requests(
+    let first = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1::default(),
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22::default()
+        },
         120_100,
+        None,
         None,
         1,
     )
@@ -248,41 +448,50 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .unwrap();
     assert_eq!(first.total, 2);
     assert_eq!(first.items.len(), 1);
-    let second = QueryV2Repository::list_user_requests(
+    let second = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1::default(),
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22::default()
+        },
         120_100,
         first.next,
+        None,
         1,
     )
     .await
     .unwrap();
     assert_eq!(second.total, 2);
     assert_eq!(
-        second.items[0].request_id,
+        second.items[0].record.request_id,
         "00000000-0000-0000-0000-000000001003"
     );
     assert!(second.next.is_none());
-    let filtered = QueryV2Repository::list_user_requests(
+    let filtered = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1 {
-            model_id: Some(10),
-            ..Default::default()
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22 {
+                model_id: Some(10),
+                ..Default::default()
+            }
         },
         120_100,
+        None,
         None,
         20,
     )
     .await
     .unwrap();
     assert_eq!(filtered.total, 0);
-    let b_page = QueryV2Repository::list_user_requests(
+    let b_page = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        b.user_id,
-        UserRequestFiltersV1::default(),
+        RequestFiltersV22 {
+            user_id: Some(b.user_id),
+            ..RequestFiltersV22::default()
+        },
         120_100,
+        None,
         None,
         20,
     )
@@ -290,11 +499,11 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .unwrap();
     assert_eq!(b_page.total, 1);
     assert_eq!(
-        b_page.items[0].request_id,
+        b_page.items[0].record.request_id,
         "00000000-0000-0000-0000-000000001002"
     );
     assert!(
-        QueryV2Repository::get_user_request(
+        RequestQueryRepositoryV22::get_user_request(
             &runtime,
             a.user_id,
             "00000000-0000-0000-0000-000000001002".into()
@@ -304,7 +513,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         .is_none()
     );
     let options =
-        QueryV2Repository::user_request_filter_options(&runtime, a.user_id, String::new(), 20, 0)
+        RequestQueryRepositoryV22::user_filter_options(&runtime, a.user_id, String::new(), 20, 0)
             .await
             .unwrap();
     assert_eq!(options.total, 2);
@@ -322,14 +531,17 @@ async fn assert_user_request_reads(database: &TestDatabase) {
             .iter()
             .any(|item| item.name == "new-current-logical")
     );
-    let logical = QueryV2Repository::list_user_requests(
+    let logical = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1 {
-            logical_model_id: Some(40),
-            ..Default::default()
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22 {
+                logical_model_id: Some(40),
+                ..Default::default()
+            }
         },
         120_100,
+        None,
         None,
         20,
     )
@@ -337,26 +549,29 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .unwrap();
     assert_eq!(logical.total, 1);
     assert_eq!(
-        logical.items[0].request_id,
+        logical.items[0].record.request_id,
         "00000000-0000-0000-0000-000000001001"
     );
-    let success = QueryV2Repository::list_user_requests(
+    let success = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1 {
-            status: Some("SUCCESS".into()),
-            received_at_from: Some(119_000),
-            downstream_protocol: Some("OPENAI".into()),
-            ..Default::default()
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22 {
+                status: Some("SUCCESS".into()),
+                received_at_from: Some(119_000),
+                downstream_protocol: Some("OPENAI".into()),
+                ..Default::default()
+            }
         },
         120_100,
+        None,
         None,
         20,
     )
     .await
     .unwrap();
     assert_eq!(success.total, 1);
-    let searched = QueryV2Repository::user_request_filter_options(
+    let searched = RequestQueryRepositoryV22::user_filter_options(
         &runtime,
         a.user_id,
         "old-logical".into(),
@@ -368,7 +583,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     assert_eq!(searched.total, 1);
     assert_eq!(searched.items[0].kind, "LOGICAL");
     assert_eq!(
-        QueryV2Repository::user_request_filter_options(&runtime, b.user_id, String::new(), 20, 0)
+        RequestQueryRepositoryV22::user_filter_options(&runtime, b.user_id, String::new(), 20, 0)
             .await
             .unwrap()
             .items[0]
@@ -380,18 +595,21 @@ async fn assert_user_request_reads(database: &TestDatabase) {
         .unwrap();
     // Statistics deep links keep exact Key/operation/range and cursor semantics.
     // A revoked credential remains a historical filter; foreign keys stay empty.
-    let own_filters = UserRequestFiltersV1 {
+    let own_filters = RequestFiltersV22 {
         api_key_id: Some(a_key.id),
         operation: Some("CONVERSATION".into()),
         received_at_from: Some(118_000),
         received_at_to: Some(120_100),
         ..Default::default()
     };
-    let own_first = QueryV2Repository::list_user_requests(
+    let own_first = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        own_filters.clone(),
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..own_filters.clone()
+        },
         120_100,
+        None,
         None,
         1,
     )
@@ -399,12 +617,15 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .unwrap();
     assert_eq!(own_first.total, 2);
     assert_eq!(own_first.items.len(), 1);
-    let own_second = QueryV2Repository::list_user_requests(
+    let own_second = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        own_filters,
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..own_filters
+        },
         120_100,
         own_first.next,
+        None,
         1,
     )
     .await
@@ -412,17 +633,20 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     assert_eq!(own_second.total, 2);
     assert_eq!(own_second.items.len(), 1);
     assert_ne!(
-        own_first.items[0].request_id,
-        own_second.items[0].request_id
+        own_first.items[0].record.request_id,
+        own_second.items[0].record.request_id
     );
-    let foreign = QueryV2Repository::list_user_requests(
+    let foreign = RequestQueryRepositoryV22::list_cursor(
         &runtime,
-        a.user_id,
-        UserRequestFiltersV1 {
-            api_key_id: Some(b_key.id),
-            ..Default::default()
+        RequestFiltersV22 {
+            user_id: Some(a.user_id),
+            ..RequestFiltersV22 {
+                api_key_id: Some(b_key.id),
+                ..Default::default()
+            }
         },
         120_100,
+        None,
         None,
         20,
     )
@@ -431,16 +655,19 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     assert_eq!(foreign.total, 0);
     assert!(foreign.items.is_empty());
     assert!(
-        QueryV2Repository::list_user_requests(
+        RequestQueryRepositoryV22::list_cursor(
             &runtime,
-            a.user_id,
-            UserRequestFiltersV1 {
-                api_key_id: Some(0),
-                ..Default::default()
+            RequestFiltersV22 {
+                user_id: Some(a.user_id),
+                ..RequestFiltersV22 {
+                    api_key_id: Some(0),
+                    ..Default::default()
+                }
             },
             120_100,
             None,
-            20,
+            None,
+            20
         )
         .await
         .is_err()
@@ -470,7 +697,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     CatalogV2Repository::delete_model(&runtime, 20, 1, 1_800_000_000_003)
         .await
         .unwrap();
-    let retained = QueryV2Repository::get_user_request(
+    let retained = RequestQueryRepositoryV22::get_user_request(
         &runtime,
         a.user_id,
         "00000000-0000-0000-0000-000000001001".into(),
@@ -478,32 +705,19 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(retained.api_key_name, "a-key");
+    assert_eq!(retained.display.api_key_name, "a-key");
     assert_eq!(
-        retained.physical_model_name.as_deref(),
+        retained.display.physical_model_name.as_deref(),
         Some("retained-physical")
     );
     assert!(
-        QueryV2Repository::user_request_filter_options(&runtime, a.user_id, String::new(), 20, 0)
+        RequestQueryRepositoryV22::user_filter_options(&runtime, a.user_id, String::new(), 20, 0)
             .await
             .unwrap()
             .items
             .iter()
             .any(|item| item.name == "retained-physical")
     );
-
-    let mut later_sql = format!("INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
-        VALUES(1004,'00000000-0000-0000-0000-000000001004',{},'reader_a',{},{},'CONVERSATION','OPENAI','next-day-history','PHYSICAL','BASE','SUCCESS','DOWNSTREAM_DELIVERY','body_started',86520000,86520010,10,21,X'0404040404040404040404040404040404040404040404040404040404040404',X'1414141414141414141414141414141414141414141414141414141414141414');",
-        a.user_id, a_key.id, a_key.credential_id);
-    if database.backend() == cyder_database::runtime::DatabaseBackendKind::Postgres {
-        for hex in ["04", "14"] {
-            later_sql = later_sql.replace(
-                &format!("X'{}'", hex.repeat(32)),
-                &format!("decode('{}','hex')", hex.repeat(32)),
-            );
-        }
-    }
-    database.execute_batch(later_sql).await.unwrap();
 
     // Revoked/deleted current resources never reassign frozen facts.
     let buckets = vec![
@@ -531,7 +745,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     assert_eq!(a_home.lifetime.requests.total_count().unwrap(), 2);
     assert_eq!(b_home.lifetime.requests.total_count().unwrap(), 1);
     assert_eq!(a_home.today.requests.total_count().unwrap(), 2);
-    assert_eq!(a_home.today.tokens.uncached_input.known_sum, 15);
+    assert_eq!(a_home.today.usage.input_tokens.known_sum, 15);
     assert_eq!(a_home.today.wallet.known_debit_picos, 100);
     assert_eq!(b_home.today.wallet.known_debit_picos, 0);
     assert_eq!(b_home.today.wallet.currency, Some(AccountCurrency::Cny));
@@ -591,11 +805,13 @@ async fn sqlite_catalog_and_group_reads() {
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires the dedicated phase2 PostgreSQL 17 fixture"]
 async fn postgres17_catalog_and_group_reads() {
+    use cyder_database::test_support::phase2_source28_postgres as pg;
     let url = std::env::var("CYDER_TEST_POSTGRES_URL")
-        .expect("CYDER_TEST_POSTGRES_URL must point at dedicated cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
+        .expect("CYDER_TEST_POSTGRES_URL must point at the dedicated phase2 fixture");
+    pg::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(&url, pg::DATABASE, "postgres");
     let database = TestDatabase::new_postgres(&url).await;
     assert_catalog_and_group_reads(&database).await;
 }

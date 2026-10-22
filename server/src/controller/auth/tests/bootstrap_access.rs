@@ -2,7 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn auth_http_bootstrap_login_access_rotate_and_legacy_refresh_removal_contract() {
-    let test_db_context = TestDatabase::new_sqlite_default("controller-auth-contract.sqlite").await;
+    let test_db_context =
+        TestDatabase::new_sqlite_source16_default("controller-auth-contract.sqlite").await;
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;

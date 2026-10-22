@@ -7,19 +7,19 @@ fn conversation_image_capabilities() -> ModelCapabilitySet {
     ])
 }
 
-async fn persisted_image_results(
+async fn persisted_detail(
     fixture: &ImageRouterFixture,
     request_id: &str,
-) -> Vec<cyder_database::query_v2::RequestImageResultV2> {
-    fixture.app_state.flush_request_records().await;
-    let request =
-        QueryV2Repository::get_request(fixture.app_state.database(), request_id.to_owned())
-            .await
-            .unwrap();
-    assert_eq!(request.request_count, 1);
-    QueryV2Repository::load_image_results(fixture.app_state.database(), request.record_id)
-        .await
-        .unwrap()
+) -> cyder_database::query_v2::v22::RequestDetailV22 {
+    let summary = fixture.request_summary(request_id).await;
+    let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(detail.summary, summary);
+    detail
 }
 
 #[tokio::test]
@@ -65,21 +65,22 @@ async fn cli_gemini_native_conversation_persists_final_and_thought_without_secon
         "/v1beta/models/upstream-image-model:generateContent"
     );
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let images = persisted_image_results(&fixture, &request_id).await;
+    let detail = persisted_detail(&fixture, &request_id).await;
+    let images = &detail.billing.images;
     assert_eq!(images.len(), 2);
     assert_eq!(
         images
             .iter()
-            .filter(|image| image.result_class == "FINAL")
+            .filter(|image| serde_json::to_value(image.result_class).unwrap() == "FINAL")
             .count(),
         1
     );
     assert_eq!(
         images
             .iter()
-            .filter(|image| image.result_class == "THOUGHT")
+            .filter(|image| serde_json::to_value(image.result_class).unwrap() == "THOUGHT")
             .count(),
         1
     );
@@ -128,15 +129,16 @@ async fn cli_gemini_native_stream_promotes_preview_once_and_preserves_thought_cl
     );
     assert_eq!(requests[0].query.as_deref(), Some("alt=sse"));
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let images = persisted_image_results(&fixture, &request_id).await;
+    let detail = persisted_detail(&fixture, &request_id).await;
+    let images = &detail.billing.images;
     assert_eq!(images.len(), 2);
     for class in ["FINAL", "THOUGHT"] {
         assert_eq!(
             images
                 .iter()
-                .filter(|image| image.result_class == class)
+                .filter(|image| serde_json::to_value(image.result_class).unwrap() == class)
                 .count(),
             1,
             "missing {class}: {images:?}"
@@ -192,64 +194,41 @@ async fn cli_responses_hosted_tool_freezes_and_rewrites_the_same_provider_model(
     assert_eq!(wire["tools"][0]["model"], "upstream-image-tool");
 
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let images = persisted_image_results(&fixture, &request_id).await;
+    let detail = persisted_detail(&fixture, &request_id).await;
+    let images = &detail.billing.tool.as_ref().unwrap().images;
     assert_eq!(images.len(), 1);
-    assert_eq!(images[0].component_ordinal, 2);
-    assert_eq!(images[0].result_class, "FINAL");
-    let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
-        .await
-        .unwrap();
-    let costs =
-        QueryV2Repository::load_cost_components(fixture.app_state.database(), request.record_id)
-            .await
-            .unwrap();
+    assert!(detail.billing.tool.is_some());
     assert_eq!(
-        costs.len(),
-        2,
-        "main and hosted tool are one request with two components"
+        serde_json::to_value(images[0].result_class).unwrap(),
+        "FINAL"
     );
+    assert!(detail.billing.billing_profile_version_id.is_some());
+    let tool = detail.billing.tool.as_ref().unwrap();
+    assert!(tool.billing_profile_version_id.is_some());
+    assert_eq!(
+        detail.summary.record.model_id,
+        Some(fixture.physical_model_id)
+    );
+    assert_eq!(detail.summary.display.tool_model_id, Some(tool_id));
     assert!(
-        costs
+        detail
+            .billing
+            .usage
             .iter()
-            .any(|component| component.component_ordinal == 1)
+            .any(|q| q.measure == UsageMeasure::Token
+                && q.direction == UsageDirection::Input
+                && q.quantity.map(|n| n.get()) == Some(13)),
+        "{:?}",
+        detail.billing.usage
     );
     assert!(
-        costs
-            .iter()
-            .any(|component| component.component_ordinal == 2)
-    );
-    assert!(costs.iter().any(|component| component.model_id == tool_id));
-    let quantities =
-        QueryV2Repository::load_usage_quantities(fixture.app_state.database(), request.record_id)
-            .await
-            .unwrap();
-    assert!(
-        quantities.iter().any(|quantity| {
-            quantity.component_ordinal == 1
-                && quantity.measure == "TOKEN"
-                && quantity.direction == "INPUT"
-                && quantity
-                    .quantity
-                    .as_deref()
-                    .map(|v| v.parse::<i64>().unwrap())
-                    == Some(13)
-        }),
-        "{quantities:?}"
-    );
-    assert!(
-        quantities.iter().any(|quantity| {
-            quantity.component_ordinal == 2
-                && quantity.measure == "TOKEN"
-                && quantity.modality == "IMAGE"
-                && quantity
-                    .quantity
-                    .as_deref()
-                    .map(|v| v.parse::<i64>().unwrap())
-                    == Some(240)
-        }),
-        "{quantities:?}"
+        tool.usage.iter().any(|q| q.measure == UsageMeasure::Token
+            && q.modality == UsageModality::Image
+            && q.quantity.map(|n| n.get()) == Some(240)),
+        "{:?}",
+        tool.usage
     );
     upstream.stop().await;
     fixture.close().await;
@@ -303,21 +282,22 @@ async fn cli_responses_stream_records_preview_and_one_deduplicated_final_compone
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let images = persisted_image_results(&fixture, &request_id).await;
+    let detail = persisted_detail(&fixture, &request_id).await;
+    let images = &detail.billing.tool.as_ref().unwrap().images;
     assert_eq!(images.len(), 2);
     assert_eq!(
         images
             .iter()
-            .filter(|image| image.result_class == "FINAL")
+            .filter(|image| serde_json::to_value(image.result_class).unwrap() == "FINAL")
             .count(),
         1
     );
     assert_eq!(
         images
             .iter()
-            .filter(|image| image.result_class == "PREVIEW")
+            .filter(|image| serde_json::to_value(image.result_class).unwrap() == "PREVIEW")
             .count(),
         1
     );
@@ -365,12 +345,16 @@ async fn cli_responses_failed_tool_stream_persists_partial_preview_without_final
     assert!(String::from_utf8_lossy(&bytes).contains("response.failed"));
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", true)
         .await;
-    let images = persisted_image_results(&fixture, &request_id).await;
+    let detail = persisted_detail(&fixture, &request_id).await;
+    let images = &detail.billing.tool.as_ref().unwrap().images;
     assert_eq!(images.len(), 1);
-    assert_eq!(images[0].component_ordinal, 2);
-    assert_eq!(images[0].result_class, "PREVIEW");
+    assert!(detail.billing.tool.is_some());
+    assert_eq!(
+        serde_json::to_value(images[0].result_class).unwrap(),
+        "PREVIEW"
+    );
     upstream.stop().await;
     fixture.close().await;
 }
@@ -402,7 +386,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert!(consume(response).await.0.is_client_error());
     assert!(upstream.requests().await.is_empty());
     missing_capability
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     missing_capability.close().await;
 
@@ -422,7 +406,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert!(consume(response).await.0.is_client_error());
     assert!(upstream.requests().await.is_empty());
     missing_default
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     missing_default.close().await;
 
@@ -445,7 +429,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert!(consume(response).await.0.is_client_error());
     assert!(upstream.requests().await.is_empty());
     cross_provider
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     cross_provider.close().await;
 
@@ -469,7 +453,7 @@ async fn cli_conversation_image_capability_default_and_tool_acl_fail_before_disp
     assert_eq!(consume(response).await.0, StatusCode::FORBIDDEN);
     assert!(upstream.requests().await.is_empty());
     denied_tool
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     denied_tool.close().await;
 

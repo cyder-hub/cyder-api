@@ -33,17 +33,18 @@ function databaseSnapshot(path = dbPath) {
 c=sqlite3.connect(sys.argv[1]); c.row_factory=sqlite3.Row
 rows=lambda sql:[list(row) for row in c.execute(sql)]
 tables={row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+native='request_record_data' in tables
 print(json.dumps({
   'markers':rows('SELECT version FROM __diesel_schema_migrations ORDER BY version'),
-  'users':rows("SELECT id,username,nickname,is_enabled,rate_limit_rpm,max_concurrent_requests FROM users WHERE username<>'admin' ORDER BY id"),
-  'keys':rows('SELECT id,user_id,current_name FROM api_key ORDER BY id'),
-  'wallets':rows("SELECT id,user_id,currency_code,status FROM credit_account WHERE user_id IN (SELECT id FROM users WHERE username<>'admin') ORDER BY id"),
+  'users':rows("SELECT u.id,u.username,u.nickname,u.is_enabled,p.rate_limit_rpm,p.max_concurrent_requests FROM users u JOIN user_admission_policy p ON p.user_id=u.id WHERE u.username<>'admin' ORDER BY u.id" if native else "SELECT id,username,nickname,is_enabled,rate_limit_rpm,max_concurrent_requests FROM users WHERE username<>'admin' ORDER BY id"),
+  'keys':rows('SELECT id,user_id,name FROM api_key ORDER BY id' if native else 'SELECT id,user_id,current_name FROM api_key ORDER BY id'),
+  'wallets':rows("SELECT user_id,currency_code FROM credit_account WHERE user_id IN (SELECT id FROM users WHERE username<>'admin') ORDER BY user_id"),
   'records':rows('SELECT COUNT(*) FROM request_record'),
-  'usage':rows('SELECT COUNT(*) FROM request_usage_fact'),
+  'usage':rows('SELECT COUNT(*) FROM request_record_data' if native else 'SELECT COUNT(*) FROM request_usage_fact'),
   'managerCredential': 'manager_credential' in tables,
   'oldSessions': rows('SELECT COUNT(*) FROM manager_auth_instance') if 'manager_auth_instance' in tables else [],
   'admin':rows("SELECT id,role,password_verifier,credential_revision FROM users WHERE username='admin'") if 'role' in {row[1] for row in c.execute('PRAGMA table_info(users)')} else [],
-  'adminWallet':rows("SELECT currency_code,available_amount_picos FROM credit_account JOIN credit_balance_projection ON credit_balance_projection.credit_account_id=credit_account.id WHERE credit_account.user_id=(SELECT id FROM users WHERE username='admin')") if 'role' in {row[1] for row in c.execute('PRAGMA table_info(users)')} else [],
+  'adminWallet':rows("SELECT currency_code,available_amount_picos FROM credit_account WHERE user_id=(SELECT id FROM users WHERE username='admin')" if native else "SELECT currency_code,available_amount_picos FROM credit_account JOIN credit_balance_projection ON credit_balance_projection.credit_account_id=credit_account.id WHERE credit_account.user_id=(SELECT id FROM users WHERE username='admin')") if 'role' in {row[1] for row in c.execute('PRAGMA table_info(users)')} else [],
 }))`;
   const result = spawnSync("python3", ["-c", query, path], { encoding: "utf8", timeout: 10_000 });
   assert.equal(result.status, 0, `SQLite snapshot failed: ${result.stderr?.slice(-400)}`);
@@ -126,8 +127,9 @@ let historicalPassword = null;
 try {
   await waitForHttp("/api/ready");
   const after = databaseSnapshot();
-  assert.equal(after.markers.length, 19);
-  for (const key of ["users", "keys", "wallets", "records", "usage"]) assert.deepEqual(after[key], before[key], `${key} retained across 17→19`);
+  assert.equal(after.markers.length, 29);
+  for (const key of ["users", "keys", "wallets"]) assert.deepEqual(after[key], before[key], `${key} identities retained across 17→29`);
+  for (const key of ["records", "usage"]) assert.deepEqual(after[key], [[0]], `${key} cleared at phase1/phase2 boundary`);
   assert.equal(after.managerCredential, false);
   assert.equal(after.admin.length, 1);
   assert.equal(after.admin[0][1], "admin");
@@ -223,7 +225,9 @@ try {
   }
   assert.equal((await request("POST", "/api/admin/user", { username: "spoofed", role: "admin" }, userAccess)).status, 403);
   assert.equal((await request("POST", "/api/auth/reauth", { scope: "user_create", method: "password", password: userPassword }, userAccess)).status, 403);
-  assert.equal((await request("GET", "/api/auth/totp/status", undefined, userAccess)).status, 403);
+  const ownTotp = await request("GET", "/api/auth/totp/status", undefined, userAccess);
+  assert.equal(ownTotp.status, 200, "every enabled User can inspect their own TOTP");
+  assert.equal(ownTotp.data.enabled, false);
   assert.equal((await request("POST", "/api/me/password", { current_password: userPassword, new_password: "another long enough password 123", user_id: 1 }, userAccess)).status, 400);
   assert.equal((await request("POST", "/api/auth/login/password", { username: "browseruser", password: userPassword, role: "admin" })).status, 400);
   const self = await request("GET", "/api/me", undefined, userAccess);
@@ -258,12 +262,12 @@ try {
   const userId = changedLogin.data.subject.user_id;
   const detail = await request("GET", `/api/admin/user/${userId}`, undefined, adminAccess);
   assert.equal(detail.status, 200);
-  const update = (enabled, revision) => ({ expected_revision: revision, nickname: detail.data.nickname, is_enabled: enabled, rate_limit_rpm: null, max_concurrent_requests: null });
-  const disabled = await request("PUT", `/api/admin/user/${userId}`, update(false, detail.data.revision), adminAccess);
+  const update = (enabled, state) => ({ expected_revision: state.revision, expected_policy_revision: state.policy_revision, nickname: state.nickname, is_enabled: enabled, rate_limit_rpm: null, max_concurrent_requests: null });
+  const disabled = await request("PUT", `/api/admin/user/${userId}`, update(false, detail.data), adminAccess);
   assert.equal(disabled.status, 200);
   assert.equal((await request("GET", "/api/me", undefined, changedLogin.data.access_token)).status, 401);
   assert.equal((await request("POST", "/api/auth/login/password", { username: "browseruser", password: newPassword })).status, 401);
-  const enabled = await request("PUT", `/api/admin/user/${userId}`, update(true, disabled.data.revision), adminAccess);
+  const enabled = await request("PUT", `/api/admin/user/${userId}`, update(true, disabled.data), adminAccess);
   assert.equal(enabled.status, 200);
   assert.equal((await request("GET", "/api/me", undefined, changedLogin.data.access_token)).status, 401);
   assert.equal((await request("POST", "/api/auth/login/password", { username: "browseruser", password: newPassword })).status, 200);
@@ -278,13 +282,13 @@ try {
   chrome = undefined;
   const beforeRestart = databaseSnapshot();
   assert.deepEqual(beforeRestart.adminWallet, [["USD", 0]], "web login and management must not debit admin wallet");
-  for (const key of ["keys", "records", "usage"]) assert.deepEqual(beforeRestart[key], before[key], `web login and management must not rewrite ${key}`);
+  for (const key of ["keys", "records", "usage"]) assert.deepEqual(beforeRestart[key], after[key], `web login and management must not rewrite ${key}`);
   server.kill("SIGTERM");
   await Promise.race([new Promise((resolve) => server.once("exit", resolve)), delay(20_000)]);
   if (server.exitCode === null) throw new Error("first server did not drain before restart");
   server = startServer();
   await waitForHttp("/api/ready");
-  assert.deepEqual(databaseSnapshot(), beforeRestart, "19-step restart must not rewrite source graph");
+  assert.deepEqual(databaseSnapshot(), beforeRestart, "29-step restart must not rewrite source graph");
   assert.equal((await request("POST", "/api/auth/login/password", { username: "admin", password: adminPassword })).status, 200);
   assert.equal((await request("POST", "/api/auth/login/password", { username: "browseruser", password: newPassword })).status, 200);
   server.kill("SIGTERM");
@@ -306,7 +310,7 @@ try {
   const totpEnv = { ...childEnv, CYDER_CONFIG_PATH: totpConfigPath, CYDER_MANAGER_AUTH_BROWSER_ORIGIN: totpBase };
   server = startServer(totpEnv);
   await waitForHttp("/api/ready", 200, 60_000, totpBase);
-  assert.equal(databaseSnapshot(totpDbPath).markers.length, 19);
+  assert.equal(databaseSnapshot(totpDbPath).markers.length, 29);
   async function totpRequest(path, body) {
     const response = await fetch(`${totpBase}${path}`, { method: "POST", headers: { Origin: totpBase, "Sec-Fetch-Site": "same-origin", "X-Cyder-Auth": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const payload = await response.json();
@@ -325,7 +329,7 @@ try {
   assert.equal(completedRecovery.data.recovery_codes.length, 10);
   assert.equal((await totpRequest("/api/auth/recovery/start", { username: "admin", password: adminPassword, recovery_code: "ABCD23456789ABCDEFGH" })).status, 401, "legacy recovery code must be one-use");
   assert.equal(serverLog.includes("ABCD23456789ABCDEFGH"), false, "recovery code must not enter logs");
-  console.log(JSON.stringify({ passed: true, source_markers: before.markers.length, target_markers: after.markers.length, retained_users: before.users.length, retained_keys: before.keys.length, retained_records: before.records[0][0], fixed_routes: true, historical_reset: true, created_once: true, admin_user_mobile: true, management_forbidden: 12, two_tabs_no_broadcast: true, self_password: true, disable_reenable: true, restart: true, migrated_totp: true, migrated_recovery: true }));
+  console.log(JSON.stringify({ passed: true, source_markers: before.markers.length, target_markers: after.markers.length, retained_users: before.users.length, retained_keys: before.keys.length, cleared_source_records: before.records[0][0], retained_records: after.records[0][0], fixed_routes: true, historical_reset: true, created_once: true, admin_user_mobile: true, management_forbidden: 12, two_tabs_no_broadcast: true, self_password: true, disable_reenable: true, restart: true, migrated_totp: true, migrated_recovery: true }));
 } catch (error) {
   console.error(error);
   console.error(`server exit=${server.exitCode}; log_bytes=${serverLog.length}; logs_omitted=true`);

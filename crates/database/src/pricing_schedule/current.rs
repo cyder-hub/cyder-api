@@ -537,6 +537,7 @@ append_mutation_audit!(conn, audit);
         })).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn references(
         database: &DatabaseRuntime,
         schedule_id: i64,
@@ -580,6 +581,7 @@ append_mutation_audit!(conn, audit);
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 async fn references<C>(
     conn: &mut C,
     schedule_id: i64,

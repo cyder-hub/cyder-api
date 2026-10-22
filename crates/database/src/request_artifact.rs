@@ -176,11 +176,7 @@ pub struct RequestArtifactRecordContext {
     pub artifacts: Vec<PersistedRequestArtifactV4>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArtifactLifecycleCursor {
-    pub request_record_id: i64,
-    pub artifact_kind: ArtifactKindV4,
-}
+pub use crate::request_artifact::ArtifactLifecycleCursor;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ArtifactLifecycleRecord {

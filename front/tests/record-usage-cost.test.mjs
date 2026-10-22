@@ -1,16 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-
-import {
-  buildRecordUsageCostView,
-  recordUsageLabelKey,
-} from "../src/pages/record/composables/recordUsageCost.ts";
-
-const t = (key, params) =>
-  params ? `${key}:${JSON.stringify(params)}` : key;
-const quantity = (value) => new Intl.NumberFormat("en-US").format(value);
-
+import { savedUsageRows, savedOwnerSubtotals, usageQuantitiesNeedingAttention, recordUsageLabelKey } from "../src/pages/record/composables/recordUsageCost.ts";
+const usage = (extra = {}) => ({ measure: "TOKEN", direction: "INPUT", modality: "TEXT", cache_kind: "UNCACHED", purpose: "STANDARD", accounting_role: "CHARGEABLE", quantity: "1", source: "PROVIDER_REPORTED", ...extra });
+const price = (amount) => ({ unit_amount_picos: amount, amount_picos: amount });
 test("Record list and overview display User attribution while retaining Key diagnostics", async () => {
   const root = new URL("../src/pages/record/", import.meta.url);
   const [table, overview, diagnostics] = await Promise.all([
@@ -28,59 +21,6 @@ test("Record list and overview display User attribution while retaining Key diag
   }
   assert.match(overview, /record\.provider_credential_mask/);
   assert.ok(diagnostics.includes("diagnostic"));
-});
-
-const usageQuantity = (overrides) => ({
-  component_ordinal: 0,
-  quantity_ordinal: 0,
-  measure: "TOKEN",
-  direction: "INPUT",
-  modality: "TEXT",
-  cache_kind: "UNCACHED",
-  purpose: "STANDARD",
-  observation_scope: "COMPONENT",
-  accounting_role: "BILLABLE_LEAF",
-  availability: "KNOWN",
-  quantity: 1,
-  source: "PROVIDER_REPORTED",
-  unknown_reason: null,
-  ...overrides,
-});
-
-const costLine = (overrides) => ({
-  component_ordinal: 0,
-  line_ordinal: 0,
-  selector_kind: "USAGE",
-  measure: "TOKEN",
-  direction: "INPUT",
-  modality: "TEXT",
-  cache_kind: "UNCACHED",
-  purpose: "STANDARD",
-  observation_scope: "COMPONENT",
-  quantity: 1,
-  pricing_quantity: 1_000_000,
-  unit_amount_picos: 3_000_000_000_000,
-  amount_picos: 3_000_000_000_000,
-  unit_price_source: "RATE_CARD",
-  image_result_id: null,
-  ...overrides,
-});
-
-const record = (overrides) => ({
-  usage_quantities: [],
-  image_results: [],
-  cost_components: [],
-  cost_lines: [],
-  credit_settlement: null,
-  cost: {
-    rating_status: null,
-    component_count: 0,
-    unknown_component_count: 0,
-    single_source_currency: null,
-    known_source_amount_picos: null,
-    usd_amount_picos: null,
-  },
-  ...overrides,
 });
 
 test("usage labels stay short and operator-facing", () => {
@@ -126,175 +66,51 @@ test("usage labels stay short and operator-facing", () => {
   );
 });
 
-test("combined usage and cost view hides zero quantities and pairs Rate Card lines", () => {
-  const view = buildRecordUsageCostView(
-    record({
-      usage_quantities: [
-        usageQuantity({ quantity: 1_500, quantity_ordinal: 0 }),
-        usageQuantity({
-          quantity_ordinal: 1,
-          cache_kind: "READ",
-          quantity: 400,
-        }),
-        usageQuantity({ quantity_ordinal: 2, direction: "OUTPUT", quantity: 0 }),
-        usageQuantity({
-          quantity_ordinal: 3,
-          direction: "OUTPUT",
-          purpose: "STANDARD",
-          availability: "UNKNOWN",
-          quantity: null,
-          unknown_reason: "PROVIDER_OMITTED",
-        }),
-        usageQuantity({
-          quantity_ordinal: 4,
-          measure: "IMAGE",
-          direction: "OUTPUT",
-          modality: "IMAGE",
-          cache_kind: "NOT_APPLICABLE",
-          purpose: "FINAL_IMAGE",
-          availability: "NOT_APPLICABLE",
-          quantity: null,
-        }),
-      ],
-      cost_components: [
-        {
-          component_ordinal: 0,
-          component_role: "PRIMARY",
-          provider_id: 1,
-          model_id: 10,
-          rating_status: "RATED",
-          source_currency_code: "USD",
-          source_amount_picos: 12_000_000_000_000,
-          usd_amount_picos: 12_000_000_000_000,
-        },
-      ],
-      cost_lines: [
-        costLine({
-          line_ordinal: 0,
-          quantity: 1_500,
-          amount_picos: 4_500_000_000_000,
-        }),
-        costLine({
-          line_ordinal: 1,
-          cache_kind: "READ",
-          quantity: 400,
-          unit_amount_picos: 1_000_000_000_000,
-          amount_picos: 400_000_000_000,
-        }),
-        costLine({
-          component_ordinal: 0,
-          line_ordinal: 2,
-          selector_kind: "REQUEST_COUNT",
-          measure: null,
-          direction: null,
-          modality: null,
-          cache_kind: null,
-          purpose: null,
-          observation_scope: null,
-          quantity: 1,
-          pricing_quantity: 1,
-          unit_amount_picos: 2_000_000_000,
-          amount_picos: 2_000_000_000,
-        }),
-      ],
-      cost: {
-        rating_status: "RATED",
-        component_count: 1,
-        unknown_component_count: 0,
-        single_source_currency: "USD",
-        known_source_amount_picos: 4_902_000_000_000,
-        usd_amount_picos: 4_902_000_000_000,
-      },
-    }),
-    t,
-    quantity,
-  );
 
-  assert.equal(view.legacyUnvalued, false);
-  assert.deepEqual(
-    view.rows.map((row) => [row.labelKey, row.quantity, row.amount]),
-    [
-      ["uncachedInput", 1_500, "USD 4.5"],
-      ["cacheRead", 400, "USD 0.4"],
-      ["output", null, null],
-      ["requestCount", 1, "USD 0.002"],
-    ],
-  );
-  assert.equal(
-    view.rows[0].unitPrice,
-    "USD 3.00 / 1,000,000 recordV2.tokensUnit",
-  );
-  assert.equal(view.rows[2].unknownReason, "PROVIDER_OMITTED");
-  assert.equal(
-    view.rows[1].unitPrice,
-    "USD 1.00 / 1,000,000 recordV2.tokensUnit",
-  );
-  assert.equal(
-    view.rows[3].unitPrice,
-    "USD 0.002 / recordV2.usageName.requestCount",
-  );
+test("native usage keeps saved prices beside zero, detail and unknown quantities without a selector join", () => {
+  const input = { usage: [usage({ quantity: "1500", price: price("4500000000000") }), usage({ quantity: "0", cache_kind: "READ", price: price("0") }), usage({ quantity: undefined, direction: "OUTPUT", unknown_reason: "PROVIDER_OMITTED" }), usage({ quantity: "1900", accounting_role: "DETAIL", purpose: "PROVIDER_TOTAL" })] };
+  const rows = savedUsageRows(input, price("2000000000"));
+  assert.deepEqual(rows.map(r => [r.labelKey, r.quantity, r.price?.amount_picos ?? null, r.detail]), [
+    ["requestCount", "1", "2000000000", false], ["uncachedInput", "1500", "4500000000000", false], ["cacheRead", "0", "0", false], ["output", null, null, false], ["uncachedInput", "1900", null, true],
+  ]);
+  assert.equal(rows[3].unknownReason, "PROVIDER_OMITTED");
+  assert.deepEqual(usageQuantitiesNeedingAttention(input), [input.usage[2]]);
+  assert.equal(savedUsageRows({ usage: [usage({ quantity: "9007199254740993", price: price("9007199254740993") })] })[0].price.amount_picos, "9007199254740993");
 });
 
-test("free requests keep usage rows without any price or total", () => {
-  const view = buildRecordUsageCostView(
-    record({
-      usage_quantities: [
-        usageQuantity({ quantity: 900 }),
-        usageQuantity({ quantity_ordinal: 1, direction: "OUTPUT", quantity: 120 }),
-      ],
-      cost_components: [
-        {
-          component_ordinal: 0,
-          component_role: "PRIMARY",
-          provider_id: 1,
-          model_id: 10,
-          rating_status: "FREE",
-          source_currency_code: null,
-          source_amount_picos: null,
-          usd_amount_picos: null,
-        },
-      ],
-      cost: {
-        rating_status: "FREE",
-        component_count: 1,
-        unknown_component_count: 0,
-        single_source_currency: null,
-        known_source_amount_picos: null,
-        usd_amount_picos: null,
-      },
-    }),
-    t,
-    quantity,
-  );
-
-  assert.equal(view.legacyUnvalued, true);
-  assert.deepEqual(
-    view.rows.map((row) => [row.labelKey, row.unitPrice, row.amount]),
-    [
-      ["uncachedInput", null, null],
-      ["output", null, null],
-    ],
-  );
+test("image rows retain observed result class, dimensions and materialization within their owner", () => {
+  const image = { result_id: "actual-tool-image", result_class: "PREVIEW", source: "PROVIDER_RESPONSE", downstream_materialized: false, spec: { dimensions: { width: 1024, height: 768, source: "PROVIDER_RESPONSE" }, quality: { value: "high", source: "PROVIDER_RESPONSE" } }, price: price("7") };
+  const tool = { images: [image] };
+  const rows = savedUsageRows(tool);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].quantity, "1");
+  assert.equal(rows[0].image, image);
+  assert.equal(savedUsageRows({}).length, 0);
 });
 
-test("line prices and amounts use exact decimal strings beyond JavaScript safe integers", () => {
-  const view = buildRecordUsageCostView(record({
-    usage_quantities: [usageQuantity({ quantity: 1 })],
-    cost_components: [{ component_ordinal: 0, source_currency_code: "USD", rating_status: "RATED" }],
-    cost_lines: [costLine({
-      unit_amount_picos: 9_007_199_254_740_992,
-      unit_amount_picos_exact: "9007199254740993",
-      amount_picos: 9_007_199_254_740_992,
-      amount_picos_exact: "9007199254740993",
-    })],
-  }), t, quantity);
-  assert.equal(view.rows[0].amount, "USD 9007.199254740993");
-  assert.equal(view.rows[0].unitPrice, "USD 9007.199254740993 / 1,000,000 recordV2.tokensUnit");
+test("saved subtotals match the domain half-up boundary once including a wide pre-adjustment sum", () => {
+  assert.deepEqual(savedOwnerSubtotals({ images: [{ price: price("1") }], adjustment_factor_ppm: 500000 }, "PARTIALLY_RATED", price("2")), { subtotal_before_picos: "3", subtotal_after_picos: "2" });
+  const max = "9223372036854775807";
+  assert.deepEqual(savedOwnerSubtotals({ images: [{ price: price(max) }], adjustment_factor_ppm: 500000 }, "RATED", price(max)), { subtotal_before_picos: "18446744073709551614", subtotal_after_picos: max });
+  const unknown = { subtotal_before_picos: null, subtotal_after_picos: null };
+  for (const state of ["UNRATED", "RATING_FAILED"]) assert.deepEqual(savedOwnerSubtotals({}, state), unknown);
+  for (const state of ["RATED", "PARTIALLY_RATED", "NOT_BILLABLE"]) assert.deepEqual(savedOwnerSubtotals({}, state), { subtotal_before_picos: "0", subtotal_after_picos: "0" });
+  assert.deepEqual(savedOwnerSubtotals({ images: [{ price: price(max) }] }, "RATED", price("1")), unknown);
+  assert.deepEqual(savedOwnerSubtotals({}, "NOT_BILLABLE", price("1")), unknown);
+  assert.deepEqual(savedOwnerSubtotals({ adjustment_factor_ppm: 10000001 }, "RATED"), unknown);
 });
 
-test("saved pricing lineage renders the selected immutable version without synthetic sequence", async () => {
+test("unpriced usage stays available without inventing prices and unknown remains distinct from rated zero", () => {
+  const input = { usage: [usage({ quantity: "900" }), usage({ quantity: "0", direction: "OUTPUT" })] };
+  assert.deepEqual(savedUsageRows(input).map(r => [r.quantity, r.price]), [["900", null], ["0", null]]);
+  assert.equal(savedOwnerSubtotals(input, "UNRATED").subtotal_after_picos, null);
+  assert.equal(savedOwnerSubtotals(input, "NOT_BILLABLE").subtotal_after_picos, "0");
+});
+
+test("saved pricing lineage uses immutable references and no current Catalog or synthetic sequence", async () => {
   const panel = await readFile(new URL("../src/pages/record/components/RecordUsageCostPanel.vue", import.meta.url), "utf8");
-  for (const field of ["rate_card_id", "rate_card_version_id", "rate_card_effective_from", "rate_card_schema_version", "price_profile"]) assert.ok(panel.includes(`component.${field}`));
-  assert.match(panel, /component\.schedule\?\.version_id/);
-  assert.doesNotMatch(panel, /version_no|getRateCard|Date\.now/);
+  for (const field of ["rate_card_version_id", "pricing_adjustment_id", "schedule.schedule_version_id"]) assert.ok(panel.includes(`owner.billing.${field}`));
+  assert.match(panel, /savedOwnerSubtotals/);
+  assert.match(panel, /owner\.saved\.subtotal_after_picos/);
+  assert.doesNotMatch(panel, /version_no|getRateCard|Date\.now|pricing_quantity/);
 });

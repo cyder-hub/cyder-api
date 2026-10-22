@@ -5,10 +5,10 @@ use chrono::Utc;
 use cyder_database::catalog_v2::CatalogV2Repository;
 use cyder_domain::{
     cost::rate_card::{
-        v2::{PriceBandV2, UnitPriceV2},
-        v4::{SelectedPriceProfileV4, TierModeV4},
+        v2::PriceSelectorV2,
+        v5::{PriceBandV5, UnitPriceV5},
+        v5::{SelectedPriceProfileV5, TierModeV5},
     },
-    credit::format_picos_decimal,
     model::BillingScene,
     usage::v2::{UsageComponentIdentity, UsageComponentRole},
 };
@@ -44,7 +44,7 @@ pub(crate) struct SelfScenePrice {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfPriceBand {
-    pub min_basis_quantity: i64,
+    pub min_basis_quantity: String,
     pub items: Vec<SelfPriceItem>,
 }
 
@@ -52,18 +52,17 @@ pub(crate) struct SelfPriceBand {
 pub(crate) struct SelfPriceItem {
     pub selector: Value,
     pub charge_trigger: Option<Value>,
-    pub pricing_quantity: i64,
     pub unit: &'static str,
-    pub flat_amount: Option<String>,
+    pub flat_amount_picos: Option<String>,
     pub spec_dimensions: Option<Value>,
     pub spec_rows: Vec<SelfSpecPrice>,
-    pub unmatched_spec_default_amount: Option<String>,
+    pub unmatched_spec_default_amount_picos: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfSpecPrice {
     pub spec: Value,
-    pub amount: String,
+    pub amount_picos: String,
 }
 
 impl SelfScenePrice {
@@ -82,7 +81,6 @@ impl SelfScenePrice {
             bands: Vec::new(),
         }
     }
-
     fn free(scene: BillingScene) -> Self {
         Self {
             status: "FREE",
@@ -137,6 +135,8 @@ impl SelfAccountService {
                 scenes.push(SelfScenePrice::unavailable(scene, None));
                 continue;
             };
+            // FREE is the existing personal wallet policy, never a fabricated
+            // valuation amount. Missing bindings above remain unavailable.
             if !binding.accounting_mode.requires_wallet() {
                 scenes.push(SelfScenePrice::free(scene));
                 continue;
@@ -197,9 +197,9 @@ fn project_price(
         .selected_profile(price.schedule().map(|v| v.matched))
         .map_err(|_| SelfAccountError::Unavailable)?;
     let selected = match selected {
-        SelectedPriceProfileV4::Standard => "STANDARD",
-        SelectedPriceProfileV4::PeriodicDefault => "PERIODIC_DEFAULT",
-        SelectedPriceProfileV4::PeriodicAlternate => "PERIODIC_ALTERNATE",
+        SelectedPriceProfileV5::Standard => "STANDARD",
+        SelectedPriceProfileV5::PeriodicDefault => "PERIODIC_DEFAULT",
+        SelectedPriceProfileV5::PeriodicAlternate => "PERIODIC_ALTERNATE",
     }
     .to_owned();
     let factor = price.adjustment.map(|value| value.factor_ppm);
@@ -217,7 +217,7 @@ fn project_price(
         selected_profile: Some(selected),
         adjustment_factor_ppm: factor,
         valid_until: resolved.valid_until,
-        tier_basis: (profile.tier_mode == TierModeV4::InputTotalTokens).then(|| {
+        tier_basis: (profile.tier_mode == TierModeV5::InputTotalTokens).then(|| {
             serde_json::to_value(cyder_domain::usage::v2::TOKEN_INPUT_TOTAL).expect("typed key")
         }),
         bands,
@@ -254,7 +254,7 @@ fn next_v2_profile_boundary(
 }
 
 fn project_band(
-    band: &PriceBandV2,
+    band: &PriceBandV5,
     factor: Option<i64>,
 ) -> Result<SelfPriceBand, SelfAccountError> {
     let mut items = Vec::with_capacity(band.items.len());
@@ -267,29 +267,27 @@ fn project_band(
         let mut projection = SelfPriceItem {
             selector,
             charge_trigger,
-            pricing_quantity: 0,
-            unit: "PRICED_QUANTITY",
-            flat_amount: None,
+            unit: if matches!(item.selector,PriceSelectorV2::Usage {key} if key.measure==cyder_domain::usage::v2::UsageMeasure::Token)
+            {
+                "MILLION_TOKENS"
+            } else {
+                "ITEM"
+            },
+            flat_amount_picos: None,
             spec_dimensions: None,
             spec_rows: Vec::new(),
-            unmatched_spec_default_amount: None,
+            unmatched_spec_default_amount_picos: None,
         };
         match &item.unit_price {
-            UnitPriceV2::Flat {
-                amount_picos,
-                pricing_quantity,
-            } => {
-                projection.pricing_quantity = *pricing_quantity;
-                projection.flat_amount =
-                    Some(format_picos_decimal(adjusted_unit(*amount_picos, factor)?));
+            UnitPriceV5::Flat { amount_picos } => {
+                projection.flat_amount_picos =
+                    Some(adjusted_unit(*amount_picos, factor)?.to_string());
             }
-            UnitPriceV2::SpecTable {
-                pricing_quantity,
+            UnitPriceV5::SpecTable {
                 dimensions,
                 rows,
                 unmatched_spec_default_price,
             } => {
-                projection.pricing_quantity = *pricing_quantity;
                 projection.spec_dimensions = Some(
                     serde_json::to_value(dimensions).map_err(|_| SelfAccountError::Unavailable)?,
                 );
@@ -299,19 +297,19 @@ fn project_band(
                         Ok(SelfSpecPrice {
                             spec: serde_json::to_value(&row.spec)
                                 .map_err(|_| SelfAccountError::Unavailable)?,
-                            amount: format_picos_decimal(adjusted_unit(row.amount_picos, factor)?),
+                            amount_picos: adjusted_unit(row.amount_picos, factor)?.to_string(),
                         })
                     })
                     .collect::<Result<Vec<_>, SelfAccountError>>()?;
-                projection.unmatched_spec_default_amount = unmatched_spec_default_price
-                    .map(|amount| adjusted_unit(amount, factor).map(format_picos_decimal))
+                projection.unmatched_spec_default_amount_picos = unmatched_spec_default_price
+                    .map(|amount| adjusted_unit(amount, factor).map(|value| value.to_string()))
                     .transpose()?;
             }
         }
         items.push(projection);
     }
     Ok(SelfPriceBand {
-        min_basis_quantity: band.min_basis_quantity,
+        min_basis_quantity: band.min_basis_quantity.to_string(),
         items,
     })
 }
@@ -339,10 +337,7 @@ mod tests {
                     ValidatedPricingPayloadV2,
                 },
             },
-            rating::{
-                v4::FrozenPricingAdjustmentV2,
-                v7::{FrozenRateCardV4, FrozenValuationPriceV2},
-            },
+            rating::v4::FrozenPricingAdjustmentV2,
         },
         model::BillingScene,
         usage::v2::TOKEN_INPUT_STANDARD,
@@ -359,27 +354,24 @@ mod tests {
 
     #[test]
     fn selected_price_preserves_tier_conditions_currency_and_adjustment() {
-        let item = |amount_picos| PriceItemV2 {
+        let item = |amount_picos| cyder_domain::cost::rate_card::v5::PriceItemV5 {
             selector: PriceSelectorV2::Usage {
                 key: TOKEN_INPUT_STANDARD,
             },
-            unit_price: UnitPriceV2::Flat {
-                amount_picos,
-                pricing_quantity: 1_000,
-            },
+            unit_price: cyder_domain::cost::rate_card::v5::UnitPriceV5::Flat { amount_picos },
             charge_trigger: None,
         };
-        let pricing = cyder_domain::cost::rate_card::v4::ValidatedPricingPayloadV4::try_new(
+        let pricing = cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5::try_new(
             BillingScene::Conversation,
             None,
-            cyder_domain::cost::rate_card::v4::PricingPayloadV4 {
-                standard: Some(cyder_domain::cost::rate_card::v4::PriceProfileV4 {
-                    tier_mode: cyder_domain::cost::rate_card::v4::TierModeV4::InputTotalTokens,
-                    base: PriceBandV2 {
+            cyder_domain::cost::rate_card::v5::PricingPayloadV5 {
+                standard: Some(cyder_domain::cost::rate_card::v5::PriceProfileV5 {
+                    tier_mode: cyder_domain::cost::rate_card::v5::TierModeV5::InputTotalTokens,
+                    base: cyder_domain::cost::rate_card::v5::PriceBandV5 {
                         min_basis_quantity: 0,
                         items: vec![item(1_000_000_000_000)],
                     },
-                    tiers: vec![PriceBandV2 {
+                    tiers: vec![cyder_domain::cost::rate_card::v5::PriceBandV5 {
                         min_basis_quantity: 100,
                         items: vec![item(500_000_000_000)],
                     }],
@@ -388,18 +380,18 @@ mod tests {
             },
         )
         .unwrap();
-        let card = FrozenRateCardV4::try_new(
+        let card = crate::service::rating_context::ResolvedRateCardV5::try_new(
             10,
             11,
             1,
-            CurrencyCode::parse("EUR").unwrap(),
+            CurrencyCode::parse("CNY").unwrap(),
             pricing,
             None,
             BillingScene::Conversation,
             5,
         )
         .unwrap();
-        let price = FrozenValuationPriceV2 {
+        let price = crate::service::rating_context::FrozenValuationPriceV5 {
             rate_card: card,
             adjustment: Some(FrozenPricingAdjustmentV2::try_new(30, 20, 900_000).unwrap()),
             dispatch_price_issues: vec![],
@@ -414,20 +406,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(projected.status, "METERED");
-        assert_eq!(projected.currency.as_deref(), Some("EUR"));
+        assert_eq!(projected.currency.as_deref(), Some("CNY"));
         assert_eq!(projected.rate_card_effective_from, Some(1));
         assert_eq!(projected.valid_until, Some(100));
         assert_eq!(projected.bands.len(), 2);
         assert_eq!(
-            projected.bands[0].items[0].flat_amount.as_deref(),
-            Some("0.9")
+            projected.bands[0].items[0].flat_amount_picos.as_deref(),
+            Some("900000000000")
         );
-        assert_eq!(projected.bands[1].min_basis_quantity, 100);
+        assert_eq!(projected.bands[1].min_basis_quantity, "100");
         assert_eq!(
-            projected.bands[1].items[0].flat_amount.as_deref(),
-            Some("0.45")
+            projected.bands[1].items[0].flat_amount_picos.as_deref(),
+            Some("450000000000")
         );
-        assert_eq!(projected.bands[0].items[0].pricing_quantity, 1_000);
+        assert_eq!(projected.bands[0].items[0].unit, "MILLION_TOKENS");
     }
 
     #[test]

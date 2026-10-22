@@ -13,15 +13,14 @@ use cyder_database::{
 use cyder_domain::{
     cost::{
         price_calculation::{
-            PriceCalculation, PriceCalculationCoverage, PriceCalculationImage,
-            PriceCalculationIssue,
+            PriceCalculationCoverage, PriceCalculationImage, PriceCalculationIssue,
             input::SimulationUsage,
-            v4::{PriceCalculationInputV4, calculate_price_v4},
+            v5::{PriceCalculationInputV5, PriceCalculationV5, calculate_price_v5},
         },
         rate_card::{
             CurrencyCode,
             v2::{PriceSelectorV2, SelectedUnitPriceSourceV2},
-            v4::{PricingPayloadV4, SelectedPriceProfileV4, ValidatedPricingPayloadV4},
+            v5::{PricingPayloadV5, SelectedPriceProfileV5, ValidatedPricingPayloadV5},
         },
         rating::v7::FrozenScheduleSelectionV2,
     },
@@ -48,7 +47,8 @@ pub(crate) struct DraftPriceSimulationRequest {
     pub scene: BillingScene,
     pub currency: String,
     pub pricing_at: i64,
-    pub pricing_payload: PricingPayloadV4,
+    #[serde(deserialize_with = "crate::service::rating_context::wire::deserialize")]
+    pub pricing_payload: PricingPayloadV5,
     pub schedule_id: Option<i64>,
     pub usage: SimulationUsage,
 }
@@ -95,7 +95,7 @@ pub(crate) struct SimulationContext {
     pub rate_card_version_id: Option<i64>,
     pub rate_card_schema_version: Option<u16>,
     pub pricing_digest: Option<String>,
-    pub selected_profile: Option<SelectedPriceProfileV4>,
+    pub selected_profile: Option<SelectedPriceProfileV5>,
     pub schedule: Option<FrozenScheduleSelectionV2>,
     pub valid_until: Option<i64>,
 }
@@ -106,7 +106,6 @@ pub(crate) struct SimulationLine {
     pub selector: PriceSelectorV2,
     pub quantity: String,
     pub unit_amount_picos: String,
-    pub pricing_quantity: String,
     pub amount_picos: String,
     pub price_source: SelectedUnitPriceSourceV2,
 }
@@ -172,14 +171,14 @@ fn calculate(
     at: i64,
     context: SimulationContext,
     currency: &CurrencyCode,
-    pricing: &ValidatedPricingPayloadV4,
+    pricing: &ValidatedPricingPayloadV5,
     usage: &SimulationUsage,
     factor: Option<i64>,
 ) -> Result<PriceSimulationResponse, PriceSimulationError> {
     let schedule_match = context.schedule.as_ref().map(|v| v.matched);
     let profile = pricing.selected_profile(schedule_match).map_err(invalid)?.1;
     let quantities = usage
-        .normalized_quantities_v4(scene, profile)
+        .normalized_quantities_v5(scene, profile)
         .map_err(invalid)?;
     let specs = usage.image_specs().map_err(invalid)?;
     let images = specs
@@ -191,7 +190,7 @@ fn calculate(
             native_id: None,
         })
         .collect::<Vec<_>>();
-    let PriceCalculation {
+    let PriceCalculationV5 {
         currency,
         coverage,
         tier_basis_quantity,
@@ -201,7 +200,7 @@ fn calculate(
         lines,
         issues,
         ..
-    } = calculate_price_v4(PriceCalculationInputV4 {
+    } = calculate_price_v5(PriceCalculationInputV5 {
         currency,
         pricing,
         schedule_match,
@@ -237,12 +236,12 @@ fn calculate(
             .map(|v| v.to_string()),
         lines: lines
             .into_iter()
-            .map(|line| SimulationLine {
-                ordinal: line.ordinal,
+            .enumerate()
+            .map(|(ordinal, line)| SimulationLine {
+                ordinal: u16::try_from(ordinal).expect("bounded V5 calculation line count"),
                 selector: line.selector,
                 quantity: line.quantity.to_string(),
                 unit_amount_picos: line.unit_amount_picos.to_string(),
-                pricing_quantity: line.pricing_quantity.to_string(),
                 amount_picos: line.amount_picos.to_string(),
                 price_source: line.price_source,
             })
@@ -353,13 +352,9 @@ async fn simulate_model_read(
             Ok(resolution) => {
                 let price = resolution.price;
                 context.rate_card_version_id = Some(price.version_id());
-                context.rate_card_schema_version = Some(4);
+                context.rate_card_schema_version = Some(5);
                 context.pricing_digest = Some(price.rate_card.pricing().digest().to_hex());
-                context.selected_profile = Some(
-                    price
-                        .selected_profile(request.pricing_at)
-                        .map_err(invalid)?,
-                );
+                context.selected_profile = Some(price.selected_profile().map_err(invalid)?);
                 context.schedule = price.schedule().cloned();
                 context.valid_until = resolution.valid_until;
                 calculate(
@@ -435,8 +430,8 @@ pub(crate) async fn simulate_draft(
     }
     request.usage.validate(request.scene).map_err(invalid)?;
     let currency = CurrencyCode::parse(&request.currency).map_err(invalid)?;
-    // Structural V4 validation deliberately does not invoke publication validation.
-    let pricing = ValidatedPricingPayloadV4::try_new(
+    // Structural V5 validation deliberately does not invoke publication validation.
+    let pricing = ValidatedPricingPayloadV5::try_new(
         request.scene,
         request.schedule_id,
         request.pricing_payload,
@@ -502,7 +497,7 @@ fn draft_context(generation: u64, digest: String) -> SimulationContext {
         accounting_generation: None,
         rate_card_id: None,
         rate_card_version_id: None,
-        rate_card_schema_version: Some(4),
+        rate_card_schema_version: Some(5),
         pricing_digest: Some(digest),
         selected_profile: None,
         schedule: None,

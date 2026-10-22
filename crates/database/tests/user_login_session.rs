@@ -40,7 +40,7 @@ fn seed(jti: &str, idle: i64) -> NewUserSession {
 }
 
 async fn prepared(database: &TestDatabase) -> (i64, i64) {
-    fixture::install(database, fixture::Case::retained()).await;
+    fixture::install_current_upgrade_source(database, fixture::Case::retained()).await;
     assert!(
         database
             .apply_candidate_user_login(AccountCurrency::Usd, NOW, CandidateFailure::None)
@@ -603,45 +603,63 @@ async fn assert_recovery_is_owner_scoped_atomic_and_single_use(database: &TestDa
 
 #[tokio::test]
 async fn sqlite_sessions_are_owned_and_refresh_replay_revokes_only_one_user() {
-    let database = TestDatabase::new_sqlite_default("user-login-session-owner.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-login-session-owner.sqlite").await;
     assert_owner_and_refresh(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_concurrent_refresh_and_cleanup_keep_other_user_live() {
-    let database = TestDatabase::new_sqlite_default("user-login-session-race.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-login-session-race.sqlite").await;
     assert_concurrent_refresh_and_cleanup(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_recovery_is_owner_scoped_atomic_and_single_use() {
-    let database = TestDatabase::new_sqlite_default("user-login-session-recovery.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-login-session-recovery.sqlite").await;
     assert_recovery_is_owner_scoped_atomic_and_single_use(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_sessions_are_owned_and_refresh_replay_revokes_only_one_user() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_owner_and_refresh(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_concurrent_refresh_and_cleanup_keep_other_user_live() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_concurrent_refresh_and_cleanup(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_recovery_is_owner_scoped_atomic_and_single_use() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_recovery_is_owner_scoped_atomic_and_single_use(&database).await;
 }

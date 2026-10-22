@@ -242,7 +242,7 @@ impl CreditReplenishmentRepository {
                             OperationKind::UserPlanDisable,
                             OperationTarget::UserPlan {
                                 user_id: user.id,
-                                id: plan.id,
+                                id: Some(plan.id),
                             },
                             Some(plan.revision),
                         )?;

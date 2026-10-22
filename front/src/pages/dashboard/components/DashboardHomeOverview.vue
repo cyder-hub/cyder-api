@@ -46,9 +46,9 @@ const cards = computed<MetricCard[]>(() => {
     {
       key: "requests", title: t(page.view==='COMPONENT'?'operationsStatistics.involvedRequests':'homeStats.cards.requests'), primary: integer(values.todayRequests),
       details: [
-        { label: t("homeStats.averageTtft"), value: averageTtft(page) },
+        ...(page.view === "REQUEST" ? [{ label: t("homeStats.averageTtft"), value: averageTtft(page) }] : []),
         { label: t("homeStats.lifetimeRequests"), value: integer(values.lifetimeRequests) },
-        { label: t("operationsStatistics.components"), value: integer(page.current.totals.component_count) },
+        { label: t("statisticsV22.owners"), value: integer(page.current.totals.owner_count) },
       ],
       spark: values.requestSpark,
     },

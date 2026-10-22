@@ -37,7 +37,8 @@ async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_
         user::UserUpdateDraft,
     };
 
-    let database = TestDatabase::new_sqlite_default("user-foundation-auth-owner.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-foundation-auth-owner.sqlite").await;
     assert!(user_transition::apply(&database, false).unwrap());
     user_transition::upgrade_current_for_key_tests(&database).await;
     user_transition::install_current_key_policy_for_test(&database, 100).await;
@@ -588,7 +589,8 @@ fn inactive_api_key_row_classifies_expired_key() {
 #[tokio::test]
 async fn async_auth_cache_and_database_failure_contracts_are_stable() {
     let database =
-        TestDatabase::new_sqlite_default("proxy-auth-async-database-contract.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("proxy-auth-async-database-contract.sqlite")
+            .await;
     (async {
         let active = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
             &database,
@@ -812,6 +814,7 @@ async fn phase1_key_root_authentication_rechecks_live_state_after_warm_cache_and
     let now = chrono::Utc::now().timestamp_millis();
     let database =
         TestDatabase::new_sqlite_phase1_for_test("phase1-auth-key-root.sqlite", now).await;
+    database.upgrade_to_current_boundary_for_test().unwrap();
     let runtime = database.runtime();
     let owner = UserRepository::create_with_account(
         &runtime,
@@ -924,7 +927,7 @@ async fn phase1_key_root_authentication_rechecks_live_state_after_warm_cache_and
         .query(&state, new_secret)
         .await
         .unwrap();
-    assert_eq!(balance.balance, "0.000003");
+    assert_eq!(balance.balance_picos, "3000000");
     state
         .user_keys()
         .revoke(owner.user.id(), key.id, 4, now + 5)

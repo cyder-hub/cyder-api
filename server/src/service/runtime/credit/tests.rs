@@ -1,270 +1,103 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-use std::time::Duration;
-
+use super::*;
+use crate::service::lifecycle::{TaskFailureCategory, TaskId, TaskState, TaskSupervisor};
+use crate::service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink};
 use async_trait::async_trait;
-
-use {
-    crate::service::lifecycle::{TaskFailureCategory, TaskId, TaskState, TaskSupervisor},
-    crate::service::request_evidence::{RequestRecordPersistedContext, RequestRecordPersistedSink},
-    cyder_database::{
-        TestDatabase,
-        credit_account::{
-            CreditAccountRepository, CreditAccountSnapshot, CreditProjectionSnapshot,
-        },
-        user::{CreateUserInput, UserAccountSnapshot, UserRepository},
+use cyder_database::{
+    TestDatabase, credit_account::v2::WalletRepositoryV2 as Wallets, user::UserAccountSnapshot,
+};
+use cyder_domain::{
+    credit::{
+        AccountCurrency, ManagerAmountMicros,
+        v2::{CreditWalletV2, WalletAmountsV2},
     },
-    cyder_domain::credit::{AccountCurrency, ManagerAmountMicros},
-    cyder_domain::enums::CreditAccountStatus,
+    enums::CreditAccountStatus,
+    user::{UserAdmissionPolicy, UserAdmissionPolicyState, UserRole, UserRoot, UserRootState},
 };
-
-#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod transition;
-
-async fn candidate_user_account(
-    file_name: &str,
-    opening_balance_micros: i64,
-) -> (TestDatabase, UserAccountSnapshot) {
-    let database = TestDatabase::new_sqlite_default(file_name).await;
-    database.upgrade_to_current_boundary_for_test().unwrap();
-    let account = UserRepository::create_with_account(
-        database.runtime().as_ref(),
-        CreateUserInput {
-            username: "runtime_owner".into(),
-            nickname: "Runtime Owner".into(),
-            currency: AccountCurrency::Cny,
-            opening_balance: ManagerAmountMicros::try_new(opening_balance_micros).unwrap(),
-            created_at: 1_700_000_000_000,
-        },
-    )
-    .await
-    .unwrap();
-    (database, account)
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+async fn candidate_user_account(file: &str, opening_micros: i64) -> (TestDatabase, CreditWalletV2) {
+    let database = TestDatabase::new_sqlite_default(file).await;
+    let amount = ManagerAmountMicros::try_new(opening_micros)
+        .unwrap()
+        .to_picos()
+        .unwrap();
+    database.execute_batch(format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(11,'runtime_owner','Runtime Owner',TRUE,0,1700000000000,1700000000000,'user',NULL,'00000000-0000-4000-8000-000000000001',0); INSERT INTO credit_account VALUES(11,'CNY',{amount},0,0,0,1700000000000);")).await.unwrap();
+    if amount > 0 {
+        database.execute_batch(format!("INSERT INTO credit_transaction(id,user_id,kind,amount_picos,created_at) VALUES(12,11,'OPENING_GRANT',{amount},1700000000000)")).await.unwrap();
+    }
+    let wallet = Wallets::get(&database, 11).await.unwrap();
+    (database, wallet)
 }
-
-use super::{
-    CreditAdmissionError, CreditRuntimeAdmissionOutcome, CreditRuntimeFacts,
-    CreditRuntimeMutationOutcome, CreditRuntimeReplaceOutcome, CreditRuntimeService,
-    CreditRuntimeSnapshotSource, CreditRuntimeStore, CreditRuntimeStoreError,
-    MemoryCreditRuntimeStore, RedisCreditRuntimeStore,
-    run_supervised_credit_runtime_reconciliation_worker,
-};
-
-fn account(id: i64, available_amount_picos: i64) -> CreditAccountSnapshot {
-    CreditAccountSnapshot {
-        id,
-        api_key_id: id + 10_000,
+fn account(user_id: i64, available_amount_picos: i64) -> CreditRuntimeFacts {
+    CreditRuntimeFacts {
+        user_id,
         currency: AccountCurrency::Cny,
-        status: CreditAccountStatus::Open,
+        revision: 1,
+        available_amount_picos,
+        consumed_amount_picos: 0,
+        unknown_exposure_count: 0,
+        updated_at: 1000,
+    }
+}
+fn wallet(facts: &CreditRuntimeFacts) -> CreditWalletV2 {
+    CreditWalletV2::try_new(
+        facts.user_id,
+        facts.currency,
+        WalletAmountsV2::try_new(
+            facts.available_amount_picos,
+            facts.consumed_amount_picos,
+            facts.unknown_exposure_count,
+        )
+        .unwrap(),
+        facts.revision,
+        facts.updated_at,
+    )
+    .unwrap()
+}
+fn user_snapshot(facts: &CreditRuntimeFacts) -> UserAccountSnapshot {
+    let user = UserRoot::from_state(UserRootState {
+        id: facts.user_id,
+        username: format!("runtime_{}", facts.user_id),
+        nickname: "Runtime".into(),
+        role: UserRole::User,
+        is_enabled: true,
         revision: 0,
-        created_at: 1_000,
-        updated_at: 1_000,
-        closed_at: None,
-        projection: CreditProjectionSnapshot {
-            credit_account_id: id,
-            revision: 1,
-            available_amount_picos,
-            consumed_amount_picos: 0,
-            unknown_exposure_count: 0,
-            updated_at: 1_000,
-        },
+        created_at: 1000,
+        updated_at: 1000,
+    })
+    .unwrap();
+    let admission_policy = UserAdmissionPolicy::from_state(UserAdmissionPolicyState {
+        user_id: facts.user_id,
+        rate_limit_rpm: None,
+        max_concurrent_requests: None,
+        revision: 0,
+        created_at: 1000,
+        updated_at: 1000,
+    })
+    .unwrap();
+    UserAccountSnapshot {
+        user,
+        admission_policy,
+        account_id: facts.user_id,
+        currency: facts.currency,
+        account_status: CreditAccountStatus::Open,
+        account_revision: 0,
+        account_updated_at: facts.updated_at,
+        available_amount_picos: facts.available_amount_picos,
+        consumed_amount_picos: facts.consumed_amount_picos,
+        unknown_exposure_count: facts.unknown_exposure_count,
+        balance_revision: facts.revision,
+        balance_updated_at: facts.updated_at,
     }
 }
-
-async fn assert_store_contract(store: Arc<dyn CreditRuntimeStore>, synthetic_ttl: bool) {
-    let now = 1_744_000_000_000_i64;
-    let positive = account(1, 10);
-    assert_eq!(
-        store
-            .replace_if_newer(CreditRuntimeFacts::from_account(&positive), now)
-            .await
-            .unwrap(),
-        CreditRuntimeReplaceOutcome::Inserted
-    );
-    assert!(matches!(
-        store.admit(1, "lease-1", now).await.unwrap(),
-        CreditRuntimeAdmissionOutcome::Admitted(_)
-    ));
-    assert_eq!(
-        store
-            .snapshot(1, now)
-            .await
-            .unwrap()
-            .unwrap()
-            .in_flight_count,
-        1
-    );
-    store.release(1, "lease-1", now).await.unwrap();
-    assert_eq!(
-        store
-            .snapshot(1, now)
-            .await
-            .unwrap()
-            .unwrap()
-            .in_flight_count,
-        0
-    );
-    assert!(matches!(
-        store.begin_mutation(1, "mutation-1", now).await.unwrap(),
-        CreditRuntimeMutationOutcome::Acquired(_)
-    ));
-    assert!(matches!(
-        store.admit(1, "blocked-by-mutation", now).await.unwrap(),
-        CreditRuntimeAdmissionOutcome::MutationBlocked(_)
-    ));
-    assert!(matches!(
-        store.begin_mutation(1, "mutation-2", now).await.unwrap(),
-        CreditRuntimeMutationOutcome::Busy(_)
-    ));
-    store.end_mutation(1, "mutation-1").await.unwrap();
-    let admitted_after_mutation = store
-        .admit(1, "after-mutation", now)
-        .await
-        .expect("admission should reopen after mutation");
-    assert!(matches!(
-        admitted_after_mutation,
-        CreditRuntimeAdmissionOutcome::Admitted(_)
-    ));
-    store.release(1, "after-mutation", now).await.unwrap();
-    let (mutation, admission) = tokio::join!(
-        store.begin_mutation(1, "atomic-mutation", now),
-        store.admit(1, "atomic-admission", now),
-    );
-    match (mutation.unwrap(), admission.unwrap()) {
-        (
-            CreditRuntimeMutationOutcome::Acquired(_),
-            CreditRuntimeAdmissionOutcome::MutationBlocked(_),
-        ) => {
-            store.end_mutation(1, "atomic-mutation").await.unwrap();
-        }
-        (CreditRuntimeMutationOutcome::InFlight(_), CreditRuntimeAdmissionOutcome::Admitted(_)) => {
-            store.release(1, "atomic-admission", now).await.unwrap();
-        }
-        outcomes => panic!("mutation and request admission overlapped: {outcomes:?}"),
-    }
-
-    for (id, balance) in [(2, 0), (3, -1)] {
-        store
-            .replace_if_newer(CreditRuntimeFacts::from_account(&account(id, balance)), now)
-            .await
-            .unwrap();
-        assert!(matches!(
-            store.admit(id, "blocked", now).await.unwrap(),
-            CreditRuntimeAdmissionOutcome::Exhausted(_)
-        ));
-    }
-    let mut closed = account(4, 10);
-    closed.status = CreditAccountStatus::Closed;
-    closed.revision = 1;
-    closed.closed_at = Some(2_000);
-    closed.updated_at = 2_000;
-    store
-        .replace_if_newer(CreditRuntimeFacts::from_account(&closed), now)
-        .await
-        .unwrap();
-    assert!(matches!(
-        store.admit(4, "closed", now).await.unwrap(),
-        CreditRuntimeAdmissionOutcome::Closed(_)
-    ));
-
-    let mut newer = positive.clone();
-    newer.projection.revision = 2;
-    newer.projection.available_amount_picos = -50;
-    newer.projection.consumed_amount_picos = 60;
-    assert_eq!(
-        store
-            .replace_if_newer(CreditRuntimeFacts::from_account(&newer), now + 1)
-            .await
-            .unwrap(),
-        CreditRuntimeReplaceOutcome::Replaced
-    );
-    assert_eq!(
-        store
-            .replace_if_newer(CreditRuntimeFacts::from_account(&positive), now + 2)
-            .await
-            .unwrap(),
-        CreditRuntimeReplaceOutcome::StaleIgnored
-    );
-    assert_eq!(
-        store
-            .snapshot(1, now + 2)
-            .await
-            .unwrap()
-            .unwrap()
-            .facts
-            .available_amount_picos,
-        -50
-    );
-    assert_eq!(
-        store
-            .replace_if_newer(CreditRuntimeFacts::from_account(&newer), now + 3)
-            .await
-            .unwrap(),
-        CreditRuntimeReplaceOutcome::Refreshed
-    );
-    let mut conflict = newer.clone();
-    conflict.projection.available_amount_picos = 999;
-    assert!(matches!(
-        store
-            .replace_if_newer(CreditRuntimeFacts::from_account(&conflict), now + 4)
-            .await,
-        Err(CreditRuntimeStoreError::Integrity(_))
-    ));
-
-    store
-        .replace_if_newer(CreditRuntimeFacts::from_account(&account(5, 1)), now + 5)
-        .await
-        .unwrap();
-    let mut admissions = Vec::new();
-    for index in 0..16 {
-        let store = Arc::clone(&store);
-        admissions.push(tokio::spawn(async move {
-            store
-                .admit(5, &format!("parity-{index}"), now + 5)
-                .await
-                .unwrap()
-        }));
-    }
-    for admission in admissions {
-        assert!(matches!(
-            admission.await.unwrap(),
-            CreditRuntimeAdmissionOutcome::Admitted(_)
-        ));
-    }
-    assert_eq!(
-        store
-            .snapshot(5, now + 5)
-            .await
-            .unwrap()
-            .unwrap()
-            .in_flight_count,
-        16
-    );
-    for index in 0..16 {
-        store
-            .release(5, &format!("parity-{index}"), now + 5)
-            .await
-            .unwrap();
-    }
-
-    if synthetic_ttl {
-        assert!(store.snapshot(1, now + 600_006).await.unwrap().is_none());
-        assert!(
-            store
-                .list(None, 100, now + 600_006)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-}
-
 #[tokio::test]
 async fn memory_store_satisfies_credit_runtime_contract() {
-    assert_store_contract(Arc::new(MemoryCreditRuntimeStore::default()), true).await;
+    super::store_tests::contract(Arc::new(MemoryCreditRuntimeStore::default())).await;
 }
 
 #[tokio::test]
@@ -272,7 +105,7 @@ async fn memory_store_admission_is_atomic_under_concurrency() {
     let store: Arc<dyn CreditRuntimeStore> = Arc::new(MemoryCreditRuntimeStore::default());
     let now = 1_744_000_000_000_i64;
     store
-        .replace_if_newer(CreditRuntimeFacts::from_account(&account(9, 1)), now)
+        .replace_if_newer((account(9, 1)).clone(), now)
         .await
         .unwrap();
     let mut tasks = Vec::new();
@@ -319,26 +152,26 @@ async fn memory_store_admission_is_atomic_under_concurrency() {
 
 #[derive(Clone)]
 struct FakeSource {
-    accounts: Arc<Vec<CreditAccountSnapshot>>,
+    accounts: Arc<Vec<CreditRuntimeFacts>>,
     unavailable: Arc<AtomicBool>,
 }
 
 #[async_trait]
 impl CreditRuntimeSnapshotSource for FakeSource {
-    async fn load_account(&self, account_id: i64) -> Result<Option<CreditRuntimeFacts>, String> {
+    async fn load_user(&self, user_id: i64) -> Result<Option<CreditRuntimeFacts>, String> {
         if self.unavailable.load(Ordering::Acquire) {
             return Err("database unavailable".to_string());
         }
         Ok(self
             .accounts
             .iter()
-            .find(|account| account.id == account_id)
-            .map(CreditRuntimeFacts::from_account))
+            .find(|account| account.user_id == user_id)
+            .cloned())
     }
 
-    async fn list_accounts(
+    async fn list_users(
         &self,
-        after_account_id: Option<i64>,
+        after_user_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<CreditRuntimeFacts>, String> {
         if self.unavailable.load(Ordering::Acquire) {
@@ -347,9 +180,9 @@ impl CreditRuntimeSnapshotSource for FakeSource {
         Ok(self
             .accounts
             .iter()
-            .filter(|account| account.id > after_account_id.unwrap_or(0))
+            .filter(|account| account.user_id > after_user_id.unwrap_or(0))
             .take(limit)
-            .map(CreditRuntimeFacts::from_account)
+            .cloned()
             .collect())
     }
 }
@@ -431,7 +264,7 @@ impl CreditRuntimeStore for UnavailableStore {
 
     async fn admit(
         &self,
-        _account_id: i64,
+        _user_id: i64,
         _lease_id: &str,
         _now_ms: i64,
     ) -> Result<CreditRuntimeAdmissionOutcome, CreditRuntimeStoreError> {
@@ -440,7 +273,7 @@ impl CreditRuntimeStore for UnavailableStore {
 
     async fn release(
         &self,
-        _account_id: i64,
+        _user_id: i64,
         _lease_id: &str,
         _now_ms: i64,
     ) -> Result<(), CreditRuntimeStoreError> {
@@ -449,7 +282,7 @@ impl CreditRuntimeStore for UnavailableStore {
 
     async fn begin_mutation(
         &self,
-        _account_id: i64,
+        _user_id: i64,
         _mutation_id: &str,
         _now_ms: i64,
     ) -> Result<CreditRuntimeMutationOutcome, CreditRuntimeStoreError> {
@@ -458,7 +291,7 @@ impl CreditRuntimeStore for UnavailableStore {
 
     async fn end_mutation(
         &self,
-        _account_id: i64,
+        _user_id: i64,
         _mutation_id: &str,
     ) -> Result<(), CreditRuntimeStoreError> {
         Err(CreditRuntimeStoreError::Unavailable("offline".to_string()))
@@ -466,7 +299,7 @@ impl CreditRuntimeStore for UnavailableStore {
 
     async fn snapshot(
         &self,
-        _account_id: i64,
+        _user_id: i64,
         _now_ms: i64,
     ) -> Result<Option<super::CreditRuntimeSnapshot>, CreditRuntimeStoreError> {
         Err(CreditRuntimeStoreError::Unavailable("offline".to_string()))
@@ -474,7 +307,7 @@ impl CreditRuntimeStore for UnavailableStore {
 
     async fn list(
         &self,
-        _after_account_id: Option<i64>,
+        _after_user_id: Option<i64>,
         _limit: usize,
         _now_ms: i64,
     ) -> Result<Vec<super::CreditRuntimeSnapshot>, CreditRuntimeStoreError> {
@@ -484,7 +317,7 @@ impl CreditRuntimeStore for UnavailableStore {
 
 #[derive(Clone)]
 struct ToggleReplaceStore {
-    inner: Arc<MemoryCreditRuntimeStore>,
+    inner: Arc<dyn CreditRuntimeStore>,
     fail_replace: Arc<AtomicBool>,
     replace_failure: CreditRuntimeStoreError,
 }
@@ -508,56 +341,56 @@ impl CreditRuntimeStore for ToggleReplaceStore {
 
     async fn admit(
         &self,
-        account_id: i64,
+        user_id: i64,
         lease_id: &str,
         now_ms: i64,
     ) -> Result<CreditRuntimeAdmissionOutcome, CreditRuntimeStoreError> {
-        self.inner.admit(account_id, lease_id, now_ms).await
+        self.inner.admit(user_id, lease_id, now_ms).await
     }
 
     async fn release(
         &self,
-        account_id: i64,
+        user_id: i64,
         lease_id: &str,
         now_ms: i64,
     ) -> Result<(), CreditRuntimeStoreError> {
-        self.inner.release(account_id, lease_id, now_ms).await
+        self.inner.release(user_id, lease_id, now_ms).await
     }
 
     async fn begin_mutation(
         &self,
-        account_id: i64,
+        user_id: i64,
         mutation_id: &str,
         now_ms: i64,
     ) -> Result<CreditRuntimeMutationOutcome, CreditRuntimeStoreError> {
         self.inner
-            .begin_mutation(account_id, mutation_id, now_ms)
+            .begin_mutation(user_id, mutation_id, now_ms)
             .await
     }
 
     async fn end_mutation(
         &self,
-        account_id: i64,
+        user_id: i64,
         mutation_id: &str,
     ) -> Result<(), CreditRuntimeStoreError> {
-        self.inner.end_mutation(account_id, mutation_id).await
+        self.inner.end_mutation(user_id, mutation_id).await
     }
 
     async fn snapshot(
         &self,
-        account_id: i64,
+        user_id: i64,
         now_ms: i64,
     ) -> Result<Option<super::CreditRuntimeSnapshot>, CreditRuntimeStoreError> {
-        self.inner.snapshot(account_id, now_ms).await
+        self.inner.snapshot(user_id, now_ms).await
     }
 
     async fn list(
         &self,
-        after_account_id: Option<i64>,
+        after_user_id: Option<i64>,
         limit: usize,
         now_ms: i64,
     ) -> Result<Vec<super::CreditRuntimeSnapshot>, CreditRuntimeStoreError> {
-        self.inner.list(after_account_id, limit, now_ms).await
+        self.inner.list(after_user_id, limit, now_ms).await
     }
 }
 
@@ -599,7 +432,7 @@ async fn trusted_primary_snapshot_admits_while_database_is_unavailable() {
     let primary: Arc<dyn CreditRuntimeStore> = Arc::new(MemoryCreditRuntimeStore::default());
     let now = chrono::Utc::now().timestamp_millis();
     primary
-        .replace_if_newer(CreditRuntimeFacts::from_account(&account(21, 10)), now)
+        .replace_if_newer((account(21, 10)).clone(), now)
         .await
         .unwrap();
     let service = CreditRuntimeService::with_source(
@@ -626,31 +459,29 @@ async fn persisted_credit_snapshot_replaces_projection_without_releasing_in_flig
             unavailable: Arc::new(AtomicBool::new(false)),
         }),
     );
-    let lease = service.admit(before.id).await.unwrap();
+    let lease = service.admit(before.user_id).await.unwrap();
     let mut committed = before.clone();
-    committed.projection.revision += 1;
-    committed.projection.available_amount_picos = 25;
-    committed.projection.consumed_amount_picos = 75;
-    committed.projection.updated_at += 1;
+    committed.revision += 1;
+    committed.available_amount_picos = 25;
+    committed.consumed_amount_picos = 75;
+    committed.updated_at += 1;
 
     service
         .on_request_record_persisted(RequestRecordPersistedContext {
             request_record_id: 1,
             request_id: "credit-post-commit".to_string(),
-            api_key_id: committed.api_key_id,
+            api_key_id: 10_000 + committed.user_id,
             completed_at: 2_000,
-            credit_account: Some(committed.clone()),
-            user_account: None,
+            credit_account: None,
+            user_account: Some(user_snapshot(&committed)),
+            native_wallet: None,
             final_error_stage: None,
             response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
         })
         .await
         .unwrap();
-    let published = service.snapshot(before.id).await.unwrap().unwrap();
-    assert_eq!(
-        published.facts.revision.projection,
-        committed.projection.revision
-    );
+    let published = service.snapshot(before.user_id).await.unwrap().unwrap();
+    assert_eq!(published.facts.revision, committed.revision);
     assert_eq!(published.facts.available_amount_picos, 25);
     assert_eq!(
         published.in_flight_count, 1,
@@ -659,7 +490,7 @@ async fn persisted_credit_snapshot_replaces_projection_without_releasing_in_flig
     lease.release().await;
     assert_eq!(
         service
-            .snapshot(before.id)
+            .snapshot(before.user_id)
             .await
             .unwrap()
             .unwrap()
@@ -672,21 +503,18 @@ async fn persisted_credit_snapshot_replaces_projection_without_releasing_in_flig
 async fn post_commit_publish_failure_converges_without_releasing_or_mutating_credit_facts() {
     let before = account(24, 100);
     let mut committed = before.clone();
-    committed.projection.revision += 1;
-    committed.projection.available_amount_picos = -25;
-    committed.projection.consumed_amount_picos = 125;
-    committed.projection.unknown_exposure_count = 2;
-    committed.projection.updated_at += 1;
+    committed.revision += 1;
+    committed.available_amount_picos = -25;
+    committed.consumed_amount_picos = 125;
+    committed.unknown_exposure_count = 2;
+    committed.updated_at += 1;
 
     let inner = Arc::new(MemoryCreditRuntimeStore::default());
     let now = chrono::Utc::now().timestamp_millis();
-    inner
-        .replace_if_newer(CreditRuntimeFacts::from_account(&before), now)
-        .await
-        .unwrap();
+    inner.replace_if_newer((before).clone(), now).await.unwrap();
     let fail_replace = Arc::new(AtomicBool::new(false));
     let primary = Arc::new(ToggleReplaceStore {
-        inner: Arc::clone(&inner),
+        inner: inner.clone(),
         fail_replace: Arc::clone(&fail_replace),
         replace_failure: CreditRuntimeStoreError::Integrity(
             "scripted post-commit replace failure".to_string(),
@@ -699,8 +527,8 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
             unavailable: Arc::new(AtomicBool::new(false)),
         }),
     );
-    let lease = service.admit(before.id).await.unwrap();
-    assert_eq!(service.in_flight_count(before.id).await.unwrap(), 1);
+    let lease = service.admit(before.user_id).await.unwrap();
+    assert_eq!(service.in_flight_count(before.user_id).await.unwrap(), 1);
 
     fail_replace.store(true, Ordering::Release);
     assert!(
@@ -708,10 +536,11 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
             .on_request_record_persisted(RequestRecordPersistedContext {
                 request_record_id: 1,
                 request_id: "credit-post-commit-failure".to_string(),
-                api_key_id: committed.api_key_id,
+                api_key_id: 10_000 + committed.user_id,
                 completed_at: 2_000,
-                credit_account: Some(committed.clone()),
-                user_account: None,
+                credit_account: None,
+                user_account: Some(user_snapshot(&committed)),
+                native_wallet: None,
                 final_error_stage: None,
                 response_visibility: cyder_domain::enums::ResponseVisibility::HeadersCommitted,
             })
@@ -719,23 +548,20 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
             .is_err(),
         "post-commit primary integrity failure must remain observable",
     );
-    let stale = service.snapshot(before.id).await.unwrap().unwrap();
-    assert_eq!(stale.facts.revision.projection, before.projection.revision);
+    let stale = service.snapshot(before.user_id).await.unwrap().unwrap();
+    assert_eq!(stale.facts.revision, before.revision);
     assert_eq!(stale.in_flight_count, 1);
 
     lease.release().await;
-    assert_eq!(service.in_flight_count(before.id).await.unwrap(), 0);
+    assert_eq!(service.in_flight_count(before.user_id).await.unwrap(), 0);
     fail_replace.store(false, Ordering::Release);
     let reconciliation = service.reconcile_once().await.unwrap();
     assert_eq!(reconciliation.scanned, 1);
     assert_eq!(reconciliation.repaired, 1);
     assert_eq!(reconciliation.failed, 0);
 
-    let restored = service.snapshot(before.id).await.unwrap().unwrap();
-    assert_eq!(
-        restored.facts.revision.projection,
-        committed.projection.revision
-    );
+    let restored = service.snapshot(before.user_id).await.unwrap().unwrap();
+    assert_eq!(restored.facts.revision, committed.revision);
     assert_eq!(restored.facts.available_amount_picos, -25);
     assert_eq!(restored.facts.consumed_amount_picos, 125);
     assert_eq!(restored.facts.unknown_exposure_count, 2);
@@ -746,20 +572,17 @@ async fn post_commit_publish_failure_converges_without_releasing_or_mutating_cre
 async fn recovered_primary_cannot_admit_an_older_positive_balance_than_fallback() {
     let before = account(25, 100);
     let mut committed = before.clone();
-    committed.projection.revision += 1;
-    committed.projection.available_amount_picos = -25;
-    committed.projection.consumed_amount_picos = 125;
-    committed.projection.updated_at += 1;
+    committed.revision += 1;
+    committed.available_amount_picos = -25;
+    committed.consumed_amount_picos = 125;
+    committed.updated_at += 1;
 
     let inner = Arc::new(MemoryCreditRuntimeStore::default());
     let now = chrono::Utc::now().timestamp_millis();
-    inner
-        .replace_if_newer(CreditRuntimeFacts::from_account(&before), now)
-        .await
-        .unwrap();
+    inner.replace_if_newer((before).clone(), now).await.unwrap();
     let fail_replace = Arc::new(AtomicBool::new(false));
     let primary = Arc::new(ToggleReplaceStore {
-        inner: Arc::clone(&inner),
+        inner: inner.clone(),
         fail_replace: Arc::clone(&fail_replace),
         replace_failure: CreditRuntimeStoreError::Unavailable("scripted Redis outage".to_string()),
     });
@@ -771,32 +594,33 @@ async fn recovered_primary_cannot_admit_an_older_positive_balance_than_fallback(
         }),
     );
 
-    let warmup = service.admit(before.id).await.unwrap();
+    let warmup = service.admit(before.user_id).await.unwrap();
     warmup.release().await;
     fail_replace.store(true, Ordering::Release);
     service
-        .publish_snapshot(&committed)
+        .publish_wallet(&wallet(&committed))
         .await
         .expect("fallback publication must preserve the committed negative balance");
 
     fail_replace.store(false, Ordering::Release);
-    let blocked = service.admit(before.id).await;
+    let blocked = service.admit(before.user_id).await;
     assert!(matches!(
         blocked,
         Err(CreditAdmissionError::Exhausted(snapshot))
-            if snapshot.facts.revision.projection == committed.projection.revision
+            if snapshot.facts.revision == committed.revision
                 && snapshot.facts.available_amount_picos == -25
     ));
     assert_eq!(
-        service.in_flight_count(before.id).await.unwrap(),
+        service.in_flight_count(before.user_id).await.unwrap(),
         0,
         "the rejected provisional primary lease must be released",
     );
-    let stale_primary = inner.snapshot(before.id, now + 1).await.unwrap().unwrap();
-    assert_eq!(
-        stale_primary.facts.revision.projection,
-        before.projection.revision
-    );
+    let stale_primary = inner
+        .snapshot(before.user_id, now + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale_primary.facts.revision, before.revision);
     assert_eq!(stale_primary.facts.available_amount_picos, 100);
 }
 
@@ -809,13 +633,13 @@ async fn real_database_seeds_a_cache_miss_and_reconciliation_reads_authoritative
     );
     assert!(
         isolated
-            .snapshot(account.account_id)
+            .snapshot(account.user_id())
             .await
             .unwrap()
             .is_none()
     );
     let lease = isolated
-        .admit(account.account_id)
+        .admit(account.user_id())
         .await
         .expect("DB facts must seed a runtime cache miss");
     lease.release().await;
@@ -826,33 +650,15 @@ async fn real_database_seeds_a_cache_miss_and_reconciliation_reads_authoritative
 
 #[tokio::test]
 async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish() {
-    let (database, expected) =
-        candidate_user_account("r102-credit-runtime-projection-rebuild.sqlite", 7).await;
-    let original_projection =
-        CreditAccountRepository::audit_user_projection(&database, expected.account_id)
-            .await
-            .unwrap()
-            .stored;
-    database
-        .execute_unbounded_fixture_batch(format!(
-            "UPDATE credit_balance_projection
-             SET revision = 99,
-                 available_amount_picos = -13,
-                 consumed_amount_picos = 41,
-                 unknown_exposure_count = 5,
-                 updated_at = updated_at + 1
-             WHERE credit_account_id = {}",
-            expected.account_id
-        ))
+    let (database, expected) = candidate_user_account("runtime-native-rebuild.sqlite", 7).await;
+    let user = expected.user_id();
+    database.execute_batch(format!("UPDATE credit_account SET revision=99,available_amount_picos=-13,consumed_amount_picos=41,unknown_exposure_count=5,updated_at=updated_at+1 WHERE user_id={user}")).await.unwrap();
+    let corrupt = Wallets::audit(&database, user, chrono::Utc::now().timestamp_millis())
         .await
         .unwrap();
-    let corrupt = CreditAccountRepository::audit_user_projection(&database, expected.account_id)
-        .await
-        .unwrap();
-    assert!(!corrupt.consistent);
+    assert!(corrupt.changed);
     assert_eq!(corrupt.transaction_count, 1);
-    assert_eq!(corrupt.settlement_count, 0);
-
+    assert_eq!(corrupt.request_count, 0);
     let isolated = CreditRuntimeService::new(
         database.runtime(),
         Arc::new(MemoryCreditRuntimeStore::default()),
@@ -861,29 +667,15 @@ async fn real_database_reconciliation_rebuilds_projection_before_runtime_publish
     assert_eq!(result.scanned, 1);
     assert_eq!(result.repaired, 1);
     assert_eq!(result.failed, 0);
-
-    let repaired = CreditAccountRepository::audit_user_projection(&database, expected.account_id)
-        .await
-        .unwrap();
-    assert!(repaired.consistent);
-    assert_eq!(repaired.transaction_count, 1);
-    assert_eq!(repaired.settlement_count, 0);
-    assert_eq!(repaired.stored, original_projection);
-    let runtime = isolated
-        .snapshot(expected.account_id)
-        .await
-        .unwrap()
-        .unwrap();
+    let repaired = Wallets::get(&database, user).await.unwrap();
+    assert_eq!(repaired.amounts(), expected.amounts());
     assert_eq!(
-        runtime.facts.revision.projection,
-        original_projection.revision
+        repaired.revision(),
+        100,
+        "repair increments current99; never replaces revision with ledger count"
     );
-    assert_eq!(
-        runtime.facts.available_amount_picos,
-        original_projection.available_amount_picos
-    );
-    assert_eq!(runtime.facts.consumed_amount_picos, 0);
-    assert_eq!(runtime.facts.unknown_exposure_count, 0);
+    let runtime = isolated.snapshot(user).await.unwrap().unwrap();
+    assert_eq!(runtime.facts, CreditRuntimeFacts::from_wallet(&repaired));
     assert_eq!(runtime.in_flight_count, 0);
 }
 
@@ -903,7 +695,7 @@ async fn real_redis_connection_outage_uses_database_seeded_memory_fallback() {
         )),
     );
     let lease = service
-        .admit(account.account_id)
+        .admit(account.user_id())
         .await
         .expect("Redis outage with DB available must admit through fallback");
     lease.release().await;
@@ -943,10 +735,10 @@ async fn dropped_lease_releases_in_flight_as_cancellation_fallback() {
 #[tokio::test]
 async fn reconciliation_pages_exactly_five_hundred_and_restart_drops_in_flight() {
     let mut accounts = (1..=501).map(|id| account(id, 10)).collect::<Vec<_>>();
-    accounts[0].projection.available_amount_picos = -17;
-    accounts[0].projection.consumed_amount_picos = 91;
-    accounts[0].projection.unknown_exposure_count = 3;
-    accounts[0].projection.revision = 7;
+    accounts[0].available_amount_picos = -17;
+    accounts[0].consumed_amount_picos = 91;
+    accounts[0].unknown_exposure_count = 3;
+    accounts[0].revision = 7;
     let accounts = Arc::new(accounts);
     let source = Arc::new(FakeSource {
         accounts,
@@ -985,63 +777,142 @@ async fn reconciliation_pages_exactly_five_hundred_and_restart_drops_in_flight()
     assert_eq!(snapshot.facts.available_amount_picos, -17);
     assert_eq!(snapshot.facts.consumed_amount_picos, 91);
     assert_eq!(snapshot.facts.unknown_exposure_count, 3);
-    assert_eq!(snapshot.facts.revision.projection, 7);
+    assert_eq!(snapshot.facts.revision, 7);
     assert_eq!(snapshot.in_flight_count, 0);
 }
 
 #[tokio::test]
+#[ignore = "requires explicit dedicated phase2 Redis7"]
 async fn redis_store_satisfies_same_contract_when_test_redis_is_available() {
-    let Ok(url) = std::env::var("CYDER_TEST_REDIS_URL") else {
-        return;
-    };
-    let manager = bb8_redis::RedisConnectionManager::new(url).unwrap();
-    let pool = bb8::Pool::builder()
-        .max_size(2)
-        .build(manager)
-        .await
-        .unwrap();
-    let prefix = format!("cyder:test:{}:", uuid::Uuid::new_v4());
-    let store = Arc::new(RedisCreditRuntimeStore::new(pool.clone(), prefix.clone()));
-    assert!(store.namespace_prefix().contains("credit_balance:v2"));
-    assert!(!store.namespace_prefix().contains("api_key:v4"));
-    assert_store_contract(store, false).await;
+    let (pool, prefix) = super::store_tests::redis().await;
+    let (database, expected) = candidate_user_account("runtime-redis-restart.sqlite", 1).await;
+    let primary = Arc::new(RedisCreditRuntimeStore::new(pool.clone(), prefix.clone()));
+    let first = CreditRuntimeService::new(database.runtime(), primary.clone());
+    let lease = first.admit(expected.user_id()).await.unwrap();
+    assert_eq!(first.in_flight_count(expected.user_id()).await.unwrap(), 1);
+    lease.release().await;
+    drop(first);
+    // An expired owned state needs DB reseeding; no other prefix is touched.
     let mut connection = pool.get().await.unwrap();
-    let ttl: i64 = bb8_redis::redis::cmd("TTL")
-        .arg(format!("{prefix}credit_balance:v2:1:state"))
+    let _: usize = bb8_redis::redis::cmd("DEL")
+        .arg(format!(
+            "{prefix}credit_balance:v3:{}:state",
+            expected.user_id()
+        ))
         .query_async(&mut *connection)
         .await
         .unwrap();
-    assert!((599..=600).contains(&ttl));
-
-    let mut persisted = account(601, -33);
-    persisted.projection.revision = 8;
-    persisted.projection.consumed_amount_picos = 144;
-    persisted.projection.unknown_exposure_count = 4;
-    let restart_prefix = format!("cyder:test:restart:{}:", uuid::Uuid::new_v4());
-    let restarted_store: Arc<dyn CreditRuntimeStore> =
-        Arc::new(RedisCreditRuntimeStore::new(pool.clone(), restart_prefix));
-    let now = chrono::Utc::now().timestamp_millis();
-    assert!(restarted_store.snapshot(601, now).await.unwrap().is_none());
-    let restarted = CreditRuntimeService::with_source(
-        Arc::clone(&restarted_store),
-        Arc::new(FakeSource {
-            accounts: Arc::new(vec![persisted]),
-            unavailable: Arc::new(AtomicBool::new(false)),
-        }),
+    drop(connection);
+    let restarted = CreditRuntimeService::new(database.runtime(), primary);
+    assert!(
+        restarted
+            .snapshot(expected.user_id())
+            .await
+            .unwrap()
+            .is_none()
     );
-    let restored = restarted.reconcile_once().await.unwrap();
-    assert_eq!(restored.scanned, 1);
-    assert_eq!(restored.repaired, 1);
-    let snapshot = restarted_store.snapshot(601, now).await.unwrap().unwrap();
-    assert_eq!(snapshot.facts.available_amount_picos, -33);
-    assert_eq!(snapshot.facts.consumed_amount_picos, 144);
-    assert_eq!(snapshot.facts.unknown_exposure_count, 4);
-    assert_eq!(snapshot.facts.revision.projection, 8);
-    assert_eq!(snapshot.in_flight_count, 0);
+    let lease = restarted.admit(expected.user_id()).await.unwrap();
+    assert_eq!(
+        lease.snapshot().facts,
+        CreditRuntimeFacts::from_wallet(&expected)
+    );
+    lease.release().await;
+    assert_eq!(
+        restarted.in_flight_count(expected.user_id()).await.unwrap(),
+        0
+    );
+    assert_eq!(
+        Wallets::get(&database, expected.user_id()).await.unwrap(),
+        expected
+    );
+    database.runtime().close_and_drain().await;
+}
 
-    let _: () = bb8_redis::redis::cmd("DEL")
-        .arg(format!("{prefix}credit_balance:v2:accounts"))
-        .query_async(&mut *connection)
+#[tokio::test]
+#[ignore = "requires explicit dedicated phase2 Redis7"]
+async fn redis_post_commit_outage_repairs_cache_without_repeating_wallet_adjustment() {
+    let (pool, prefix) = super::store_tests::redis().await;
+    let (database, before) = candidate_user_account("runtime-real-post-commit.sqlite", 1).await;
+    let user = before.user_id();
+    let inner = Arc::new(RedisCreditRuntimeStore::new(pool, prefix));
+    let unavailable = Arc::new(AtomicBool::new(false));
+    let primary = Arc::new(ToggleReplaceStore {
+        inner: inner.clone(),
+        fail_replace: unavailable.clone(),
+        replace_failure: CreditRuntimeStoreError::Unavailable(
+            "scripted post-commit Redis publication failure".into(),
+        ),
+    });
+    let service = CreditRuntimeService::new(database.runtime(), primary);
+    let warm = service.admit(user).await.unwrap();
+    warm.release().await;
+    let operation = uuid::Uuid::new_v4();
+    let request = cyder_database::credit_account::v2::WalletAdjustmentInputV2 {
+        user_id: user,
+        operation_id: operation,
+        operation: cyder_domain::credit::CreditAdjustmentOperation::Deduct,
+        amount: ManagerAmountMicros::try_new(2).unwrap(),
+        reason: "native post-commit fixture".into(),
+        created_at: 1_700_000_000_001,
+    };
+    Wallets::adjust(&database, request.clone()).await.unwrap();
+    let committed = Wallets::get(&database, user).await.unwrap();
+    assert_eq!(committed.amounts().available(), -1_000_000);
+    unavailable.store(true, Ordering::Release);
+    service.publish_wallet(&committed).await.unwrap();
+    assert_eq!(
+        inner
+            .snapshot(user, chrono::Utc::now().timestamp_millis())
+            .await
+            .unwrap()
+            .unwrap()
+            .facts
+            .revision,
+        before.revision()
+    );
+    unavailable.store(false, Ordering::Release);
+    assert!(matches!(
+        service.admit(user).await,
+        Err(CreditAdmissionError::Exhausted(_))
+    ));
+    assert_eq!(service.in_flight_count(user).await.unwrap(), 0);
+    service.reconcile_once().await.unwrap();
+    let actual = service.snapshot(user).await.unwrap().unwrap();
+    assert_eq!(actual.facts, CreditRuntimeFacts::from_wallet(&committed));
+    assert_eq!(Wallets::get(&database, user).await.unwrap(), committed);
+    let replay = Wallets::adjust(&database, request).await.unwrap();
+    assert!(!replay.created);
+    let audit = Wallets::audit(&database, user, chrono::Utc::now().timestamp_millis())
         .await
         .unwrap();
+    assert!(!audit.changed);
+    assert_eq!(audit.transaction_count, 2);
+    assert_eq!(audit.request_count, 0);
+    database.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn obsolete_account_metadata_cannot_reorder_or_close_a_user_wallet() {
+    let initial = account(77, 1);
+    let mut dto = user_snapshot(&initial);
+    dto.account_id = i64::MAX;
+    dto.account_revision = i64::MAX;
+    dto.account_status = CreditAccountStatus::Closed;
+    dto.account_updated_at = 5000;
+    assert_eq!(
+        CreditRuntimeFacts::from_user_account(&dto).unwrap(),
+        initial
+    );
+    let source = Arc::new(FakeSource {
+        accounts: Arc::new(vec![initial.clone()]),
+        unavailable: Arc::new(AtomicBool::new(false)),
+    });
+    let service =
+        CreditRuntimeService::with_source(Arc::new(MemoryCreditRuntimeStore::default()), source);
+    service.publish_wallet(&wallet(&initial)).await.unwrap();
+    service.publish_user_snapshot(&dto).await.unwrap();
+    let lease = service.admit(initial.user_id).await.unwrap();
+    assert_eq!(lease.user_id(), 77);
+    assert_eq!(lease.snapshot().facts, initial);
+    lease.release().await;
 }

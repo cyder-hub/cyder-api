@@ -5,6 +5,7 @@ import { Label } from "@/components/ui/label";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -30,31 +31,35 @@ const { t } = useI18n();
 <template>
   <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
     <div class="space-y-1.5">
-      <Label class="text-gray-700">{{ t("creditAccount.plan.mode") }}</Label>
+      <Label :for="`${idPrefix}-mode`" class="text-gray-700">{{ t("creditAccount.plan.mode") }}</Label>
       <Select
         :model-value="draft.mode"
         :disabled="disabled"
         @update:model-value="draft.mode = $event as CreditReplenishmentMode"
       >
-        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+        <SelectTrigger :id="`${idPrefix}-mode`" class="w-full"><SelectValue /></SelectTrigger>
         <SelectContent :body-lock="false">
+          <SelectGroup>
           <SelectItem value="FIXED_GRANT">{{ t("creditAccount.plan.modes.FIXED_GRANT") }}</SelectItem>
           <SelectItem value="TOP_UP_TO">{{ t("creditAccount.plan.modes.TOP_UP_TO") }}</SelectItem>
+          </SelectGroup>
         </SelectContent>
       </Select>
     </div>
     <div class="space-y-1.5">
-      <Label class="text-gray-700">{{ t("creditAccount.plan.interval") }}</Label>
+      <Label :for="`${idPrefix}-interval`" class="text-gray-700">{{ t("creditAccount.plan.interval") }}</Label>
       <Select
         :model-value="draft.interval"
         :disabled="disabled"
         @update:model-value="draft.interval = $event as CreditReplenishmentInterval"
       >
-        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+        <SelectTrigger :id="`${idPrefix}-interval`" class="w-full"><SelectValue /></SelectTrigger>
         <SelectContent :body-lock="false">
+          <SelectGroup>
           <SelectItem value="DAILY">{{ t("creditAccount.plan.intervals.DAILY") }}</SelectItem>
           <SelectItem value="WEEKLY">{{ t("creditAccount.plan.intervals.WEEKLY") }}</SelectItem>
           <SelectItem value="MONTHLY">{{ t("creditAccount.plan.intervals.MONTHLY") }}</SelectItem>
+          </SelectGroup>
         </SelectContent>
       </Select>
     </div>
@@ -74,7 +79,8 @@ const { t } = useI18n();
         :label="t('creditAccount.plan.capAmount')"
         :currency="currency"
         :disabled="disabled"
-        required
+        :placeholder="t('creditAccount.plan.noCap')"
+        :help="t('creditAccount.plan.capHelp')"
       />
     </template>
     <CreditMoneyInput

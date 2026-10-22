@@ -62,20 +62,25 @@ export function registerManagerReauthPresenter(
 }
 
 export async function ensureManagerReauth(scope: ManagerReauthScope): Promise<string> {
+  const generation = currentAccountGeneration();
   const store = useAuthStore();
   while (!hasValidManagerReauth(store.reauth, scope)) {
     if (!presenter) throw new ManagerReauthUnavailableError();
     if (pendingPrompt) {
       await pendingPrompt;
+      assertAccountGeneration(generation);
       continue;
     }
     const prompt = presenter(scope).finally(() => { pendingPrompt = null; });
     pendingPrompt = prompt;
-    if (!(await prompt)) throw new ManagerReauthCancelledError();
+    const accepted = await prompt;
+    assertAccountGeneration(generation);
+    if (!accepted) throw new ManagerReauthCancelledError();
   }
   if (!hasValidManagerReauth(store.reauth, scope)) {
     throw new ManagerReauthUnavailableError();
   }
+  assertAccountGeneration(generation);
   const ticket = store.reauth!.approval_ticket;
   store.clearReauth();
   return ticket;

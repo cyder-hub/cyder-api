@@ -17,21 +17,16 @@ use crate::{
         runtime::credit::CreditRuntimeLease,
     },
 };
+use cyder_database::runtime::{DatabaseBackendKind, DatabaseRuntime};
 #[cfg(test)]
-use cyder_database::terminal_v19::TerminalStoreV19;
 use cyder_database::{
     credit_account::CreditAccountSnapshot,
-    runtime::{DatabaseBackendKind, DatabaseRuntime},
-    terminal_v19::TerminalStoreV19Error,
-    terminal_v21::{TerminalStoreV21, TerminalStoreV21Error},
-    user::{UserAccountSnapshot, UserRepository},
-};
-
-#[cfg(test)]
-use cyder_database::{
     terminal_v17::{TerminalStoreV17, TerminalStoreV17Error},
     terminal_v18::{TerminalStoreV18, TerminalStoreV18Error},
+    terminal_v19::{TerminalStoreV19, TerminalStoreV19Error},
     terminal_v20::{TerminalStoreV20, TerminalStoreV20Error},
+    terminal_v21::{TerminalStoreV21, TerminalStoreV21Error},
+    user::{UserAccountSnapshot, UserRepository},
 };
 
 use super::{
@@ -45,6 +40,8 @@ mod admission;
 mod barrier;
 mod dispatcher;
 mod input;
+#[cfg(test)]
+mod native_v22_tests;
 mod persistence;
 mod sink;
 mod state;
@@ -78,7 +75,8 @@ pub(crate) use sink::{
 
 /// Bounded, process-local ingress for immutable terminal Evidence Envelopes.
 ///
-/// Once admitted, an Envelope retains its exact canonical byte reservation
+/// Once admitted, an input retains its payload byte reservation; native inputs
+/// include transient pricing/usage allocations as well as the persisted rows
 /// through queueing and persistence. This is not a durable queue: process abort,
 /// SIGKILL, power loss, or host loss can still lose an in-memory tail.
 pub(crate) struct EvidenceWriter {
@@ -93,6 +91,8 @@ pub(crate) struct EvidenceWriter {
     drain_overdue_after: Duration,
     shared: Arc<WriterShared>,
     id_generator: Arc<cyder_domain::id::IdGenerator>,
+    #[cfg(test)]
+    native_capture: Mutex<Option<mpsc::Sender<super::terminal_v22::NativeTerminalInputV22>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +225,8 @@ impl EvidenceWriter {
             drain_overdue_after,
             shared,
             id_generator: Arc::clone(database.id_generator()),
+            #[cfg(test)]
+            native_capture: Mutex::new(None),
         }
     }
 
@@ -247,6 +249,36 @@ impl EvidenceWriter {
         sink: Arc<dyn RequestRecordPersistedSink>,
     ) -> Self {
         Self::with_dependencies(database, config, persister, sleeper, Some(sink), None)
+    }
+
+    /// Observe prepared inputs before persistence; receiving never means committed.
+    #[cfg(test)]
+    pub(crate) fn capture_native_inputs_for_test(
+        &self,
+        capacity: usize,
+    ) -> mpsc::Receiver<super::terminal_v22::NativeTerminalInputV22> {
+        assert!((1..=16).contains(&capacity));
+        let (sender, receiver) = mpsc::channel(capacity);
+        let mut slot = self.native_capture.lock().expect("native capture lock");
+        assert!(slot.is_none(), "one native test capture sink per Writer");
+        *slot = Some(sender);
+        receiver
+    }
+    #[cfg(test)]
+    pub(crate) fn capture_native_input_for_test(
+        &self,
+        input: &super::terminal_v22::NativeTerminalInputV22,
+    ) {
+        if let Some(sender) = self
+            .native_capture
+            .lock()
+            .expect("native capture lock")
+            .as_ref()
+        {
+            sender
+                .try_send(input.clone())
+                .expect("native test capture budget/receiver");
+        }
     }
 
     pub(crate) fn snapshot(&self) -> EvidenceWriterSnapshot {
@@ -340,7 +372,10 @@ impl EvidenceWriter {
         mut resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
         let request_id = input.request_id().clone();
-        let reservation = match self.shared.reserve_bytes(input.canonical_size_bytes()) {
+        let reservation = match input
+            .buffered_size_bytes()
+            .and_then(|bytes| self.shared.reserve_bytes(bytes))
+        {
             Ok(reservation) => reservation,
             Err(reason) => {
                 resources.complete_receipt(RequestCompletionPersistence::Failed {
@@ -427,7 +462,10 @@ impl EvidenceWriter {
     ) -> EvidenceAdmissionResult {
         let input = input.into();
         let request_id = input.request_id().clone();
-        let reservation = match self.shared.reserve_bytes(input.canonical_size_bytes()) {
+        let reservation = match input
+            .buffered_size_bytes()
+            .and_then(|bytes| self.shared.reserve_bytes(bytes))
+        {
             Ok(reservation) => reservation,
             Err(reason) => return self.admission_gap(sequence, &request_id, reason),
         };

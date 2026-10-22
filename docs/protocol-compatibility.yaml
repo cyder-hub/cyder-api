@@ -1,16 +1,16 @@
 schema_version: 13
-release: R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, and periodic pricing
+release: R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, periodic pricing, and database phase 2
 
 product_boundary:
   administrator_model: single_administrator_gateway
   max_business_dispatches: 1
-  evidence_schema: V18
+  evidence_schema: V22
   usage_schema: V2
-  cost_schema: V5
-  settlement_schema: V2
-  artifact_schema: V4
+  cost_schema: request_record_data + request_record_tool
+  settlement_schema: wallet_settlement_status + credit_transaction
+  artifact_schema: request_artifact
   old_business_schema: rejected
-  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel, r105r109-xai-conversation, r105r109-newapi-conversation, r105r109-provider-switch, r105r109-upgrade-auth, r105r109-diagnostics, r105r109-browser-channel, periodic-pricing-shared-route]
+  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel, r105r109-xai-conversation, r105r109-newapi-conversation, r105r109-provider-switch, r105r109-upgrade-auth, r105r109-diagnostics, r105r109-browser-channel, periodic-pricing-shared-route, phase2-v22-format, phase2-v22-rating, phase2-v5-pricing, phase2-browser-current]
 
 downstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
 upstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -231,18 +231,22 @@ utilities:
 
 usage:
   schema_version: 2
-  evidence_schema_version: 18
-  storage: normalized_request_component_graph
+  evidence_schema_version: 22
+  storage: request_record_data.billing_json
   semantic_dimensions: [component_identity, quantity_key, quantity_value, accounting_role, image_result, issue]
   unknown_policy: explicit_unknown_never_zero_fill
-  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat, r105r109-billing, periodic-pricing-v18-domain]
+  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat, r105r109-billing, periodic-pricing-v18-domain, phase2-v22-format, phase2-v22-rating, phase2-v5-pricing]
 
 evidence:
-  - { id: periodic-pricing-shared-route, kind: test, reference: "proxy::direct_execution_regression::images::periodic_pricing::two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_evidence", summary: "Runs two shared-schedule Rate Cards through the public proxy and verifies frozen V18 cost and credit evidence across publication." }
-  - { id: periodic-pricing-v18-domain, kind: test, reference: "request_evidence::v18::tests::v18_envelope_validates_and_hashes_frozen_schedule_identity_and_cost", summary: "Pins V18 evidence to the selected schedule identity and V5 cost without rerating." }
+  - { id: phase2-browser-current, kind: browser, reference: front/tests/browser/database-refactor-phase2-smoke.mjs, summary: "Runs authentic Source28 session cutover, FX initialization/conflicts, fixed V5 units, independent plan controls and retired URL reset through the built product in Chrome." }
+  - { id: phase2-v22-format, kind: test, reference: "request_evidence::v22::tests::v22_all_82_columns_have_exact_types_nullability_and_source_mapping", summary: "Pins all four native V22 request tables and their exact typed field mapping." }
+  - { id: phase2-v22-rating, kind: test, reference: "cost::rating::v22::tests::mixed_currency_and_separate_adjustments_use_direct_wallet_conversion_and_exact_usd_shares", summary: "Checks saved primary/tool valuation, cost and wallet amounts with direct FX and exact USD allocation." }
+  - { id: phase2-v5-pricing, kind: test, reference: "cost::rate_card::v5::phase2_pricing_v5::v5_fixed_units_and_half_up_have_independent_golden_amounts", summary: "Pins fixed V5 pricing units and exact rounding against independent amounts." }
+  - { id: periodic-pricing-shared-route, kind: test, reference: "proxy::direct_execution_regression::images::periodic_pricing::two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_evidence", summary: "Runs two shared-schedule Rate Cards through the public proxy and verifies saved current pricing and wallet evidence across publication." }
+  - { id: periodic-pricing-v18-domain, kind: test, reference: "request_evidence::v18::tests::v18_envelope_validates_and_hashes_frozen_schedule_identity_and_cost", summary: "Frozen historical V18/V5 schedule codec guard; current request persistence is V22." }
   - { id: r102-workspace-gate, kind: command, reference: "rtk cargo test --locked --workspace", summary: "Runs the complete current Rust workspace test discovery." }
   - { id: r102-transform-quality-gate, kind: command, reference: "rtk cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick", summary: "Runs replay, eleven transform contracts, and seven benchmark checks." }
-  - { id: r102-postgres-schema, kind: command, reference: "rtk proxy python3 scripts/schema_contract_check.py --backend postgres", summary: "Checks the current PostgreSQL schema and the 32-column limit." }
+  - { id: r102-postgres-schema, kind: command, reference: "rtk proxy python3 scripts/schema_contract_check.py --backend postgres", summary: "Frozen historical contract; current persistence is V22. Checks the current PostgreSQL schema and the 32-column limit." }
   - { id: r102-minio-object-store, kind: command, reference: "rtk cargo test --locked -p cyder-object-store fixed_minio_object_store_conformance -- --ignored --nocapture", summary: "Runs byte-transparent object-store conformance against isolated MinIO." }
   - { id: r102-minio-artifact, kind: command, reference: "rtk cargo test --locked -p cyder-api fixed_minio_artifact_end_to_end -- --ignored --nocapture", summary: "Runs current four-stage Artifact lifecycle and recovery against isolated MinIO." }
   - { id: r102-browser-tables, kind: browser, reference: front/tests/browser/table-scroll-contract-smoke.mjs, summary: "Runs current desktop and 390px table layout behavior in Chrome." }
@@ -261,11 +265,11 @@ evidence:
   - { id: r102-image-boundaries, kind: test, reference: "proxy::direct_execution_regression::images::r102_resources::image_sse_event_cumulative_and_base64_expansion_limits_are_independent", summary: "Checks independent event, cumulative, and base64 bounds." }
   - { id: r102-image-capacity, kind: test, reference: "proxy::direct_execution_regression::images::r102_resources::four_image_streams_hold_process_slots_slow_consumers_keep_them_and_fifth_is_503", summary: "Proves four leases, a fifth-request 503, and later recovery." }
   - { id: r102-artifact-degraded, kind: test, reference: "proxy::direct_execution_regression::images::r102_resources::artifact_writer_failure_preserves_image_response_and_persists_four_typed_failures", summary: "Proves Artifact failure does not alter the business response." }
-  - { id: r102-postgres-metered-image, kind: test, reference: "proxy::direct_execution_regression::images::r102_postgres::postgres17_phase1_metered_image_dispatch_persists_one_v21_graph_and_one_debit", summary: "Runs a metered image request against PostgreSQL with one debit." }
-  - { id: r102-postgres-migration, kind: test, reference: "startup::tests::postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state", summary: "Runs the R10.1 and R10.3 PostgreSQL registration prefixes through the retained-data migration." }
+  - { id: r102-postgres-metered-image, kind: test, reference: "proxy::direct_execution_regression::images::r102_postgres::postgres17_current29_metered_image_dispatch_persists_one_v22_graph_and_one_debit", summary: "Runs a metered image request against PostgreSQL with one debit." }
+  - { id: r102-postgres-migration, kind: test, reference: "startup::tests::postgres_startup_upgrades_r101_and_r103_prefixes_and_preserves_retained_state", summary: "Frozen historical contract; current persistence is V22. Runs the R10.1 and R10.3 PostgreSQL registration prefixes through the retained-data migration." }
   - { id: r102-usage-v2-domain, kind: test, reference: "usage::v2::tests::explicit_zero_and_unknown_tool_usage_are_distinct", summary: "Proves explicit zero and unknown remain distinct in Usage V2." }
-  - { id: r102-rating-v4-domain, kind: test, reference: "cost::rating::v4::tests::unknown_tool_usage_settles_known_amount_and_adds_exposure_once", summary: "Proves partial multi-component rating never fills an unknown with zero." }
-  - { id: r102-evidence-v17-domain, kind: test, reference: "request_evidence::v17::tests::dispatched_v17_is_canonical_bounded_and_current_only", summary: "Pins the sealed current-only V17 envelope and golden bytes." }
+  - { id: r102-rating-v4-domain, kind: test, reference: "cost::rating::v4::tests::unknown_tool_usage_settles_known_amount_and_adds_exposure_once", summary: "Frozen historical V4 partial-rating guard; current V22 rating has separate native evidence." }
+  - { id: r102-evidence-v17-domain, kind: test, reference: "request_evidence::v17::tests::dispatched_v17_is_canonical_bounded_and_current_only", summary: "Frozen historical contract; current persistence is V22. Pins the sealed current-only V17 envelope and golden bytes." }
   - { id: r10608-router-matrix, kind: test, reference: "proxy::channel_extension_regression::r104_r107_all_104_declared_channel_conversation_cells_cross_the_real_router_once", summary: "Runs 104 earlier channel/API, public protocol, and stream-mode cells (including CLIProxyAPI, SiliconFlow, OpenRouter, and OpenCode Zen) through the real Router once." }
   - { id: r10608-postgres-router, kind: test, reference: "proxy::channel_extension_regression::postgres_new_channel_router_persists_one_v17_graph", summary: "Runs one SiliconFlow Router dispatch and V17 persistence on isolated PostgreSQL 17." }
   - { id: r10608-redis-catalog, kind: test, reference: "service::catalog::service::tests::redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_contract", summary: "Pins r10608 catalog publication, restart reads, and r102 retirement isolation on Redis." }
@@ -275,7 +279,7 @@ evidence:
   - { id: r10608-siliconflow-images, kind: test, reference: "proxy::direct_execution_regression::images::r108_siliconflow_images::siliconflow_edit_uses_generation_endpoint_and_three_ordered_references", summary: "Runs SiliconFlow image edit through its generation endpoint with three ordered references." }
   - { id: r10608-siliconflow-embedding, kind: test, reference: "proxy::direct_execution_regression::images::r108_siliconflow_utility::siliconflow_embedding_dispatches_text_contract_through_logical_acl", summary: "Runs SiliconFlow text Embedding through a group-authorized Logical entry." }
   - { id: r10608-siliconflow-rerank, kind: test, reference: "proxy::direct_execution_regression::images::r108_siliconflow_utility::siliconflow_rerank_dispatches_declared_text_controls_and_preserves_metadata", summary: "Runs SiliconFlow text Rerank and preserves validated metadata." }
-  - { id: r10608-billing, kind: test, reference: "proxy::direct_execution_regression::images::r106_r108_billing::siliconflow_all_scenes_share_one_exact_v17_cost_and_credit_chain_per_dispatch", summary: "Pins SiliconFlow conversation, Utility, and Images to one exact V17/Cost/Credit chain per dispatch." }
+  - { id: r10608-billing, kind: test, reference: "proxy::direct_execution_regression::images::r106_r108_billing::siliconflow_all_scenes_share_one_exact_v17_cost_and_credit_chain_per_dispatch", summary: "Pins SiliconFlow conversation, Utility, and Images to one exact saved request/cost/wallet chain per dispatch." }
   - { id: r104r107-provider-lifecycle, kind: test, reference: "controller::provider::tests::r104_r107::r104_r107_provider_save_never_probes_the_platform_and_switch_keeps_models_patches", summary: "Pins OpenRouter typed options, revision-conflict refusal, and type switch that keeps Models, credentials, and Patches." }
   - { id: r104r107-openrouter-policy, kind: test, reference: "proxy::channel_extension_regression::r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_upstream_calls", summary: "Refuses hosted tools, plugins, and parameter-support violations before dispatch." }
   - { id: r104r107-zen-entry, kind: test, reference: "proxy::channel_extension_regression::r104_r107_zen_single_entry_instances_never_dispatch_a_disabled_entry", summary: "Proves a disabled OpenCode Zen entry is never dispatched for a single-entry instance." }

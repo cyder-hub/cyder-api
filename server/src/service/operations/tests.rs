@@ -50,23 +50,13 @@ pub(super) async fn database(name: &str) -> TestDatabase {
     db
 }
 pub(super) async fn postgres_database() -> TestDatabase {
-    const NAME: &str = "cyder_pre1_operations_notifications_test";
-    let url = std::env::var("CYDER_TEST_POSTGRES_URL")
-        .expect("dedicated loopback PostgreSQL 17 URL required");
-    let address = url
-        .strip_prefix("postgres://")
-        .or_else(|| url.strip_prefix("postgresql://"))
-        .unwrap();
-    let (authority, name) = address.split_once('/').unwrap();
-    let (credential, host) = authority.rsplit_once('@').unwrap();
-    assert!(credential == "postgres" || credential.starts_with("postgres:"));
-    assert!(
-        host.strip_prefix("127.0.0.1:")
-            .and_then(|v| v.parse::<u16>().ok())
-            .is_some_and(|v| v > 0)
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("owned phase2 PostgreSQL URL");
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
     );
-    assert_eq!(name, NAME);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, NAME, "postgres");
     let db = TestDatabase::new_postgres(&url).await;
     drop(
         StartupDatabaseConnection::establish_with_id_generator_and_currency(
@@ -565,27 +555,27 @@ async fn verify_startup_rollback(db: &TestDatabase) {
 }
 
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_settings_structural_save_and_secret_redaction() {
     verify_structural_save(&postgres_database().await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_settings_rotation_preserves_config_and_outbox() {
     verify_startup_rotation(&postgres_database().await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_settings_wrong_key_retains_ciphertext_and_previous_key() {
     verify_wrong_key(&postgres_database().await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_settings_supersedes_pending_and_preserves_inflight_revision() {
     verify_settings_outbox(&postgres_database().await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_settings_field_swap_rolls_back_all_secret_domains() {
     verify_startup_rollback(&postgres_database().await).await;
 }

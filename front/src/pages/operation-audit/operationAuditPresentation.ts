@@ -20,6 +20,10 @@ export function operationLabel(category: keyof typeof categories, value: string,
 export function targetLabel(target: OperationTarget, t: AppTranslate): string {
   const label = operationLabel("targets", target.kind, t);
   if (target.kind === "UNRESOLVED") return `${label} · ${operationLabel("targets", target.target_kind, t)}`;
+  if (target.kind === "USER_WALLET" || target.kind === "USER_PLAN") {
+    const user = `${operationLabel("targets", "USER", t)} #${target.user_id}`;
+    return target.id === undefined ? `${label} · ${user}` : `${label} #${target.id} · ${user}`;
+  }
   if ("id" in target) return `${label} #${target.id}`;
   if (target.kind === "DIAGNOSTICS") return `${label} · #${target.provider_id} / #${target.model_id}`;
   if (target.kind === "REQUEST_ARTIFACT") return `${label} · ${operationLabel("artifacts", target.artifact_kind, t)}`;

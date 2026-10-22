@@ -1,82 +1,142 @@
-//! Finite Current read rows with actual User/Key issuance. Writer acceptance
-//! lives in the proxy integration tests; these rows exercise read projections.
-use cyder_database::{TestDatabase, api_key::ApiKeyIssuance, user::*};
-use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
+//! Current29 fixtures use the native calculator and atomic Store.
+use cyder_database::{
+    TestDatabase,
+    terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
+    test_support::phase2_terminal as fixture,
+    user::{UserKeyRepository, UserKeySnapshot},
+};
+use cyder_domain::{
+    cost::accounting::AccountingMode,
+    enums::*,
+    request_evidence::v22::*,
+    usage::{v2::*, v22::*},
+};
+
+pub(crate) fn cancelled(
+    database: &TestDatabase,
+    key: &UserKeySnapshot,
+    received_at: i64,
+) -> TerminalRequestInputV22 {
+    let record = database.runtime().id_generator().generate_id();
+    let template = fixture::input(record, AccountingMode::CostOnly, None);
+    let mut g = template.terminal().input().clone();
+    g.artifacts.clear();
+    let r = &mut g.record;
+    r.user_id = FactIdV22::try_new(key.user_id).unwrap();
+    r.api_key_id = FactIdV22::try_new(key.id).unwrap();
+    r.api_key_credential_id = FactIdV22::try_new(key.credential_id).unwrap();
+    r.model_id = None;
+    r.model_version_id = None;
+    r.provider_id = None;
+    r.provider_version_id = None;
+    r.provider_credential_id = None;
+    r.api_id = None;
+    r.requested_model_name = Some("unidentified-call".into());
+    r.status = RequestRecordStatus::Cancelled;
+    r.upstream_outcome = UpstreamOutcome::NotDispatched;
+    r.actual_response_mode = ActualResponseMode::NotFormed;
+    r.visibility = ResponseVisibility::NotVisible;
+    r.upstream_http_status = None;
+    r.error_code = Some(ProxyErrorCode::ClientCancelledError);
+    r.received_at = received_at;
+    r.persisted_at = received_at + 1;
+    r.total_duration_ms = 1;
+    g.data.upstream_request_sent_after_ms = None;
+    g.data.first_response_body_after_ms = None;
+    g.data.first_token_after_ms = None;
+    g.data.detail_json = serde_json::from_value(serde_json::json!({
+        "terminal_stage":"PRE_DISPATCH","error_summary":"SECRET_UPSTREAM_FAILURE"
+    }))
+    .unwrap();
+    fixture::rated_input(g, NormalizedRequestUsageV22::default(), None)
+}
 
 pub(crate) async fn seed(database: &TestDatabase) -> UserKeySnapshot {
     database.upgrade_to_current_boundary_for_test().unwrap();
-    let owner = UserRepository::create_with_account(
-        database,
-        CreateUserInput {
-            username: "stats_owner".into(),
-            nickname: "Statistics Owner".into(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: 1,
-        },
+    fixture::seed(database, AccountingMode::WalletAndCost, true).await;
+    fixture::seed_tool(database).await;
+    let key = UserKeyRepository::get_by_id(database, 50).await.unwrap();
+    let value = fixture::input_with_tool(1001);
+    let mut observation = RequestUsageObservation::default();
+    let mut primary = UsageComponentObservation::new(
+        UsageComponentIdentity::new(
+            1,
+            UsageComponentRole::Primary,
+            cyder_domain::model::BillingScene::Conversation,
+            1,
+            10,
+            11,
+            "native-terminal",
+            "upstream",
+        )
+        .unwrap(),
+        UsageProducerProfileV2::OpenAiConversation,
     )
-    .await
     .unwrap();
-    let key = UserKeyRepository::issue(
-        database,
-        CreateUserKeyInput {
-            user_id: owner.user.id(),
-            name: "operator-key".into(),
-            description: None,
-            is_enabled: true,
-            expires_at: None,
-            created_at: 1,
-        },
-        &ApiKeyIssuance::new(
-            database.runtime().id_generator().generate_id(),
-            "synthetic-statistics-key",
-            None,
-        ),
-    )
-    .await
-    .unwrap();
-    let config = cyder_domain::channel::ChannelConfig::Openai(
-        cyder_domain::channel::KnownApiRootConfig::default(),
-    )
-    .to_json()
-    .unwrap();
-    use cyder_domain::{
-        cost::rate_card::{CurrencyCode, v4::*},
-        model::BillingScene,
-    };
-    for (id, scene, currency) in [
-        (100, BillingScene::Conversation, "USD"),
-        (200, BillingScene::HostedImageTool, "EUR"),
-        (300, BillingScene::ImageGeneration, "EUR"),
-    ] {
-        let (selector, trigger) = if scene == BillingScene::Conversation {
-            (
-                serde_json::json!({"kind":"REQUEST_COUNT"}),
-                serde_json::json!("UPSTREAM_SUCCESS"),
+    for (key, n) in [(TOKEN_INPUT_STANDARD, 10), (TOKEN_OUTPUT_STANDARD, 0)] {
+        primary
+            .observe_quantity(
+                key,
+                n,
+                UsageQuantitySource::ProviderReported,
+                UsageAccountingRole::Chargeable,
+                UsageObservationSemantics::TerminalAbsolute,
             )
-        } else {
-            (
-                serde_json::json!({"kind":"USAGE","key":cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL}),
-                serde_json::Value::Null,
-            )
-        };
-        let payload:PricingPayloadV4=serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":selector,"unit_price":{"mode":"FLAT","amount_picos":100,"pricing_quantity":1},"charge_trigger":trigger}]},"tiers":[]},"scheduled":null})).unwrap();
-        let pricing = ValidatedPricingPayloadV4::try_new(scene, None, payload).unwrap();
-        cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::insert_with_initial_version(database,RateCardAggregateV4 {
-            root:RateCardRootV4{id,name_key:format!("statistics price {id}"),name:format!("Statistics price {id}"),description:None,scene,currency_code:CurrencyCode::parse(currency).unwrap(),revision:0,created_at:1,updated_at:1,archived_at:None},
-            versions:vec![RateCardVersionV4{id:id+1,rate_card_id:id,effective_from:1,pricing_schema_version:4,pricing_payload:pricing.canonical().into(),schedule_id:None,payload_hash:pricing.digest(),cancelled_at:None,cancellation_reason:None,created_at:1}],
-        },1).await.unwrap();
+            .unwrap();
     }
-    let sql = include_str!("service/metrics/current_statistics_fixture.sql")
-        .replace("__USER__", &key.user_id.to_string())
-        .replace("__KEY__", &key.id.to_string())
-        .replace("__CREDENTIAL__", &key.credential_id.to_string())
-        .replace("__CONFIG__", &config.replace('\'', "''"));
-    let sql = if database.backend() == cyder_database::runtime::DatabaseBackendKind::Postgres {
-        sql.replace("X'", "'\\x")
-    } else {
-        sql
-    };
-    database.execute_batch(sql).await.unwrap();
+    primary.observe_terminal();
+    observation.add_component(primary).unwrap();
+    let mut tool = UsageComponentObservation::new(
+        UsageComponentIdentity::new(
+            2,
+            UsageComponentRole::HostedImageTool,
+            cyder_domain::model::BillingScene::HostedImageTool,
+            1,
+            20,
+            21,
+            "native-tool",
+            "tool-upstream",
+        )
+        .unwrap(),
+        UsageProducerProfileV2::HostedImageTool,
+    )
+    .unwrap();
+    tool.observe_execution();
+    tool.observe_terminal();
+    observation.add_component(tool).unwrap();
+    let usage = normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+        .unwrap();
+    let mut graph = value.terminal().input().clone();
+    graph.artifacts.clear();
+    graph.record.received_at = 120000;
+    graph.record.persisted_at = 120010;
+    graph.data.detail_json.upstream_request_sent_at = Some(120000);
+    TerminalStoreV22::persist(
+        database,
+        fixture::rated_input(graph, usage, value.pricing().cloned()),
+    )
+    .await
+    .unwrap();
+    let value = fixture::input(1002, AccountingMode::WalletAndCost, None);
+    let mut graph = value.terminal().input().clone();
+    graph.artifacts.clear();
+    graph.record.status = RequestRecordStatus::Error;
+    graph.record.upstream_outcome = UpstreamOutcome::Failed;
+    graph.record.upstream_http_status = Some(500);
+    graph.record.error_code = Some(ProxyErrorCode::UpstreamServiceError);
+    graph.record.received_at = 119000;
+    graph.record.persisted_at = 119020;
+    graph.record.total_duration_ms = 20;
+    graph.data.detail_json.upstream_request_sent_at = Some(119000);
+    graph.data.detail_json.terminal_stage = TerminalStageV22::Upstream;
+    TerminalStoreV22::persist(
+        database,
+        fixture::rated_input(graph, value.usage().clone(), value.pricing().cloned()),
+    )
+    .await
+    .unwrap();
+    TerminalStoreV22::persist(database, cancelled(database, &key, 118000))
+        .await
+        .unwrap();
     key
 }

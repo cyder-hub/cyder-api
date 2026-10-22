@@ -182,14 +182,8 @@ async fn recovery_contract(db: &TestDatabase) {
     OperationAuditRepository::record_stage(&rt, operation, started)
         .await
         .unwrap();
-    let hex = match db.backend() {
-        DatabaseBackendKind::Sqlite => "lower(hex(evidence_content_sha256))",
-        DatabaseBackendKind::Postgres => "encode(evidence_content_sha256,'hex')",
-    };
-    let source_sql = format!(
-        "SELECT CAST(record_id AS TEXT)||':'||{hex} AS value FROM request_record ORDER BY record_id"
-    );
-    let source_before = previous::rows(db, &source_sql);
+    let source_sql = "SELECT CAST(r.record_id AS TEXT)||':'||r.request_id||':'||d.detail_json||':'||d.billing_json AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id ORDER BY r.record_id";
+    let source_before = previous::rows(db, source_sql);
     let money_before = previous::rows(
         db,
         "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id",
@@ -232,7 +226,7 @@ async fn recovery_contract(db: &TestDatabase) {
             .len(),
         1
     );
-    assert_eq!(source_before, previous::rows(db, &source_sql));
+    assert_eq!(source_before, previous::rows(db, source_sql));
     assert_eq!(
         money_before,
         previous::rows(
@@ -245,23 +239,25 @@ async fn recovery_contract(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_diagnostic_settings_commit_atomically_with_actual_revision_and_selector() {
-    settings_contract(&TestDatabase::new_sqlite_default("diagnostic-settings-audit.sqlite").await)
-        .await;
-}
-#[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
-async fn postgres17_diagnostic_settings_commit_atomically_with_actual_revision_and_selector() {
-    settings_contract(&TestDatabase::new_postgres(&pg_url()).await).await;
-}
-#[tokio::test]
-async fn sqlite_prior_started_commands_become_unknown_in_bounded_batches_without_reexecution() {
-    recovery_contract(
-        &TestDatabase::new_sqlite_default("interrupted-execution-audit.sqlite").await,
+    settings_contract(
+        &TestDatabase::new_sqlite_source16_default("diagnostic-settings-audit.sqlite").await,
     )
     .await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
+async fn postgres17_diagnostic_settings_commit_atomically_with_actual_revision_and_selector() {
+    settings_contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
+}
+#[tokio::test]
+async fn sqlite_prior_started_commands_become_unknown_in_bounded_batches_without_reexecution() {
+    recovery_contract(
+        &TestDatabase::new_sqlite_source16_default("interrupted-execution-audit.sqlite").await,
+    )
+    .await;
+}
+#[tokio::test]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_prior_started_commands_become_unknown_in_bounded_batches_without_reexecution() {
-    recovery_contract(&TestDatabase::new_postgres(&pg_url()).await).await;
+    recovery_contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

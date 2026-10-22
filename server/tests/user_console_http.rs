@@ -1,5 +1,8 @@
 #![cfg(unix)]
 
+#[path = "user_console_http/history.rs"]
+mod native_history;
+
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
 
 use argon2::{
@@ -268,7 +271,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     .await;
     assert_eq!(status, StatusCode::OK, "{overview}");
     assert!(no_store);
-    assert_eq!(overview["data"]["balance"], "0");
+    assert_eq!(overview["data"]["balance_picos"], "0");
     assert_eq!(overview["data"]["currency"], "USD");
     assert_eq!(overview["data"]["key_count"], 1);
     assert_eq!(overview["data"]["max_keys_per_user"], 5);
@@ -847,23 +850,20 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         .0,
         StatusCode::NOT_FOUND,
     );
-    let mut records = diesel::SqliteConnection::establish(&db_url).unwrap();
-    records.batch_execute(&format!("BEGIN;
-        INSERT INTO request_record(record_id,request_id,user_id,username_snapshot,api_key_id,api_key_credential_id,operation,downstream_protocol,requested_model_name,requested_model_namespace,requested_model_variant,status,terminal_stage,visibility,error_code,received_at,persisted_at,total_duration_ms,evidence_schema_version,evidence_content_sha256,canonical_request_sha256)
-        VALUES
-        (8001,'00000000-0000-0000-0000-000000008001',{user_id},'console_user',{key_id},{key_credential},'CONVERSATION','OPENAI','historical-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible','upstream_response_error',{record_at},{record_at},15,21,X'0101010101010101010101010101010101010101010101010101010101010101',X'1111111111111111111111111111111111111111111111111111111111111111'),
-        (8002,'00000000-0000-0000-0000-000000008002',{other_id},'other_console_user',{other_key_id},{other_credential},'CONVERSATION','OPENAI','other-private-public','PHYSICAL','BASE','ERROR','UPSTREAM','not_visible','upstream_response_error',{record_at},{record_at},20,21,X'0202020202020202020202020202020202020202020202020202020202020202',X'1212121212121212121212121212121212121212121212121212121212121212');
-        INSERT INTO request_record_detail(request_record_id,downstream_route_id,upstream_outcome,actual_response_mode,error_summary)
-        VALUES(8001,'openai.chat','FAILED','NON_STREAMING','SECRET_OWN_UPSTREAM_ERROR'),(8002,'openai.chat','FAILED','NON_STREAMING','SECRET_OTHER_UPSTREAM_ERROR');
-        INSERT INTO request_execution_component(request_record_id,component_ordinal,component_role,billing_scene,provider_id,provider_version_id,model_id,model_version_id,public_name,upstream_model_name,billing_profile_id,billing_profile_version_id,producer_profile,usage_finality)
-        VALUES(8001,0,'PRIMARY','CONVERSATION',1,2,10,11,'historical-physical','SECRET_UPSTREAM_SELF_CHAT',30,31,'OPENAI_CHAT','FINAL'),
-              (8002,0,'PRIMARY','CONVERSATION',1,2,10,11,'other-private-physical','SECRET_OTHER_UPSTREAM',30,31,'OPENAI_CHAT','FINAL');
-        COMMIT;",
-        user_id=user.user_id,key_id=downstream_key.id,key_credential=downstream_key.credential_id,
-        other_id=other.user_id,other_key_id=other_key.id,other_credential=other_key.credential_id,
-        record_at=now-1_000,
-    )).unwrap();
-    drop(records);
+    native_history::insert(
+        database.as_ref(),
+        &db_url,
+        now,
+        [
+            (
+                user.user_id,
+                downstream_key.id,
+                downstream_key.credential_id,
+            ),
+            (other.user_id, other_key.id, other_key.credential_id),
+        ],
+    )
+    .await;
     UserKeyRepository::revoke(database.as_ref(), downstream_key.id, 0, now + 1)
         .await
         .unwrap();
@@ -915,9 +915,15 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(home["data"]["lifetime"]["request_count"], 1);
     assert_eq!(home["data"]["lifetime"]["error_count"], 1);
     assert_eq!(home["data"]["lifetime"]["wallet_currency"], "USD");
-    assert_eq!(home["data"]["lifetime"]["wallet_debit_state"], "UNKNOWN");
-    assert_eq!(home["data"]["lifetime"]["wallet_debit_known"], Value::Null);
-    assert_eq!(home["data"]["lifetime"]["input_tokens_known"], Value::Null);
+    assert_eq!(
+        home["data"]["lifetime"]["wallet_debit_state"],
+        "KNOWN_LOWER_BOUND"
+    );
+    assert_eq!(home["data"]["lifetime"]["wallet_debit_known"], "0");
+    assert_eq!(home["data"]["lifetime"]["wallet_debit_unknown_count"], 0);
+    // A saved zero lower bound is distinct from the still-unknown complete usage.
+    assert_eq!(home["data"]["lifetime"]["input_tokens_known"], "0");
+    assert_eq!(home["data"]["lifetime"]["input_tokens_unknown_samples"], 1);
     assert!(home["data"]["projection"].get("pending_count").is_none());
     assert!(!home.to_string().contains("other-private"));
     let (status, admin_home, _) = send(
@@ -951,8 +957,30 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     );
     assert_eq!(
         own_records["data"]["items"][0]["consumption"]["state"],
-        "UNKNOWN"
+        "UNSETTLED"
     );
+    assert_eq!(
+        own_records["data"]["items"][0]["consumption"]["amount"],
+        "0"
+    );
+    assert_eq!(
+        own_records["data"]["items"][0]["consumption"]["settlement_status"],
+        "UNSETTLED"
+    );
+    let (status, usage, _) = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/me/statistics/usage",
+            Some(user_access),
+            Some(json!({"preset":"LAST_SEVEN_DAYS"})),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    assert_eq!(usage["data"]["totals"]["wallet"]["known_debit_picos"], "0");
+    assert_eq!(usage["data"]["totals"]["wallet"]["unknown_requests"], "0");
+    assert_eq!(usage["data"]["totals"]["wallet"]["partial_requests"], "1");
     for forbidden in [
         "SECRET_",
         "other-private",
@@ -993,11 +1021,18 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert!(no_store);
     assert_eq!(detail["data"]["summary"]["key_name"], "downstream");
+    assert_eq!(detail["data"]["record_format_version"], 22);
+    assert_eq!(detail["data"]["billing"]["pricing"]["status"], "UNRATED");
+    assert_eq!(
+        detail["data"]["billing"]["usage"].as_array().unwrap().len(),
+        2
+    );
     assert!(
-        detail["data"]["usage_quantities"]
+        detail["data"]["billing"]["usage"]
             .as_array()
             .unwrap()
-            .is_empty()
+            .iter()
+            .all(|row| row.get("quantity").is_none() && row.get("unknown_reason").is_some())
     );
     assert!(!detail.to_string().contains("SECRET_"));
     let (status, missing, no_store) = send(

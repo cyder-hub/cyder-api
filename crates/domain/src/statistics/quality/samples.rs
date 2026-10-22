@@ -244,6 +244,7 @@ pub struct OperationsQualityTotals {
     pub first_response: QualityMetric,
     pub ttft: QualityMetric,
     pub output_rate: QualityOutputRate,
+    pub end_to_end_output_rate: QualityOutputRate,
 }
 impl OperationsQualityTotals {
     pub fn observe(
@@ -307,6 +308,8 @@ impl OperationsQualityTotals {
         next.first_response.merge(&other.first_response)?;
         next.ttft.merge(&other.ttft)?;
         next.output_rate.merge(other.output_rate)?;
+        next.end_to_end_output_rate
+            .merge(other.end_to_end_output_rate)?;
         *self = next;
         Ok(())
     }

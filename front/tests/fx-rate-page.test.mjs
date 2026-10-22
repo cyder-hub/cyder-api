@@ -5,11 +5,12 @@ import { readFile } from "node:fs/promises";
 import {
   FX_SOURCE_HEALTHS,
   buildFxHealthView,
+  fxAvailability,
+  fxStatePair,
   buildManualFxRatePayload,
   committedFxSourceRevision,
   formatFxDecimal,
   formatFxRatio,
-  newFxOperationId,
   parseFxRatePicos,
   safeFxProviderErrorKey,
 } from "../src/pages/fx-rate/composables/fxRateState.ts";
@@ -58,32 +59,31 @@ test("current FX values preserve exact ratios without floating point formatting"
   assert.equal(formatFxDecimal("9007199254740993", "1"), "9007199254740993");
 });
 
-test("manual FX payload normalizes the pair and preserves retry-owned operation identity", () => {
-  const operationId = newFxOperationId();
-  const input = {
-    operationId,
-    baseCurrency: " usd ",
-    quoteCurrency: "cny",
-    rate: "7.25",
-    reason: " operator evidence ",
-  };
+test("manual FX fixes USD/CNY and preserves the captured state pair with an optional reason", () => {
+  const expected = fxStatePair({ revision: 8, current_fact_id: null });
+  const input = { expected, rate: "7.25", reason: " operator evidence " };
   const first = buildManualFxRatePayload(input);
-  const retry = buildManualFxRatePayload(input);
-  assert.deepEqual(first, retry);
-  assert.equal(first.operation_id, operationId);
-  assert.equal(first.base_currency, "USD");
-  assert.equal(first.quote_currency, "CNY");
-  assert.equal(first.rate_picos, "7250000000000");
-  assert.equal(first.reason, "operator evidence");
-  assert.throws(
-    () => buildManualFxRatePayload({ ...input, quoteCurrency: "USD" }),
-    /PAIR_SAME/,
-  );
+  assert.deepEqual(first, buildManualFxRatePayload(input));
+  assert.deepEqual(first, { expected_revision: 8, expected_fact_id: null, rate_picos: "7250000000000", reason: "operator evidence" });
+  assert.deepEqual(buildManualFxRatePayload({ ...input, reason: "  " }), { expected_revision: 8, expected_fact_id: null, rate_picos: "7250000000000" });
+  assert.equal(buildManualFxRatePayload({ ...input, reason: "😀".repeat(500) }).reason.length, 1000);
+  assert.throws(() => buildManualFxRatePayload({ ...input, reason: "😀".repeat(501) }), /REASON_TOO_LONG/);
+  for (const status of [{revision:-1,current_fact_id:null},{revision:0,current_fact_id:0},{revision:Number.MAX_SAFE_INTEGER+1,current_fact_id:1}]) assert.throws(() => fxStatePair(status), /STATE_REQUIRED/);
 });
 
-test("Dashboard attention consumes the six-state server DTO without recreating the seven-day boundary", () => {
+test("dispatch initialization is independent from process refresh health", () => {
+  for (const health of FX_SOURCE_HEALTHS) {
+    assert.equal(fxAvailability({ health, current_fact_id: null, last_error_code: null }).blocked, true);
+    assert.equal(fxAvailability({ health, current_fact_id: 99, last_error_code: null }).blocked, false);
+  }
+  assert.equal(fxAvailability({ health: "FETCH_FAILED", current_fact_id: 99, last_error_code: "FETCH_TIMEOUT" }).descriptionKey, "fxRatePage.availability.retainedAfterFailure");
+  assert.equal(fxAvailability({ health: "NOT_REFRESHED", current_fact_id: 99, last_error_code: null }).descriptionKey, "fxRatePage.availability.notRefreshed");
+});
+
+test("Dashboard attention consumes the seven-state server DTO without recreating the seven-day boundary", () => {
   assert.deepEqual(FX_SOURCE_HEALTHS, [
     "MISSING",
+    "NOT_REFRESHED",
     "HEALTHY",
     "STALE",
     "FETCH_FAILED",
@@ -132,10 +132,10 @@ test("FX history is available from Settings while services and stale guards rema
   assert.match(service, /getCurrentFxRates\(signal\?: AbortSignal\): Promise<FxCurrentRates>/);
   assert.match(service, /fx-rates\/current", \{ signal \}/);
   assert.match(await readSource("src/services/types/fxRates.ts"), /interface FxCurrentRates/);
-  assert.match(service, /cursor_observed_at/);
+  assert.match(service, /cursor_effective_at/);
   assert.match(service, /getFxRateFact\(id: number\)/);
   assert.match(service, /fx-rates\/facts\/\$\{id\}/);
-  assert.match(service, /expected_revision/);
+  assert.match(service, /FxStatePair/);
   assert.match(state, /statusGeneration/);
   assert.match(state, /currentGeneration/);
   assert.match(state, /loadCurrent/);
@@ -152,7 +152,7 @@ test("FX history is available from Settings while services and stale guards rema
   assert.doesNotMatch(page, /FxUsdBackfillPanel/);
 });
 
-test("FX source display follows the latest immutable observation after automatic enable", async () => {
+test("FX source display follows the latest immutable fact after automatic enable", async () => {
   const [types, service, banner, facts, current] = await Promise.all([
     readSource("src/services/types/fxRates.ts"),
     readSource("src/services/fxRates.ts"),
@@ -160,18 +160,18 @@ test("FX source display follows the latest immutable observation after automatic
     readSource("src/pages/fx-rate/components/FxFactList.vue"),
     readSource("src/pages/fx-rate/components/FxCurrentRatesPanel.vue"),
   ]);
-  assert.match(types, /latest_source:\s*"ecb" \| "manual" \| null/);
+  assert.match(types, /current_fact_id: number \| null/);
   assert.doesNotMatch(types, /active_provider|pending_provider|manual_override/);
-  assert.match(types, /"DIRECT" \| "INVERSE" \| "CROSS"/);
-  assert.match(service, /expected_revision:[\s\S]*enabled/);
+  assert.match(types, /"ECB" \| "MANUAL"/);
+  assert.match(service, /\.\.\.expected,[\s\S]*enabled/);
   assert.doesNotMatch(service, /provider,\s*\n\s*\}/);
-  assert.match(banner, /status\.latest_source === "manual"/);
-  assert.match(banner, /status\.latest_source\?\.toUpperCase/);
-  assert.match(facts, /fact\.observed_at/);
+  assert.match(banner, /fxAvailability/);
+  assert.match(banner, /fxSourceLabelKey/);
+  assert.match(facts, /fact\.effective_at/);
   assert.match(facts, /`fx-fact-\$\{fact\.id\}`/);
   assert.doesNotMatch(facts, /fact\.created_at|fact\.fetched_at/);
   assert.match(current, /formatFxDecimal/);
-  assert.match(current, /history/);
+  assert.match(current, /rates\.inverse/);
   assert.match(current, /data-fx-fact-link/);
 });
 
@@ -190,14 +190,17 @@ test("FX facts and command surfaces remain read-only, responsive, and free of ar
   assert.match(facts, /key="fact\.id"/);
   assert.match(facts, /data-fx-fact-id/);
   assert.match(page, /:target-fact-id="targetFactId"/);
-  assert.match(manual, /<form @submit\.prevent/);
-  assert.match(manual, /Label for="fx-rate"/);
-  assert.match(manual, /submittedFingerprint !== fingerprint/);
+  assert.match(manual, /<form[^>]*@submit\.prevent/);
+  assert.match(manual, /FieldLabel for="fx-manual-rate"/);
+  assert.match(manual, /Input id="fx-manual-rate"/);
+  assert.doesNotMatch(manual, /\bid="fx-rate"/);
+  assert.match(manual, /needsReview/);
   for (const source of [page, facts, manual]) {
     assert.doesNotMatch(source, /JSONPath|api[_-]?key|secret|webhook/i);
     assert.doesNotMatch(source, /type="url"|base[_-]?url|endpoint[_-]?url/i);
   }
   assert.doesNotMatch(facts, /delete|edit|update|rerate/i);
+  for (const source of [facts, manual]) assert.doesNotMatch(source, /observation|derivation|published_at|operation_id|baseCurrency|quoteCurrency/);
 });
 
 test("English and Chinese cover all FX health, commands, and Dashboard states", async () => {
@@ -214,8 +217,8 @@ test("English and Chinese cover all FX health, commands, and Dashboard states", 
     assert.ok(messages.fxRatePage.facts.loadMore);
     assert.ok(messages.fxRatePage.providerErrors.UNKNOWN);
     assert.ok(messages.fxRatePage.current.exactRatio);
-    assert.ok(messages.fxRatePage.current.history);
-    assert.ok(messages.fxRatePage.backfill.status.RUNNING);
-    assert.ok(messages.fxRatePage.backfill.errors.noWork);
+    assert.ok(messages.fxRatePage.availability.initialize);
+    assert.ok(messages.fxRatePage.availability.retainedAfterFailure);
+    assert.ok(messages.fxRatePage.manual.reviewCurrent);
   }
 });

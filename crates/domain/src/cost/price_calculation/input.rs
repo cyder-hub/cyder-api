@@ -230,6 +230,74 @@ impl SimulationUsage {
             .collect())
     }
 
+    /// Native V5 hypothetical usage. All modalities participate in the input
+    /// tier basis; provider totals and cache aggregates never become extra charges.
+    pub fn normalized_quantities_v5(
+        &self,
+        scene: BillingScene,
+        profile: &crate::cost::rate_card::v5::PriceProfileV5,
+    ) -> Result<Vec<UsageQuantity>, SimulationUsageError> {
+        self.validate(scene)?;
+        let mut values = BTreeMap::new();
+        for quantity in &self.quantities {
+            let value = match &quantity.value {
+                SimulationQuantityValue::Known { quantity } => UsageQuantityValue::Known {
+                    quantity: decimal_quantity(quantity)?,
+                    source: UsageQuantitySource::ProviderReported,
+                },
+                SimulationQuantityValue::Unknown {} => UsageQuantityValue::Unknown {
+                    reason: UsageUnknownReason::NotObserved,
+                },
+            };
+            values.insert(quantity.key, value);
+        }
+        // Omitted billable selectors mean no use. The aggregate input remains
+        // absent so the calculator can derive its basis from cache partitions.
+        for item in std::iter::once(&profile.base)
+            .chain(&profile.tiers)
+            .flat_map(|band| &band.items)
+        {
+            if let PriceSelectorV2::Usage { key } = item.selector {
+                if key != TOKEN_INPUT_TOTAL {
+                    values.entry(key).or_insert(UsageQuantityValue::Known {
+                        quantity: 0,
+                        source: UsageQuantitySource::ProviderReported,
+                    });
+                }
+            }
+        }
+        // An entirely omitted input is explicitly zero, rather than an unknown tier basis.
+        if profile.tier_mode == crate::cost::rate_card::v5::TierModeV5::InputTotalTokens
+            && !values.keys().any(|key| {
+                key.measure == TOKEN_INPUT_TOTAL.measure
+                    && key.direction == TOKEN_INPUT_TOTAL.direction
+                    && key.purpose == TOKEN_INPUT_TOTAL.purpose
+            })
+        {
+            values.insert(
+                TOKEN_INPUT_TOTAL,
+                UsageQuantityValue::Known {
+                    quantity: 0,
+                    source: UsageQuantitySource::ProviderReported,
+                },
+            );
+        }
+        Ok(values
+            .into_iter()
+            .map(|(key, value)| UsageQuantity {
+                key,
+                value,
+                accounting_role: if key.purpose == crate::usage::v2::UsagePurpose::ProviderTotal {
+                    UsageAccountingRole::ReconciliationTotal
+                } else if key.cache == crate::usage::v2::UsageCache::Aggregate {
+                    UsageAccountingRole::Detail
+                } else {
+                    UsageAccountingRole::Chargeable
+                },
+            })
+            .collect())
+    }
+
     pub fn image_specs(&self) -> Result<Vec<Option<ImageSpec>>, SimulationUsageError> {
         self.images
             .iter()
@@ -382,5 +450,108 @@ mod tests {
             assert_eq!(usage.validate(BillingScene::ImageGeneration).is_ok(), valid);
             assert!(usage.validate(BillingScene::Embedding).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod v5_tests {
+    use super::*;
+    use crate::{
+        cost::{
+            price_calculation::v5::{InputTotalV5, resolve_input_total},
+            rate_card::v5::*,
+        },
+        usage::v2::*,
+    };
+    fn profile() -> PriceProfileV5 {
+        PriceProfileV5 {
+            tier_mode: TierModeV5::InputTotalTokens,
+            base: PriceBandV5 {
+                min_basis_quantity: 0,
+                items: vec![PriceItemV5 {
+                    selector: PriceSelectorV2::Usage {
+                        key: TOKEN_INPUT_STANDARD,
+                    },
+                    unit_price: UnitPriceV5::Flat {
+                        amount_picos: 1_000_000,
+                    },
+                    charge_trigger: None,
+                }],
+            },
+            tiers: vec![],
+        }
+    }
+    #[test]
+    fn simulation_v5_keeps_nontext_input_and_unknown_basis_without_inventing_a_total_zero() {
+        let image = UsageQuantityKey {
+            modality: UsageModality::Image,
+            ..TOKEN_INPUT_STANDARD
+        };
+        for (value, expected) in [
+            (
+                SimulationQuantityValue::Known {
+                    quantity: "4".into(),
+                },
+                InputTotalV5::Known(4),
+            ),
+            (SimulationQuantityValue::Unknown {}, InputTotalV5::Unknown),
+        ] {
+            let input = SimulationUsage {
+                quantities: vec![SimulationQuantity { key: image, value }],
+                images: vec![],
+            };
+            let quantities = input
+                .normalized_quantities_v5(BillingScene::Conversation, &profile())
+                .unwrap();
+            assert_eq!(resolve_input_total(&quantities), expected);
+            assert!(!quantities.iter().any(|q| q.key == TOKEN_INPUT_TOTAL));
+        }
+    }
+    #[test]
+    fn simulation_v5_marks_aggregate_and_provider_totals_without_charging_them() {
+        let all = UsageQuantityKey {
+            modality: UsageModality::All,
+            ..TOKEN_INPUT_TOTAL
+        };
+        let provider = UsageQuantityKey {
+            purpose: UsagePurpose::ProviderTotal,
+            ..all
+        };
+        let input = SimulationUsage {
+            quantities: vec![
+                SimulationQuantity {
+                    key: all,
+                    value: SimulationQuantityValue::Known {
+                        quantity: "4".into(),
+                    },
+                },
+                SimulationQuantity {
+                    key: provider,
+                    value: SimulationQuantityValue::Known {
+                        quantity: "4".into(),
+                    },
+                },
+            ],
+            images: vec![],
+        };
+        let q = input
+            .normalized_quantities_v5(BillingScene::Conversation, &profile())
+            .unwrap();
+        assert_eq!(
+            q.iter().find(|q| q.key == all).unwrap().accounting_role,
+            UsageAccountingRole::Detail
+        );
+        assert_eq!(
+            q.iter()
+                .find(|q| q.key == provider)
+                .unwrap()
+                .accounting_role,
+            UsageAccountingRole::ReconciliationTotal
+        );
+        assert_eq!(resolve_input_total(&q), InputTotalV5::Known(4));
+        let empty = SimulationUsage::default()
+            .normalized_quantities_v5(BillingScene::Conversation, &profile())
+            .unwrap();
+        assert_eq!(resolve_input_total(&empty), InputTotalV5::Known(0));
     }
 }

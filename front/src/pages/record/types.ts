@@ -4,22 +4,21 @@ import type {
   DownstreamProtocol,
   RequestOperation,
   RequestRecordStatus,
+  RequestErrorCode,
+  RequestMoneyMetric,
   ResponseVisibility,
-  TransformAction,
-  TransformDiagnosticOutcome,
-  TransformFailureOrigin,
-  TransformIssueOutcome,
-  TransformReasonCode,
-  TransformSegment,
 } from "@/services/types";
 import type { OperationsView, OperationsGrouping, OperationsGroupKind, OperationsTrafficSource, OperationsResponseMode, OperationsFailureCategory } from "@/services/types/operationsStatistics";
 
 export type AllValue = "ALL";
-export type NullPredicateValue = "NULL" | "NOT_NULL";
 export type RequestedModelNamespaceFilter = "DIRECT" | "LOGICAL";
 export type RequestedModelVariantFilter = "BASE" | "SUFFIX";
 
 export interface RecordFilters {
+  money_metric: RequestMoneyMetric;
+  amount_min: string;
+  amount_max: string;
+  has_pricing_adjustment: AllValue | "true" | "false";
   view: AllValue | OperationsView;
   grouping: AllValue | OperationsGrouping;
   group_kind: AllValue | OperationsGroupKind;
@@ -45,22 +44,14 @@ export interface RecordFilters {
   status: AllValue | RequestRecordStatus;
   downstream_protocol: AllValue | DownstreamProtocol;
   visibility: AllValue | ResponseVisibility;
-  error_code: string;
+  error_code: AllValue | RequestErrorCode;
   received_at_from: string;
   received_at_to: string;
   total_duration_ms_min: string;
   total_duration_ms_max: string;
   known_token_lower_bound_min: string;
   known_token_lower_bound_max: string;
-  transform_outcome: AllValue | TransformDiagnosticOutcome;
-  transform_segment: AllValue | TransformSegment;
-  transform_issue_outcome: AllValue | TransformIssueOutcome;
-  transform_action: AllValue | TransformAction;
-  transform_reason_code: AllValue | TransformReasonCode;
-  transform_failure_origin:
-    | AllValue
-    | NullPredicateValue
-    | TransformFailureOrigin;
+
 }
 export interface FilterOption {
   value: string;

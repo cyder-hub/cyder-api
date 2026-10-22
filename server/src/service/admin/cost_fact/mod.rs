@@ -1,33 +1,17 @@
 use std::sync::Arc;
 
-use cyder_database::{
-    error::PersistenceError,
-    query_v2::{QueryV2Repository, RequestCostComponentV2, RequestCostSummaryV2},
-};
+use cyder_database::query_v2::v22::{RequestDetailV22, RequestQueryRepositoryV22};
+use cyder_domain::request_evidence::v22::SavedPriceAmountsV22;
 use serde::Serialize;
 
-use super::mutation::AdminMutationRunner;
-
-#[derive(Debug, thiserror::Error)]
-pub enum CostFactAdminError {
-    #[error("RequestRecord {request_id} was not found")]
-    RequestNotFound { request_id: String },
-    #[error("CostFact database operation failed")]
-    Database,
-}
-
-impl CostFactAdminError {
-    pub fn is_request_not_found(&self) -> bool {
-        matches!(self, Self::RequestNotFound { .. })
-    }
-}
+use super::{mutation::AdminMutationRunner, request_record::RequestRecordReadError};
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CostFactView {
-    pub request_id: String,
-    pub request_record_id: i64,
-    pub summary: RequestCostSummaryV2,
-    pub components: Vec<RequestCostComponentV2>,
+    #[serde(flatten)]
+    pub request: RequestDetailV22,
+    pub pricing: SavedPriceAmountsV22,
+    pub tool_pricing: Option<SavedPriceAmountsV22>,
 }
 
 pub struct CostFactAdminService {
@@ -44,28 +28,15 @@ impl CostFactAdminService {
         &self.mutation_runner
     }
 
-    pub async fn get(&self, request_id: &str) -> Result<CostFactView, CostFactAdminError> {
+    pub async fn get(&self, request_id: &str) -> Result<CostFactView, RequestRecordReadError> {
         let database = self.mutation_runner.database();
-        let request = QueryV2Repository::get_request(&database, request_id.to_owned())
-            .await
-            .map_err(|error| map_request_read_error(error, request_id))?;
-        let components = QueryV2Repository::load_cost_components(&database, request.record_id)
-            .await
-            .map_err(|_| CostFactAdminError::Database)?;
+        let request =
+            RequestQueryRepositoryV22::get_detail(&database, request_id.to_owned()).await?;
+        let (pricing, tool_pricing) = request.pricing_amounts()?;
         Ok(CostFactView {
-            request_id: request.request_id,
-            request_record_id: request.record_id,
-            summary: request.cost,
-            components,
+            request,
+            pricing,
+            tool_pricing,
         })
-    }
-}
-
-fn map_request_read_error(error: PersistenceError, request_id: &str) -> CostFactAdminError {
-    match error {
-        PersistenceError::NotFound(_) => CostFactAdminError::RequestNotFound {
-            request_id: request_id.to_owned(),
-        },
-        _ => CostFactAdminError::Database,
     }
 }

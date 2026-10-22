@@ -329,6 +329,32 @@ pub enum SelfStatisticsWalletObservation {
 }
 
 impl SelfStatisticsWalletObservation {
+    pub fn from_posted_request(
+        status: crate::request_evidence::v22::WalletSettlementStatusV22,
+        currency: AccountCurrency,
+        amount_picos: i64,
+        ledger_delta_picos: Option<i64>,
+    ) -> Result<Self, SelfStatisticsError> {
+        use crate::request_evidence::v22::WalletSettlementStatusV22::*;
+        if amount_picos < 0
+            || ledger_delta_picos
+                != if amount_picos > 0 {
+                    amount_picos.checked_neg()
+                } else {
+                    None
+                }
+            || status == NotRequired && amount_picos != 0
+            || status == Unsettled && amount_picos != 0
+        {
+            return Err(SelfStatisticsError::DebitMismatch);
+        }
+        Ok(Self::Debit(SelfStatisticsVerifiedDebit {
+            amount_picos,
+            currency,
+            partial: matches!(status, PartiallySettled | Unsettled),
+        }))
+    }
+
     pub fn from_settlement(
         status: CreditSettlementStatus,
         currency: AccountCurrency,

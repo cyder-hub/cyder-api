@@ -217,8 +217,8 @@ pub struct CachePublishedVersionSnapshot {
 
 impl CachePublishedVersionSnapshot {
     pub fn from_persisted(
-        root: &cyder_domain::cost::rate_card::v4::RateCardRootV4,
-        version: &cyder_domain::cost::rate_card::v4::RateCardVersionV4,
+        root: &cyder_domain::cost::rate_card::v5::RateCardRootV5,
+        version: &cyder_domain::cost::rate_card::v5::RateCardVersionV5,
     ) -> Self {
         Self {
             rate_card_id: root.id,
@@ -235,11 +235,15 @@ impl CachePublishedVersionSnapshot {
 
     pub fn try_into_rating_snapshot(
         self,
-    ) -> Result<cyder_domain::cost::rate_card::v4::ValidatedPricingPayloadV4, String> {
+    ) -> Result<cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5, String> {
+        let currency = cyder_domain::cost::rate_card::CurrencyCode::parse(&self.currency_code)
+            .map_err(|e| e.to_string())?;
+        cyder_domain::cost::rate_card::v5::validate_pricing_currency(&currency)
+            .map_err(|e| e.to_string())?;
         let digest = cyder_domain::canonical::ContentDigest::try_from_slice(&self.payload_hash)
             .map_err(|error| error.to_string())?;
         if self.pricing_schema_version
-            != cyder_domain::cost::rate_card::v4::PRICING_V4_SCHEMA_VERSION
+            != cyder_domain::cost::rate_card::v5::PRICING_V5_SCHEMA_VERSION
         {
             return Err("unsupported cached Pricing schema version".to_string());
         }
@@ -253,7 +257,7 @@ impl CachePublishedVersionSnapshot {
             "HOSTED_IMAGE_TOOL" => cyder_domain::model::BillingScene::HostedImageTool,
             _ => return Err("invalid cached BillingScene".to_string()),
         };
-        cyder_domain::cost::rate_card::v4::ValidatedPricingPayloadV4::decode(
+        cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5::decode(
             scene,
             self.pricing_schema_version,
             self.schedule_id,
@@ -525,11 +529,12 @@ mod tests {
     };
     use cyder_domain::cost::rate_card::{
         ChargeTrigger,
-        v2::{PriceBandV2, PriceItemV2, PriceSelectorV2, UnitPriceV2},
-        v4::{
-            PRICING_V4_SCHEMA_VERSION, PriceProfileV4, PricingPayloadV4, TierModeV4,
-            ValidatedPricingPayloadV4,
+        v2::PriceSelectorV2,
+        v5::{
+            PRICING_V5_SCHEMA_VERSION, PriceProfileV5, PricingPayloadV5, TierModeV5,
+            ValidatedPricingPayloadV5,
         },
+        v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
     };
     use cyder_domain::{enums::ProviderApiKeyMode, model::BillingScene};
 
@@ -667,20 +672,17 @@ mod tests {
         assert_eq!(decoded.resolve(200).unwrap().version_id, 102);
         assert!(decoded.resolve(99).is_err());
 
-        let pricing = ValidatedPricingPayloadV4::try_new(
+        let pricing = ValidatedPricingPayloadV5::try_new(
             BillingScene::Conversation,
             None,
-            PricingPayloadV4 {
-                standard: Some(PriceProfileV4 {
-                    tier_mode: TierModeV4::None,
-                    base: PriceBandV2 {
+            PricingPayloadV5 {
+                standard: Some(PriceProfileV5 {
+                    tier_mode: TierModeV5::None,
+                    base: PriceBandV5 {
                         min_basis_quantity: 0,
-                        items: vec![PriceItemV2 {
+                        items: vec![PriceItemV5 {
                             selector: PriceSelectorV2::RequestCount,
-                            unit_price: UnitPriceV2::Flat {
-                                amount_picos: 25,
-                                pricing_quantity: 1,
-                            },
+                            unit_price: UnitPriceV5::Flat { amount_picos: 25 },
                             charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
                         }],
                     },
@@ -696,7 +698,7 @@ mod tests {
             billing_scene: "CONVERSATION".to_string(),
             currency_code: "USD".to_string(),
             effective_from: 200,
-            pricing_schema_version: PRICING_V4_SCHEMA_VERSION,
+            pricing_schema_version: PRICING_V5_SCHEMA_VERSION,
             schedule_id: None,
             pricing_payload: pricing.canonical().to_string(),
             payload_hash: pricing.digest().as_bytes().to_vec(),

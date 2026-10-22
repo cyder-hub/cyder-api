@@ -10,35 +10,41 @@ use cyder_database::statistics::{
     },
 };
 use cyder_domain::statistics::{
-    KnownQuantity, TokenTotals, buckets::StatisticsBucket, comparison::*, operations::*, quality::*,
+    KnownQuantity, TokenTotals,
+    buckets::StatisticsBucket,
+    comparison::*,
+    operations::*,
+    quality::*,
+    v22::{RequestUsageTotalsV22, StatisticsTotalsV22},
 };
 use serde_json::{Value, json};
 
 fn quantity(v: KnownQuantity) -> Value {
-    json!({"known_sum":v.known_sum.to_string(),"known_samples":v.known_samples,"unknown_samples":v.unknown_samples})
+    json!({"known_sum":v.known_sum.to_string(),"known_samples":v.known_samples.to_string(),"unknown_samples":v.unknown_samples.to_string()})
 }
-fn tokens(v: TokenTotals) -> Result<Value, String> {
+fn tokens(v: TokenTotals, summary: &RequestUsageTotalsV22) -> Result<Value, String> {
     Ok(json!({
         "uncached_input":quantity(v.uncached_input),"cache_write_input":quantity(v.cache_write_input),
         "cache_read_input":quantity(v.cache_read_input),"output":quantity(v.output),
-        "input_known_lower_bound":v.input_known_lower_bound().map_err(|e|e.to_string())?.to_string(),
-        "total_known_lower_bound":v.total_known_lower_bound().map_err(|e|e.to_string())?.to_string(),
-        "cache_ratio":{"read_tokens":v.cache_ratio.read_tokens.to_string(),"total_input_tokens":v.cache_ratio.total_input_tokens.to_string(),"valid_components":v.cache_ratio.valid_components}
+        "input_known_lower_bound":summary.input_tokens.known_sum.to_string(),
+        "total_known_lower_bound":summary.known_token_lower_bound.known_sum.to_string(),
+        "cache_ratio":{"read_tokens":v.cache_ratio.read_tokens.to_string(),"total_input_tokens":v.cache_ratio.total_input_tokens.to_string(),"valid_samples":v.cache_ratio.valid_components.to_string()}
     }))
 }
+fn usage(v: &RequestUsageTotalsV22) -> Value {
+    json!({"known_token_lower_bound":quantity(v.known_token_lower_bound),"input_tokens":quantity(v.input_tokens),"cache_read_input_tokens":quantity(v.cache_read_input_tokens),"output_tokens":quantity(v.output_tokens),"input_images":quantity(v.input_images),"output_images":quantity(v.output_images),"cache_ratio":{"read_tokens":v.cache_ratio.read_tokens.to_string(),"total_input_tokens":v.cache_ratio.total_input_tokens.to_string(),"valid_samples":v.cache_ratio.valid_components.to_string()}})
+}
 fn gaps(v: OperationsGapCounts) -> Value {
-    json!({"unpriced":v.unpriced,"unknown_usage":v.unknown_usage,"missing_fx":v.missing_fx,
-        "pending_settlement":v.pending_settlement,"uncertain_settlement":v.uncertain_settlement,
-        "unclassified_policy":v.unclassified_policy})
+    json!({"unpriced":v.unpriced.to_string(),"unknown_usage":v.unknown_usage.to_string(),"uncertain_settlement":v.uncertain_settlement.to_string()})
 }
 fn money(v: &OperationsMoneyTotals) -> Value {
     json!({
         "source_picos":v.source_picos.iter().map(|(c,a)|(c.as_str().to_owned(),Value::String(a.to_string()))).collect::<serde_json::Map<_,_>>(),
         "known_usd_picos":v.known_usd_picos.to_string(),
         "usd_value_picos":(v.affected_requests==0 && v.affected_components==0).then(||v.known_usd_picos.to_string()),
-        "known_source_components":v.known_source_components,"known_usd_components":v.known_usd_components,
-        "unknown_amount_components":v.unknown_amount_components,"excluded_components":v.excluded_components,
-        "affected_requests":v.affected_requests,"affected_components":v.affected_components,
+        "known_source_components":v.known_source_components.to_string(),"known_usd_components":v.known_usd_components.to_string(),
+        "unknown_amount_components":v.unknown_amount_components.to_string(),"excluded_components":v.excluded_components.to_string(),
+        "affected_requests":v.affected_requests.to_string(),"affected_components":v.affected_components.to_string(),
         "request_gaps":gaps(v.request_gaps),"component_gaps":gaps(v.component_gaps),
         "complete":v.affected_requests==0 && v.affected_components==0,
     })
@@ -46,10 +52,10 @@ fn money(v: &OperationsMoneyTotals) -> Value {
 fn wallet(v: &OperationsWalletTotals) -> Value {
     json!({
         "currencies":v.currencies.iter().map(|(currency,totals)|(currency.as_str().to_owned(),json!({
-            "known_debit_picos":totals.known_debit_picos.to_string(),"known_requests":totals.known_requests,
-            "unknown_requests":totals.unknown_requests,"pending_requests":totals.pending_requests,"partial_requests":totals.partial_requests,
+            "known_debit_picos":totals.known_debit_picos.to_string(),"known_requests":totals.known_requests.to_string(),
+            "unknown_requests":totals.unknown_requests.to_string(),"partial_requests":totals.partial_requests.to_string(),
         }))).collect::<serde_json::Map<_,_>>(),
-        "unknown_requests":v.unknown_requests,"pending_requests":v.pending_requests,"excluded_requests":v.excluded_requests,
+        "unknown_requests":v.unknown_requests.to_string(),"excluded_requests":v.excluded_requests.to_string(),
     })
 }
 fn ratio(v: Option<QualityRatio>) -> Value {
@@ -59,32 +65,35 @@ fn ratio(v: Option<QualityRatio>) -> Value {
 fn quantile(v: Option<QualityQuantile>) -> Value {
     v.map(|v| {
         json!({"lower_ms":v.lower_ms,"upper_ms":v.upper_ms,"overflow":v.overflow,
-        "sample_count":v.sample_count,"rank":v.rank,"unstable":v.unstable})
+        "sample_count":v.sample_count.to_string(),"rank":v.rank.to_string(),"unstable":v.unstable})
     })
     .unwrap_or(Value::Null)
 }
 fn timing(v: &QualityMetric) -> Value {
     let h = v.histogram.snapshot();
-    json!({"valid_samples":h.count,"missing_samples":v.missing_samples,"not_applicable_samples":v.not_applicable_samples,
+    json!({"valid_samples":h.count.to_string(),"missing_samples":v.missing_samples.to_string(),"not_applicable_samples":v.not_applicable_samples.to_string(),
         "sum_ms":h.sum_ms.to_string(),"min_ms":h.min_ms,"max_ms":h.max_ms,"mean_ms":ratio(v.histogram.mean_ms()),
         "p95":quantile(v.histogram.quantile(QualityPercentile::P95)),"p99":quantile(v.histogram.quantile(QualityPercentile::P99))})
+}
+fn output_rate(rate: QualityOutputRate) -> Result<Value, String> {
+    Ok(
+        json!({"output_tokens":rate.output_tokens.to_string(),"interval_ms":rate.interval_ms.to_string(),"valid_samples":rate.valid_samples.to_string(),"missing_samples":rate.missing_samples.to_string(),"not_applicable_samples":rate.not_applicable_samples.to_string(),"tokens_per_second":ratio(rate.tokens_per_second().map_err(|e|e.to_string())?)}),
+    )
 }
 fn totals(v: &StatisticsOperationsTotals) -> Result<Value, String> {
     let q = &v.quality;
     let r = v.totals.requests;
     Ok(json!({
-        "requests":{"total":r.total().map_err(|e|e.to_string())?,"success":r.success,"error":r.error,"cancelled":r.cancelled},
-        "component_count":v.totals.component_count,"tokens":tokens(v.totals.tokens)?,
-        "quantities":v.totals.usage.quantities.iter().map(|(key,value)|json!({"key":key,"quantity":quantity(*value)})).collect::<Vec<_>>(),
+        "requests":{"total":r.total().map_err(|e|e.to_string())?.to_string(),"success":r.success.to_string(),"error":r.error.to_string(),"cancelled":r.cancelled.to_string()},
+        "owner_count":v.totals.owner_count.to_string(),"usage":usage(&v.totals.usage),"tokens":tokens(v.totals.tokens, &v.totals.usage)?,
+        "quantities":v.totals.quantities.iter().map(|(key,value)|json!({"key":key,"quantity":quantity(*value)})).collect::<Vec<_>>(),
         "valuation":money(&v.totals.valuation),"cost":money(&v.totals.cost),
-        "wallet":v.totals.wallet.as_ref().map(wallet),"wallet_usd":v.wallet_usd.as_ref().map(money),
+        "wallet":v.totals.wallet.as_ref().map(wallet),"wallet_usd":money(&v.totals.wallet_usd),
         "quality":{"scope":"PARENT_REQUEST","definition":OperationsDefinition::CURRENT,
             "total_duration":timing(&q.total_duration),"first_response":timing(&q.first_response),"ttft":timing(&q.ttft),
-            "output_rate":{"output_tokens":q.output_rate.output_tokens.to_string(),"interval_ms":q.output_rate.interval_ms.to_string(),
-                "valid_samples":q.output_rate.valid_samples,"missing_samples":q.output_rate.missing_samples,"not_applicable_samples":q.output_rate.not_applicable_samples,
-                "tokens_per_second":ratio(q.output_rate.tokens_per_second().map_err(|e|e.to_string())?)},
-            "invalid_timing_count":v.invalid_timing_count,"upstream_429_count":v.upstream_429_count,
-            "upstream_availability_failure_count":v.upstream_availability_failure_count},
+            "generation_output_rate":output_rate(q.output_rate)?,"end_to_end_output_rate":output_rate(q.end_to_end_output_rate)?,
+            "invalid_timing_count":v.invalid_timing_count.to_string(),"upstream_429_count":v.upstream_429_count.to_string(),
+            "upstream_availability_failure_count":v.upstream_availability_failure_count.to_string()},
     }))
 }
 fn period(v: &StatisticsOperationsPeriod, buckets: &[StatisticsBucket]) -> Result<Value, String> {
@@ -128,7 +137,7 @@ fn money_value(v: &StatisticsOperationsTotals, metric: OperationsMoneyMetric) ->
     let m = match metric {
         OperationsMoneyMetric::Valuation => &v.totals.valuation,
         OperationsMoneyMetric::Cost => &v.totals.cost,
-        OperationsMoneyMetric::WalletDebit => v.wallet_usd.as_ref()?,
+        OperationsMoneyMetric::WalletDebit => &v.totals.wallet_usd,
     };
     (m.affected_requests == 0 && m.affected_components == 0)
         .then(|| u128::try_from(m.known_usd_picos).ok())
@@ -164,10 +173,10 @@ pub(super) fn page(
     Ok(json!({
         "schema_version":1,"definition":OperationsDefinition::CURRENT,"timezone":plan.timezone.name(),"snapshot_ms":plan.snapshot_ms,
         "resources":{"providers":v.resources.providers,"models":v.resources.models,"users":v.resources.users,"enabled_users":v.resources.enabled_users},
-        "lifetime":{"request_count":v.lifetime.request_count,"success_count":v.lifetime.success_count,"error_count":v.lifetime.error_count,"cancelled_count":v.lifetime.cancelled_count,
-            "uncached_input_sum":v.lifetime.uncached_input_sum.to_string(),"cache_write_input_sum":v.lifetime.cache_write_input_sum.to_string(),"cache_read_input_sum":v.lifetime.cache_read_input_sum.to_string(),"output_sum":v.lifetime.output_sum.to_string(),
-            "cache_ratio_read_sum":v.lifetime.cache_ratio_read_sum.to_string(),"cache_ratio_input_sum":v.lifetime.cache_ratio_input_sum.to_string(),"cache_ratio_valid_count":v.lifetime.cache_ratio_valid_count},
-        "view":selection.view,"grouping":selection.grouping,"metric":selection.money_metric,"filters":wire_filters(selection.filters),"granularity":v.plan.granularity,
+        "lifetime":{"request_count":v.lifetime.request_count.to_string(),"success_count":v.lifetime.success_count.to_string(),"error_count":v.lifetime.error_count.to_string(),"cancelled_count":v.lifetime.cancelled_count.to_string(),
+            "input_sum":v.lifetime.input_sum.to_string(),"known_token_lower_bound":v.lifetime.known_token_lower_bound.to_string(),"cache_read_input_sum":v.lifetime.cache_read_input_sum.to_string(),"output_sum":v.lifetime.output_sum.to_string(),
+            "cache_ratio_read_sum":v.lifetime.cache_ratio_read_sum.to_string(),"cache_ratio_input_sum":v.lifetime.cache_ratio_input_sum.to_string(),"cache_ratio_valid_count":v.lifetime.cache_ratio_valid_count.to_string()},
+        "include_usage_details":v.usage_details_included,"view":selection.view,"grouping":selection.grouping,"metric":selection.money_metric,"filters":wire_filters(selection.filters),"granularity":v.plan.granularity,
         "current":period(&v.current,&v.plan.current_buckets)?,"previous":previous,
         "comparison":{"comparable":v.comparison.comparable,"reasons":comparison_reasons(&v.comparison)?,
             "previous_unavailable":previous_unavailable,"length_differs":v.comparison.length_differs,
@@ -200,8 +209,8 @@ mod tests {
         metric.add(QualitySample::NotApplicable).unwrap();
         let encoded = timing(&metric);
         assert_eq!(encoded["sum_ms"], "900");
-        assert_eq!(encoded["missing_samples"], 1);
-        assert_eq!(encoded["not_applicable_samples"], 1);
+        assert_eq!(encoded["missing_samples"], "1");
+        assert_eq!(encoded["not_applicable_samples"], "1");
         assert_eq!(
             encoded["mean_ms"],
             json!({"numerator":"900","denominator":"1"})
@@ -216,15 +225,14 @@ mod tests {
             .unwrap();
         assert_eq!(timing(&metric)["p99"]["overflow"], true);
         let empty = StatisticsOperationsTotals {
-            totals: OperationsTotals::empty(OperationsView::Component),
+            totals: StatisticsTotalsV22::empty(OperationsView::Component),
             quality: OperationsQualityTotals::default(),
-            wallet_usd: None,
             invalid_timing_count: 0,
             upstream_429_count: 0,
             upstream_availability_failure_count: 0,
         };
         let encoded = totals(&empty).unwrap();
-        assert!(encoded["wallet"].is_null() && encoded["wallet_usd"].is_null());
+        assert!(encoded["wallet"].is_null() && encoded["wallet_usd"].is_object());
         assert_eq!(encoded["quality"]["scope"], "PARENT_REQUEST");
         assert!(encoded["quality"]["ttft"]["p95"].is_null());
     }

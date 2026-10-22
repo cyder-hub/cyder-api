@@ -27,7 +27,10 @@ fn wallet_evidence_keeps_requested_and_actual_zero_amounts_and_rejects_invalid_d
         OperationId::new(501).unwrap(),
         actor(7, UserRole::Admin),
         OperationKind::UserWalletAdjust,
-        OperationTarget::UserWallet { user_id: 8, id: 9 },
+        OperationTarget::UserWallet {
+            user_id: 8,
+            id: Some(9),
+        },
         zero.clone(),
         100,
         Some(2),
@@ -1046,5 +1049,46 @@ fn provider_current_summary_excludes_retired_balance_while_old_records_stay_read
     assert_eq!(
         OperationKind::ProviderUpdate.permission(),
         crate::user::UserOperation::ProviderManagement
+    );
+}
+
+#[test]
+fn user_owned_audit_targets_preserve_only_real_historical_ids() {
+    for kind in ["USER_WALLET", "USER_PLAN"] {
+        for (wire, historical) in [
+            (serde_json::json!({"kind":kind,"user_id":8}), None),
+            (
+                serde_json::json!({"kind":kind,"user_id":8,"id":900}),
+                Some(900),
+            ),
+        ] {
+            let target: OperationTarget = serde_json::from_value(wire.clone()).unwrap();
+            target.validate().unwrap();
+            assert_eq!(target.user_id(), Some(8));
+            assert_eq!(serde_json::to_value(&target).unwrap(), wire);
+            match target {
+                OperationTarget::UserWallet { id, .. } | OperationTarget::UserPlan { id, .. } => {
+                    assert_eq!(id, historical)
+                }
+                _ => unreachable!(),
+            }
+        }
+        for wire in [
+            serde_json::json!({"kind":kind,"user_id":0}),
+            serde_json::json!({"kind":kind,"user_id":8,"id":0}),
+        ] {
+            assert!(
+                serde_json::from_value::<OperationTarget>(wire)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+    }
+    assert!(
+        serde_json::from_value::<OperationTarget>(
+            serde_json::json!({"kind":"USER_KEY","user_id":8})
+        )
+        .is_err()
     );
 }

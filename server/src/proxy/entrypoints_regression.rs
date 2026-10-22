@@ -335,7 +335,9 @@ async fn downstream_api_baseline_balance_stays_outside_proxy_surface() {
         );
         let body = json_body(response).await;
         if status == StatusCode::OK {
-            assert!(body["balance"].is_string());
+            assert!(body["balance_picos"].is_string());
+            assert!(body.get("balance").is_none());
+            assert!(body.get("balance_number").is_none());
         } else {
             assert_eq!(body["error"]["code"], "INVALID_REQUEST");
         }

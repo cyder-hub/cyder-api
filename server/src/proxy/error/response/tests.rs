@@ -1028,7 +1028,7 @@ async fn credit_balance_exhausted_has_exact_four_protocol_safe_detail_golden() {
         let body = response_body(response).await;
         let credit = json!({
             "currency": "USD",
-            "available_amount_micros": -2,
+            "available_amount_picos": "-2",
             "next_replenishment_at": 1_900_000_000_000_i64
         });
         let expected = match protocol {
@@ -1069,7 +1069,7 @@ async fn credit_balance_exhausted_has_exact_four_protocol_safe_detail_golden() {
                         {
                             "@type": "type.googleapis.com/cyder.gateway.CreditBalance",
                             "currency": "USD",
-                            "available_amount_micros": -2,
+                            "available_amount_picos": "-2",
                             "next_replenishment_at": 1_900_000_000_000_i64
                         }
                     ]

@@ -44,34 +44,52 @@ async fn r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model(
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["output"][0]["type"], "image_generation_call");
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         fixture.app_state.flush_request_records().await;
-        let record = QueryV2Repository::get_request(fixture.database(), request_id)
-            .await
-            .unwrap();
-        let components =
-            QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
-                .await
-                .unwrap();
-        assert_eq!(components.len(), 2);
-        assert_eq!(components[1].component_role, "HOSTED_IMAGE_TOOL");
-        assert_eq!(components[1].model_id, tool_id);
-        let images = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-            .await
-            .unwrap();
+        let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+            fixture.database(),
+            request_id,
+        )
+        .await
+        .unwrap();
+        assert!(record.billing.billing_profile_version_id.is_some());
+        assert!(
+            record
+                .billing
+                .tool
+                .as_ref()
+                .unwrap()
+                .billing_profile_version_id
+                .is_some()
+        );
+        assert_eq!(record.summary.display.tool_model_id, Some(tool_id));
+        assert_eq!(
+            record.history.tool.as_ref().unwrap().scene,
+            BillingScene::HostedImageTool
+        );
+        let images = record
+            .billing
+            .tool
+            .iter()
+            .flat_map(|tool| tool.images.iter())
+            .collect::<Vec<_>>();
         assert_eq!(
             images
                 .iter()
-                .filter(|image| image.component_ordinal == 2 && image.result_class == "FINAL")
+                .filter(
+                    |image| image.result_class == cyder_domain::usage::v2::ImageResultClass::Final
+                )
                 .count(),
             1
         );
-        assert!(
-            images
-                .iter()
-                .all(|image| image.width.is_none() && image.height.is_none())
-        );
+        assert!(images.iter().all(|image| {
+            image
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.dimensions.as_ref())
+                .is_none()
+        }));
     }
     let captured = upstream.requests().await;
     assert_eq!(captured.len(), 4);
@@ -330,39 +348,46 @@ async fn r105_r109_xai_image_tool_multiple_calls_and_no_call_have_distinct_facts
         })).await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         fixture.app_state.flush_request_records().await;
-        let record = QueryV2Repository::get_request(fixture.database(), request_id)
-            .await
-            .unwrap();
-        let images = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-            .await
-            .unwrap();
+        let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+            fixture.database(),
+            request_id,
+        )
+        .await
+        .unwrap();
+        let images = record
+            .billing
+            .tool
+            .iter()
+            .flat_map(|tool| tool.images.iter())
+            .collect::<Vec<_>>();
         assert_eq!(
             images
                 .iter()
-                .filter(|image| image.component_ordinal == 2 && image.result_class == "FINAL")
+                .filter(
+                    |image| image.result_class == cyder_domain::usage::v2::ImageResultClass::Final
+                )
                 .count(),
             expected
         );
-        let quantities =
-            QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-                .await
-                .unwrap();
-        assert!(
-            quantities
-                .iter()
-                .any(|quantity| quantity.component_ordinal == 2
-                    && quantity.measure == "IMAGE"
-                    && quantity.direction == "OUTPUT"
-                    && quantity
-                        .quantity
-                        .as_deref()
-                        .map(|v| v.parse::<i64>().unwrap())
-                        == Some(expected as i64)),
-            "{quantities:?}"
-        );
+        if expected == 0 {
+            assert!(
+                record.billing.tool.is_none(),
+                "a configured tool without a call has no executed tool fact"
+            );
+            assert!(record.summary.tool.tool_model_version_id.is_none());
+        } else {
+            let tool = record.billing.tool.as_ref().unwrap();
+            assert!(
+                tool.usage.iter().any(|q| q.measure == UsageMeasure::Image
+                    && q.direction == UsageDirection::Output
+                    && q.quantity.map(|n| n.get()) == Some(expected as i64)),
+                "{:?}",
+                tool.usage
+            );
+        }
         assert_eq!(upstream.requests().await.len(), 1);
         upstream.stop().await;
         fixture.close().await;
@@ -418,19 +443,25 @@ async fn r105_r109_xai_image_tool_stream_deduplicates_final_and_records_failed_t
         String::from_utf8_lossy(&bytes)
     );
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id)
-        .await
-        .unwrap();
-    let images = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id,
+    )
+    .await
+    .unwrap();
+    let images = record
+        .billing
+        .tool
+        .iter()
+        .flat_map(|tool| tool.images.iter())
+        .collect::<Vec<_>>();
     assert_eq!(
         images
             .iter()
-            .filter(|image| image.component_ordinal == 2 && image.result_class == "FINAL")
+            .filter(|image| image.result_class == cyder_domain::usage::v2::ImageResultClass::Final)
             .count(),
         1
     );
@@ -480,16 +511,26 @@ async fn r105_r109_xai_image_tool_failed_stream_preserves_dispatch_without_final
     assert!(String::from_utf8_lossy(&bytes).contains("response.failed"));
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id)
-        .await
-        .unwrap();
-    let images = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
-    assert!(images.iter().all(|image| image.result_class != "FINAL"));
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id,
+    )
+    .await
+    .unwrap();
+    let images = record
+        .billing
+        .tool
+        .iter()
+        .flat_map(|tool| tool.images.iter())
+        .collect::<Vec<_>>();
+    assert!(
+        images
+            .iter()
+            .all(|image| image.result_class != cyder_domain::usage::v2::ImageResultClass::Final)
+    );
     upstream.stop().await;
     fixture.close().await;
 }
@@ -524,24 +565,41 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
     assert_eq!(response.status(), StatusCode::OK);
     drop(response);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "CANCELLED", true)
+        .assert_v22(&request_id, "CONVERSATION", "CANCELLED", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id)
-        .await
-        .unwrap();
-    let components = QueryV2Repository::load_cost_components(fixture.database(), record.record_id)
-        .await
-        .unwrap();
-    assert_eq!(components.len(), 2);
-    assert_eq!(components[1].model_id, tool_id);
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id,
+    )
+    .await
+    .unwrap();
+    assert!(
+        record.billing.tool.is_none(),
+        "cancel before any tool event must not create a tool fact"
+    );
+    assert!(record.summary.tool.tool_model_version_id.is_none());
+    let saved_host = cyder_database::catalog_v2::CatalogV2Repository::get_model(
+        fixture.database(),
+        fixture.physical_model_id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        record.summary.record.model_version_id,
+        Some(saved_host.current.id)
+    );
+    assert_eq!(
+        saved_host.current.default_image_tool_model_id,
+        Some(tool_id),
+        "the exact saved immutable host version retains the dispatch binding"
+    );
     assert_eq!(upstream.requests().await.len(), 1);
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state
-        .admin()
-        .auth
-        .bootstrap("cancelled statistics password")
+        .auth()
+        .bootstrap_admin("cancelled statistics password")
         .await
         .unwrap();
     let page = super::accounting::manager_usage(
@@ -553,9 +611,9 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
         json!({}),
     )
     .await;
-    assert_eq!(page["current"]["totals"]["requests"]["total"], 1);
-    assert_eq!(page["current"]["totals"]["requests"]["cancelled"], 1);
-    assert_eq!(page["current"]["totals"]["requests"]["error"], 0);
+    assert_eq!(page["current"]["totals"]["requests"]["total"], "1");
+    assert_eq!(page["current"]["totals"]["requests"]["cancelled"], "1");
+    assert_eq!(page["current"]["totals"]["requests"]["error"], "0");
     upstream.stop().await;
     fixture.close().await;
 }
@@ -589,15 +647,21 @@ async fn r105_r109_xai_image_tool_unusable_final_payload_fails_after_one_dispatc
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id)
-        .await
-        .unwrap();
-    let images = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id,
+    )
+    .await
+    .unwrap();
+    let images = record
+        .billing
+        .tool
+        .iter()
+        .flat_map(|tool| tool.images.iter())
+        .collect::<Vec<_>>();
     assert!(images.is_empty());
     upstream.stop().await;
     fixture.close().await;

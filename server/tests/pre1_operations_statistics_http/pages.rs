@@ -24,9 +24,9 @@ fn source_scope(range: &Value, filters: &Value) -> String {
     for (field, column) in [
         ("user_id", "r.user_id"),
         ("api_key_id", "r.api_key_id"),
-        ("primary_model_id", "e.model_id"),
-        ("physical_model_id", "e.model_id"),
-        ("provider_id", "e.provider_id"),
+        ("primary_model_id", "r.model_id"),
+        ("physical_model_id", "r.model_id"),
+        ("provider_id", "r.provider_id"),
     ] {
         if let Some(value) = filters[field].as_str() {
             let id = value.parse::<i64>().unwrap();
@@ -39,15 +39,16 @@ fn source_scope(range: &Value, filters: &Value) -> String {
     scope
 }
 
-fn verify_period(db: &str, period: &Value, view: &str, filters: &Value) {
+fn verify_period(db: &str, period: &Value, view: &str, filters: &Value, details: bool) {
     let scope = source_scope(&period["range"], filters);
     let from = format!(
-        "FROM request_record r JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY' WHERE {scope}"
+        "FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE {scope}"
     );
     let expected = scalar(db, format!("SELECT COUNT(*) AS value {from}"));
     let totals = &period["totals"];
     assert_eq!(
-        totals["requests"]["total"], expected,
+        totals["requests"]["total"],
+        expected.to_string(),
         "source scope {scope}"
     );
     for (field, status) in [
@@ -61,17 +62,21 @@ fn verify_period(db: &str, period: &Value, view: &str, filters: &Value) {
                 db,
                 format!("SELECT COUNT(*) AS value {from} AND r.status='{status}'")
             )
+            .to_string()
         );
     }
     // The production diagnostic fixture has one actual PRIMARY component per root.
-    assert_eq!(totals["component_count"], expected);
+    assert_eq!(totals["owner_count"], expected.to_string());
     let output = scalar(
         db,
-        format!(
-            "SELECT COALESCE(SUM(q.quantity),0) AS value FROM request_usage_quantity q JOIN request_record r ON r.record_id=q.request_record_id JOIN request_execution_component e ON e.request_record_id=r.record_id AND e.component_role='PRIMARY' WHERE {scope} AND q.measure='TOKEN' AND q.direction='OUTPUT' AND q.modality='TEXT' AND q.purpose='STANDARD' AND q.observation_scope='COMPONENT' AND q.accounting_role IN ('CHARGEABLE','BILLABLE_LEAF') AND q.availability='KNOWN'"
-        ),
+        format!("SELECT COALESCE(SUM(d.known_output_tokens),0) AS value {from}"),
     );
-    assert_eq!(totals["tokens"]["output"]["known_sum"], output.to_string());
+    if view == "COMPONENT" && !details {
+        assert_eq!(totals["tokens"]["output"]["known_samples"], "0");
+        assert_eq!(totals["tokens"]["output"]["unknown_samples"], "0");
+    } else {
+        assert_eq!(totals["tokens"]["output"]["known_sum"], output.to_string());
+    }
     let quality = &totals["quality"];
     assert_eq!(quality["scope"], "PARENT_REQUEST");
     assert!(quality.get("combination_ttft").is_none());
@@ -88,17 +93,20 @@ fn verify_period(db: &str, period: &Value, view: &str, filters: &Value) {
                 "SELECT COALESCE(SUM(r.total_duration_ms),0) AS value {from} AND r.status='SUCCESS' AND r.total_duration_ms>=0"
             ),
         );
-        assert_eq!(quality["total_duration"]["valid_samples"], count);
+        assert_eq!(
+            quality["total_duration"]["valid_samples"],
+            count.to_string()
+        );
         assert_eq!(quality["total_duration"]["sum_ms"], duration.to_string());
         assert_eq!(
-            quality["ttft"]["valid_samples"], 0,
+            quality["ttft"]["valid_samples"], "0",
             "actual non-streaming roots have no streaming TTFT"
         );
     } else {
-        assert!(totals["wallet"].is_null() && totals["wallet_usd"].is_null());
-        assert_eq!(quality["total_duration"]["valid_samples"], 0);
+        assert!(totals["wallet"].is_null() && totals["wallet_usd"].is_object());
+        assert_eq!(quality["total_duration"]["valid_samples"], "0");
         assert_eq!(
-            quality["ttft"]["valid_samples"], 0,
+            quality["ttft"]["valid_samples"], "0",
             "tool latency is never invented"
         );
     }
@@ -106,7 +114,13 @@ fn verify_period(db: &str, period: &Value, view: &str, filters: &Value) {
         .as_array()
         .unwrap()
         .iter()
-        .map(|v| v["totals"]["requests"]["total"].as_u64().unwrap())
+        .map(|v| {
+            v["totals"]["requests"]["total"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+        })
         .sum();
     assert_eq!(trend_total, expected as u64);
 }
@@ -121,7 +135,7 @@ pub(super) async fn verify(
 ) {
     for view in ["REQUEST", "COMPONENT"] {
         for grouping in ["PHYSICAL", "LOGICAL"] {
-            let payload = json!({"range":range,"view":view,"grouping":grouping,"filters":filters,"model_page":{"limit":1},"order":"REQUESTS","expected_definition":definition});
+            let payload = json!({"range":range,"view":view,"grouping":grouping,"filters":filters,"model_page":{"limit":1},"order":"REQUESTS","include_usage_details":true,"expected_definition":definition});
             let mut reference = None;
             for metric in ["VALUATION", "COST", "WALLET_DEBIT"] {
                 let mut input = payload.clone();
@@ -136,10 +150,6 @@ pub(super) async fn verify(
                     ),
                 )
                 .await;
-                if view == "COMPONENT" && metric == "WALLET_DEBIT" {
-                    assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
-                    continue;
-                }
                 assert_eq!(status, StatusCode::OK, "{response}");
                 assert!(no_store);
                 assert_wire("PageEnvelope", &response);
@@ -147,8 +157,20 @@ pub(super) async fn verify(
                 assert_eq!(page["view"], view);
                 assert_eq!(page["grouping"], grouping);
                 assert_eq!(page["definition"], *definition);
-                verify_period(db, &page["current"], view, &filters);
-                verify_period(db, &page["previous"], view, &filters);
+                verify_period(
+                    db,
+                    &page["current"],
+                    view,
+                    &filters,
+                    page["include_usage_details"].as_bool().unwrap(),
+                );
+                verify_period(
+                    db,
+                    &page["previous"],
+                    view,
+                    &filters,
+                    page["include_usage_details"].as_bool().unwrap(),
+                );
                 assert_eq!(
                     page["previous"]["range"]["end_ms"],
                     page["current"]["range"]["start_ms"]
@@ -218,8 +240,20 @@ pub(super) async fn verify(
             assert_eq!(status, StatusCode::OK, "{home}");
             assert!(no_store);
             assert_wire("PageEnvelope", &home);
-            verify_period(db, &home["data"]["current"], view, &json!({}));
-            verify_period(db, &home["data"]["previous"], view, &json!({}));
+            verify_period(
+                db,
+                &home["data"]["current"],
+                view,
+                &json!({}),
+                home["data"]["include_usage_details"].as_bool().unwrap(),
+            );
+            verify_period(
+                db,
+                &home["data"]["previous"],
+                view,
+                &json!({}),
+                home["data"]["include_usage_details"].as_bool().unwrap(),
+            );
             assert_eq!(home["data"]["models"]["limit"], 5);
             assert_eq!(
                 home["data"]["resources"],
@@ -251,7 +285,7 @@ pub(super) async fn verify(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{page}");
-        assert_eq!(page["data"]["current"]["totals"]["requests"]["total"], 0);
+        assert_eq!(page["data"]["current"]["totals"]["requests"]["total"], "0");
     }
     for (path, payload) in [
         ("/api/admin/statistics/usage", json!({"range":range})),

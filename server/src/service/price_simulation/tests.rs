@@ -1,9 +1,9 @@
 use super::*;
 use cyder_database::TestDatabase;
-use cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository as Rates;
+use cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as Rates;
 use cyder_domain::cost::rate_card::{
     v2::{RateCardRootV2, ValidatedPricingPayloadV2},
-    v4::*,
+    v5::*,
 };
 use serde_json::{Value, json};
 
@@ -14,13 +14,42 @@ pub(crate) fn pricing_payload() -> Value {
     ]},"tiers":[]},"scheduled":null})
 }
 
-fn pricing_payload_v4() -> Value {
-    let mut value = pricing_payload();
-    value["standard"]
-        .as_object_mut()
-        .unwrap()
-        .remove("tier_basis");
-    value["standard"]["tier_mode"] = json!("NONE");
+fn pricing_payload_v5_domain() -> Value {
+    json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[
+        {"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":5},"charge_trigger":"UPSTREAM_DISPATCHED"},
+        {"selector":{"kind":"USAGE","key":cyder_domain::usage::v2::TOKEN_INPUT_STANDARD},"unit_price":{"mode":"FLAT","amount_picos":1_500_000},"charge_trigger":null}
+    ]},"tiers":[]},"scheduled":null})
+}
+fn wire_payload(mut value: Value) -> Value {
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    if matches!(
+                        key.as_str(),
+                        "amount_picos" | "min_basis_quantity" | "unmatched_spec_default_price"
+                    ) && !value.is_null()
+                    {
+                        *value = json!(
+                            value
+                                .as_i64()
+                                .expect("typed numeric domain price")
+                                .to_string()
+                        );
+                    } else {
+                        walk(value);
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for value in items {
+                    walk(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(&mut value);
     value
 }
 
@@ -29,22 +58,22 @@ pub(crate) fn model_request(at: i64) -> ModelPriceSimulationRequest {
 }
 
 pub(crate) async fn fixture(name: &str) -> (TestDatabase, Arc<CatalogService>) {
-    let db = TestDatabase::new_sqlite_phase1_for_test(name, 1_800_000_000_000).await;
+    let db = TestDatabase::new_sqlite_default(name).await;
     db.execute_transactional_fixture_batch("INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at) VALUES(1,2,'simulation','Simulation',0,1,1);
        INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,TRUE,'QUEUE',1,'DEEPSEEK',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
        INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at) VALUES(10,1,11,'model',0,1,1);
        INSERT INTO model_version_capability(model_version_id,capability) VALUES(11,'CONVERSATION');
        INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at) VALUES(11,10,1,'model','upstream',FALSE,TRUE,1);").await.unwrap();
-    let pricing = ValidatedPricingPayloadV4::try_new(
+    let pricing = ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
         None,
-        serde_json::from_value(pricing_payload_v4()).unwrap(),
+        serde_json::from_value(pricing_payload_v5_domain()).unwrap(),
     )
     .unwrap();
     Rates::insert_with_initial_version(
         &db.runtime(),
-        RateCardAggregateV4 {
-            root: RateCardRootV4 {
+        RateCardAggregateV5 {
+            root: RateCardRootV5 {
                 id: 200,
                 name_key: "simulation".into(),
                 name: "Simulation".into(),
@@ -56,11 +85,11 @@ pub(crate) async fn fixture(name: &str) -> (TestDatabase, Arc<CatalogService>) {
                 created_at: 1,
                 updated_at: 1,
             },
-            versions: vec![RateCardVersionV4 {
+            versions: vec![RateCardVersionV5 {
                 id: 201,
                 rate_card_id: 200,
                 effective_from: 10,
-                pricing_schema_version: 4,
+                pricing_schema_version: 5,
                 schedule_id: None,
                 pricing_payload: pricing.canonical().into(),
                 payload_hash: pricing.digest(),
@@ -117,7 +146,7 @@ async fn saved_disabled_model_and_draft_share_price_and_preserve_every_business_
     assert_eq!(model.coverage, PriceCalculationCoverage::Complete);
     assert_eq!(model.subtotal_after_adjustment_picos.as_deref(), Some("10"));
     assert_eq!(model.context.rate_card_version_id, Some(201));
-    let draft: DraftPriceSimulationRequest = serde_json::from_value(json!({"scene":"CONVERSATION","currency":"USD","pricing_at":10,"pricing_payload":pricing_payload_v4(),"schedule_id":null,"usage":{"quantities":[{"key":cyder_domain::usage::v2::TOKEN_INPUT_STANDARD,"value":{"state":"KNOWN","quantity":"3"}}]}})).unwrap();
+    let draft: DraftPriceSimulationRequest = serde_json::from_value(json!({"scene":"CONVERSATION","currency":"USD","pricing_at":10,"pricing_payload":wire_payload(pricing_payload_v5_domain()),"schedule_id":null,"usage":{"quantities":[{"key":cyder_domain::usage::v2::TOKEN_INPUT_STANDARD,"value":{"state":"KNOWN","quantity":"3"}}]}})).unwrap();
     let draft = simulate_draft(&catalog, draft).await.unwrap();
     assert_eq!(
         draft.subtotal_after_adjustment_picos,
@@ -287,9 +316,9 @@ async fn published_card_boundaries_and_cancelled_future_versions_follow_producti
     let (db, catalog) = fixture("simulation-version-boundaries.sqlite").await;
     let runtime = db.runtime();
     let aggregate = Rates::get(&runtime, 200, 20).await.unwrap();
-    let mut payload = pricing_payload_v4();
+    let mut payload = pricing_payload_v5_domain();
     payload["standard"]["base"]["items"][0]["unit_price"]["amount_picos"] = json!(15);
-    let pricing = ValidatedPricingPayloadV4::try_new(
+    let pricing = ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
         None,
         serde_json::from_value(payload).unwrap(),
@@ -333,11 +362,7 @@ async fn published_card_boundaries_and_cancelled_future_versions_follow_producti
 async fn unsaved_periodic_draft_uses_saved_schedule_and_both_dst_fallback_occurrences() {
     use cyder_database::pricing_schedule::PricingScheduleRepository;
     use cyder_domain::cost::pricing_schedule::{v2::*, *};
-    let db = TestDatabase::new_sqlite_phase1_for_test(
-        "simulation-dst-schedule.sqlite",
-        1_800_000_000_000,
-    )
-    .await;
+    let db = TestDatabase::new_sqlite_default("simulation-dst-schedule.sqlite").await;
     let catalog = Arc::new(CatalogService::new(db.runtime(), true).await);
     let runtime = db.runtime();
     let payload=ValidatedPricingScheduleV1::try_new(serde_json::from_value(json!({"timezone":"America/New_York","rules":[{"rule_key":"one","name":"One","day_kind":"EVERY_DAY","intervals":[{"start_minute":60,"end_minute":120}]}],"include_dates":[],"exclude_dates":[]})).unwrap()).unwrap();
@@ -369,7 +394,7 @@ async fn unsaved_periodic_draft_uses_saved_schedule_and_both_dst_fallback_occurr
     )
     .await
     .unwrap();
-    let default = pricing_payload_v4()["standard"].clone();
+    let default = pricing_payload_v5_domain()["standard"].clone();
     let mut alternate = default.clone();
     alternate["base"]["items"][0]["unit_price"]["amount_picos"] = json!(1);
     let pricing = json!({"standard":null,"scheduled":{"default_profile":default,"alternate_profile":alternate}});
@@ -383,7 +408,7 @@ async fn unsaved_periodic_draft_uses_saved_schedule_and_both_dst_fallback_occurr
         (at("2026-11-01T06:30:00Z"), "1", true),
         (at("2026-11-01T07:00:00Z"), "5", false),
     ] {
-        let request=serde_json::from_value(json!({"scene":"CONVERSATION","currency":"CNY","pricing_at":at,"pricing_payload":pricing,"schedule_id":50,"usage":{}})).unwrap();
+        let request=serde_json::from_value(json!({"scene":"CONVERSATION","currency":"CNY","pricing_at":at,"pricing_payload":wire_payload(pricing.clone()),"schedule_id":50,"usage":{}})).unwrap();
         let result = simulate_draft(&catalog, request).await.unwrap();
         assert_eq!(
             result.subtotal_after_adjustment_picos.as_deref(),
@@ -402,7 +427,7 @@ async fn unsaved_periodic_draft_uses_saved_schedule_and_both_dst_fallback_occurr
         assert_eq!(selection.matched, matched);
         assert!(result.context.valid_until.unwrap() > at);
     }
-    let request=serde_json::from_value(json!({"scene":"CONVERSATION","currency":"CNY","pricing_at":9,"pricing_payload":pricing,"schedule_id":50,"usage":{}})).unwrap();
+    let request=serde_json::from_value(json!({"scene":"CONVERSATION","currency":"CNY","pricing_at":9,"pricing_payload":wire_payload(pricing.clone()),"schedule_id":50,"usage":{}})).unwrap();
     let missing = simulate_draft(&catalog, request).await.unwrap();
     assert!(matches!(
         missing.unavailable_reason,
@@ -416,7 +441,7 @@ async fn unsaved_periodic_draft_uses_saved_schedule_and_both_dst_fallback_occurr
 #[tokio::test]
 async fn saved_historical_v2_prices_are_read_without_adapting_or_rewriting_the_card() {
     use cyder_domain::cost::rate_card::v2::{RateCardAggregateV2, RateCardVersionV2};
-    let db = TestDatabase::new_sqlite_default("simulation-retained-v2-source.sqlite").await;
+    let db = TestDatabase::new_sqlite_facts_only27("simulation-retained-v2-source.sqlite").await;
     let runtime = db.runtime();
     let pricing = ValidatedPricingPayloadV2::try_new(
         BillingScene::Conversation,

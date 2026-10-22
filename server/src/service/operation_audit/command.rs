@@ -112,6 +112,7 @@ pub(crate) fn descriptor(
         ("POST", "/api/admin/user/{}/wallet/adjustments") => (UserWalletAdjust, first),
         ("PUT", "/api/admin/user/{}/plan") => (UserPlanReplace, first),
         ("POST", "/api/admin/user/{}/plan/disable") => (UserPlanDisable, first),
+        ("POST", "/api/admin/user/{}/plan/enable") => (UserPlanEnable, first),
         _ => return None,
     })
 }

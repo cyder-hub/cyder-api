@@ -1,4 +1,8 @@
+use super::tests::boundary_fx;
 use super::*;
+use crate::service::rating_context::{
+    FrozenValuationPriceV5, ResolvedRateCardV5, accounting::ComponentPricingV22,
+};
 use cyder_database::{
     TestDatabase,
     pricing_schedule::{
@@ -15,21 +19,14 @@ use cyder_domain::{
         },
         rate_card::{
             ChargeTrigger,
-            v2::{PriceBandV2, PriceItemV2, PriceSelectorV2, UnitPriceV2},
-            v4::{
-                PriceProfileV4, PricingPayloadV4, ScheduledPricingV4, TierModeV4,
-                ValidatedPricingPayloadV4,
-            },
-        },
-        rating::{
-            v4::FrozenFxConversionV2,
-            v7::{
-                ComponentRatingContextV6, FrozenRateCardV4, FrozenValuationPriceV2,
-                rate_cost_fact_v7,
+            v2::PriceSelectorV2,
+            v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
+            v5::{
+                PriceProfileV5, PricingPayloadV5, ScheduledPricingV5, TierModeV5,
+                ValidatedPricingPayloadV5,
             },
         },
     },
-    enums::CreditAccountStatus,
     model::BillingScene,
     usage::v2::{
         RequestUsageObservation, UsageComponentIdentity, UsageComponentObservation,
@@ -65,17 +62,14 @@ fn payload(start_minute: u16, end_minute: u16) -> ValidatedPricingScheduleV1 {
     .unwrap()
 }
 
-fn profile(amount_picos: i64) -> PriceProfileV4 {
-    PriceProfileV4 {
-        tier_mode: TierModeV4::None,
-        base: PriceBandV2 {
+fn profile(amount_picos: i64) -> PriceProfileV5 {
+    PriceProfileV5 {
+        tier_mode: TierModeV5::None,
+        base: PriceBandV5 {
             min_basis_quantity: 0,
-            items: vec![PriceItemV2 {
+            items: vec![PriceItemV5 {
                 selector: PriceSelectorV2::RequestCount,
-                unit_price: UnitPriceV2::Flat {
-                    amount_picos,
-                    pricing_quantity: 1,
-                },
+                unit_price: UnitPriceV5::Flat { amount_picos },
                 charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
             }],
         },
@@ -89,12 +83,12 @@ fn frozen_resolution(
     pricing_at: i64,
 ) -> AccountingContextResolution {
     let currency = CurrencyCode::parse("USD").unwrap();
-    let pricing = ValidatedPricingPayloadV4::try_new(
+    let pricing = ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
         Some(100),
-        PricingPayloadV4 {
+        PricingPayloadV5 {
             standard: None,
-            scheduled: Some(ScheduledPricingV4 {
+            scheduled: Some(ScheduledPricingV5 {
                 default_profile: profile(20),
                 alternate_profile: profile(30),
             }),
@@ -112,7 +106,7 @@ fn frozen_resolution(
         "upstream",
     )
     .unwrap();
-    let card = FrozenRateCardV4::try_new(
+    let card = ResolvedRateCardV5::try_new(
         200,
         201,
         20,
@@ -123,43 +117,38 @@ fn frozen_resolution(
         pricing_at,
     )
     .unwrap();
-    let rating = RatingContextV6::try_new(
-        "00000000-0000-0000-0000-000000001001",
-        pricing_at,
-        Some(currency.clone()),
-        vec![ComponentRatingContextV6 {
-            profile: FrozenAccountingProfileV1 {
-                profile_id: 30,
-                profile_version_id: 31,
-                model_id: identity.model_id,
-                scene: identity.scene,
-                accounting_mode: AccountingMode::WalletAndCost,
-                rate_card_id: Some(200),
-            },
-            identity,
-            pricing: FrozenComponentPricingV2::Ready(FrozenValuationPriceV2 {
-                rate_card: card,
-                adjustment: None,
-                dispatch_price_issues: vec![],
-            }),
-            wallet_fx: Some(FrozenFxConversionV2::identity(currency.clone())),
-        }],
-    )
-    .unwrap();
+    let components = vec![ComponentPricingV22 {
+        profile: FrozenAccountingProfileV1 {
+            profile_id: 30,
+            profile_version_id: 31,
+            model_id: identity.model_id,
+            scene: identity.scene,
+            accounting_mode: AccountingMode::WalletAndCost,
+            rate_card_id: Some(200),
+        },
+        identity,
+        pricing: ComponentPriceV22::Ready(FrozenValuationPriceV5 {
+            rate_card: card,
+            adjustment: None,
+            dispatch_price_issues: vec![],
+        }),
+    }];
     AccountingContextResolution {
-        pricing: FrozenDispatchPricingV6::try_new(
-            rating,
-            Some(FrozenCreditAdmissionV2 {
-                account_id: 70,
+        pricing: FrozenDispatchPricingV22::try_new(
+            "00000000-0000-0000-0000-000000001001".into(),
+            pricing_at,
+            components,
+            Some(FrozenUserCreditAdmissionV22 {
+                user_id: 70,
                 api_key_id: 50,
                 currency,
-                status: CreditAccountStatus::Open,
                 revision: 0,
                 available_amount_picos: 1000,
                 verified_at: pricing_at,
             }),
             Some((pricing_at / 1000 + 1) * 1000),
             &[],
+            boundary_fx(),
         )
         .unwrap(),
         lookup_deadline: Instant::now() + std::time::Duration::from_secs(5),
@@ -169,21 +158,50 @@ fn frozen_resolution(
     }
 }
 
-fn selected_amount(snapshot: &FrozenDispatchPricingV6) -> i64 {
-    let mut component = UsageComponentObservation::new(
-        snapshot.rating.components()[0].identity.clone(),
-        UsageProducerProfileV2::OpenAiConversation,
-    )
-    .unwrap();
-    component.observe_terminal();
-    let mut usage = RequestUsageObservation::default();
-    usage.add_component(component).unwrap();
-    let usage = usage.freeze(UsageFactFinality::Final).unwrap();
-    rate_cost_fact_v7(&usage, &snapshot.rating)
+fn selected_amount(snapshot: &FrozenDispatchPricingV22) -> i64 {
+    let ComponentPriceV22::Ready(price) = &snapshot.rating.components()[0].pricing else {
+        panic!("price must be ready")
+    };
+    price
+        .rate_card
+        .pricing()
+        .selected_profile(price.schedule().map(|s| s.matched))
         .unwrap()
-        .components()[0]
-        .adjusted_amount_picos
+        .1
+        .select_price_for_dispatch(PriceSelectorV2::RequestCount, None, None)
         .unwrap()
+        .amount_picos
+}
+fn native_schedule(
+    source: &PricingScheduleAggregateV1,
+) -> cyder_domain::cost::pricing_schedule::v2::PricingScheduleAggregateV2 {
+    use cyder_domain::cost::pricing_schedule::v2::*;
+    PricingScheduleAggregateV2 {
+        root: PricingScheduleRootV2 {
+            id: source.root.id,
+            name: source.root.name.clone(),
+            description: source.root.description.clone(),
+            revision: source.root.revision,
+            created_at: source.root.created_at,
+            updated_at: source.root.updated_at,
+            archived_at: source.root.archived_at,
+        },
+        versions: source
+            .versions
+            .iter()
+            .map(|v| PricingScheduleVersionV2 {
+                id: v.id,
+                schedule_id: v.schedule_id,
+                effective_from: v.effective_from,
+                schema_version: v.schema_version,
+                canonical_payload: v.canonical_payload.clone(),
+                payload_digest: v.payload_digest,
+                created_at: v.created_at,
+                cancelled_at: v.cancelled_at,
+                cancellation_reason: v.cancellation_reason.clone(),
+            })
+            .collect(),
+    }
 }
 
 #[tokio::test]
@@ -215,17 +233,17 @@ async fn schedule_publication_in_same_second_expires_frozen_dispatch_and_reprice
             payload_digest: first.digest(),
         }],
     };
-    SourceSchedule::insert_with_initial_version(&db.runtime(), initial.clone(), 10)
-        .await
-        .unwrap();
-    let historical_initial = SourceSchedule::get(&db.runtime(), 100, 100)
-        .await
-        .unwrap()
-        .effective_version(100)
-        .unwrap()
-        .clone();
-    // Compare retained Source identity/hash, then freeze the actual Current V2 versions below.
-    let historical_db = TestDatabase::new_sqlite_default("billing-frozen-v5-source.sqlite").await;
+    PricingScheduleRepository::insert_with_initial_version(
+        &db.runtime(),
+        native_schedule(&initial),
+        10,
+    )
+    .await
+    .unwrap();
+    let historical_initial = initial.versions[0].clone();
+    // A deliberately historical database verifies retained schedule identity/hash.
+    let historical_db =
+        TestDatabase::new_sqlite_facts_only27("billing-frozen-v5-source.sqlite").await;
     SourceSchedule::insert_with_initial_version(&historical_db.runtime(), initial, 10)
         .await
         .unwrap();
@@ -245,7 +263,6 @@ async fn schedule_publication_in_same_second_expires_frozen_dispatch_and_reprice
         .unwrap()
         .clone();
     historical_db.runtime().close_and_drain().await;
-    db.upgrade_to_current_boundary_for_test().unwrap();
     let catalog = CatalogService::new(db.runtime(), true).await;
     let (timeline, _) = catalog
         .get_pricing_schedule_timeline(100, 100)

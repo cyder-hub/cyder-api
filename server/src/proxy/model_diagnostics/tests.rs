@@ -4,7 +4,7 @@ use cyder_database::{
     api_key::UpdateApiKeyMetadataPayload,
     model_diagnostics::DiagnosticSettingsRepository,
     provider::ProviderApiKeyRepository,
-    query_v2::{QueryV2Repository, RequestReadBoundaryV2},
+    query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22},
 };
 use cyder_domain::{
     channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
@@ -178,17 +178,23 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
     assert_eq!(result.request_ids.len(), 1);
     assert_eq!(upstream.requests().await.len(), 1);
     let persisted =
-        QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
+        RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
             .await
             .unwrap();
-    let diagnostic = persisted.diagnostic.unwrap();
-    assert_eq!(diagnostic.source, "ADMIN_DIAGNOSTIC");
-    assert_eq!(diagnostic.entry_kind, "MODEL_QUICK");
-    assert_eq!(diagnostic.case_id, "CONVERSATION_TEXT_NON_STREAMING");
-    assert_eq!(diagnostic.api_id, "responses");
-    let diagnostic_page = QueryV2Repository::list_requests_numbered(
+    let diagnostic = &persisted.display;
+    assert_eq!(diagnostic.request_source, "ADMIN_DIAGNOSTIC");
+    assert_eq!(
+        diagnostic.diagnostic_entry_kind.as_deref(),
+        Some("MODEL_QUICK")
+    );
+    assert_eq!(
+        diagnostic.diagnostic_case_id.as_deref(),
+        Some("CONVERSATION_TEXT_NON_STREAMING")
+    );
+    assert_eq!(persisted.record.api_id.as_deref(), Some("responses"));
+    let diagnostic_page = RequestQueryRepositoryV22::list_numbered(
         fixture.database(),
-        cyder_database::query_v2::RequestListFiltersV2 {
+        RequestFiltersV22 {
             request_source: Some("ADMIN_DIAGNOSTIC".into()),
             ..Default::default()
         },
@@ -199,9 +205,9 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
     .await
     .unwrap();
     assert_eq!(diagnostic_page.total, 1);
-    let standard_page = QueryV2Repository::list_requests_numbered(
+    let standard_page = RequestQueryRepositoryV22::list_numbered(
         fixture.database(),
-        cyder_database::query_v2::RequestListFiltersV2 {
+        RequestFiltersV22 {
             request_source: Some("STANDARD".into()),
             ..Default::default()
         },
@@ -307,11 +313,13 @@ async fn r105_r109_formal_chat_diagnostics_use_saved_targets_and_persist_context
             "Reply with exactly DIAGNOSTIC_OK."
         );
         assert!(sent.get("max_completion_tokens").is_none());
-        let record =
-            QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
-                .await
-                .unwrap();
-        assert_eq!(record.diagnostic.unwrap().source, "ADMIN_DIAGNOSTIC");
+        let record = RequestQueryRepositoryV22::get_request(
+            fixture.database(),
+            result.request_ids[0].clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.display.request_source, "ADMIN_DIAGNOSTIC");
         upstream.stop().await;
         fixture.close().await;
     }
@@ -611,10 +619,11 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
         "Bearer r102-image-provider-secret"
     );
 
-    let request = QueryV2Repository::get_request(fixture.database(), outcome.request_id.clone())
-        .await
-        .unwrap();
-    assert_eq!(request.status, "SUCCESS");
+    let request =
+        RequestQueryRepositoryV22::get_request(fixture.database(), outcome.request_id.clone())
+            .await
+            .unwrap();
+    assert_eq!(request.record.status, "SUCCESS");
     let context =
         cyder_database::model_diagnostics::RequestDiagnosticContextRepository::load_by_request_id(
             fixture.database(),
@@ -956,12 +965,13 @@ async fn r105_r109_newapi_chat_image_diagnostic_runs_native_nonstreaming_case() 
     assert_eq!(requests.len(), 1);
     let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(sent["modalities"], json!(["image", "text"]));
-    let record = QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
-        .await
-        .unwrap();
+    let record =
+        RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
+            .await
+            .unwrap();
     assert_eq!(
-        record.diagnostic.unwrap().case_id,
-        "CONVERSATION_IMAGE_OUTPUT"
+        record.display.diagnostic_case_id.as_deref(),
+        Some("CONVERSATION_IMAGE_OUTPUT")
     );
     upstream.stop().await;
     fixture.close().await;
@@ -1062,10 +1072,14 @@ async fn r105_r109_xai_hosted_tool_diagnostic_uses_local_binding_without_wire_mo
     assert_eq!(sent["model"], "upstream-image-model");
     assert_eq!(sent["tools"][0]["type"], "image_generation");
     assert!(sent["tools"][0].get("model").is_none());
-    let record = QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
-        .await
-        .unwrap();
-    assert_eq!(record.diagnostic.unwrap().case_id, "HOSTED_IMAGE_TOOL");
+    let record =
+        RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
+            .await
+            .unwrap();
+    assert_eq!(
+        record.display.diagnostic_case_id.as_deref(),
+        Some("HOSTED_IMAGE_TOOL")
+    );
     upstream.stop().await;
     fixture.close().await;
 }
@@ -1161,11 +1175,16 @@ async fn r105_r109_formal_image_diagnostics_keep_unknown_size_and_persist_receip
         assert_eq!(sent["model"], "upstream-image-model");
         assert!(sent.get("size").is_none());
         assert!(sent.get("quality").is_none());
-        let record =
-            QueryV2Repository::get_request(fixture.database(), result.request_ids[0].clone())
-                .await
-                .unwrap();
-        assert_eq!(record.diagnostic.unwrap().case_id, "IMAGE_GENERATION");
+        let record = RequestQueryRepositoryV22::get_request(
+            fixture.database(),
+            result.request_ids[0].clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            record.display.diagnostic_case_id.as_deref(),
+            Some("IMAGE_GENERATION")
+        );
         upstream.stop().await;
         fixture.close().await;
     }
@@ -1397,15 +1416,15 @@ async fn hosted_image_tool_diagnostic_freezes_host_and_tool_as_one_request_with_
     );
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(upstream.requests().await[0].path, "/v1/responses");
-    let request = QueryV2Repository::get_request(fixture.database(), outcome.request_id)
-        .await
-        .unwrap();
-    assert_eq!(request.request_count, 1);
-    let costs = QueryV2Repository::load_cost_components(fixture.database(), request.record_id)
-        .await
-        .unwrap();
-    assert_eq!(costs.len(), 2);
-    assert!(costs.iter().any(|component| component.model_id == tool_id));
+    let request = fixture.request_summary(&outcome.request_id).await;
+    let detail =
+        RequestQueryRepositoryV22::get_detail(fixture.database(), outcome.request_id.clone())
+            .await
+            .unwrap();
+    assert_eq!(request.record.request_id, outcome.request_id);
+    assert!(detail.billing.billing_profile_version_id.is_some());
+    assert!(detail.billing.tool.is_some());
+    assert_eq!(request.display.tool_model_id, Some(tool_id));
 
     upstream.stop().await;
     fixture.close().await;
@@ -1670,11 +1689,14 @@ async fn streaming_conversation_consumes_the_terminal_frame_before_returning_suc
     assert_eq!(receipt.request_status, RequestRecordStatus::Success);
     assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
     assert_eq!(upstream.requests().await.len(), 1);
-    let request = QueryV2Repository::get_request(fixture.database(), outcome.request_id)
+    let request = RequestQueryRepositoryV22::get_request(fixture.database(), outcome.request_id)
         .await
         .unwrap();
-    assert_eq!(request.status, "SUCCESS");
-    assert_eq!(request.usage_finality.as_deref(), Some("FINAL"));
+    assert_eq!(request.record.status, "SUCCESS");
+    assert!(matches!(
+        request.data.usage_status.as_deref(),
+        Some("FINAL_COMPLETE" | "FINAL_PARTIAL")
+    ));
 
     upstream.stop().await;
     fixture.close().await;
@@ -1868,10 +1890,10 @@ async fn request_level_cancellation_stops_an_inflight_stream_and_persists_cancel
     assert_eq!(receipt.request_status, RequestRecordStatus::Cancelled);
     assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
     assert_eq!(upstream.requests().await.len(), 1);
-    let request = QueryV2Repository::get_request(fixture.database(), outcome.request_id)
+    let request = RequestQueryRepositoryV22::get_request(fixture.database(), outcome.request_id)
         .await
         .unwrap();
-    assert_eq!(request.status, "CANCELLED");
+    assert_eq!(request.record.status, "CANCELLED");
     assert_eq!(
         fixture
             .app_state()
@@ -2004,22 +2026,22 @@ async fn dropping_the_execution_future_cancels_body_and_releases_lifecycle_owner
         fixture.app_state().evidence_writer().snapshot().inserted,
         before + 1
     );
-    let cutoff = QueryV2Repository::capture_request_boundary(fixture.database())
+    let cutoff = RequestQueryRepositoryV22::capture_boundary(fixture.database())
         .await
         .unwrap()
         .unwrap();
-    let requests = QueryV2Repository::list_requests(
+    let requests = RequestQueryRepositoryV22::list_cursor(
         fixture.database(),
-        RequestReadBoundaryV2 {
-            cutoff,
-            after: None,
-        },
+        RequestFiltersV22::default(),
+        i64::MAX,
+        None,
+        Some(cutoff),
         10,
     )
     .await
     .unwrap();
     assert_eq!(requests.items.len(), 1);
-    assert_eq!(requests.items[0].status, "CANCELLED");
+    assert_eq!(requests.items[0].record.status, "CANCELLED");
     assert_eq!(
         fixture
             .app_state()
@@ -2156,16 +2178,16 @@ async fn wait_for_disconnect_records(
 ) -> Vec<String> {
     let result = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Some(cutoff) = QueryV2Repository::capture_request_boundary(fixture.database())
+            if let Some(cutoff) = RequestQueryRepositoryV22::capture_boundary(fixture.database())
                 .await
                 .unwrap()
             {
-                let requests = QueryV2Repository::list_requests(
+                let requests = RequestQueryRepositoryV22::list_cursor(
                     fixture.database(),
-                    RequestReadBoundaryV2 {
-                        cutoff,
-                        after: None,
-                    },
+                    RequestFiltersV22::default(),
+                    i64::MAX,
+                    None,
+                    Some(cutoff),
                     10,
                 )
                 .await
@@ -2181,7 +2203,7 @@ async fn wait_for_disconnect_records(
                     break requests
                         .items
                         .into_iter()
-                        .map(|request| request.status)
+                        .map(|request| request.record.status)
                         .collect();
                 }
             }
@@ -2490,23 +2512,23 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
         }
     })
     .await
-    .expect("HTTP disconnect must cancel and persist without upstream EOF");
-    let cutoff = QueryV2Repository::capture_request_boundary(fixture.database())
+    .unwrap_or_else(|error|panic!("HTTP disconnect must cancel and persist without upstream EOF: {error:?}; writer={:?}; lifecycle={:?}",fixture.app_state().evidence_writer().snapshot(),fixture.app_state().lifecycle_snapshot()));
+    let cutoff = RequestQueryRepositoryV22::capture_boundary(fixture.database())
         .await
         .unwrap()
         .unwrap();
-    let requests = QueryV2Repository::list_requests(
+    let requests = RequestQueryRepositoryV22::list_cursor(
         fixture.database(),
-        RequestReadBoundaryV2 {
-            cutoff,
-            after: None,
-        },
+        RequestFiltersV22::default(),
+        i64::MAX,
+        None,
+        Some(cutoff),
         10,
     )
     .await
     .unwrap();
     assert_eq!(requests.items.len(), 1);
-    assert_eq!(requests.items[0].status, "CANCELLED");
+    assert_eq!(requests.items[0].record.status, "CANCELLED");
     assert_eq!(upstream.requests().await.len(), 1);
     let authority = fixture.app_state().model_diagnostics().authority();
     let _one = authority.try_acquire().unwrap();

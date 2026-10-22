@@ -202,7 +202,7 @@ async fn verify(db: &TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_26_to_27_preserves_all_retained_facts_and_objects() {
-    let db = TestDatabase::new_sqlite_default("facts-only-upgrade.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("facts-only-upgrade.sqlite").await;
     verify(&db).await;
 }
 #[tokio::test]
@@ -214,6 +214,6 @@ async fn postgres17_26_to_27_preserves_all_retained_facts_and_objects() {
         "cyder_facts_migration_preservation_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     verify(&db).await;
 }

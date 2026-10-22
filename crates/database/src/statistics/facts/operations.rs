@@ -24,8 +24,8 @@ pub struct FactLifetime {
     pub success_count: u64,
     pub error_count: u64,
     pub cancelled_count: u64,
-    pub uncached_input_sum: u128,
-    pub cache_write_input_sum: u128,
+    pub input_sum: u128,
+    pub known_token_lower_bound: u128,
     pub cache_read_input_sum: u128,
     pub output_sum: u128,
     pub cache_ratio_read_sum: u128,
@@ -36,14 +36,15 @@ impl FactLifetime {
     fn from_totals(v: &FactTotals) -> Result<Self, PersistenceError> {
         let r = v.totals.requests;
         let t = v.totals.tokens;
+        let u = &v.totals.usage;
         Ok(Self {
             request_count: r.total().map_err(integrity)?,
             success_count: r.success,
             error_count: r.error,
             cancelled_count: r.cancelled,
-            uncached_input_sum: t.uncached_input.known_sum,
-            cache_write_input_sum: t.cache_write_input.known_sum,
-            cache_read_input_sum: t.cache_read_input.known_sum,
+            input_sum: u.input_tokens.known_sum,
+            known_token_lower_bound: u.known_token_lower_bound.known_sum,
+            cache_read_input_sum: u.cache_read_input_tokens.known_sum,
             output_sum: t.output.known_sum,
             cache_ratio_read_sum: t.cache_ratio.read_tokens,
             cache_ratio_input_sum: t.cache_ratio.total_input_tokens,
@@ -68,6 +69,7 @@ pub struct FactOperationsSnapshot {
     pub current: FactOperationsPeriod,
     pub previous: Option<FactOperationsPeriod>,
     pub models: StatisticsOperationsModelsPage,
+    pub usage_details_included: bool,
 }
 struct Periods {
     current: FactOperationsPeriod,
@@ -188,13 +190,15 @@ impl StatisticsRepository {
                 conn.transaction::<_,PersistenceError,_>(async move |conn| {
                     if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await.map_err(PersistenceError::from)?;}
                     let ranges=std::iter::once(query.plan.current).chain(query.plan.previous).collect::<Vec<_>>();
+                    let details=query.include_usage_details || (query.plan.selection.view==OperationsView::Component && query.order==crate::statistics::StatisticsOperationsOrder::OutputTokens);
                     let plan=FactReadPlan::ranges(query.plan.selection,ranges)?;
+                    let plan=if details {plan.with_usage()}else{plan};
                     let first_plan=plan.clone();
                     #[cfg(any(test, feature="test-support"))]
                     let first_plan=if let Some(barrier)=barrier {first_plan.test_pages(super::FACT_REQUEST_PAGE_SIZE,Some(barrier))?} else {first_plan};
                     let periods=scan::fold_connection(conn,&budget,first_plan,Periods::new(&query.plan),|p,source|p.fold(&source,&query)).await?;
                     crate::runtime::query_read::before_statement(conn).await?;
-                    let ranked=diesel_async::RunQueryDsl::load::<ranking::RankRow>(scan::bind(ranking::query(&query)?),&mut *conn).await.map_err(PersistenceError::from)?;
+                    let ranked=diesel_async::RunQueryDsl::load::<ranking::RankRow>(scan::bind(ranking::query(&query,postgres)?),&mut *conn).await.map_err(PersistenceError::from)?;
                     let total=ranked.first().map_or(0,|r|r.total);
                     let mut selected=Vec::new();
                     for row in ranked {
@@ -219,7 +223,7 @@ impl StatisticsRepository {
                     let resources=diesel_async::RunQueryDsl::get_result::<StatisticsOperationsResources>(diesel::sql_query("SELECT (SELECT COUNT(*) FROM provider WHERE deleted_at IS NULL) AS providers,(SELECT COUNT(*) FROM model WHERE deleted_at IS NULL) AS models,(SELECT COUNT(*) FROM users) AS users,(SELECT COUNT(*) FROM users WHERE is_enabled=TRUE) AS enabled_users"),&mut *conn).await.map_err(PersistenceError::from)?;
                     let comparison=ComparisonCoverageAssessment {comparable:query.plan.previous.is_some(),reasons:if query.plan.previous.is_some() {BTreeSet::new()} else {BTreeSet::from([ComparisonCoverageReason::PreviousUnavailable])},length_differs:query.plan.adjustments.length_differs};
                     Ok(FactOperationsSnapshot {resources,lifetime:FactLifetime::from_totals(&lifetime)?,plan:query.plan,comparison,
-                        current:periods.current,previous:periods.previous,models:StatisticsOperationsModelsPage {items,total,page:query.page}})
+                        current:periods.current,previous:periods.previous,usage_details_included:details,models:StatisticsOperationsModelsPage {items,total,page:query.page}})
                 }).await
             })
         })).await

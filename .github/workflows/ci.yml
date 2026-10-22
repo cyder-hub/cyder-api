@@ -106,7 +106,7 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/Cargo.toml|server/src/*|server/tests/*|scripts/r102_schema_contract.py|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/Cargo.toml|server/src/*|server/tests/*|scripts/r102_schema_contract.py|scripts/schema_contract_check.py|.github/workflows/ci.yml)
                   run_migration_smoke=true
                   ;;
               esac
@@ -187,9 +187,19 @@ jobs:
     needs: detect-changes
     if: needs.detect-changes.outputs.run_backend == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
+    services:
+      phase2_redis:
+        image: redis:7
+        ports:
+          - 55444:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -212,9 +222,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-
 
       - name: Prepare backend test configuration
         shell: bash
@@ -255,11 +265,31 @@ jobs:
       - name: Run backend tests
         run: cargo test --locked --workspace
 
+      - name: Run explicit isolated Redis 7 contracts
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CYDER_TEST_REDIS_URL=redis://127.0.0.1:55444/0
+          family=service::runtime::credit::
+          listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
+          grep -Eq 'redis_.*: test$' <<< "$listing"
+          cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
+          for family in service::runtime::api_key_governance:: service::runtime::provider_key_selection::; do
+            listing="$(cargo test --locked -p cyder-api --lib "$family" -- --list)"
+            grep -Eq 'redis_.*: test$' <<< "$listing"
+            cargo test --locked -p cyder-api --lib "$family" -- --test-threads=1
+          done
+          export CYDER_TEST_REDIS_URL=redis://127.0.0.1:55444/15
+          family=service::runtime::user_governance::redis_contract_tests::
+          listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
+          grep -Eq 'redis_.*: test$' <<< "$listing"
+          cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
+
   migration-smoke:
     needs: detect-changes
     if: needs.detect-changes.outputs.run_migration_smoke == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
     services:
@@ -328,6 +358,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      phase2_postgres:
+        image: postgres:17.10
+        env:
+          POSTGRES_DB: cyder_database_refactor_phase2_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: cyder_phase2_fixture
+        ports:
+          - 5438:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d cyder_database_refactor_phase2_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
       phase1_postgres:
         image: postgres:17.10
         env:
@@ -363,14 +406,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: ${{ runner.os }}-cargo-migration-smoke-v1-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-migration-smoke-v2-phase2-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-migration-smoke-v1-${{ steps.rust-cache.outputs.version }}-
-            ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-migration-smoke-v2-phase2-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-
 
-      - name: Run SQLite migration smoke
-        run: >-
-          cargo test --locked -p cyder-database migration_smoke_tests:: -- --nocapture
+      - name: Run native phase 2 SQLite migration contracts
+        run: cargo test --locked -p cyder-database --test database_refactor_phase2_migration
 
       - name: Run database phase 1 SQLite upgrade and rollback contracts
         run: cargo test --locked -p cyder-database --test database_refactor_phase1_migration
@@ -381,9 +423,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          phase1_url="$CYDER_TEST_POSTGRES_URL"
           for source in crates/database/tests/database_refactor_phase1_migration.rs crates/database/tests/phase1_*.rs; do
             target="${source##*/}"
             target="${target%.rs}"
+            export CYDER_TEST_POSTGRES_URL="$phase1_url"
+            if [[ "$target" == phase1_history_identity ]]; then
+              # This frozen Source28 family owns the dedicated phase2 fixture.
+              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+            fi
             listing="$(cargo test --locked -p cyder-database --test "$target" -- --ignored --list)"
             if ! grep -Eq '^postgres17_.*: test$' <<< "$listing"; then
               echo "No PostgreSQL 17 phase 1 tests selected in $target" >&2
@@ -393,16 +441,47 @@ jobs:
           done
           # Million-scale verification is SKIPPED_NOT_REQUIRED.
 
-      - name: Check SQLite terminal schema contract
+      - name: Run all ten database phase 2 PostgreSQL 17 targets explicitly
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          for source in crates/database/tests/database_refactor_phase2_migration.rs crates/database/tests/phase2_*.rs; do
+            target="${source##*/}"
+            target="${target%.rs}"
+            listing="$(cargo test --locked -p cyder-database --test "$target" postgres -- --ignored --list)"
+            grep -Eq 'postgres.*: test$' <<< "$listing"
+            cargo test --locked -p cyder-database --test "$target" postgres -- --ignored --test-threads=1
+          done
+          # Million-scale verification is SKIPPED_NOT_REQUIRED.
+
+      - name: Run native V22 PostgreSQL metered proxy and debit
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase1_fixture@127.0.0.1:5437/cyder_database_refactor_phase1_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          case=proxy::direct_execution_regression::images::r102_postgres::postgres17_current29_metered_image_dispatch_persists_one_v22_graph_and_one_debit
+          listing="$(cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --list)"
+          grep -Fq "$case: test" <<< "$listing"
+          cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --test-threads=1
+
+      - name: Check frozen Source16 SQLite schema contract
         run: python3 scripts/schema_contract_check.py --backend sqlite
 
-      - name: Run PostgreSQL migration smoke
+      - name: Run frozen Source16 PostgreSQL prefix upgrade and rollback contracts
         env:
           CYDER_TEST_POSTGRES_URL: postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
-        run: >-
-          cargo test --locked -p cyder-database migration_smoke_tests::r97_postgres_migrations_cover_upgrade_restart_rejection_and_rollback -- --ignored --nocapture
+        shell: bash
+        run: |
+          set -euo pipefail
+          family=startup::tests::postgres_
+          listing="$(cargo test --locked -p cyder-database --lib "$family" -- --ignored --list)"
+          grep -Eq 'postgres_.*: test$' <<< "$listing"
+          cargo test --locked -p cyder-database --lib "$family" -- --ignored --test-threads=1
 
-      - name: Check PostgreSQL terminal schema contract
+      - name: Check frozen Source16 PostgreSQL schema contract
         run: >-
           python3 scripts/schema_contract_check.py --backend postgres
           --postgres-url postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
@@ -412,10 +491,11 @@ jobs:
           CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_user_foundation_test@127.0.0.1:5433/cyder_user_foundation_test
         run: |
           cargo test --locked -p cyder-database --test user_foundation_migration postgres17_ -- --ignored --test-threads=1
-          cargo test --locked -p cyder-database --test user_foundation_repository postgres17_ -- --ignored --test-threads=1
           cargo test --locked -p cyder-database --test user_foundation_terminal postgres17_ -- --ignored --test-threads=1
-          cargo test --locked -p cyder-database --test user_foundation_replenishment postgres17_ -- --ignored --test-threads=1
-          cargo test --locked -p cyder-database --test user_foundation_startup postgres17_production_startup_migrates_latest_source_once -- --ignored --exact --test-threads=1
+          case=postgres17_frozen_user_foundation_transition_migrates_latest_source_once
+          listing="$(cargo test --locked -p cyder-database --test user_foundation_startup "$case" -- --ignored --exact --list)"
+          grep -Fq "$case: test" <<< "$listing"
+          cargo test --locked -p cyder-database --test user_foundation_startup "$case" -- --ignored --exact --test-threads=1
 
       - name: Run User login PostgreSQL 17 contracts
         env:
@@ -423,7 +503,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          login_url="$CYDER_TEST_POSTGRES_URL"
           for target in user_login_baseline user_login_migration user_login_repository user_login_session user_login_schema; do
+            export CYDER_TEST_POSTGRES_URL="$login_url"
+            if [[ "$target" == user_login_repository || "$target" == user_login_session ]]; then
+              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+            fi
             listing="$(cargo test --locked -p cyder-database --test "$target" -- --ignored --list)"
             if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
               echo "No ignored PostgreSQL 17 tests were selected in $target" >&2
@@ -431,12 +516,15 @@ jobs:
             fi
             cargo test --locked -p cyder-database --test "$target" -- --ignored --test-threads=1
           done
-          listing="$(cargo test --locked -p cyder-api service::auth::tests::postgres17 -- --ignored --list)"
-          if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
-            echo "No User Auth PostgreSQL 17 tests were selected" >&2
-            exit 1
-          fi
-          cargo test --locked -p cyder-api service::auth::tests::postgres17 -- --ignored --test-threads=1
+          export CYDER_TEST_POSTGRES_URL="$login_url"
+          for family in service::auth::tests::postgres17 service::auth::tests::security::postgres17_ service::auth::tests::totp_users::postgres17_; do
+            listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
+            if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
+              echo "No User Auth PostgreSQL 17 tests were selected in $family" >&2
+              exit 1
+            fi
+            cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
+          done
 
       - name: Run User console PostgreSQL 17 contracts
         env:
@@ -444,7 +532,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for target in user_console_migration user_group_repository user_key_policy user_console_reads; do
+          console_url="$CYDER_TEST_POSTGRES_URL"
+          for target in user_console_migration user_group_repository user_key_policy; do
+            export CYDER_TEST_POSTGRES_URL="$console_url"
+            if [[ "$target" != user_console_migration ]]; then
+              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+            fi
             listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
             if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
               echo "No User console PostgreSQL 17 tests were selected in $target" >&2
@@ -453,12 +546,46 @@ jobs:
             cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
           done
 
+      - name: Run current User console reads against native phase 2 PostgreSQL
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          case=postgres17_catalog_and_group_reads
+          listing="$(cargo test --locked -p cyder-database --test user_console_reads "$case" -- --ignored --exact --list)"
+          grep -Fq "$case: test" <<< "$listing"
+          cargo test --locked -p cyder-database --test user_console_reads "$case" -- --ignored --exact --test-threads=1
+
+      - name: Run current User repositories, fixed roles and personal-credit PostgreSQL contracts
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in user_foundation_repository user_foundation_replenishment pre1_user_roles pre1_self_credit; do
+            listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
+            grep -Eq 'postgres17_.*: test' <<< "$listing"
+            cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
+          done
+
       - name: Prepare isolated operations PostgreSQL databases
         run: |
           docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE cyder_pre1_operation_audit_test'
-          for database in cyder_facts_read_foundation_test cyder_facts_atomic_usd_test cyder_facts_management_test cyder_facts_personal_test cyder_facts_migration_preservation_test cyder_facts_records_test cyder_facts_migration_test; do
+          for database in cyder_facts_query_read_test cyder_facts_read_foundation_test cyder_facts_atomic_usd_test cyder_facts_management_test cyder_facts_personal_test cyder_facts_migration_preservation_test cyder_facts_records_test cyder_facts_migration_test; do
             docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
           done
+
+      - name: Run actual PostgreSQL statistics deadlines and connection reuse
+        env:
+          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_facts_query_read_test
+        shell: bash
+        run: |
+          set -euo pipefail
+          case=runtime::query_read::tests::postgres17_transaction_deadline_and_reused_connection_settings
+          listing="$(cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --list)"
+          grep -Fq "$case: test" <<< "$listing"
+          cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --test-threads=1
 
       - name: Run explicit PostgreSQL operations families
         shell: bash
@@ -470,6 +597,9 @@ jobs:
             target="${pair%%:*}"
             database="${pair#*:}"
             export CYDER_TEST_POSTGRES_URL="postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/$database"
+            if [[ "$target" == pre1_operation_audit || "$target" == pre1_operations_notifications ]]; then
+              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+            fi
             listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
             grep -Eq 'postgres17_.*: test' <<< "$listing"
             cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
@@ -480,10 +610,16 @@ jobs:
           grep -Fq "$case: test" <<< "$listing"
           cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --test-threads=1
           export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_pre1_operations_notifications_test
+          operations_url="$CYDER_TEST_POSTGRES_URL"
+          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
           listing="$(cargo test --locked -p cyder-api --lib service::operations -- --ignored --list)"
           grep -Eq 'postgres17_.*: test' <<< "$listing"
           cargo test --locked -p cyder-api --lib service::operations -- --ignored --test-threads=1
           for target in pre1_operations_notifications_http pre1_operations_runtime; do
+            export CYDER_TEST_POSTGRES_URL="$operations_url"
+            if [[ "$target" == pre1_operations_notifications_http ]]; then
+              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
+            fi
             listing="$(cargo test --locked -p cyder-api --test "$target" postgres17_ -- --ignored --list)"
             grep -Eq 'postgres17_.*: test' <<< "$listing"
             cargo test --locked -p cyder-api --test "$target" postgres17_ -- --ignored --test-threads=1
@@ -526,7 +662,7 @@ jobs:
           key: ${{ runner.os }}-cargo-s3-conformance-v1-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-s3-conformance-v1-${{ steps.rust-cache.outputs.version }}-
-            ${{ runner.os }}-cargo-backend-v4-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-
 
       - name: Run fixed MinIO S3 conformance
         shell: bash
@@ -638,6 +774,9 @@ jobs:
           npm --prefix front ci
           npm --prefix front run build
 
+      - name: Compile disposable browser source fixtures before scenario deadlines
+        run: cargo test --locked -p cyder-api --test user_login_browser_fixture --test database_refactor_phase2_browser_fixture --no-run
+
       - name: Build real server
         run: cargo build --locked -p cyder-api
 
@@ -661,6 +800,7 @@ jobs:
             echo "Chrome is required for the User console browser gate" >&2
             exit 1
           fi
+          CHROME_BIN="$chrome_bin" node front/tests/browser/database-refactor-phase2-smoke.mjs
           CHROME_BIN="$chrome_bin" node front/tests/browser/account-routing-smoke.mjs
           CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs
           CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs --redis-url=redis://127.0.0.1:6379/

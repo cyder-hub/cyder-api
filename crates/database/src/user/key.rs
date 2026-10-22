@@ -37,7 +37,6 @@ pub struct UserKeySnapshot {
     pub user_id: i64,
     pub username: String,
     pub user_enabled: bool,
-    pub account_id: i64,
     pub credential_id: i64,
     pub revision: i64,
     pub name: String,
@@ -76,8 +75,6 @@ struct KeyRow {
     #[diesel(sql_type = Bool)]
     user_enabled: bool,
     #[diesel(sql_type = BigInt)]
-    account_id: i64,
-    #[diesel(sql_type = BigInt)]
     credential_id: i64,
     #[diesel(sql_type = BigInt)]
     revision: i64,
@@ -104,7 +101,6 @@ impl From<KeyRow> for UserKeySnapshot {
             user_id: row.user_id,
             username: row.username,
             user_enabled: row.user_enabled,
-            account_id: row.account_id,
             credential_id: row.credential_id,
             revision: row.revision,
             name: row.name,
@@ -171,7 +167,7 @@ macro_rules! check_key_capacity {
     }};
 }
 
-const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,a.id AS account_id,c.id AS credential_id,k.revision,k.name,k.description,c.key_mask,k.is_enabled,k.expires_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_format_version IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN credit_account a ON a.user_id=u.id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL AND ";
+const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,c.id AS credential_id,k.revision,k.name,k.description,c.key_mask,k.is_enabled,k.expires_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_format_version IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL AND ";
 
 fn map_key_error(error: DieselError) -> UserRepositoryError {
     match error {

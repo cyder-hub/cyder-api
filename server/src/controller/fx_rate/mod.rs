@@ -10,7 +10,6 @@ use axum::{
     routing::{get, post},
 };
 use serde::Deserialize;
-use uuid::Uuid;
 
 use {
     crate::service::{
@@ -22,7 +21,6 @@ use {
         app_state::{AppState, StateRouter, create_state_router},
     },
     crate::utils::HttpResult,
-    cyder_domain::cost::rate_card::CurrencyCode,
 };
 
 const DEFAULT_FACT_LIMIT: i64 = 50;
@@ -32,13 +30,13 @@ struct FxRateHttpError {
     status: StatusCode,
     code: usize,
     message: String,
-    committed_revision: Option<i64>,
+    committed_pair: Option<(i64, Option<i64>)>,
 }
 
 impl FxRateHttpError {
     fn validation(message: impl Into<String>) -> Self {
         Self {
-            committed_revision: None,
+            committed_pair: None,
             status: StatusCode::BAD_REQUEST,
             code: 1522,
             message: message.into(),
@@ -47,7 +45,7 @@ impl FxRateHttpError {
 
     fn cursor() -> Self {
         Self {
-            committed_revision: None,
+            committed_pair: None,
             status: StatusCode::BAD_REQUEST,
             code: 1523,
             message: "FX fact cursor was not found".to_string(),
@@ -56,7 +54,7 @@ impl FxRateHttpError {
 
     fn not_found() -> Self {
         Self {
-            committed_revision: None,
+            committed_pair: None,
             status: StatusCode::NOT_FOUND,
             code: 1002,
             message: "FX fact was not found".to_string(),
@@ -65,7 +63,7 @@ impl FxRateHttpError {
 
     fn conflict(code: usize, message: impl Into<String>) -> Self {
         Self {
-            committed_revision: None,
+            committed_pair: None,
             status: StatusCode::CONFLICT,
             code,
             message: message.into(),
@@ -74,7 +72,7 @@ impl FxRateHttpError {
 
     fn internal() -> Self {
         Self {
-            committed_revision: None,
+            committed_pair: None,
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: 1100,
             message: "FX rate operation failed".to_string(),
@@ -83,7 +81,7 @@ impl FxRateHttpError {
 
     fn unavailable() -> Self {
         Self {
-            committed_revision: None,
+            committed_pair: None,
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: 1526,
             message: "FX rate operation is temporarily unavailable".to_string(),
@@ -94,8 +92,8 @@ impl FxRateHttpError {
 impl From<FxRateAdminError> for FxRateHttpError {
     fn from(error: FxRateAdminError) -> Self {
         match error {
-            FxRateAdminError::CommittedSourceUnavailable { revision } => Self {
-                committed_revision: Some(revision),
+            FxRateAdminError::CommittedSourceUnavailable { pair } => Self {
+                committed_pair: Some((pair.revision(), pair.current_fact_id())),
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: 1527,
                 message: "FX source configuration committed; read current state before retrying"
@@ -109,13 +107,6 @@ impl From<FxRateAdminError> for FxRateHttpError {
                 Self::conflict(1525, "FX automatic refresh is already in progress")
             }
             FxRateAdminError::CursorNotFound => Self::cursor(),
-            FxRateAdminError::ContentConflict => {
-                Self::conflict(1524, "FX operation id was replayed with different content")
-            }
-            FxRateAdminError::SourceRevisionConflict { expected, actual } => Self::conflict(
-                1524,
-                format!("FX source revision conflict; expected {expected}, actual {actual}"),
-            ),
             FxRateAdminError::SourceStateConflict => {
                 Self::conflict(1524, "FX source state changed during the operation")
             }
@@ -127,10 +118,10 @@ impl From<FxRateAdminError> for FxRateHttpError {
 
 impl IntoResponse for FxRateHttpError {
     fn into_response(self) -> Response {
-        if let Some(revision) = self.committed_revision {
+        if let Some((revision, current_fact_id)) = self.committed_pair {
             return (self.status, Json(serde_json::json!({
                 "code": self.code, "symbol": "FX_SOURCE_COMMITTED_FOLLOWUP_FAILED", "msg": self.message,
-                "committed": true, "resource": { "type": "FX_SOURCE", "revision": revision },
+                "committed": true, "resource": { "type": "FX_SOURCE", "revision": revision, "current_fact_id": current_fact_id },
             }))).into_response();
         }
         (
@@ -147,18 +138,30 @@ impl IntoResponse for FxRateHttpError {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManualFxRateRequest {
-    operation_id: String,
-    base_currency: String,
-    quote_currency: String,
+    expected_revision: i64,
+    #[serde(deserialize_with = "deserialize_fact_id")]
+    expected_fact_id: Option<i64>,
     rate_picos: String,
-    reason: String,
+    reason: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutomaticFxSourceRequest {
     expected_revision: i64,
+    #[serde(deserialize_with = "deserialize_fact_id")]
+    expected_fact_id: Option<i64>,
     enabled: bool,
+}
+
+fn deserialize_fact_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i64>, D::Error> {
+    Option::<i64>::deserialize(deserializer)
+}
+fn validate_pair(revision: i64, fact_id: Option<i64>) -> Result<(), FxRateHttpError> {
+    cyder_domain::fx::v2::FxStatePairV2::try_new(revision,fact_id)
+        .map(|_|()).map_err(|_|FxRateHttpError::validation("expected_revision must be non-negative and expected_fact_id must be positive or null"))
 }
 
 fn json_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, FxRateHttpError> {
@@ -212,18 +215,8 @@ async fn record_manual_fx_rate(
     payload: Result<Json<ManualFxRateRequest>, JsonRejection>,
 ) -> Result<HttpResult<ManualFxRateResult>, FxRateHttpError> {
     let request = json_payload(payload)?;
-    let operation_id = parse_canonical_operation_id(&request.operation_id)?;
-    let base_currency = CurrencyCode::parse(&request.base_currency)
-        .map_err(|_| FxRateHttpError::validation("base_currency is invalid"))?;
-    let quote_currency = CurrencyCode::parse(&request.quote_currency)
-        .map_err(|_| FxRateHttpError::validation("quote_currency is invalid"))?;
+    validate_pair(request.expected_revision, request.expected_fact_id)?;
     let rate_picos = parse_rate_picos(&request.rate_picos)?;
-    let reason = request.reason.trim().to_string();
-    if !(1..=500).contains(&reason.chars().count()) {
-        return Err(FxRateHttpError::validation(
-            "reason must contain between 1 and 500 Unicode scalars after trimming",
-        ));
-    }
     Ok(HttpResult::new(
         app_state
             .admin()
@@ -231,11 +224,10 @@ async fn record_manual_fx_rate(
             .record_manual_audited(
                 &actor,
                 RecordManualFxRateCommand {
-                    operation_id,
-                    base_currency,
-                    quote_currency,
+                    expected_revision: request.expected_revision,
+                    expected_fact_id: request.expected_fact_id,
                     rate_picos,
-                    reason,
+                    reason: request.reason,
                 },
             )
             .await?,
@@ -248,11 +240,7 @@ async fn configure_automatic_fx_source(
     payload: Result<Json<AutomaticFxSourceRequest>, JsonRejection>,
 ) -> Result<HttpResult<FxRefreshResult>, FxRateHttpError> {
     let request = json_payload(payload)?;
-    if request.expected_revision < 0 {
-        return Err(FxRateHttpError::validation(
-            "expected_revision must be non-negative",
-        ));
-    }
+    validate_pair(request.expected_revision, request.expected_fact_id)?;
     Ok(HttpResult::new(
         app_state
             .admin()
@@ -261,6 +249,7 @@ async fn configure_automatic_fx_source(
                 &actor,
                 ConfigureAutomaticFxSourceCommand {
                     expected_revision: request.expected_revision,
+                    expected_fact_id: request.expected_fact_id,
                     enabled: request.enabled,
                 },
             )
@@ -280,12 +269,12 @@ async fn refresh_fx_rate(
 fn parse_fact_query(
     raw_query: Option<&str>,
 ) -> Result<(Option<FxRateFactCursor>, i64), FxRateHttpError> {
-    let mut cursor_observed_at = None;
+    let mut cursor_effective_at = None;
     let mut cursor_id = None;
     let mut limit = None;
     for (key, value) in url::form_urlencoded::parse(raw_query.unwrap_or_default().as_bytes()) {
         let slot = match key.as_ref() {
-            "cursor_observed_at" => &mut cursor_observed_at,
+            "cursor_effective_at" => &mut cursor_effective_at,
             "cursor_id" => &mut cursor_id,
             "limit" => &mut limit,
             _ => {
@@ -305,14 +294,14 @@ fn parse_fact_query(
                 .map_err(|_| FxRateHttpError::validation(format!("{key} is invalid")))?,
         );
     }
-    let cursor = match (cursor_observed_at, cursor_id) {
+    let cursor = match (cursor_effective_at, cursor_id) {
         (None, None) => None,
-        (Some(observed_at), Some(id)) if observed_at >= 0 && id > 0 => {
-            Some(FxRateFactCursor { observed_at, id })
+        (Some(effective_at), Some(id)) if effective_at >= 0 && id > 0 => {
+            Some(FxRateFactCursor { effective_at, id })
         }
         _ => {
             return Err(FxRateHttpError::validation(
-                "cursor_observed_at and cursor_id must be supplied together",
+                "cursor_effective_at and cursor_id must be supplied together",
             ));
         }
     };
@@ -323,17 +312,6 @@ fn parse_fact_query(
         ));
     }
     Ok((cursor, limit))
-}
-
-fn parse_canonical_operation_id(value: &str) -> Result<Uuid, FxRateHttpError> {
-    let operation_id = Uuid::parse_str(value)
-        .map_err(|_| FxRateHttpError::validation("operation_id must be a canonical UUID"))?;
-    if operation_id.hyphenated().to_string() != value {
-        return Err(FxRateHttpError::validation(
-            "operation_id must be a canonical lowercase UUID",
-        ));
-    }
-    Ok(operation_id)
 }
 
 fn parse_rate_picos(value: &str) -> Result<i64, FxRateHttpError> {

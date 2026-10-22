@@ -11,20 +11,23 @@ export interface SelfStatisticsUsageInput {
   physical_page: SelfStatisticsPage;
   logical_page: SelfStatisticsPage;
 }
-export interface SelfStatisticsTokenValue { known_sum: string; known_samples: number; unknown_samples: number }
+export interface SelfStatisticsTokenValue { known_sum: string; known_samples: string; unknown_samples: string }
 export interface SelfStatisticsTotals {
-  requests: { total: number; success: number; failed: number; error: number; cancelled: number };
+  requests: { total: string; success: string; failed: string; error: string; cancelled: string };
   tokens: {
+    known_token_lower_bound: SelfStatisticsTokenValue; input_images: SelfStatisticsTokenValue; output_images: SelfStatisticsTokenValue;
     input: SelfStatisticsTokenValue; uncached_input: SelfStatisticsTokenValue;
     cache_write_input: SelfStatisticsTokenValue; cache_read_input: SelfStatisticsTokenValue;
     output: SelfStatisticsTokenValue;
-    cache_ratio: { read_tokens: string; total_input_tokens: string; valid_components: number };
+    cache_ratio: { read_tokens: string; total_input_tokens: string; valid_samples: string };
   };
+  generation_output_rate: import("./operationsStatistics").OperationsOutputRate;
+  end_to_end_output_rate: import("./operationsStatistics").OperationsOutputRate;
   wallet: {
     currency: "USD" | "CNY";
     known_debit_picos: string; known_debit: string; complete_debit_picos: string | null;
     state: "NO_REQUESTS" | "UNKNOWN" | "PARTIAL" | "KNOWN";
-    known_requests: number; unknown_requests: number; pending_requests: number; partial_requests: number;
+    known_requests: string; unknown_requests: string; partial_requests: string;
   };
 }
 export type SelfStatisticsGroup = ({ kind: "PHYSICAL" | "LOGICAL"; id: string } | { kind: "PHYSICAL_DIRECT" | "UNKNOWN" }) & { name: string | null; totals: SelfStatisticsTotals };

@@ -39,15 +39,15 @@ const props = defineProps<{ kind: GroupKind; page: StatisticsPage }>();
 const emit = defineEmits<{ metric: [value: "VALUATION" | "COST"] }>();
 const { t, locale } = useI18n();
 const unavailable = () => t("homeStats.noValidData");
-const integer = (value: string | number) => formatIntegerString(String(value), locale.value) ?? unavailable();
-const average = (sum: string, count: number) => {
+const integer = (value: string | number | bigint) => formatIntegerString(String(value), locale.value) ?? unavailable();
+const average = (sum: string, count: string) => {
   const value = formatAverageMs(sum, count);
   return value === null ? unavailable() : `${value} ms`;
 };
 const moneyText = (value: string) => formatPicoAmountString(value, "USD") ?? unavailable();
 const tokenText = (known: string, quantities: StatisticsPage["current"]["totals"]["tokens"]["output"][]) => {
   const state = tokenValueState(known, quantities);
-  return state.known === null ? unavailable()
+  return props.page.view === "COMPONENT" && !props.page.include_usage_details || state.known === null ? unavailable()
     : `${integer(state.known)}${state.partial ? ` · ${t("homeStats.partial")}` : ""}`;
 };
 const sourceAmounts=computed(()=>Object.entries(selectedMoney(props.page.current.totals,props.page.metric).source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,amount])=>({currency,text:formatPicoAmountString(amount,currency) ?? unavailable()})));
@@ -56,21 +56,19 @@ const summary = computed(() => {
   const page = props.page;
   switch (props.kind) {
     case "token": {
-      const inputs = [page.current.totals.tokens.uncached_input, page.current.totals.tokens.cache_write_input, page.current.totals.tokens.cache_read_input];
       return [
-        [t("homeStats.totalInput"), tokenText(page.current.totals.tokens.input_known_lower_bound, inputs)],
-        [t("homeStats.output"), tokenText(page.current.totals.tokens.output.known_sum, [page.current.totals.tokens.output])],
-        [t("homeStats.cacheRead"), tokenText(page.current.totals.tokens.cache_read_input.known_sum, [page.current.totals.tokens.cache_read_input])],
-        [t("homeStats.cacheWrite"), tokenText(page.current.totals.tokens.cache_write_input.known_sum, [page.current.totals.tokens.cache_write_input])],
+        [t("homeStats.totalInput"), tokenText(page.current.totals.usage.input_tokens.known_sum, [page.current.totals.usage.input_tokens])],
+        [t("homeStats.output"), tokenText(page.current.totals.usage.output_tokens.known_sum, [page.current.totals.usage.output_tokens])],
+        [t("homeStats.cacheRead"), tokenText(page.current.totals.usage.cache_read_input_tokens.known_sum, [page.current.totals.usage.cache_read_input_tokens])],
       ];
     }
     case "request": return [
       [t("homeStats.requests"), integer(page.current.totals.requests.total)],
       [t("homeStats.success"), integer(page.current.totals.requests.success)],
-      [t("homeStats.failureIncludesCancelled"), integer((page.current.totals.requests.error+page.current.totals.requests.cancelled))],
+      [t("homeStats.failureIncludesCancelled"), integer((BigInt(page.current.totals.requests.error)+BigInt(page.current.totals.requests.cancelled)))],
     ];
     case "money": return [
-      [t("homeStats.knownUsd"), selectedMoney(page.current.totals,page.metric).known_usd_components === 0 && !selectedMoney(page.current.totals,page.metric).complete
+      [t("homeStats.knownUsd"), BigInt(selectedMoney(page.current.totals,page.metric).known_usd_components) === 0n && !selectedMoney(page.current.totals,page.metric).complete
         ? unavailable() : moneyText(selectedMoney(page.current.totals,page.metric).known_usd_picos)],
       [t("homeStats.coverage"), selectedMoney(page.current.totals,page.metric).complete ? t("homeStats.complete") : t("homeStats.partial")],
     ];
@@ -90,18 +88,17 @@ const lines = computed<LineSpec[]>(() => {
   switch (props.kind) {
     case "token": {
       const series = tokenTrendSeries(trend);
-      const spec = (name: string, values: (number | null)[], key: "uncached_input" | "cache_read_input" | "cache_write_input" | "output"): LineSpec => ({
+      const spec = (name: string, values: (number | null)[], key: "input_tokens" | "cache_read_input_tokens" | "output_tokens"): LineSpec => ({
         name, values,
         exact: (index) => {
-          const quantity = trend[index]?.totals.tokens[key];
+          const quantity = trend[index]?.totals.usage[key];
           return quantity ? tokenText(quantity.known_sum, [quantity]) : unavailable();
         },
       });
       return [
-        spec(t("homeStats.uncachedInput"), series.uncached, "uncached_input"),
-        spec(t("homeStats.cacheRead"), series.cacheRead, "cache_read_input"),
-        spec(t("homeStats.cacheWrite"), series.cacheWrite, "cache_write_input"),
-        spec(t("homeStats.output"), series.output, "output"),
+        spec(t("homeStats.totalInput"), series.input, "input_tokens"),
+        spec(t("homeStats.cacheRead"), series.cacheRead, "cache_read_input_tokens"),
+        spec(t("homeStats.output"), series.output, "output_tokens"),
       ];
     }
     case "request": {
@@ -109,7 +106,7 @@ const lines = computed<LineSpec[]>(() => {
       return [
         { name: t("homeStats.requests"), values: series.total, exact: (index) => integer(trend[index]?.totals.requests.total ?? 0) },
         { name: t("homeStats.success"), values: series.success, exact: (index) => integer(trend[index]?.totals.requests.success ?? 0) },
-        { name: t("homeStats.failureIncludesCancelled"), values: series.failure, exact: (index) => integer((trend[index]?.totals.requests.error ?? 0)+(trend[index]?.totals.requests.cancelled ?? 0)) },
+        { name: t("homeStats.failureIncludesCancelled"), values: series.failure, exact: (index) => integer(BigInt(trend[index]?.totals.requests.error ?? "0")+BigInt(trend[index]?.totals.requests.cancelled ?? "0")) },
       ];
     }
     case "money": return [{
@@ -153,12 +150,12 @@ const chartOption = computed<EChartsOption>(() => ({
 }));
 
 const ranks=computed<RankRow[]>(()=>props.page.models.items.map(row=>{
-  const token=row.current.tokens;const money=selectedMoney(row.current,props.page.metric);const timing=row.current.quality.ttft;
+  const token=row.current.usage;const money=selectedMoney(row.current,props.page.metric);const timing=row.current.quality.ttft;
   const identity={id:modelRowIdentity(row),label:row.name ?? (row.group.id ? `#${row.group.id}` : t(`usageStatistics.groupKinds.${row.group.kind}`)),query:Object.fromEntries(recordDrilldownQuery(props.page,row.group)),deleted:false};
-  if(props.kind==="request") return {...identity,partial:false,display:integer(row.current.requests.total),value:row.current.requests.total};
-  if(props.kind==="token") {const state=tokenValueState(token.total_known_lower_bound,[token.uncached_input,token.cache_write_input,token.cache_read_input,token.output]);return {...identity,partial:state.partial,display:state.known===null ? unavailable() : integer(state.known),value:Number(token.total_known_lower_bound)};}
-  if(props.kind==="money") return {...identity,partial:!money.complete,display:money.known_usd_components===0 && !money.complete ? unavailable() : moneyText(money.known_usd_picos),value:Number(money.known_usd_picos)};
-  return {...identity,partial:false,display:`${average(timing.sum_ms,timing.valid_samples)} · n=${integer(timing.valid_samples)}`,value:timing.valid_samples ? Number(timing.sum_ms)/timing.valid_samples : 0};
+  if(props.kind==="request") return {...identity,partial:false,display:integer(row.current.requests.total),value:Number(row.current.requests.total)};
+  if(props.kind==="token") {const state=tokenValueState(token.known_token_lower_bound.known_sum,[token.known_token_lower_bound]);return {...identity,partial:state.partial,display:state.known===null ? unavailable() : integer(state.known),value:Number(token.known_token_lower_bound.known_sum)};}
+  if(props.kind==="money") return {...identity,partial:!money.complete,display:BigInt(money.known_usd_components)===0n && !money.complete ? unavailable() : moneyText(money.known_usd_picos),value:Number(money.known_usd_picos)};
+  return {...identity,partial:false,display:`${average(timing.sum_ms,timing.valid_samples)} · n=${integer(timing.valid_samples)}`,value:BigInt(timing.valid_samples) > 0n ? Number(timing.sum_ms)/Number(timing.valid_samples) : 0};
 }));
 const rankMax = computed(() => Math.max(0, ...ranks.value.map((row) => Number.isFinite(row.value) ? row.value : 0)));
 const rankWidth = (value: number) => rankMax.value > 0 && Number.isFinite(value)
@@ -187,7 +184,8 @@ const currentMoneyMetric = computed<StatisticsMoneyMetric>(() => props.page.metr
         <Button size="sm" :variant="currentMoneyMetric === 'COST' ? 'default' : 'outline'" @click="emit('metric', 'COST')">{{ t('homeStats.cost') }}</Button>
       </div>
     </div>
-    <p v-if="kind==='ttft' && page.view==='COMPONENT'" class="text-xs text-muted-foreground">{{ t('operationsStatistics.componentQuality') }}</p>
+    <p v-if="kind==='token' && page.view==='COMPONENT' && !page.include_usage_details" class="text-xs text-muted-foreground">{{ t('statisticsV22.usageDetailsHelp') }}</p>
+    <p v-else-if="kind==='ttft' && page.view==='COMPONENT'" class="text-xs text-muted-foreground">{{ t('operationsStatistics.componentQuality') }}</p>
     <div v-else class="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
       <div class="min-w-0 rounded-lg border border-border bg-white p-3">
         <h3 class="text-xs font-medium text-muted-foreground">{{ t('homeStats.todayTrend') }}</h3>

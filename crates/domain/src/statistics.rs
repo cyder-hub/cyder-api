@@ -14,6 +14,7 @@ pub mod comparison;
 pub mod operations;
 pub mod quality;
 pub mod self_statistics;
+pub mod v22;
 
 use crate::{
     cost::accounting::{CostAttribution, RetainedAccountingPolicy},
@@ -507,6 +508,17 @@ pub struct CacheRatio {
 }
 
 impl CacheRatio {
+    pub fn from_input(input: Option<u64>, read: Option<u64>) -> Self {
+        match (input, read) {
+            (Some(input), Some(read)) if input > 0 && read <= input => Self {
+                read_tokens: u128::from(read),
+                total_input_tokens: u128::from(input),
+                valid_components: 1,
+            },
+            _ => Self::default(),
+        }
+    }
+
     pub fn add_component(
         &mut self,
         uncached: Option<u64>,

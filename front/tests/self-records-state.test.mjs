@@ -23,6 +23,8 @@ test("date drafts become UTC millisecond bounds only on valid apply", () => {
 test("actual debit preserves zero, unknown, and unsettled states", () => {
   assert.equal(recordConsumptionText({ state: "ZERO", currency: "USD", amount: "0" }), "USD 0");
   assert.equal(recordConsumptionText({ state: "DEBITED", currency: "CNY", amount: "0.000000000001" }), "CNY 0.000000000001");
+  assert.equal(recordConsumptionText({ state: "UNSETTLED", currency: "USD", amount: "0" }), "USD 0");
+  assert.equal(recordConsumptionText({ state: "NOT_CHARGED", currency: null, amount: "0" }), "0");
   assert.equal(recordConsumptionText({ state: "UNKNOWN", currency: null, amount: null }), "UNKNOWN");
   assert.equal(recordConsumptionText({ state: "UNSETTLED", currency: "USD", amount: null }), "UNSETTLED");
 });

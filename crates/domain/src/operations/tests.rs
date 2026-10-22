@@ -1085,7 +1085,16 @@ fn retired_rule_keys_remain_decodable_but_cannot_be_added_or_reenabled() {
         )
         .unwrap(),
     );
-    assert_eq!(retired.len(), 5);
+    retired.push(
+        RuleConfig::default_for(
+            RuleKind::CostCompleteness,
+            EventScope::CostGap {
+                category: CostGapKind::MissingFx,
+            },
+        )
+        .unwrap(),
+    );
+    assert_eq!(retired.len(), 6);
     let mut settings = NotificationSettings::default();
     settings.rules = retired.clone();
     settings.validate().unwrap();
@@ -1126,7 +1135,6 @@ fn retired_rule_keys_remain_decodable_but_cannot_be_added_or_reenabled() {
     for category in [
         CostGapKind::MissingPrice,
         CostGapKind::UnknownUsage,
-        CostGapKind::MissingFx,
         CostGapKind::PendingSettlement,
     ] {
         let rule =

@@ -50,14 +50,16 @@ async fn assert_upgrade(database: &TestDatabase) {
 #[tokio::test]
 async fn sqlite_frozen_user_foundation_transition_migrates_latest_source_once() {
     let database =
-        TestDatabase::new_sqlite_default("user-foundation-production-startup.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user-foundation-production-startup.sqlite")
+            .await;
     assert_upgrade(&database).await;
 }
 
 #[tokio::test]
 #[ignore = "requires the native sqlite3 backup utility"]
 async fn sqlite_native_backup_restore_replays_the_same_user_upgrade() {
-    let source = TestDatabase::new_sqlite_default("user-foundation-native-backup.sqlite").await;
+    let source =
+        TestDatabase::new_sqlite_source16_default("user-foundation-native-backup.sqlite").await;
     baseline::seed(&source).await;
     let before = baseline::snapshot(&source);
     let backup_dir = tempfile::tempdir().unwrap();
@@ -121,7 +123,7 @@ async fn sqlite_prepare_old_binary_rejection_fixture() {
     );
     assert!(!output_path.exists());
     let database =
-        TestDatabase::new_sqlite_default("user-foundation-old-binary-source.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user-foundation-old-binary-source.sqlite").await;
     baseline::seed(&database).await;
     run_frozen_user_foundation_transition(&database).unwrap();
     let backed_up = Command::new("sqlite3")
@@ -157,14 +159,15 @@ fn sqlite_production_startup_bootstraps_empty_database() {
         .get_result::<CountRow>(&mut connection)
         .unwrap()
         .value;
-    assert_eq!(markers, 28);
+    assert_eq!(markers, 29);
     assert_eq!(users, 0);
 }
 
 #[tokio::test]
 async fn sqlite_frozen_user_foundation_transition_rejects_invalid_source_before_writing() {
     let database =
-        TestDatabase::new_sqlite_default("user-foundation-production-preflight.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user-foundation-production-preflight.sqlite")
+            .await;
     baseline::seed(&database).await;
     database
         .execute_batch("UPDATE api_key SET current_name='Invalid Name' WHERE id=50")
@@ -189,7 +192,8 @@ async fn sqlite_frozen_user_foundation_transition_rejects_invalid_source_before_
 #[tokio::test]
 async fn sqlite_production_startup_rejects_old_migration_prefix() {
     let database =
-        TestDatabase::new_sqlite_default("user-foundation-production-old-prefix.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user-foundation-production-old-prefix.sqlite")
+            .await;
     database
         .execute_batch("DELETE FROM __diesel_schema_migrations WHERE version='20260924140000'")
         .await
@@ -204,7 +208,7 @@ async fn sqlite_production_startup_rejects_old_migration_prefix() {
     .to_string();
     assert!(
         error.contains(
-            "16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, or 28-step registration"
+            "16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, or 29-step registration"
         ),
         "{error}"
     );
@@ -219,7 +223,7 @@ async fn postgres17_frozen_user_foundation_transition_migrates_latest_source_onc
         return;
     };
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_foundation_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_upgrade(&database).await;
 }
 
@@ -239,7 +243,7 @@ fn recovery_expected_snapshot() -> serde_json::Value {
 async fn postgres17_prepare_native_recovery_source() {
     let url = env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL 17 URL");
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_foundation_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     baseline::seed(&database).await;
     fs::write(
         recovery_snapshot_path(),
@@ -254,7 +258,7 @@ async fn postgres17_prepare_native_recovery_source() {
 async fn postgres17_upgrade_native_recovery_source() {
     let url = env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL 17 URL");
     assert!(url.ends_with("/cyder_user_foundation_test"));
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     let expected = recovery_expected_snapshot();
     assert_eq!(baseline::snapshot(&database), expected);
     run_frozen_user_foundation_transition(&database).unwrap();
@@ -274,7 +278,7 @@ async fn postgres17_verify_native_recovery_restore() {
     let url =
         env::var("CYDER_RECOVERY_POSTGRES_URL").expect("dedicated restored PostgreSQL 17 URL");
     assert!(url.ends_with("/cyder_user_foundation_restore_test"));
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     let expected = recovery_expected_snapshot();
     assert_eq!(baseline::snapshot(&database), expected);
     run_frozen_user_foundation_transition(&database).unwrap();

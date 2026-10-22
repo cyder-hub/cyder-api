@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { productionConsole, wait } from './helpers/productionConsole.mjs';
-import { createEmptyPricingV4Editor, buildPricingV4Payload } from '../../src/pages/rate-card/composables/pricingProfileV4Editor.ts';
+import { createEmptyPricingV5Editor, buildPricingV5Payload } from '../../src/pages/rate-card/composables/pricingProfileV5Editor.ts';
 const upstream = createServer(async (req, res) => {
   for await (const _ of req) {}
   res.writeHead(200, {'content-type':'application/json'});
@@ -17,8 +17,8 @@ try {
   const password='Phase1 history administrator password 123';
   let access=ok(await api('POST','/api/auth/bootstrap',{password}),'bootstrap').access_token;
   const now=Date.now(), effective=now-60000;
-  const editor=createEmptyPricingV4Editor('CONVERSATION');editor.base.items=editor.base.items.filter(i=>i.selectorId==='request');editor.base.items[0].flatPrimaryAmount='0.01';editor.effectiveFromUtc=new Date(effective).toISOString();
-  const built=buildPricingV4Payload(editor,'CONVERSATION',now-86400000);assert.equal(built.ok,true);
+  const editor=createEmptyPricingV5Editor('CONVERSATION');editor.base.items=editor.base.items.filter(i=>i.selectorId==='request');editor.base.items[0].flatPrimaryAmount='0.01';editor.effectiveFromUtc=new Date(effective).toISOString();
+  const built=buildPricingV5Payload(editor,'CONVERSATION',now-86400000);assert.equal(built.ok,true);
   const card=ok(await api('POST','/api/admin/rate-card',{name:'Historical actual price',description:null,scene:'CONVERSATION',currency_code:'USD',pricing_schema_version:4,effective_from:built.effectiveFrom,schedule_id:null,pricing:built.pricing},access),'Rate Card');
   const provider=ok(await api('POST','/api/admin/provider',{name:'Original Provider',provider_key:'history-provider',channel_type:'OPENAI',channel_config:{channel_type:'OPENAI',config:{base_url_override:`http://127.0.0.1:${upstream.address().port}/v1`,use_proxy:false,generation_api_policy:{default_api:'chat_completions',disabled_apis:[]}}}},access),'Provider');
   const cred=ok(await api('POST',`/api/admin/provider/${provider.id}/credentials`,{api_key:'synthetic-history-upstream-original',description:null},access),'Provider credential');

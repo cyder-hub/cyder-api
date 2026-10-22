@@ -6,7 +6,7 @@ import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/component
 import type { OperationsStatisticsPage } from "@/services/types/operationsStatistics";
 import { formatIntegerString, formatPicoAmountString, formatRatioPercent } from "@/utils/exactAmounts";
 import { selectedMoney } from "@/utils/statisticsPresentation";
-import { comparisonText, exactRatio, quantileRange } from "@/utils/operationsStatisticsPresentation";
+import { comparisonText, exactRatio, quantileRange, outputRateText } from "@/utils/operationsStatisticsPresentation";
 
 const props=defineProps<{page:OperationsStatisticsPage}>();
 const {t,locale}=useI18n();
@@ -26,17 +26,18 @@ const timings=computed(()=>(['total_duration','first_response','ttft'] as const)
   const mean=metric.mean_ms?exactRatio(metric.mean_ms.numerator,metric.mean_ms.denominator,2,locale.value):null;
   return {key,metric,mean:mean?`${mean} ms`:unavailable(),p95:quantileRange(metric.p95,locale.value),p99:quantileRange(metric.p99,locale.value)};
 }));
-const outputRate=computed(()=>{
-  const rate=props.page.current.totals.quality.output_rate.tokens_per_second;
-  return rate?exactRatio(rate.numerator,rate.denominator,2,locale.value):null;
-});
+const outputRates = computed(() => (['generation_output_rate', 'end_to_end_output_rate'] as const).map(key => {
+  const rate = props.page.current.totals.quality[key];
+  return {key, rate, text: outputRateText(rate, locale.value)};
+}));
 const cache=computed(()=>{
-  const tokens=props.page.current.totals.tokens;
-  return formatRatioPercent(tokens.cache_ratio.read_tokens,tokens.cache_ratio.total_input_tokens,2);
+  if (props.page.view === "COMPONENT" && !props.page.include_usage_details) return null;
+  const ratio=props.page.current.totals.usage.cache_ratio;
+  return BigInt(ratio.valid_samples) > 0n ? formatRatioPercent(ratio.read_tokens,ratio.total_input_tokens,2) : null;
 });
 const money=computed(()=>selectedMoney(props.page.current.totals,props.page.metric));
 const currencies=computed(()=>Object.entries(money.value.source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,value])=>({currency,value:formatPicoAmountString(value,currency)??unavailable()})));
-const gapKeys=['unpriced','unknown_usage','missing_fx','pending_settlement','uncertain_settlement','unclassified_policy'] as const;
+const gapKeys=['unpriced','unknown_usage','uncertain_settlement'] as const;
 </script>
 
 <template>
@@ -88,10 +89,12 @@ const gapKeys=['unpriced','unknown_usage','missing_fx','pending_settlement','unc
       </div>
       <p class="mt-2 text-xs text-muted-foreground">{{ t('operationsStatistics.quantileDefinition') }}</p>
       <div class="mt-3 grid gap-3 sm:grid-cols-2">
-        <div class="text-xs"><h3 class="font-semibold">{{ t('operationsStatistics.outputRate') }}</h3><p class="mt-1 tabular-nums">{{ outputRate === null ? unavailable() : `${outputRate} Token/s` }}</p><p class="mt-1 text-muted-foreground">{{ t('operationsStatistics.outputRateDefinition') }}</p><p class="mt-1 text-muted-foreground">{{ t('operationsStatistics.samples', {valid:integer(page.current.totals.quality.output_rate.valid_samples),missing:integer(page.current.totals.quality.output_rate.missing_samples),na:integer(page.current.totals.quality.output_rate.not_applicable_samples)}) }}</p></div>
-        <div class="text-xs"><h3 class="font-semibold">{{ t('homeStats.cards.cache') }}</h3><p class="mt-1 tabular-nums">{{ cache ?? unavailable() }}</p><p class="mt-1 text-muted-foreground">{{ t('operationsStatistics.cacheDefinition') }}</p></div>
+        <div v-for="rate in outputRates" :key="rate.key" class="text-xs" :data-output-rate="rate.key"><h3 class="font-semibold">{{ t(`statisticsV22.rates.${rate.key}`) }}</h3><p class="mt-1 tabular-nums">{{ rate.text === null ? unavailable() : `${rate.key === 'end_to_end_output_rate' ? '≈' : ''}${rate.text} Token/s` }}</p><p class="mt-1 text-muted-foreground">{{ t(`statisticsV22.rateDefinitions.${rate.key}`) }}</p><p class="mt-1 text-muted-foreground">{{ t('operationsStatistics.samples', {valid:integer(rate.rate.valid_samples),missing:integer(rate.rate.missing_samples),na:integer(rate.rate.not_applicable_samples)}) }}</p></div>
+
       </div>
     </template>
+            <div class="text-xs"><h3 class="font-semibold">{{ t('homeStats.cards.cache') }}</h3><p class="mt-1 tabular-nums">{{ cache ?? unavailable() }}</p><p class="mt-1 text-muted-foreground">{{ t('operationsStatistics.cacheDefinition') }}</p></div>
+    <p class="mt-1 text-xs text-muted-foreground">{{ t('statisticsV22.cacheSamples', {count:integer(page.current.totals.usage.cache_ratio.valid_samples)}) }}</p>
   </section>
 
   </TabsContent><TabsContent value="money">
@@ -99,10 +102,10 @@ const gapKeys=['unpriced','unknown_usage','missing_fx','pending_settlement','unc
     <h2 class="text-sm font-semibold">{{ t('usageStatistics.metrics.' + page.metric) }} · {{ t('homeStats.coverage') }}</h2>
     <p class="mt-2 text-xs text-muted-foreground">{{ t(`operationsStatistics.moneyDefinitions.${page.metric}`) }}</p>
     <dl class="mt-3 grid gap-3 text-xs sm:grid-cols-2 xl:grid-cols-4">
-      <div><dt class="text-muted-foreground">{{ t('homeStats.knownUsd') }}</dt><dd class="mt-1 break-all font-medium tabular-nums">{{ money.known_usd_components === 0 && !money.complete ? unavailable() : formatPicoAmountString(money.known_usd_picos,'USD') }}</dd></div>
+      <div><dt class="text-muted-foreground">{{ t('homeStats.knownUsd') }}</dt><dd class="mt-1 break-all font-medium tabular-nums">{{ BigInt(money.known_usd_components) === 0n && !money.complete ? unavailable() : formatPicoAmountString(money.known_usd_picos,'USD') }}</dd></div>
       <div><dt class="text-muted-foreground">{{ t('operationsStatistics.originalCurrencies') }}</dt><dd class="mt-1"><span v-for="amount in currencies" :key="amount.currency" class="block break-all tabular-nums">{{ amount.value }}</span><span v-if="!currencies.length">{{ unavailable() }}</span></dd></div>
       <div><dt class="text-muted-foreground">{{ t('operationsStatistics.affectedRequests') }}</dt><dd class="mt-1 tabular-nums">{{ integer(money.affected_requests) }}</dd></div>
-      <div><dt class="text-muted-foreground">{{ t('operationsStatistics.affectedComponents') }}</dt><dd class="mt-1 tabular-nums">{{ integer(money.affected_components) }}</dd></div>
+      <div><dt class="text-muted-foreground">{{ t('statisticsV22.affectedOwners') }}</dt><dd class="mt-1 tabular-nums">{{ integer(money.affected_components) }}</dd></div>
     </dl>
     <p class="mt-2 text-xs text-muted-foreground">{{ t('operationsStatistics.currencyDefinition') }}</p>
     <Collapsible class="mt-3 text-xs" data-money-gap-details>

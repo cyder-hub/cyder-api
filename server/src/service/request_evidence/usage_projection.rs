@@ -2,6 +2,9 @@
 
 use cyder_transform::wire_usage::{WireFinality, WireUsageObservation};
 
+#[cfg(test)]
+mod v22_tests;
+
 pub(crate) fn project_request_usage_v2(
     wire_usage: Option<&WireUsageObservation>,
     wire_usage_finality: WireFinality,
@@ -9,6 +12,70 @@ pub(crate) fn project_request_usage_v2(
     native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
     succeeded: bool,
     downstream_formed: bool,
+) -> Result<cyder_domain::usage::v2::RequestUsageFact, &'static str> {
+    project_usage(
+        wire_usage,
+        wire_usage_finality,
+        identities,
+        native_components,
+        succeeded,
+        downstream_formed,
+        false,
+    )
+}
+
+/// Format 22 uses only actual tool observations and actual image identities.
+/// Native finalization uses this same normalization and producer contract.
+#[allow(dead_code)]
+pub(crate) fn project_request_usage_v22(
+    wire_usage: Option<&WireUsageObservation>,
+    wire_usage_finality: WireFinality,
+    identities: &[cyder_domain::usage::v2::UsageComponentIdentity],
+    native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
+    succeeded: bool,
+    downstream_formed: bool,
+) -> Result<cyder_domain::usage::v22::NormalizedRequestUsageV22, &'static str> {
+    let fact = project_request_usage_fact_v22(
+        wire_usage,
+        wire_usage_finality,
+        identities,
+        native_components,
+        succeeded,
+        downstream_formed,
+    )?;
+    cyder_domain::usage::v22::normalize_request_usage_v22(&fact)
+        .map_err(|_| "invalid V22 usage normalization")
+}
+
+/// Transient producer evidence for the native finalizer; never persisted as a V2 graph.
+pub(crate) fn project_request_usage_fact_v22(
+    wire_usage: Option<&WireUsageObservation>,
+    wire_usage_finality: WireFinality,
+    identities: &[cyder_domain::usage::v2::UsageComponentIdentity],
+    native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
+    succeeded: bool,
+    downstream_formed: bool,
+) -> Result<cyder_domain::usage::v2::RequestUsageFact, &'static str> {
+    project_usage(
+        wire_usage,
+        wire_usage_finality,
+        identities,
+        native_components,
+        succeeded,
+        downstream_formed,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_usage(
+    wire_usage: Option<&WireUsageObservation>,
+    wire_usage_finality: WireFinality,
+    identities: &[cyder_domain::usage::v2::UsageComponentIdentity],
+    native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
+    succeeded: bool,
+    downstream_formed: bool,
+    format22: bool,
 ) -> Result<cyder_domain::usage::v2::RequestUsageFact, &'static str> {
     use cyder_domain::usage::v2::{
         IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
@@ -25,6 +92,20 @@ pub(crate) fn project_request_usage_v2(
         .first()
         .ok_or("usage projection has no primary component")?
         .clone();
+    if format22 {
+        use cyder_domain::usage::v2::UsageComponentRole;
+        let mut ids = std::collections::BTreeSet::new();
+        if identities.len() > 2
+            || identity.role != UsageComponentRole::Primary
+            || identities
+                .iter()
+                .skip(1)
+                .any(|i| i.role != UsageComponentRole::HostedImageTool)
+            || identities.iter().any(|i| !ids.insert(i.component_id))
+        {
+            return Err("V22 requires one primary and at most one distinct tool");
+        }
+    }
     let profile_for_scene = |scene| match scene {
         cyder_domain::model::BillingScene::Conversation => {
             UsageProducerProfileV2::OpenAiConversation
@@ -92,8 +173,12 @@ pub(crate) fn project_request_usage_v2(
     } else {
         profile_for_scene(identity.scene)
     };
-    let mut component = UsageComponentObservation::new(identity.clone(), profile)
-        .map_err(|_| "invalid V2 usage component")?;
+    let mut component = if format22 {
+        UsageComponentObservation::new_all_modality_token_totals(identity.clone(), profile)
+    } else {
+        UsageComponentObservation::new(identity.clone(), profile)
+    }
+    .map_err(|_| "invalid usage component")?;
     let source = |value: WireEvidenceSource| match value {
         WireEvidenceSource::ProviderReported => UsageQuantitySource::ProviderReported,
         WireEvidenceSource::DerivedExact => UsageQuantitySource::GatewayObserved,
@@ -102,7 +187,15 @@ pub(crate) fn project_request_usage_v2(
     let key = |measure, direction, modality, cache, purpose| UsageQuantityKey {
         measure,
         direction,
-        modality,
+        modality: if format22
+            && measure == UsageMeasure::Token
+            && purpose == UsagePurpose::Standard
+            && modality == UsageModality::Text
+        {
+            UsageModality::All
+        } else {
+            modality
+        },
         cache,
         purpose,
         scope: UsageObservationScope::Component,
@@ -161,6 +254,34 @@ pub(crate) fn project_request_usage_v2(
         (WireMeter::ImageOutputCount, IMAGE_OUTPUT_FINAL),
     ];
     if let Some(wire_usage) = wire_usage {
+        let unknown_reason = |field| {
+            use cyder_transform::wire_usage::WireIssueReason;
+            let mut reason = UsageUnknownReason::NotObserved;
+            if format22 {
+                for issue in wire_usage
+                    .issues()
+                    .iter()
+                    .filter(|i| i.affected_fields.contains(field))
+                {
+                    reason = match issue.reason {
+                        WireIssueReason::ComponentConflict | WireIssueReason::MalformedValue => {
+                            UsageUnknownReason::ConflictingObservation
+                        }
+                        WireIssueReason::ArithmeticOverflow => {
+                            UsageUnknownReason::ArithmeticOverflow
+                        }
+                        WireIssueReason::SnapshotRegression => {
+                            UsageUnknownReason::SnapshotRegression
+                        }
+                        WireIssueReason::TerminalUsageNotObserved => {
+                            UsageUnknownReason::TerminalNotObserved
+                        }
+                        WireIssueReason::ExpectedFieldMissing => reason,
+                    };
+                }
+            }
+            reason
+        };
         for (meter, quantity_key) in mappings {
             if !profile.supports_quantity(quantity_key) {
                 continue;
@@ -182,7 +303,7 @@ pub(crate) fn project_request_usage_v2(
                     .mark_unknown(
                         quantity_key,
                         UsageAccountingRole::Chargeable,
-                        UsageUnknownReason::NotObserved,
+                        unknown_reason(cyder_transform::wire_usage::WireField::Meter(meter)),
                     )
                     .map_err(|_| "invalid V2 unknown usage")?,
                 WireValue::NotApplicable => {}
@@ -238,9 +359,19 @@ pub(crate) fn project_request_usage_v2(
                         UsageObservationSemantics::Absolute,
                     )
                     .map_err(|_| "invalid V2 usage detail")?;
+            } else if format22 && matches!(wire_usage.details().get(detail), WireValue::Unavailable)
+            {
+                component
+                    .mark_unknown(
+                        quantity_key,
+                        UsageAccountingRole::Detail,
+                        unknown_reason(cyder_transform::wire_usage::WireField::Detail(detail)),
+                    )
+                    .map_err(|_| "invalid V22 unknown detail")?;
             }
         }
-        if profile.supports_quantity(IMAGE_OUTPUT_FINAL)
+        if !format22
+            && profile.supports_quantity(IMAGE_OUTPUT_FINAL)
             && let Some(count) = wire_usage
                 .meters()
                 .get(WireMeter::ImageOutputCount)
@@ -263,10 +394,20 @@ pub(crate) fn project_request_usage_v2(
         }
     }
     component.observe_terminal();
-    let mut native_components = native_components
-        .into_iter()
-        .map(|component| (component.identity().component_id, component))
-        .collect::<BTreeMap<_, _>>();
+    let mut native_map = BTreeMap::new();
+    for native in native_components {
+        if format22 && !identities.iter().any(|i| i == native.identity()) {
+            return Err("native usage identity differs from dispatch identity");
+        }
+        if native_map
+            .insert(native.identity().component_id, native)
+            .is_some()
+            && format22
+        {
+            return Err("duplicate native usage observation");
+        }
+    }
+    let mut native_components = native_map;
     if let Some(mut native) = native_components.remove(&identity.component_id) {
         if downstream_formed && succeeded {
             native.mark_final_images_downstream_materialized();
@@ -289,10 +430,15 @@ pub(crate) fn project_request_usage_v2(
         .filter(|candidate| candidate.component_id != identity.component_id)
     {
         let component = if let Some(mut native) = native_components.remove(&identity.component_id) {
+            if format22 && !native.execution_observed() {
+                continue;
+            }
             if downstream_formed && succeeded {
                 native.mark_final_images_downstream_materialized();
             }
             native
+        } else if format22 {
+            continue;
         } else {
             let mut missing =
                 UsageComponentObservation::new(identity.clone(), profile_for_scene(identity.scene))
@@ -307,12 +453,13 @@ pub(crate) fn project_request_usage_v2(
     if !native_components.is_empty() {
         return Err("native usage references an unknown component");
     }
-    let finality =
-        if succeeded || wire_usage.is_some() && wire_usage_finality == WireFinality::Final {
-            UsageFactFinality::Final
-        } else {
-            UsageFactFinality::NonFinal
-        };
+    let finality = if succeeded
+        || (wire_usage.is_some() || format22) && wire_usage_finality == WireFinality::Final
+    {
+        UsageFactFinality::Final
+    } else {
+        UsageFactFinality::NonFinal
+    };
     observation
         .freeze(finality)
         .map_err(|_| "failed to freeze V2 usage")

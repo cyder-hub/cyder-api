@@ -234,6 +234,66 @@ impl StartupDatabaseConnection {
         }
     }
 
+    /// Frozen28 startup adapter for historical migration/cipher tests only.
+    /// This never follows product Current and never creates compatibility tables.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn establish_phase1_with_currency_for_test(
+        db_url: &str,
+        sqlite_busy_timeout: Duration,
+        id_generator: &IdGenerator,
+        currency: AccountCurrency,
+    ) -> Result<Self, DatabaseInitError> {
+        match parse_db_type(db_url) {
+            DbType::Postgres => {
+                let mut connection = PgConnection::establish(db_url).map_err(|source| {
+                    DatabaseInitError::PostgresConnection {
+                        source: source.to_string(),
+                    }
+                })?;
+                crate::bootstrap::database_refactor_phase1::postgres::apply(
+                    &mut connection,
+                    id_generator,
+                    currency,
+                    chrono::Utc::now().timestamp_millis(),
+                    crate::bootstrap::database_refactor_phase1::prepare::FailurePoint::None,
+                )
+                .map_err(|source| DatabaseInitError::Migration {
+                    backend: "postgres",
+                    source: source.to_string(),
+                })?;
+                Ok(Self {
+                    backend: StartupDatabaseBackend::Postgres(connection),
+                })
+            }
+            DbType::Sqlite => {
+                ensure_sqlite_db_file(db_url)?;
+                let path = PathBuf::from(db_url);
+                let mut connection = SqliteConnection::establish(db_url).map_err(|source| {
+                    DatabaseInitError::SqliteConnection {
+                        path: path.clone(),
+                        source: source.to_string(),
+                    }
+                })?;
+                crate::bootstrap::database_refactor_phase1::sqlite::apply(
+                    &mut connection,
+                    id_generator,
+                    currency,
+                    chrono::Utc::now().timestamp_millis(),
+                    crate::bootstrap::database_refactor_phase1::prepare::FailurePoint::None,
+                )
+                .map_err(|source| DatabaseInitError::Migration {
+                    backend: "sqlite",
+                    source: source.to_string(),
+                })?;
+                configure_sqlite(&mut connection, &path, sqlite_busy_timeout)?;
+                verify_sqlite_foreign_keys(&mut connection, &path)?;
+                Ok(Self {
+                    backend: StartupDatabaseBackend::Sqlite(connection),
+                })
+            }
+        }
+    }
+
     /// Opens an already-applied 18-step User-login candidate without invoking
     /// the 17-step production migrator. Test fixtures own the database.
     #[cfg(feature = "test-support")]

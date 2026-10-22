@@ -31,10 +31,10 @@ impl<'a> CacheKey<'a> {
                 format_compact!("pricing_adjustment:timeline:{}", model_id)
             }
             CacheKey::RateCardTimeline(rate_card_id) => {
-                format_compact!("rate_card:timeline:{}", rate_card_id)
+                format_compact!("rate_card:v5:timeline:{}", rate_card_id)
             }
             CacheKey::PublishedRateCardVersion(version_id) => {
-                format_compact!("rate_card:version:{}", version_id)
+                format_compact!("rate_card:v5:version:{}", version_id)
             }
         }
     }

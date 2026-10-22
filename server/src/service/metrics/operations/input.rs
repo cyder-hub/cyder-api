@@ -21,7 +21,7 @@ pub(crate) struct OperationsDefinition {
 impl OperationsDefinition {
     pub const CURRENT: Self = Self {
         statistics_epoch: STATISTICS_SCHEMA_EPOCH as u16,
-        quality_version: QUALITY_METRIC_DEFINITION_VERSION,
+        quality_version: cyder_domain::statistics::v22::QUALITY_METRIC_DEFINITION_VERSION_V22,
         histogram_version: QUALITY_HISTOGRAM_VERSION,
     };
     fn validate(expected: Option<Self>) -> Result<(), OperationsQueryError> {
@@ -160,6 +160,7 @@ pub(crate) struct OperationsUsageInput {
     pub filters: OperationsFilters,
     pub model_page: OperationsPageInput,
     pub order: OperationsOrderInput,
+    pub include_usage_details: bool,
     pub expected_definition: Option<OperationsDefinition>,
 }
 
@@ -224,6 +225,7 @@ impl OperationsUsageInput {
                 plan,
                 page: self.model_page.resolve()?,
                 order: self.order.into(),
+                include_usage_details: self.include_usage_details,
             },
             order: self.order,
         })
@@ -328,7 +330,7 @@ mod tests {
     }
     #[test]
     fn explicit_view_definition_and_common_period_limits_are_validated_before_read_admission() {
-        assert!(resolve(json!({"view":"COMPONENT","metric":"WALLET_DEBIT"})).is_err());
+        assert!(resolve(json!({"view":"COMPONENT","metric":"WALLET_DEBIT"})).is_ok());
         assert!(matches!(
             resolve(
                 json!({"expected_definition":{"statistics_epoch":2,"quality_version":1,"histogram_version":1}})

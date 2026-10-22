@@ -5,7 +5,8 @@ use super::{
     AuditSummary, AuditedOperation, DatabaseMutationAudit, OperationAuditError, OperationKind,
     OperationTarget,
 };
-use cyder_domain::credit::{AccountCurrency, CreditAdjustmentReceiptFact};
+use crate::credit_account::v2::WalletAdjustmentResultV2;
+use cyder_domain::credit::AccountCurrency;
 
 #[derive(Clone, Debug)]
 pub struct DatabaseWalletAdjustmentAudit {
@@ -30,12 +31,14 @@ impl DatabaseWalletAdjustmentAudit {
         Ok(Self { intent })
     }
 
-    pub(crate) fn bind_receipt(
+    pub(crate) fn bind_receipt_v2(
         &self,
-        user_id: i64,
         currency: AccountCurrency,
-        receipt: &CreditAdjustmentReceiptFact,
+        result: &WalletAdjustmentResultV2,
     ) -> Result<DatabaseMutationAudit, OperationAuditError> {
+        let receipt = &result.receipt;
+        let input = receipt.input();
+        let user_id = input.user_id();
         let AuditSummary::Wallet {
             operation_id,
             operation,
@@ -46,14 +49,10 @@ impl DatabaseWalletAdjustmentAudit {
         else {
             return Err(OperationAuditError::ContractMismatch);
         };
-        if self.intent.target()
-            != &(OperationTarget::UserWallet {
-                user_id,
-                id: receipt.credit_account_id,
-            })
-            || *operation_id != receipt.operation_id
-            || *operation != receipt.operation
-            || *requested_amount_picos != receipt.requested_amount_picos
+        if self.intent.target() != &(OperationTarget::UserWallet { user_id, id: None })
+            || *operation_id != input.operation_id()
+            || *operation != input.operation()
+            || *requested_amount_picos != input.requested_amount_picos()
             || *requested_currency != currency
         {
             return Err(OperationAuditError::ContractMismatch);
@@ -64,14 +63,14 @@ impl DatabaseWalletAdjustmentAudit {
             self.intent.kind(),
             self.intent.target().clone(),
             AuditSummary::Wallet {
-                operation_id: receipt.operation_id,
-                operation: receipt.operation,
-                requested_amount_picos: receipt.requested_amount_picos,
-                amount_picos: receipt.applied_delta_picos,
+                operation_id: input.operation_id(),
+                operation: input.operation(),
+                requested_amount_picos: input.requested_amount_picos(),
+                amount_picos: result.applied_delta_picos,
                 currency,
             },
             self.intent.occurred_at(),
-            Some(receipt.balance_revision),
+            Some(receipt.balance_revision()),
             self.intent.links().clone(),
         )?)
     }

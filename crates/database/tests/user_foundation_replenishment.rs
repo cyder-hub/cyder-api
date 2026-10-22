@@ -46,423 +46,380 @@ async fn upgrade_current(database: &TestDatabase) {
     ).expect("owned current-repository fixture should upgrade successfully"));
 }
 
-#[tokio::test]
-async fn sqlite_first_plan_enable_grants_current_cycle_once() {
-    let database = TestDatabase::new_sqlite_default("user-replenishment-first-enable.sqlite").await;
-    assert!(transition::apply(&database, false).unwrap());
-    upgrade_current(&database).await;
-    let now = Utc
-        .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    let owner = UserRepository::create_with_account(
-        &database,
+use cyder_database::credit_replenishment::v2::{
+    PlanMutationV2, PlanRepositoryErrorV2, PlanRepositoryV2 as NativePlans, PlanSaveV2,
+    PlanToggleV2,
+};
+use cyder_database::user::{UserWalletAdjustmentInput, UserWalletRepository};
+use cyder_domain::credit::{CreditAdjustmentOperation, v2::CreditPlanInputV2};
+const NOW: i64 = 1_790_424_000_000;
+async fn native_owner(database: &TestDatabase, name: &str, now: i64) -> i64 {
+    assert!(transition::apply(database, false).unwrap());
+    upgrade_current(database).await;
+    UserRepository::create_with_account(
+        database,
         CreateUserInput {
-            username: "alice".to_owned(),
-            nickname: "Alice".to_owned(),
+            username: name.into(),
+            nickname: name.into(),
             currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
             created_at: now,
         },
     )
     .await
+    .unwrap()
+    .user
+    .id()
+}
+async fn save(
+    database: &TestDatabase,
+    user: i64,
+    expected: Option<i64>,
+    payload: CreditReplenishmentPlanPayload,
+    zone: chrono_tz::Tz,
+    now: i64,
+) -> Result<PlanMutationV2, PlanRepositoryErrorV2> {
+    let rules = CreditPlanInputV2 {
+        mode: payload.mode,
+        interval: payload.interval,
+        grant_amount_micros: payload.grant_amount_micros,
+        cap_amount_micros: payload.cap_amount_micros,
+        target_amount_micros: payload.target_amount_micros,
+    }
+    .validate(zone)
     .unwrap();
-    let result = UserCreditReplenishmentRepository::replace(
-        &database,
-        owner.account_id,
-        0,
-        top_up(100),
-        chrono_tz::UTC,
+    NativePlans::save(
+        database,
+        PlanSaveV2 {
+            user_id: user,
+            expected_revision: expected,
+            initial_enabled: expected.is_none().then_some(true),
+            rules,
+            now,
+        },
+    )
+    .await
+}
+async fn set_user(
+    database: &TestDatabase,
+    user: i64,
+    revision: i64,
+    enabled: bool,
+    now: i64,
+) -> Result<cyder_database::user::UserUpdateResult, cyder_database::user::UserRepositoryError> {
+    UserRepository::update_in_timezone(
+        database,
+        user,
+        revision,
         now,
-    )
-    .await
-    .unwrap();
-    let cycle = result.enable_cycle.unwrap();
-    assert_eq!(cycle.granted_amount_picos, 100_000_000);
-    assert_eq!(cycle.credit_transaction_id.is_some(), true);
-    let rows = baseline::accounting::snapshot::rows(
-        &database,
-        "SELECT execution_reason||':'||CAST(executed_at AS TEXT) AS value FROM credit_replenishment_cycle",
-    );
-    assert_eq!(rows, [format!("PLAN_ENABLED:{now}")]);
-    let tomorrow = now + 86_400_000;
-    assert!(matches!(
-        UserCreditReplenishmentRepository::execute_due(&database, result.plan.id, tomorrow, false)
-            .await
-            .unwrap(),
-        UserCycleOutcome::Advanced { .. }
-    ));
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            &database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"
-        ),
-        ["1"]
-    );
-    database.execute_batch(format!(
-        "UPDATE credit_balance_projection SET available_amount_picos=0,revision=revision+1 WHERE credit_account_id={}",owner.account_id
-    )).await.unwrap();
-    assert_eq!(
-        UserCreditReplenishmentRepository::execute_due(
-            &database,
-            result.plan.id,
-            tomorrow + 1,
-            false
-        )
-        .await
-        .unwrap(),
-        UserCycleOutcome::NotDue,
-    );
-    let disabled = UserCreditReplenishmentRepository::disable(
-        &database,
-        owner.account_id,
-        result.plan.revision,
-        tomorrow + 2,
-    )
-    .await
-    .unwrap();
-    let reenabling = UserCreditReplenishmentRepository::replace(
-        &database,
-        owner.account_id,
-        disabled.revision,
-        top_up(100),
+        UserUpdateDraft {
+            nickname: "Native plan owner".into(),
+            is_enabled: enabled,
+            expected_policy_revision: 1,
+            rate_limit_rpm: None,
+            max_concurrent_requests: None,
+        },
         chrono_tz::UTC,
-        tomorrow + 3,
+    )
+    .await
+}
+async fn deduct(database: &TestDatabase, user: i64, micros: i64, at: i64) {
+    UserWalletRepository::adjust(
+        database,
+        UserWalletAdjustmentInput {
+            user_id: user,
+            operation_id: uuid::Uuid::new_v4(),
+            operation: CreditAdjustmentOperation::Deduct,
+            amount: ManagerAmountMicros::try_new(micros).unwrap(),
+            reason: "native plan boundary".into(),
+            created_at: at,
+        },
     )
     .await
     .unwrap();
+}
+fn count(database: &TestDatabase, table: &str) -> String {
+    baseline::accounting::snapshot::rows(
+        database,
+        &format!("SELECT CAST(COUNT(*) AS TEXT) AS value FROM {table}"),
+    )[0]
+    .clone()
+}
+
+#[tokio::test]
+async fn sqlite_first_plan_enable_grants_current_cycle_once() {
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-replenishment-first-enable.sqlite").await;
+    let user = native_owner(&database, "alice", NOW).await;
+    let first = save(&database, user, None, top_up(100), chrono_tz::UTC, NOW)
+        .await
+        .unwrap();
+    assert_eq!(first.granted_amount_picos, 100_000_000);
+    assert!(first.cycle.is_some());
+    let due = first.snapshot.plan.next_scheduled_at().unwrap();
+    let zero = NativePlans::execute_due(&database, user, chrono_tz::UTC, due)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(zero.mutation.granted_amount_picos, 0);
+    assert!(zero.mutation.cycle.is_none());
+    deduct(&database, user, 100, due + 1).await;
+    let off = NativePlans::set_enabled(
+        &database,
+        PlanToggleV2 {
+            user_id: user,
+            expected_revision: 0,
+            enabled: false,
+            server_timezone: chrono_tz::UTC,
+            now: due + 2,
+        },
+    )
+    .await
+    .unwrap();
+    let on = NativePlans::set_enabled(
+        &database,
+        PlanToggleV2 {
+            user_id: user,
+            expected_revision: off.snapshot.plan.revision(),
+            enabled: true,
+            server_timezone: chrono_tz::UTC,
+            now: due + 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(on.cycle.is_none());
+    assert_eq!(on.granted_amount_picos, 0);
+    assert_eq!(count(&database, "credit_replenishment_cycle"), "1");
     assert_eq!(
-        reenabling.enable_cycle.unwrap().granted_amount_picos,
-        100_000_000
+        UserRepository::get(&database, user)
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available(),
+        0
     );
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            &database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"
-        ),
-        ["2"]
-    );
+    {
+        let idle = NativePlans::execute_due(&database, user, chrono_tz::UTC, due + 4)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!idle.processed_current_cycle);
+        assert!(!idle.mutation.changed);
+        assert!(idle.mutation.cycle.is_none());
+    }
     database.runtime().close_and_drain().await;
 }
 
 async fn assert_user_disable_and_concurrent_reenable(database: &TestDatabase) {
-    assert!(transition::apply(database, false).unwrap());
-    upgrade_current(database).await;
-    let now = Utc
-        .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    let owner = UserRepository::create_with_account(
-        database,
-        CreateUserInput {
-            username: "bob".to_owned(),
-            nickname: "Bob".to_owned(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
-        },
-    )
-    .await
-    .unwrap();
-    let plan = UserCreditReplenishmentRepository::replace(
-        database,
-        owner.account_id,
-        0,
-        top_up(100),
-        chrono_tz::UTC,
-        now,
-    )
-    .await
-    .unwrap()
-    .plan;
-    let disabled = UserCreditReplenishmentRepository::update_user(
-        database,
-        owner.user.id(),
-        0,
-        now + 1,
-        UserUpdateDraft {
-            expected_policy_revision: 1,
-            nickname: "Bob".to_owned(),
-            is_enabled: false,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!disabled.update.user.is_enabled());
-    assert!(disabled.enable_cycle.is_none());
-    let tomorrow = now + 86_400_000;
-    database.execute_batch(format!(
-        "UPDATE credit_balance_projection SET available_amount_picos=-50000000,revision=revision+1 WHERE credit_account_id={}",owner.account_id
-    )).await.unwrap();
+    let user = native_owner(database, "bob", NOW).await;
+    let initial = save(database, user, None, top_up(100), chrono_tz::UTC, NOW)
+        .await
+        .unwrap();
+    let due = initial.snapshot.plan.next_scheduled_at().unwrap();
+    let disabled = set_user(database, user, 0, false, NOW + 1).await.unwrap();
+    assert!(!disabled.user.is_enabled());
+    deduct(database, user, 150, NOW + 2).await;
     assert!(
-        UserCreditReplenishmentRepository::list_due(database, tomorrow, None, 10)
+        NativePlans::list_due(database, due, None, 10)
             .await
             .unwrap()
             .is_empty()
     );
-    assert_eq!(
-        UserCreditReplenishmentRepository::execute_due(database, plan.id, tomorrow, false)
+    {
+        let idle = NativePlans::execute_due(database, user, chrono_tz::UTC, due)
             .await
-            .unwrap(),
-        UserCycleOutcome::UserDisabled
+            .unwrap()
+            .unwrap();
+        assert!(!idle.processed_current_cycle);
+        assert!(!idle.mutation.changed);
+        assert!(idle.mutation.cycle.is_none());
+    }
+    let (enable, work) = tokio::join!(
+        set_user(database, user, 1, true, due),
+        NativePlans::execute_due(database, user, chrono_tz::UTC, due)
     );
-    let (enable, due) = tokio::join!(
-        UserCreditReplenishmentRepository::update_user(
-            database,
-            owner.user.id(),
-            1,
-            tomorrow,
-            UserUpdateDraft {
-                expected_policy_revision: 1,
-                nickname: "Bob".to_owned(),
-                is_enabled: true,
-                rate_limit_rpm: None,
-                max_concurrent_requests: None
-            }
-        ),
-        UserCreditReplenishmentRepository::execute_due(database, plan.id, tomorrow, false),
-    );
-    let enable = enable.unwrap();
-    assert!(enable.update.reenabled);
-    assert_eq!(
-        enable.enable_cycle.unwrap().granted_amount_picos,
-        150_000_000
-    );
-    assert!(matches!(
-        due.unwrap(),
-        UserCycleOutcome::UserDisabled | UserCycleOutcome::NotDue
-    ));
+    assert!(enable.unwrap().reenabled);
+    let raced = work.unwrap().unwrap();
+    assert!(!raced.processed_current_cycle);
+    assert!(raced.mutation.cycle.is_none());
+    let wallet = UserRepository::get(database, user).await.unwrap().wallet;
+    assert_eq!(wallet.amounts().available(), 100_000_000);
+    assert_eq!(count(database, "credit_replenishment_cycle"), "2");
     assert_eq!(
         baseline::accounting::snapshot::rows(
             database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"
-        ),
-        ["2"]
-    );
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT execution_reason AS value FROM credit_replenishment_cycle ORDER BY created_at"
+            "SELECT execution_reason AS value FROM credit_replenishment_cycle ORDER BY executed_at"
         ),
         ["PLAN_ENABLED", "USER_ENABLED"]
     );
-    let repeat = UserCreditReplenishmentRepository::update_user(
-        database,
-        owner.user.id(),
-        2,
-        tomorrow + 1,
-        UserUpdateDraft {
-            expected_policy_revision: 1,
-            nickname: "Bob".to_owned(),
-            is_enabled: true,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!repeat.update.reenabled);
-    assert!(repeat.enable_cycle.is_none());
+    assert!(
+        !set_user(database, user, 2, true, due + 1)
+            .await
+            .unwrap()
+            .reenabled
+    );
+    assert_eq!(
+        UserRepository::get(database, user).await.unwrap().wallet,
+        wallet
+    );
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn sqlite_disabled_user_is_filtered_and_reenable_grant_is_atomic_with_worker() {
-    let database = TestDatabase::new_sqlite_default("user-replenishment-reenable.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-replenishment-reenable.sqlite").await;
     assert_user_disable_and_concurrent_reenable(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_disabled_user_is_filtered_and_reenable_grant_is_atomic_with_worker() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_user_disable_and_concurrent_reenable(&database).await;
 }
 
 async fn assert_fixed_recovery_skips_and_zero_cycle_is_retained(database: &TestDatabase) {
-    assert!(transition::apply(database, false).unwrap());
-    upgrade_current(database).await;
+    // Historical case name retained for recovery tracking. Both modes now process
+    // startup's current cycle; zero grants advance only the persistent key.
     let zone = chrono_tz::America::New_York;
-    let created = Utc
+    let now = Utc
         .with_ymd_and_hms(2026, 3, 7, 17, 0, 0)
         .unwrap()
         .timestamp_millis();
-    let owner = UserRepository::create_with_account(
-        database,
-        CreateUserInput {
-            username: "carol".to_owned(),
-            nickname: "Carol".to_owned(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: created,
-        },
-    )
-    .await
-    .unwrap();
-    let plan = UserCreditReplenishmentRepository::replace(
-        database,
-        owner.account_id,
-        0,
-        fixed(100, 100),
-        zone,
-        created,
-    )
-    .await
-    .unwrap();
-    assert!(plan.enable_cycle.is_none());
+    let user = native_owner(database, "carol", now).await;
+    let initial = save(database, user, None, fixed(100, 100), zone, now)
+        .await
+        .unwrap();
+    assert_eq!(initial.granted_amount_picos, 100_000_000);
+    assert!(initial.cycle.is_some());
     let recovery = Utc
         .with_ymd_and_hms(2026, 3, 8, 16, 0, 0)
         .unwrap()
         .timestamp_millis();
-    let skipped =
-        UserCreditReplenishmentRepository::execute_due(database, plan.plan.id, recovery, true)
+    let zero = NativePlans::execute_due(database, user, zone, recovery)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(zero.mutation.granted_amount_picos, 0);
+    assert!(zero.mutation.cycle.is_none());
+    assert_eq!(
+        zero.mutation.snapshot.plan.next_scheduled_at(),
+        Some(
+            Utc.with_ymd_and_hms(2026, 3, 9, 4, 0, 0)
+                .unwrap()
+                .timestamp_millis()
+        )
+    );
+    assert_eq!(count(database, "credit_replenishment_cycle"), "1");
+    deduct(database, user, 100, recovery + 1).await;
+    {
+        let idle = NativePlans::execute_due(database, user, zone, recovery + 2)
             .await
+            .unwrap()
             .unwrap();
-    let UserCycleOutcome::Advanced { next_scheduled_at } = skipped else {
-        panic!("fixed recovery must skip")
-    };
-    assert_eq!(
-        next_scheduled_at,
-        Utc.with_ymd_and_hms(2026, 3, 9, 4, 0, 0)
-            .unwrap()
-            .timestamp_millis()
-    );
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"
-        ),
-        ["0"]
-    );
-    assert_eq!(UserCreditReplenishmentRepository::execute_due(
-        database,plan.plan.id,recovery+1,false,
-    ).await.unwrap(),UserCycleOutcome::NotDue);
-    let normal = Utc
-        .with_ymd_and_hms(2026, 3, 9, 16, 0, 0)
+        assert!(!idle.processed_current_cycle);
+        assert!(!idle.mutation.changed);
+        assert!(idle.mutation.cycle.is_none());
+    }
+    let normal = recovery + 86_400_000;
+    let grant = NativePlans::execute_due(database, user, zone, normal)
+        .await
         .unwrap()
-        .timestamp_millis();
-    let UserCycleOutcome::Applied { cycle, .. } =
-        UserCreditReplenishmentRepository::execute_due(database, plan.plan.id, normal, false)
-            .await
-            .unwrap()
-    else {
-        panic!("current fixed cycle should grant")
-    };
-    assert_eq!(cycle.granted_amount_picos, 100_000_000);
-    assert_eq!(cycle.credit_transaction_id.is_some(), true);
-    let at_cap = Utc
-        .with_ymd_and_hms(2026, 3, 10, 16, 0, 0)
+        .unwrap();
+    assert_eq!(grant.mutation.granted_amount_picos, 100_000_000);
+    assert!(grant.mutation.cycle.is_some());
+    let zero = NativePlans::execute_due(database, user, zone, normal + 86_400_000)
+        .await
         .unwrap()
-        .timestamp_millis();
-    let UserCycleOutcome::Applied { cycle, .. } =
-        UserCreditReplenishmentRepository::execute_due(database, plan.plan.id, at_cap, false)
-            .await
-            .unwrap()
-    else {
-        panic!("fixed zero cycle should be recorded")
-    };
-    assert_eq!(cycle.granted_amount_picos, 0);
-    assert!(cycle.credit_transaction_id.is_none());
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT execution_reason AS value FROM credit_replenishment_cycle ORDER BY created_at"
-        ),
-        ["SCHEDULED", "SCHEDULED"]
-    );
+        .unwrap();
+    assert!(zero.mutation.cycle.is_none());
+    assert_eq!(count(database, "credit_replenishment_cycle"), "2");
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn sqlite_fixed_recovery_skips_dst_boundary_and_records_zero_at_cap() {
-    let database = TestDatabase::new_sqlite_default("user-replenishment-fixed-dst.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-replenishment-fixed-dst.sqlite").await;
     assert_fixed_recovery_skips_and_zero_cycle_is_retained(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_fixed_recovery_skips_dst_boundary_and_records_zero_at_cap() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_fixed_recovery_skips_and_zero_cycle_is_retained(&database).await;
 }
 
 async fn assert_top_up_overflow_rolls_back_plan_cycle_and_ledger(database: &TestDatabase) {
-    assert!(transition::apply(database, false).unwrap());
-    upgrade_current(database).await;
-    let now = Utc
-        .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    let owner = UserRepository::create_with_account(
-        database,
-        CreateUserInput {
-            username: "dora".to_owned(),
-            nickname: "Dora".to_owned(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
-        },
-    )
-    .await
-    .unwrap();
-    database.execute_batch(format!(
-        "UPDATE credit_balance_projection SET available_amount_picos={} WHERE credit_account_id={}",
-        i64::MIN,owner.account_id
-    )).await.unwrap();
-    assert!(
-        UserCreditReplenishmentRepository::replace(
-            database,
-            owner.account_id,
-            0,
-            top_up(100),
-            chrono_tz::UTC,
-            now,
-        )
+    let user = native_owner(database, "dora", NOW).await;
+    database
+        .execute_batch(format!(
+            "UPDATE credit_account SET available_amount_picos={} WHERE user_id={user}",
+            i64::MIN
+        ))
         .await
-        .is_err()
+        .unwrap();
+    assert!(
+        save(database, user, None, top_up(100), chrono_tz::UTC, NOW)
+            .await
+            .is_err()
     );
+    for table in [
+        "credit_replenishment_plan",
+        "credit_replenishment_plan_version",
+        "credit_replenishment_cycle",
+        "credit_transaction",
+    ] {
+        assert_eq!(count(database, table), "0", "{table}");
+    }
     assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_plan"
-        ),
-        ["0"]
-    );
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"
-        ),
-        ["0"]
-    );
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction"
-        ),
-        ["0"]
+        UserRepository::get(database, user)
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available(),
+        i64::MIN
     );
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn sqlite_top_up_overflow_rolls_back_plan_cycle_and_ledger() {
-    let database = TestDatabase::new_sqlite_default("user-replenishment-rollback.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-replenishment-rollback.sqlite").await;
     assert_top_up_overflow_rolls_back_plan_cycle_and_ledger(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_top_up_overflow_rolls_back_plan_cycle_and_ledger() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_top_up_overflow_rolls_back_plan_cycle_and_ledger(&database).await;
 }
 
@@ -516,301 +473,185 @@ async fn assert_legacy_zero_cycle_remains_a_dedup_receipt(database: &TestDatabas
 
 #[tokio::test]
 async fn sqlite_legacy_zero_cycle_blocks_new_same_period_top_up() {
-    let database = TestDatabase::new_sqlite_default("user-replenishment-legacy-zero.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-replenishment-legacy-zero.sqlite").await;
     assert_legacy_zero_cycle_remains_a_dedup_receipt(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_legacy_zero_cycle_blocks_new_same_period_top_up() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_legacy_zero_cycle_remains_a_dedup_receipt(&database).await;
 }
 
 async fn assert_future_plan_edit_is_not_used_by_current_enable(database: &TestDatabase) {
-    assert!(transition::apply(database, false).unwrap());
-    upgrade_current(database).await;
-    let now = Utc
-        .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    let owner = UserRepository::create_with_account(
+    // No future rules remain: save changes current immediately, preserving the
+    // processed key and due boundary without granting on save or same-period restore.
+    let user = native_owner(database, "erin", NOW).await;
+    let initial = save(database, user, None, fixed(100, 100), chrono_tz::UTC, NOW)
+        .await
+        .unwrap();
+    let edited = save(
         database,
-        CreateUserInput {
-            username: "erin".to_owned(),
-            nickname: "Erin".to_owned(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
-        },
+        user,
+        Some(0),
+        top_up(200),
+        chrono_tz::UTC,
+        NOW + 1,
     )
     .await
     .unwrap();
-    let fixed_plan = UserCreditReplenishmentRepository::replace(
+    assert!(edited.cycle.is_none());
+    assert_eq!(edited.granted_amount_picos, 0);
+    assert_ne!(edited.snapshot.version.id(), initial.snapshot.version.id());
+    assert_eq!(
+        edited.snapshot.plan.next_scheduled_at(),
+        initial.snapshot.plan.next_scheduled_at()
+    );
+    set_user(database, user, 0, false, NOW + 2).await.unwrap();
+    set_user(database, user, 1, true, NOW + 3).await.unwrap();
+    assert_eq!(
+        UserRepository::get(database, user)
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available(),
+        100_000_000
+    );
+    let grant = NativePlans::execute_due(
         database,
-        owner.account_id,
-        0,
-        fixed(100, 100),
+        user,
         chrono_tz::UTC,
-        now,
+        initial.snapshot.plan.next_scheduled_at().unwrap(),
     )
     .await
     .unwrap()
-    .plan;
-    let edited = UserCreditReplenishmentRepository::replace(
-        database,
-        owner.account_id,
-        fixed_plan.revision,
-        top_up(200),
-        chrono_tz::UTC,
-        now + 1,
-    )
-    .await
     .unwrap();
-    assert!(edited.enable_cycle.is_none());
-    assert_eq!(edited.plan.id, fixed_plan.id);
-    let disabled = UserCreditReplenishmentRepository::update_user(
-        database,
-        owner.user.id(),
-        0,
-        now + 2,
-        UserUpdateDraft {
-            expected_policy_revision: 1,
-            nickname: "Erin".to_owned(),
-            is_enabled: false,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!disabled.update.user.is_enabled());
-    let enabled = UserCreditReplenishmentRepository::update_user(
-        database,
-        owner.user.id(),
-        1,
-        now + 3,
-        UserUpdateDraft {
-            expected_policy_revision: 1,
-            nickname: "Erin".to_owned(),
-            is_enabled: true,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(enabled.update.reenabled);
-    assert!(
-        enabled.enable_cycle.is_none(),
-        "current fixed version must govern enable"
+    assert_eq!(grant.mutation.granted_amount_picos, 100_000_000);
+    assert_eq!(
+        grant.mutation.cycle.unwrap().plan_version_id(),
+        edited.snapshot.version.id()
     );
-    let tomorrow = now + 86_400_000;
-    let UserCycleOutcome::Applied { cycle, .. } =
-        UserCreditReplenishmentRepository::execute_due(database, fixed_plan.id, tomorrow, false)
-            .await
-            .unwrap()
-    else {
-        panic!("future top-up version must apply at its boundary")
-    };
-    assert_eq!(cycle.granted_amount_picos, 200_000_000);
-    assert_eq!(cycle.plan_version_id, edited.plan.latest_version.id);
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn sqlite_future_plan_edit_does_not_change_current_enable_terms() {
     let database =
-        TestDatabase::new_sqlite_default("user-replenishment-future-version.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user-replenishment-future-version.sqlite").await;
     assert_future_plan_edit_is_not_used_by_current_enable(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_future_plan_edit_does_not_change_current_enable_terms() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_future_plan_edit_is_not_used_by_current_enable(&database).await;
 }
 
 async fn assert_failed_user_reenable_rolls_back_status_and_money(database: &TestDatabase) {
-    assert!(transition::apply(database, false).unwrap());
-    upgrade_current(database).await;
-    let now = Utc
-        .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    let owner = UserRepository::create_with_account(
-        database,
-        CreateUserInput {
-            username: "flora".to_owned(),
-            nickname: "Flora".to_owned(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
-        },
-    )
-    .await
-    .unwrap();
-    UserCreditReplenishmentRepository::replace(
-        database,
-        owner.account_id,
-        0,
-        top_up(100),
-        chrono_tz::UTC,
-        now,
-    )
-    .await
-    .unwrap();
-    UserCreditReplenishmentRepository::update_user(
-        database,
-        owner.user.id(),
-        0,
-        now + 1,
-        UserUpdateDraft {
-            expected_policy_revision: 1,
-            nickname: "Flora".to_owned(),
-            is_enabled: false,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-        },
-    )
-    .await
-    .unwrap();
-    database.execute_batch(format!(
-        "UPDATE credit_balance_projection SET available_amount_picos={} WHERE credit_account_id={}",
-        i64::MIN,owner.account_id
-    )).await.unwrap();
-    let tomorrow = now + 86_400_000;
+    let user = native_owner(database, "flora", NOW).await;
+    let initial = save(database, user, None, top_up(100), chrono_tz::UTC, NOW)
+        .await
+        .unwrap();
+    set_user(database, user, 0, false, NOW + 1).await.unwrap();
+    database
+        .execute_batch(format!(
+            "UPDATE credit_account SET available_amount_picos={} WHERE user_id={user}",
+            i64::MIN
+        ))
+        .await
+        .unwrap();
+    let before = UserRepository::get(database, user).await.unwrap();
+    let plan_before = NativePlans::get(database, user).await.unwrap().unwrap();
     assert!(
-        UserCreditReplenishmentRepository::update_user(
+        set_user(
             database,
-            owner.user.id(),
+            user,
             1,
-            tomorrow,
-            UserUpdateDraft {
-                expected_policy_revision: 1,
-                nickname: "Flora".to_owned(),
-                is_enabled: true,
-                rate_limit_rpm: None,
-                max_concurrent_requests: None
-            }
+            true,
+            initial.snapshot.plan.next_scheduled_at().unwrap()
         )
         .await
         .is_err()
     );
-    let after = UserRepository::get(database, owner.user.id())
-        .await
-        .unwrap();
-    assert!(!after.user.is_enabled());
-    assert_eq!(after.user.revision(), 1);
+    assert_eq!(UserRepository::get(database, user).await.unwrap(), before);
     assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"
-        ),
-        ["1"]
+        NativePlans::get(database, user).await.unwrap().unwrap(),
+        plan_before
     );
-    assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction"
-        ),
-        ["1"]
-    );
+    assert_eq!(count(database, "credit_replenishment_cycle"), "1");
+    assert_eq!(count(database, "credit_transaction"), "1");
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn sqlite_failed_user_reenable_rolls_back_status_and_money() {
     let database =
-        TestDatabase::new_sqlite_default("user-replenishment-reenable-rollback.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user-replenishment-reenable-rollback.sqlite")
+            .await;
     assert_failed_user_reenable_rolls_back_status_and_money(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_failed_user_reenable_rolls_back_status_and_money() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_failed_user_reenable_rolls_back_status_and_money(&database).await;
 }
 
 async fn assert_plan_can_be_enabled_for_disabled_user_without_grant(database: &TestDatabase) {
-    assert!(transition::apply(database, false).unwrap());
-    upgrade_current(database).await;
-    let now = Utc
-        .with_ymd_and_hms(2026, 9, 26, 12, 0, 0)
-        .unwrap()
-        .timestamp_millis();
-    let owner = UserRepository::create_with_account(
-        database,
-        CreateUserInput {
-            username: "george".to_owned(),
-            nickname: "George".to_owned(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
-        },
-    )
-    .await
-    .unwrap();
-    UserCreditReplenishmentRepository::update_user(
-        database,
-        owner.user.id(),
-        0,
-        now + 1,
-        UserUpdateDraft {
-            expected_policy_revision: 1,
-            nickname: "George".to_owned(),
-            is_enabled: false,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-        },
-    )
-    .await
-    .unwrap();
-    let plan = UserCreditReplenishmentRepository::replace(
-        database,
-        owner.account_id,
-        0,
-        top_up(100),
-        chrono_tz::UTC,
-        now + 2,
-    )
-    .await
-    .unwrap();
-    assert!(plan.plan.enabled);
-    assert!(plan.enable_cycle.is_none());
+    let user = native_owner(database, "george", NOW).await;
+    set_user(database, user, 0, false, NOW + 1).await.unwrap();
+    let saved = save(database, user, None, top_up(100), chrono_tz::UTC, NOW + 2)
+        .await
+        .unwrap();
+    assert!(saved.snapshot.plan.enabled());
+    assert!(saved.cycle.is_none());
+    assert!(saved.snapshot.plan.next_scheduled_at().is_none());
+    assert_eq!(count(database, "credit_replenishment_cycle"), "0");
+    set_user(database, user, 1, true, NOW + 3).await.unwrap();
+    assert_eq!(count(database, "credit_replenishment_cycle"), "1");
     assert_eq!(
-        baseline::accounting::snapshot::rows(
-            database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"
-        ),
-        ["0"]
-    );
-    let enabled = UserCreditReplenishmentRepository::update_user(
-        database,
-        owner.user.id(),
-        1,
-        now + 3,
-        UserUpdateDraft {
-            expected_policy_revision: 1,
-            nickname: "George".to_owned(),
-            is_enabled: true,
-            rate_limit_rpm: None,
-            max_concurrent_requests: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        enabled.enable_cycle.unwrap().granted_amount_picos,
+        UserRepository::get(database, user)
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available(),
         100_000_000
+    );
+    assert_eq!(
+        NativePlans::get(database, user)
+            .await
+            .unwrap()
+            .unwrap()
+            .plan
+            .revision(),
+        0
     );
     database.runtime().close_and_drain().await;
 }
@@ -818,15 +659,20 @@ async fn assert_plan_can_be_enabled_for_disabled_user_without_grant(database: &T
 #[tokio::test]
 async fn sqlite_plan_can_be_enabled_for_disabled_user_without_grant() {
     let database =
-        TestDatabase::new_sqlite_default("user-replenishment-disabled-first.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user-replenishment-disabled-first.sqlite").await;
     assert_plan_can_be_enabled_for_disabled_user_without_grant(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_plan_can_be_enabled_for_disabled_user_without_grant() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_plan_can_be_enabled_for_disabled_user_without_grant(&database).await;
 }

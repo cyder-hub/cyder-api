@@ -6,16 +6,33 @@ use diesel::{
 
 pub(super) async fn verify(
     router: &Router,
-    database: &DatabaseRuntime,
+    _database: &DatabaseRuntime,
     db: &str,
     admin: &str,
     manager: &str,
     user: &str,
     user_id: i64,
 ) {
-    // The API returns a second-aligned as_of. Ensure the real mock diagnostic
-    // receipt is earlier than it, then compare against retained source rows.
-    tokio::time::sleep(Duration::from_millis(1010)).await;
+    // The diagnostic is already committed. Statistics coalesces reads at a
+    // second-aligned, exclusive cutoff, so wait only until that saved timestamp
+    // belongs to the range before comparing the response with the SQL oracle.
+    #[derive(diesel::QueryableByName)]
+    struct SavedClock {
+        #[diesel(sql_type = BigInt)]
+        received_at: i64,
+    }
+    let mut connection = diesel::SqliteConnection::establish(db).unwrap();
+    let saved = diesel::sql_query(
+        "SELECT received_at FROM request_record WHERE user_id=$1 ORDER BY received_at DESC LIMIT 1",
+    )
+    .bind::<BigInt, _>(user_id)
+    .get_result::<SavedClock>(&mut connection)
+    .unwrap();
+    let cutoff = (saved.received_at / 1000 + 1) * 1000;
+    let remaining_ms = (cutoff - chrono::Utc::now().timestamp_millis()).max(0);
+    if remaining_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(remaining_ms as u64)).await;
+    }
     for actor in [admin, manager, user] {
         let (status, view, no_store) = send(
             router,
@@ -85,11 +102,17 @@ pub(super) async fn verify(
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
     let expected=diesel::sql_query("SELECT COUNT(*) AS count FROM request_record WHERE user_id=$1 AND received_at>=$2 AND received_at<$3").bind::<BigInt,_>(user_id).bind::<BigInt,_>(from).bind::<BigInt,_>(to).get_result::<Count>(&mut connection).unwrap().count;
     assert!(expected > 0);
-    assert_eq!(view["data"]["totals"]["requests"]["total"], expected);
+    assert_eq!(
+        view["data"]["totals"]["requests"]["total"],
+        expected.to_string()
+    );
     let owned=diesel::sql_query("SELECT CAST(api_key_id AS TEXT) AS id FROM request_record WHERE user_id=$1 ORDER BY received_at DESC LIMIT 1").bind::<BigInt,_>(user_id).get_result::<Id>(&mut connection).unwrap().id;
     let (status,filtered,_)=send(router,request(Method::POST,"/api/me/statistics/usage",Some(user),Some(json!({"preset":"LAST_SEVEN_DAYS","filters":{"api_key_id":owned,"operation":"CONVERSATION"},"physical_page":{"limit":1}})))).await;
     assert_eq!(status, StatusCode::OK, "{filtered}");
-    assert_eq!(filtered["data"]["totals"]["requests"]["total"], expected);
+    assert_eq!(
+        filtered["data"]["totals"]["requests"]["total"],
+        expected.to_string()
+    );
     let record_uri = format!(
         "/api/me/request-records?api_key_id={owned}&operation=CONVERSATION&received_at_from={from}&received_at_to={to}"
     );
@@ -98,7 +121,7 @@ pub(super) async fn verify(
     assert_eq!(status, StatusCode::OK, "{records}");
     assert!(no_store);
     assert_eq!(
-        records["data"]["total"],
+        records["data"]["total"].as_u64().unwrap().to_string(),
         filtered["data"]["totals"]["requests"]["total"]
     );
     let (status, foreign_records, _) = send(
@@ -136,7 +159,7 @@ pub(super) async fn verify(
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{empty}");
-    assert_eq!(empty["data"]["totals"]["requests"]["total"], 0);
+    assert_eq!(empty["data"]["totals"]["requests"]["total"], "0");
     for body in [
         json!({"owner":user_id}),
         json!({"filters":{"provider_id":"1"}}),

@@ -1,3 +1,4 @@
+import { formatPicoAmountString } from "../utils/exactAmounts.ts";
 import type {
   AccountCurrency,
   CreditAdjustmentOperation,
@@ -100,18 +101,9 @@ export function planDraftFromPlan(
   return {
     mode: plan.mode,
     interval: plan.interval,
-    grantAmount:
-      plan.grant_amount_micros === null
-        ? ""
-        : formatCreditMicros(plan.grant_amount_micros),
-    capAmount:
-      plan.cap_amount_micros === null
-        ? ""
-        : formatCreditMicros(plan.cap_amount_micros),
-    targetAmount:
-      plan.target_amount_micros === null
-        ? ""
-        : formatCreditMicros(plan.target_amount_micros),
+    grantAmount: plan.mode === "FIXED_GRANT" ? formatPicoAmountString(plan.amount_picos) ?? "" : "",
+    capAmount: plan.cap_amount_picos === null ? "" : formatPicoAmountString(plan.cap_amount_picos) ?? "",
+    targetAmount: plan.mode === "TOP_UP_TO" ? formatPicoAmountString(plan.amount_picos) ?? "" : "",
   };
 }
 
@@ -120,8 +112,7 @@ export function buildCreditPlanPayload(
 ): CreditReplenishmentPlanCreatePayload {
   if (draft.mode === "FIXED_GRANT") {
     const grant = parseCreditMoneyInput(draft.grantAmount);
-    const cap = parseCreditMoneyInput(draft.capAmount);
-    if (cap < grant) throw new Error("CAP_BELOW_GRANT");
+    const cap = draft.capAmount.trim() ? parseCreditMoneyInput(draft.capAmount) : null;
     return {
       mode: draft.mode,
       interval: draft.interval,

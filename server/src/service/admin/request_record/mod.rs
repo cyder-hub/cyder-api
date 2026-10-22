@@ -1,17 +1,14 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
-    query_v2::{
-        QueryV2Repository, RequestCostComponentV2, RequestCostLineV2, RequestCreditSettlementV2,
-        RequestCursorV2, RequestDiagnosticV2, RequestImageResultV2, RequestListFiltersV2,
-        RequestNumberedPageV2, RequestPageV2, RequestReadBoundaryV2, RequestSummaryV2,
-        RequestUsageQuantityV2, RequestUsdProjectionV3, RequestWalletDebitV1,
+    query_v2::v22::{
+        RequestCursorV22, RequestDetailV22, RequestFiltersV22, RequestNumberedPageV22,
+        RequestPageV22, RequestQueryRepositoryV22, RequestSummaryV22,
     },
-    request_artifact::{PersistedRequestArtifactV4, RequestArtifactV4Repository},
+    request_artifact::v22::{PersistedRequestArtifactV22, RequestArtifactRepositoryV22},
     runtime::DatabaseRuntime,
-    user::UserRepository,
 };
 use cyder_domain::{
     channel::{ChannelApiId, ChannelType},
@@ -23,6 +20,7 @@ use cyder_domain::{
     request_evidence::{
         ArtifactKindV4, TransformAction, TransformFailureOrigin, TransformProjectionOutcome,
         TransformReasonCode, TransformSegmentV3,
+        v22::{BillingV22, DetailV22, SavedPriceAmountsV22},
     },
     statistics::{operations::*, quality::QualityFailureCategory},
 };
@@ -92,11 +90,7 @@ pub struct RequestRecordListFiltersInput {
     pub requested_model_variant: Option<RequestedModelVariant>,
     pub operation: Option<RequestOperation>,
     pub status: Option<RequestRecordStatus>,
-    pub stream_mode: Option<RequestStreamMode>,
     pub downstream_protocol: Option<DownstreamProtocol>,
-    pub upstream_protocol: Option<UpstreamProtocol>,
-    pub upstream_protocol_is_null: Option<bool>,
-    pub terminal_stage: Option<ExecutionStage>,
     pub visibility: Option<ResponseVisibility>,
     pub error_code: Option<ProxyErrorCode>,
     pub received_at_from: Option<i64>,
@@ -105,13 +99,12 @@ pub struct RequestRecordListFiltersInput {
     pub total_duration_ms_max: Option<i64>,
     pub known_token_lower_bound_min: Option<i64>,
     pub known_token_lower_bound_max: Option<i64>,
-    pub transform_outcome: Option<TransformProjectionOutcome>,
-    pub transform_segment: Option<TransformSegmentV3>,
-    pub transform_issue_outcome: Option<TransformProjectionOutcome>,
-    pub transform_action: Option<TransformAction>,
-    pub transform_reason_code: Option<TransformReasonCode>,
-    pub transform_failure_origin: Option<TransformFailureOrigin>,
-    pub transform_failure_origin_is_null: Option<bool>,
+    pub money_metric: Option<OperationsMoneyMetric>,
+    pub amount_picos_min: Option<i64>,
+    pub amount_picos_max: Option<i64>,
+    pub has_tool: Option<bool>,
+    pub tool_model_id: Option<i64>,
+    pub has_pricing_adjustment: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,14 +114,7 @@ pub enum RequestRecordSourceFilter {
 }
 
 impl RequestRecordListFiltersInput {
-    fn has_unsupported_filter(&self) -> bool {
-        self.stream_mode.is_some()
-            || self.upstream_protocol.is_some()
-            || self.upstream_protocol_is_null.is_some()
-            || self.terminal_stage.is_some()
-    }
-
-    fn into_v2(self) -> RequestListFiltersV2 {
+    fn into_native(self) -> RequestFiltersV22 {
         let operations = (self.view.is_some()
             || self.grouping.is_some()
             || self.group.is_some()
@@ -136,106 +122,71 @@ impl RequestRecordListFiltersInput {
             || self.response_mode.is_some()
             || self.source.is_some()
             || self.failure_category.is_some())
-        .then(
-            || cyder_database::statistics::StatisticsOperationsRecordSelection {
-                selection: OperationsSelection {
-                    view: self.view.unwrap_or_default(),
-                    grouping: self.grouping.unwrap_or_default(),
-                    money_metric: OperationsMoneyMetric::Valuation,
-                    filters: OperationsFilters {
-                        user_id: self.user_id,
-                        api_key_id: self.api_key_id,
-                        physical_model_id: self.model_id,
-                        primary_model_id: self.primary_model_id,
-                        logical_model_id: self.logical_model_id,
-                        provider_id: self.provider_id,
-                        channel_api: self.api_id,
-                        protocol: self.downstream_protocol,
-                        operation: self.operation,
-                        status: self.status,
-                        response_mode: self.response_mode,
-                        source: self.source,
-                        failure_category: self.failure_category,
-                    },
-                },
-                group: self.group,
+        .then(|| OperationsSelection {
+            view: self.view.unwrap_or_default(),
+            grouping: self.grouping.unwrap_or_default(),
+            money_metric: OperationsMoneyMetric::Valuation,
+            filters: OperationsFilters {
+                user_id: self.user_id,
+                api_key_id: self.api_key_id,
+                physical_model_id: self.model_id,
+                primary_model_id: self.primary_model_id,
+                logical_model_id: self.logical_model_id,
+                provider_id: self.provider_id,
+                channel_api: self.api_id,
+                protocol: self.downstream_protocol,
+                operation: self.operation,
+                status: self.status,
+                response_mode: self.response_mode,
+                source: self.source,
+                failure_category: self.failure_category,
             },
-        );
-        let legacy = operations.is_none();
-        RequestListFiltersV2 {
+        });
+        let direct = operations.is_none();
+        RequestFiltersV22 {
             operations,
-            request_source: self.request_source.map(|value| match value {
-                RequestRecordSourceFilter::Standard => "STANDARD".to_string(),
-                RequestRecordSourceFilter::AdminDiagnostic => "ADMIN_DIAGNOSTIC".to_string(),
+            group: self.group,
+            request_source: self.request_source.map(|v| match v {
+                RequestRecordSourceFilter::Standard => "STANDARD".into(),
+                RequestRecordSourceFilter::AdminDiagnostic => "ADMIN_DIAGNOSTIC".into(),
             }),
             request_id: self.request_id,
             client_request_id: self.client_request_id,
-            api_key_id: self.api_key_id.filter(|_| legacy),
-            user_id: self.user_id.filter(|_| legacy),
-            provider_id: self.provider_id.filter(|_| legacy),
-            model_id: self.model_id.filter(|_| legacy),
-            channel_type: self.channel_type.map(|value| value.as_str().to_string()),
-            api_id: self
-                .api_id
-                .filter(|_| legacy)
-                .map(|value| value.as_str().to_string()),
+            user_id: self.user_id.filter(|_| direct),
+            api_key_id: self.api_key_id.filter(|_| direct),
+            provider_id: self.provider_id.filter(|_| direct),
+            model_id: self.model_id.filter(|_| direct),
+            channel_type: self.channel_type.map(|v| v.as_str().into()),
+            api_id: self.api_id.filter(|_| direct).map(|v| v.as_str().into()),
             provider_credential_id: self.provider_credential_id,
-            logical_model_id: self.logical_model_id.filter(|_| legacy),
-            requested_model_namespace: self.requested_model_namespace.map(|value| match value {
-                RequestedModelNamespace::Direct => "PHYSICAL".into(),
-                RequestedModelNamespace::Logical => "LOGICAL".into(),
-                RequestedModelNamespace::Unknown => "__UNKNOWN__".into(),
-            }),
-            requested_model_variant: self.requested_model_variant.map(|value| match value {
-                RequestedModelVariant::Base => "BASE".into(),
-                RequestedModelVariant::Suffix => "SUFFIX".into(),
-                RequestedModelVariant::Unknown => "__UNKNOWN__".into(),
-            }),
-            operation: self
-                .operation
-                .filter(|_| legacy)
-                .map(|value| value.as_str().to_string()),
-            status: self
-                .status
-                .filter(|_| legacy)
-                .map(|value| value.as_str().to_string()),
-            downstream_protocol: self.downstream_protocol.filter(|_| legacy).map(
-                |value| match value {
+            logical_model_id: self.logical_model_id.filter(|_| direct),
+            requested_model_namespace: self.requested_model_namespace.map(|v| v.as_str().into()),
+            requested_model_variant: self.requested_model_variant.map(|v| v.as_str().into()),
+            operation: self.operation.filter(|_| direct).map(|v| v.as_str().into()),
+            status: self.status.filter(|_| direct).map(|v| v.as_str().into()),
+            downstream_protocol: self
+                .downstream_protocol
+                .filter(|_| direct)
+                .map(|v| match v {
                     DownstreamProtocol::Openai => "OPENAI".into(),
                     DownstreamProtocol::Responses => "RESPONSES".into(),
                     DownstreamProtocol::Anthropic => "ANTHROPIC".into(),
                     DownstreamProtocol::Gemini => "GEMINI".into(),
-                },
-            ),
-            visibility: self.visibility.map(|value| value.as_str().to_string()),
-            error_code: self.error_code.map(|value| value.as_str().to_string()),
+                }),
+            visibility: self.visibility.map(|v| v.as_str().into()),
+            error_code: self.error_code.map(|v| v.as_str().into()),
             received_at_from: self.received_at_from,
             received_at_to: self.received_at_to,
             total_duration_ms_min: self.total_duration_ms_min,
             total_duration_ms_max: self.total_duration_ms_max,
             known_token_lower_bound_min: self.known_token_lower_bound_min,
             known_token_lower_bound_max: self.known_token_lower_bound_max,
-            transform_outcome: self
-                .transform_outcome
-                .map(|value| value.as_str().to_string()),
-            transform_segment: self.transform_segment.map(|value| match value {
-                TransformSegmentV3::Request => "REQUEST".into(),
-                TransformSegmentV3::NonStreamResponse => "RESPONSE".into(),
-                TransformSegmentV3::StreamResponse => "STREAM_RESPONSE".into(),
-            }),
-            transform_issue_outcome: self
-                .transform_issue_outcome
-                .map(|value| value.as_str().to_string()),
-            transform_action: self
-                .transform_action
-                .map(|value| value.as_str().to_ascii_uppercase()),
-            transform_reason_code: self
-                .transform_reason_code
-                .map(|value| value.as_str().to_ascii_uppercase()),
-            transform_failure_origin: self
-                .transform_failure_origin
-                .map(|value| value.as_str().to_ascii_uppercase()),
-            transform_failure_origin_is_null: self.transform_failure_origin_is_null,
+            money_metric: self.money_metric.unwrap_or_default(),
+            amount_picos_min: self.amount_picos_min,
+            amount_picos_max: self.amount_picos_max,
+            has_tool: self.has_tool,
+            tool_model_id: self.tool_model_id,
+            has_pricing_adjustment: self.has_pricing_adjustment,
         }
     }
 }
@@ -252,7 +203,7 @@ pub struct RequestRecordListInput {
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordListView {
-    items: Vec<ManagerRequestSummary>,
+    items: Vec<RequestSummaryV22>,
     next_cursor: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
@@ -261,34 +212,22 @@ pub(crate) struct RequestRecordListView {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-struct ManagerRequestSummary {
-    #[serde(flatten)]
-    request: RequestSummaryV2,
-    user_id: i64,
-    user_name: String,
-}
-
-#[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordDetailView {
     #[serde(flatten)]
-    request: ManagerRequestSummary,
-    usage_quantities: Vec<RequestUsageQuantityV2>,
-    image_results: Vec<RequestImageResultV2>,
-    cost_components: Vec<RequestCostComponentV2>,
-    cost_lines: Vec<RequestCostLineV2>,
-    credit_settlement: Option<RequestCreditSettlementV2>,
-    wallet_debit: Option<RequestWalletDebitV1>,
-    valuation_usd: Option<RequestUsdProjectionV3>,
-    wallet_usd: Option<RequestUsdProjectionV3>,
-    diagnostics: Vec<RequestDiagnosticV2>,
+    request: RequestDetailV22,
+    pricing: SavedPriceAmountsV22,
+    tool_pricing: Option<SavedPriceAmountsV22>,
     sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-pub(crate) struct RequestDiagnosticTimelineView {
-    diagnostics_schema_version: u16,
+pub(crate) struct RequestDiagnosticFactsV22 {
+    record_format_version: u32,
     request_id: String,
-    events: Vec<RequestDiagnosticV2>,
+    status: String,
+    error_code: Option<String>,
+    detail: DetailV22,
+    billing: BillingV22,
 }
 
 pub struct RequestRecordReadService {
@@ -305,33 +244,6 @@ impl RequestRecordReadService {
             database,
             operation_audit,
         }
-    }
-
-    async fn with_user_attribution(
-        &self,
-        items: Vec<RequestSummaryV2>,
-    ) -> Result<Vec<ManagerRequestSummary>, RequestRecordReadError> {
-        let ids = items.iter().map(|item| item.record_id).collect::<Vec<_>>();
-        let attributions = UserRepository::request_attributions(&self.database, &ids).await?;
-        let mut by_record = attributions
-            .into_iter()
-            .map(|item| (item.record_id, item))
-            .collect::<HashMap<_, _>>();
-        items
-            .into_iter()
-            .map(|request| {
-                let user = by_record.remove(&request.record_id).ok_or_else(|| {
-                    RequestRecordReadError::Persistence(PersistenceError::DatabaseFatal(Some(
-                        format!("request {} has no User attribution", request.record_id),
-                    )))
-                })?;
-                Ok(ManagerRequestSummary {
-                    request,
-                    user_id: user.user_id,
-                    user_name: user.nickname,
-                })
-            })
-            .collect()
     }
 
     pub(crate) async fn list(
@@ -379,11 +291,6 @@ impl RequestRecordReadService {
         &self,
         input: RequestRecordListInput,
     ) -> Result<RequestRecordListView, RequestRecordReadError> {
-        if input.filters.has_unsupported_filter() {
-            return Err(RequestRecordReadError::InvalidInput(Some(
-                "the requested legacy record filter is not part of the R10.2 query contract".into(),
-            )));
-        }
         let numbered =
             input.page.is_some() || input.page_size.is_some() || input.snapshot_at.is_some();
         if numbered {
@@ -392,15 +299,15 @@ impl RequestRecordReadService {
                     "numbered pagination cannot be combined with cursor pagination".into(),
                 )));
             }
-            let RequestNumberedPageV2 {
+            let RequestNumberedPageV22 {
                 items,
                 page,
                 page_size,
                 total,
                 snapshot_at,
-            } = QueryV2Repository::list_requests_numbered(
+            } = RequestQueryRepositoryV22::list_numbered(
                 &self.database,
-                input.filters.into_v2(),
+                input.filters.into_native(),
                 input
                     .snapshot_at
                     .unwrap_or_else(|| Utc::now().timestamp_millis().max(0)),
@@ -409,7 +316,7 @@ impl RequestRecordReadService {
             )
             .await?;
             return Ok(RequestRecordListView {
-                items: self.with_user_attribution(items).await?,
+                items,
                 next_cursor: None,
                 page: Some(page),
                 page_size: Some(page_size),
@@ -417,15 +324,15 @@ impl RequestRecordReadService {
                 snapshot_at: Some(snapshot_at),
             });
         }
-        let mut filters_without_request_id = input.filters.clone();
-        let request_id = filters_without_request_id.request_id.take();
-        if let Some(request_id) = request_id
-            && filters_without_request_id == RequestRecordListFiltersInput::default()
+        let mut without_id = input.filters.clone();
+        let id = without_id.request_id.take();
+        if let Some(id) = id
+            && without_id == RequestRecordListFiltersInput::default()
         {
-            let item = QueryV2Repository::get_request(&self.database, request_id).await?;
+            let request = RequestQueryRepositoryV22::get_request(&self.database, id).await?;
             return Ok(RequestRecordListView {
-                snapshot_at: Some(item.received_at),
-                items: self.with_user_attribution(vec![item]).await?,
+                snapshot_at: Some(request.record.received_at),
+                items: vec![request],
                 next_cursor: None,
                 page: None,
                 page_size: None,
@@ -437,10 +344,10 @@ impl RequestRecordReadService {
                 "record filters require numbered pagination".into(),
             )));
         }
-        let Some(cutoff) = QueryV2Repository::capture_request_boundary(&self.database).await?
+        let Some(cutoff) = RequestQueryRepositoryV22::capture_boundary(&self.database).await?
         else {
             return Ok(RequestRecordListView {
-                items: Vec::new(),
+                items: vec![],
                 next_cursor: None,
                 page: None,
                 page_size: None,
@@ -449,100 +356,65 @@ impl RequestRecordReadService {
             });
         };
         let after = input.cursor.as_deref().map(parse_cursor).transpose()?;
-        let RequestPageV2 { items, next } = QueryV2Repository::list_requests(
+        let RequestPageV22 { items, next, .. } = RequestQueryRepositoryV22::list_cursor(
             &self.database,
-            RequestReadBoundaryV2 { cutoff, after },
+            RequestFiltersV22::default(),
+            // Cursor pagination keeps its existing root-tuple boundary.
+            i64::MAX,
+            after,
+            Some(cutoff),
             input.limit.unwrap_or(50),
         )
         .await?;
         Ok(RequestRecordListView {
-            snapshot_at: Some(cutoff.received_at),
+            items,
             next_cursor: next.map(format_cursor),
-            items: self.with_user_attribution(items).await?,
             page: None,
             page_size: None,
             total: None,
+            snapshot_at: Some(cutoff.received_at),
         })
     }
-
     pub(crate) async fn get(
         &self,
         request_id: &str,
     ) -> Result<RequestRecordDetailView, RequestRecordReadError> {
-        Box::pin(async move {
-            let request =
-                QueryV2Repository::get_request(&self.database, request_id.to_owned()).await?;
-            let (
-                usage_quantities,
-                image_results,
-                cost_components,
-                cost_lines,
-                credit_settlement,
-                wallet_debit,
-                valuation_usd,
-                wallet_usd,
-                diagnostics,
-                sensitive_content,
-            ) = tokio::try_join!(
-                QueryV2Repository::load_usage_quantities(&self.database, request.record_id),
-                QueryV2Repository::load_image_results(&self.database, request.record_id),
-                QueryV2Repository::load_cost_components(&self.database, request.record_id),
-                QueryV2Repository::load_cost_lines(&self.database, request.record_id),
-                QueryV2Repository::load_credit_settlement(&self.database, request.record_id),
-                QueryV2Repository::load_wallet_debit(&self.database, request.record_id),
-                QueryV2Repository::load_usd_projection(
-                    &self.database,
-                    request.record_id,
-                    "VALUATION"
-                ),
-                QueryV2Repository::load_usd_projection(
-                    &self.database,
-                    request.record_id,
-                    "WALLET_DEBIT"
-                ),
-                QueryV2Repository::load_diagnostics(&self.database, request.record_id),
-                crate::service::request_evidence::sensitive_content::load_summary(
-                    &self.database,
-                    request_id.to_owned()
-                ),
-            )?;
-            let mut projected = self.with_user_attribution(vec![request]).await?;
-            Ok(RequestRecordDetailView {
-                request: projected.remove(0),
-                usage_quantities,
-                image_results,
-                cost_components,
-                cost_lines,
-                credit_settlement,
-                wallet_debit,
-                valuation_usd,
-                wallet_usd,
-                diagnostics,
-                sensitive_content,
-            })
+        let request =
+            RequestQueryRepositoryV22::get_detail(&self.database, request_id.to_owned()).await?;
+        let (pricing, tool_pricing) = request.pricing_amounts()?;
+        let sensitive_content = crate::service::request_evidence::sensitive_content::load_summary(
+            &self.database,
+            request_id.to_owned(),
+        )
+        .await?;
+        Ok(RequestRecordDetailView {
+            request,
+            pricing,
+            tool_pricing,
+            sensitive_content,
         })
-        .await
     }
-
     pub(crate) async fn diagnostics(
         &self,
         request_id: &str,
-    ) -> Result<RequestDiagnosticTimelineView, RequestRecordReadError> {
-        let request = QueryV2Repository::get_request(&self.database, request_id.to_owned()).await?;
-        let events = QueryV2Repository::load_diagnostics(&self.database, request.record_id).await?;
-        Ok(RequestDiagnosticTimelineView {
-            diagnostics_schema_version: 17,
-            request_id: request_id.to_owned(),
-            events,
+    ) -> Result<RequestDiagnosticFactsV22, RequestRecordReadError> {
+        let request =
+            RequestQueryRepositoryV22::get_detail(&self.database, request_id.to_owned()).await?;
+        Ok(RequestDiagnosticFactsV22 {
+            record_format_version: 22,
+            request_id: request.summary.record.request_id,
+            status: request.summary.record.status,
+            error_code: request.summary.record.error_code,
+            detail: request.detail,
+            billing: request.billing,
         })
     }
-
     pub(crate) async fn artifacts(
         &self,
         request_id: &str,
     ) -> Result<RequestArtifactListView, RequestArtifactListReadError> {
         let mut context =
-            RequestArtifactV4Repository::get_record_context(&self.database, request_id)
+            RequestArtifactRepositoryV22::get_record_context(&self.database, request_id)
                 .await
                 .map_err(|error| match error {
                     PersistenceError::NotFound(_) => RequestArtifactListReadError::RecordNotFound,
@@ -550,7 +422,7 @@ impl RequestRecordReadService {
                 })?;
         context
             .artifacts
-            .sort_by_key(|artifact| artifact.initial_manifest.artifact_kind().canonical_order());
+            .sort_by_key(|artifact| artifact.metadata.artifact_kind.canonical_order());
         Ok(RequestArtifactListView::from_context(request_id, context))
     }
 
@@ -558,8 +430,8 @@ impl RequestRecordReadService {
         &self,
         request_id: &str,
         artifact_kind: ArtifactKindV4,
-    ) -> Result<PersistedRequestArtifactV4, RequestArtifactContentReadError> {
-        let context = RequestArtifactV4Repository::get_record_context(&self.database, request_id)
+    ) -> Result<PersistedRequestArtifactV22, RequestArtifactContentReadError> {
+        let context = RequestArtifactRepositoryV22::get_record_context(&self.database, request_id)
             .await
             .map_err(|error| match error {
                 PersistenceError::NotFound(_) => RequestArtifactContentReadError::RecordNotFound,
@@ -568,13 +440,13 @@ impl RequestRecordReadService {
         let artifact = context
             .artifacts
             .into_iter()
-            .find(|artifact| artifact.initial_manifest.artifact_kind() == artifact_kind)
+            .find(|artifact| artifact.metadata.artifact_kind == artifact_kind)
             .ok_or(RequestArtifactContentReadError::StageNotFormed {
                 operation: context.operation,
                 actual_response_mode: context.actual_response_mode,
                 downstream_http_status: context.downstream_http_status,
             })?;
-        if artifact.initial_manifest.capture_outcome()
+        if artifact.metadata.capture_outcome()
             == cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
         {
             return Err(RequestArtifactContentReadError::CaptureFailed);
@@ -583,11 +455,11 @@ impl RequestRecordReadService {
     }
 }
 
-fn parse_cursor(value: &str) -> Result<RequestCursorV2, RequestRecordReadError> {
+fn parse_cursor(value: &str) -> Result<RequestCursorV22, RequestRecordReadError> {
     let (received_at, record_id) = value.split_once(':').ok_or_else(|| {
         RequestRecordReadError::InvalidInput(Some("invalid request cursor".into()))
     })?;
-    Ok(RequestCursorV2 {
+    Ok(RequestCursorV22 {
         received_at: received_at.parse().map_err(|_| {
             RequestRecordReadError::InvalidInput(Some("invalid request cursor".into()))
         })?,
@@ -597,6 +469,6 @@ fn parse_cursor(value: &str) -> Result<RequestCursorV2, RequestRecordReadError> 
     })
 }
 
-fn format_cursor(value: RequestCursorV2) -> String {
+fn format_cursor(value: RequestCursorV22) -> String {
     format!("{}:{}", value.received_at, value.record_id)
 }

@@ -32,10 +32,10 @@ try {
   await page.wait("[...document.querySelectorAll('[role=option]')].some(node=>node.textContent.includes('Browser diagnostic consumer'))", "consumer options");
   const option = await page.eval("[...document.querySelectorAll('[role=option]')].find(node=>node.textContent.includes('Browser diagnostic consumer')).textContent.trim()");
   await page.click("[role=option]", option);
-  // Keep fixture rows intact. This metadata read view returns an invalid
-  // enum only after the real singleton commit, so native DTO reading fails.
+  // Keep fixture rows intact. This metadata read view returns a missing required name
+  // only after the real singleton commit, so native DTO reading fails.
   database(app.dbPath, String.raw`import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]); columns=[r[1] for r in c.execute('PRAGMA table_info(api_key_version)')]; projection=','.join("CASE WHEN (SELECT revision FROM diagnostic_settings WHERE id=1)>0 THEN 'BROWSER_METADATA_UNAVAILABLE' ELSE default_action END AS default_action" if name=='default_action' else '"'+name+'"' for name in columns); c.execute('ALTER TABLE api_key_version RENAME TO browser_key_version_metadata'); c.execute('CREATE VIEW api_key_version AS SELECT '+projection+' FROM browser_key_version_metadata'); c.commit(); c.close()`);
+c=sqlite3.connect(sys.argv[1]); columns=[r[1] for r in c.execute('PRAGMA table_info(api_key)')]; projection=','.join("CASE WHEN (SELECT revision FROM diagnostic_settings WHERE id=1)>0 THEN NULL ELSE name END AS name" if name=='name' else '"'+name+'"' for name in columns); c.execute('ALTER TABLE api_key RENAME TO browser_key_version_metadata'); c.execute('CREATE VIEW api_key AS SELECT '+projection+' FROM browser_key_version_metadata'); c.commit(); c.close()`);
   const before = page.requests.length;
   await page.click("#model-diagnostics button", messages.common.save);
   await page.wait(`document.querySelector('#model-diagnostics [role=alert]')?.textContent === ${JSON.stringify(messages.settingsPage.modelDiagnostics.savedReadbackFailed)}`, "saved setting and failed read-back");
@@ -49,7 +49,7 @@ c=sqlite3.connect(sys.argv[1]); rows=c.execute("SELECT id,root_payload FROM oper
   assert.deepEqual(saved.setting, [key.id, 1]);
   assert.equal(saved.root.summary.consumer_key_id, key.id);
   database(app.dbPath, String.raw`import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]); c.execute('DROP VIEW api_key_version'); c.execute('ALTER TABLE browser_key_version_metadata RENAME TO api_key_version'); c.commit(); c.close()`);
+c=sqlite3.connect(sys.argv[1]); c.execute('DROP VIEW api_key'); c.execute('ALTER TABLE browser_key_version_metadata RENAME TO api_key'); c.commit(); c.close()`);
   await page.click("#model-diagnostics button", messages.common.refresh);
   await page.wait("document.querySelector('#diagnostic-consumer-key')?.textContent.includes('Browser diagnostic consumer') && !document.querySelector('#model-diagnostics [role=alert]')", "actual saved selection read-back");
   assert.equal(page.requests.slice(before).filter(({ method, url }) => method === "PUT" && new URL(url).pathname === path).length, 1);

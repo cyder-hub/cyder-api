@@ -1,8 +1,16 @@
 //! Six parameterized ID widths for the ingest range; larger edge pages retain
 //! the uncached raw-query path. Limits use a bind so padding never widens the
 //! allocation/corruption guard for the actual number of selected requests.
-use super::*;
+use super::super::integrity;
+use crate::error::PersistenceError;
 use crate::statistics::facts::statement::Statement;
+use diesel::{
+    backend::DieselReserveSpecialization,
+    deserialize::FromSqlRow,
+    serialize::ToSql,
+    sql_types::{BigInt, HasSqlType, Text, Untyped},
+};
+use diesel_async::{AsyncConnection, RunQueryDsl};
 
 pub(in crate::statistics) fn list(ids: &[i64]) -> String {
     if ids.len() <= 32 {

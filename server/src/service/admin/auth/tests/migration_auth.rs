@@ -10,7 +10,8 @@ mod user_login_baseline;
 
 #[tokio::test]
 async fn seventeen_step_login_source_keeps_manager_password_and_totp_usable() {
-    let database = TestDatabase::new_sqlite_default("manager-17-step-login-source.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("manager-17-step-login-source.sqlite").await;
     user_login_baseline::install(&database, user_login_baseline::Case::retained()).await;
     let manager = ManagerAuthService::new(database.runtime(), test_secret_encryption()).await;
     let source = test_source(78);

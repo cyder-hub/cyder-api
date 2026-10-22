@@ -225,19 +225,19 @@ pub(super) async fn verify(
         .bind::<diesel::sql_types::Text,_>(request_id).bind::<BigInt,_>(user_id).bind::<BigInt,_>(key.id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         persisted.value, 1,
-        "the selected consumer owns Evidence V20"
+        "the selected consumer owns Evidence V22"
     );
-    let usage=diesel::sql_query("SELECT COUNT(*) AS value FROM request_usage_fact u JOIN request_record r ON r.record_id=u.request_record_id WHERE r.request_id=$1")
+    let usage=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.record_format_version=22 AND d.usage_status IS NOT NULL")
         .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         usage.value, 1,
-        "production dispatch commits immutable UsageFact"
+        "production dispatch commits immutable native usage"
     );
-    let money=diesel::sql_query("SELECT COUNT(*) AS value FROM cost_fact c JOIN request_record r ON r.record_id=c.request_record_id JOIN cost_usd_fact u ON u.request_record_id=c.request_record_id AND u.amount_kind='VALUATION' WHERE r.request_id=$1")
+    let money=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.cost_status='UNRATED' AND d.pricing_status='UNRATED' AND d.cost_amount_picos IS NULL AND d.pricing_usd_amount_picos IS NULL AND d.wallet_amount_picos=0")
         .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         money.value, 1,
-        "financial and applicable USD facts share the terminal commit"
+        "unbound cost and USD remain unknown in the same atomic terminal commit"
     );
     for tail in [
         "",

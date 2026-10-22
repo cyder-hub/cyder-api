@@ -1,5 +1,4 @@
-//! Candidate-Schema User owner. Startup and public routes switch together in
-//! the coordinated cutover; source-Schema services continue to own production.
+//! Current29 User ownership and identity commands; historical wallets are fixture-only.
 
 use std::str::FromStr;
 
@@ -20,7 +19,7 @@ use cyder_domain::{
     },
 };
 use diesel::{
-    QueryableByName,
+    OptionalExtension, QueryableByName,
     result::{DatabaseErrorKind, Error as DieselError},
     sql_types::{BigInt, Bool, Integer, Nullable, Text},
 };
@@ -32,10 +31,18 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 
+#[cfg(any(test, feature = "test-support"))]
+mod source28_update;
+#[cfg(any(test, feature = "test-support"))]
+pub use source28_update::Source28UserRepository;
+
+mod identity;
+pub(crate) use identity::UserRootRow;
 mod key;
 mod request;
 mod search;
 pub mod self_credit;
+pub mod v2;
 mod wallet;
 pub use key::{
     CreateUserKeyInput, UpdateUserKeyInput, UserKeyPage, UserKeyRepository, UserKeySnapshot,
@@ -59,6 +66,7 @@ pub struct CreateUserInput {
     pub created_at: i64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserAccountSnapshot {
     pub user: UserRoot,
@@ -85,6 +93,8 @@ pub struct UserUpdateResult {
 
 #[derive(Debug, Error)]
 pub enum UserRepositoryError {
+    #[error(transparent)]
+    Plan(#[from] crate::credit_replenishment::v2::PlanRepositoryErrorV2),
     #[error("invalid User: {0}")]
     InvalidUser(#[from] UserError),
     #[error("invalid opening balance: {0}")]
@@ -131,6 +141,7 @@ impl From<crate::system_setting::SystemSettingRepositoryError> for UserRepositor
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(QueryableByName)]
 struct UserAccountRow {
     #[diesel(sql_type = BigInt)]
@@ -181,6 +192,7 @@ struct UserAccountRow {
     unknown_exposure_count: i64,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl UserAccountRow {
     fn decode(self) -> Result<UserAccountSnapshot, UserRepositoryError> {
         let admission_policy = UserAdmissionPolicy::from_state(UserAdmissionPolicyState {
@@ -243,6 +255,7 @@ impl UserAccountRow {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 const USER_ACCOUNT_SELECT: &str = "SELECT u.id,u.username,u.nickname,u.role,u.is_enabled,p.rate_limit_rpm,p.max_concurrent_requests,p.revision AS policy_revision,p.created_at AS policy_created_at,p.updated_at AS policy_updated_at,u.revision,u.created_at,u.updated_at,a.id AS account_id,a.currency_code,a.status AS account_status,a.revision AS account_revision,a.updated_at AS account_updated_at,b.revision AS balance_revision,b.updated_at AS balance_updated_at,b.available_amount_picos,b.consumed_amount_picos,b.unknown_exposure_count FROM users u LEFT JOIN user_admission_policy p ON p.user_id=u.id JOIN credit_account a ON a.user_id=u.id JOIN credit_balance_projection b ON b.credit_account_id=a.id";
 
 fn map_user_insert_error(error: DieselError) -> UserRepositoryError {
@@ -258,10 +271,27 @@ fn map_user_insert_error(error: DieselError) -> UserRepositoryError {
 }
 
 impl UserRepository {
+    /// Identity-only read for User configuration and User-keyed plan commands.
+    pub async fn get_root(
+        database: &DatabaseRuntime,
+        user_id: i64,
+    ) -> Result<UserRoot, UserRepositoryError> {
+        if user_id <= 0 {
+            return Err(UserError::InvalidId.into());
+        }
+        database.run_domain_error(DatabaseWorkload::Foreground,move|connection|Box::pin(async move{
+            let query=diesel::sql_query("SELECT id,username,nickname,role,is_enabled,revision,created_at,updated_at FROM users WHERE id=$1").bind::<BigInt,_>(user_id);
+            let row=match connection{
+                crate::runtime::RuntimeConnection::Postgres(conn)=>diesel_async::RunQueryDsl::get_result::<crate::user::UserRootRow>(query,&mut **conn).await,
+                crate::runtime::RuntimeConnection::Sqlite(conn)=>diesel_async::RunQueryDsl::get_result::<crate::user::UserRootRow>(query,&mut **conn).await,
+            }.optional()?.ok_or(UserRepositoryError::NotFound(user_id))?;
+            row.decode().map_err(UserRepositoryError::from)
+        })).await
+    }
     /// One transaction owns the User, its independent account, the opening
     /// ledger event when nonzero, and its settled balance projection.
     #[cfg(any(test, feature = "test-support"))]
-    pub async fn create_with_account(
+    pub async fn create_source28_with_account(
         database: &DatabaseRuntime,
         input: CreateUserInput,
     ) -> Result<UserAccountSnapshot, UserRepositoryError> {
@@ -356,7 +386,22 @@ impl UserRepository {
             .await
     }
 
+    /// Native User identity, policy and single-row wallet snapshot.
     pub async fn get(
+        database: &DatabaseRuntime,
+        user_id: i64,
+    ) -> Result<v2::UserSnapshotV2, UserRepositoryError> {
+        v2::UserRepositoryV2::get(database, user_id).await
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn create_with_account(
+        database: &DatabaseRuntime,
+        input: CreateUserInput,
+    ) -> Result<v2::UserSnapshotV2, UserRepositoryError> {
+        v2::UserRepositoryV2::create_with_wallet(database, input).await
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn get_retiring_source28(
         database: &DatabaseRuntime,
         user_id: i64,
     ) -> Result<UserAccountSnapshot, UserRepositoryError> {
@@ -381,7 +426,8 @@ impl UserRepository {
             .await
     }
 
-    pub async fn get_by_account_id(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn get_retiring_source28_by_account_id(
         database: &DatabaseRuntime,
         account_id: i64,
     ) -> Result<Option<UserAccountSnapshot>, UserRepositoryError> {
@@ -406,7 +452,8 @@ impl UserRepository {
             .await
     }
 
-    pub async fn list_account_snapshots_after(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn list_retiring_source28_account_snapshots_after(
         database: &DatabaseRuntime,
         after_account_id: Option<i64>,
         limit: usize,
@@ -486,15 +533,17 @@ impl UserRepository {
         expected_revision: i64,
         now: i64,
         draft: UserUpdateDraft,
+        server_timezone: chrono_tz::Tz,
         audit: DatabaseMutationAudit,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(
+        Self::update_internal_in_timezone(
             database,
             user_id,
             expected_revision,
             now,
             draft,
             MutationAudit::Required(audit),
+            Some(server_timezone),
         )
         .await
     }
@@ -507,19 +556,58 @@ impl UserRepository {
         draft: UserUpdateDraft,
         audit: MutationAudit,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
+        Self::update_internal_in_timezone(
+            database,
+            user_id,
+            expected_revision,
+            now_ms,
+            draft,
+            audit,
+            None,
+        )
+        .await
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn update_in_timezone(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+        draft: UserUpdateDraft,
+        timezone: chrono_tz::Tz,
+    ) -> Result<UserUpdateResult, UserRepositoryError> {
+        Self::update_internal_in_timezone(
+            database,
+            user_id,
+            expected_revision,
+            now_ms,
+            draft,
+            MutationAudit::HistoricalFixture,
+            Some(timezone),
+        )
+        .await
+    }
+    async fn update_internal_in_timezone(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        expected_revision: i64,
+        now_ms: i64,
+        draft: UserUpdateDraft,
+        audit: MutationAudit,
+        server_timezone: Option<chrono_tz::Tz>,
+    ) -> Result<UserUpdateResult, UserRepositoryError> {
         if user_id <= 0 {
             return Err(UserError::InvalidId.into());
         }
         let backend = database.backend();
+        let generator = database.id_generator().clone();
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserRepositoryError), async move |conn| {
-                let mut query = format!("{USER_ACCOUNT_SELECT} WHERE u.id=$1");
-                if backend == crate::runtime::DatabaseBackendKind::Postgres { query.push_str(" FOR UPDATE OF u"); }
-                let snapshot = diesel_async::RunQueryDsl::get_result::<UserAccountRow>(
-                    diesel::sql_query(query).bind::<BigInt,_>(user_id), &mut *conn,
-                ).await.optional()?.ok_or(UserRepositoryError::NotFound(user_id))?.decode()?;
-                let user = snapshot.user;
-                let prior_policy = snapshot.admission_policy;
+                let query=if backend==crate::runtime::DatabaseBackendKind::Postgres {
+                    "SELECT id,username,nickname,role,is_enabled,revision,created_at,updated_at FROM users WHERE id=$1 FOR UPDATE"
+                }else{"SELECT id,username,nickname,role,is_enabled,revision,created_at,updated_at FROM users WHERE id=$1"};
+                let user=diesel_async::RunQueryDsl::get_result::<crate::user::UserRootRow>(diesel::sql_query(query).bind::<BigInt,_>(user_id),&mut *conn).await.optional()?.ok_or(UserRepositoryError::NotFound(user_id))?.decode()?;
+                let prior_policy=crate::user_admission_policy::load_admission_policy!(conn,user_id);
                 let plan = user.plan_update(expected_revision, now_ms, draft.identity()).map_err(|error| {
                     if error == UserError::RevisionConflict { UserRepositoryError::RevisionConflict } else { UserRepositoryError::InvalidUser(error) }
                 })?;
@@ -551,6 +639,9 @@ impl UserRepository {
                 if disabling {
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='user-disabled' WHERE user_id=$2 AND revoked_at IS NULL")
                         .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(state.id), &mut *conn).await?;
+                }
+                if user.is_enabled()!=state.is_enabled {
+                    crate::credit_replenishment::v2::transaction::coordinate_user_state!(conn,backend,generator,user_id,state.is_enabled,now_ms,server_timezone)?;
                 }
                 audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
                 audit.require_summary(&AuditSummary::User { is_enabled: Some(state.is_enabled), role: None,

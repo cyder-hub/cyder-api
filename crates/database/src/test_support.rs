@@ -2,6 +2,11 @@
 //! always advances to the current schema; historical fixtures deliberately do not.
 
 mod inspection;
+pub mod phase2_preparation;
+pub mod phase2_source28_postgres;
+pub mod phase2_terminal;
+pub mod phase2_terminal_read;
+pub mod source28;
 pub use inspection::SqliteFixtureConnection;
 
 use std::sync::{Arc, OnceLock};
@@ -104,7 +109,9 @@ impl TestDatabase {
                 .map_err(|e| e.to_string())
             }
             DatabaseBackendKind::Postgres => {
-                Self::validate_phase1_postgres_url(self.database_url())?;
+                if Self::validate_phase1_postgres_url(self.database_url()).is_err() {
+                    phase2_source28_postgres::validate_url(self.database_url())?;
+                }
                 let mut conn =
                     PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
                 crate::bootstrap::run_postgres_migrations_with_generator_and_currency(
@@ -112,6 +119,40 @@ impl TestDatabase {
                     self.runtime().id_generator(),
                     cyder_domain::credit::AccountCurrency::Usd,
                 )
+                .map_err(|e| e.to_string())
+            }
+        }
+    }
+    /// Frozen28 startup boundary for historical acceptance only.
+    pub fn upgrade_to_phase1_boundary_for_test(&self) -> Result<(), String> {
+        match self.backend() {
+            DatabaseBackendKind::Sqlite => {
+                let mut conn =
+                    SqliteConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                conn.batch_execute("PRAGMA foreign_keys=ON")
+                    .map_err(|e| e.to_string())?;
+                crate::bootstrap::database_refactor_phase1::sqlite::apply(
+                    &mut conn,
+                    self.runtime().id_generator(),
+                    cyder_domain::credit::AccountCurrency::Usd,
+                    chrono::Utc::now().timestamp_millis(),
+                    crate::Phase1MigrationFailure::None,
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+            }
+            DatabaseBackendKind::Postgres => {
+                Self::validate_phase1_postgres_url(self.database_url())?;
+                let mut conn =
+                    PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
+                crate::bootstrap::database_refactor_phase1::postgres::apply(
+                    &mut conn,
+                    self.runtime().id_generator(),
+                    cyder_domain::credit::AccountCurrency::Usd,
+                    chrono::Utc::now().timestamp_millis(),
+                    crate::Phase1MigrationFailure::None,
+                )
+                .map(|_| ())
                 .map_err(|e| e.to_string())
             }
         }
@@ -127,10 +168,15 @@ impl TestDatabase {
         now_ms: i64,
         fault: crate::Phase1MigrationFailure,
     ) -> Result<bool, String> {
-        Self::validate_phase1_postgres_url(self.database_url())?;
+        let expected_database = if Self::validate_phase1_postgres_url(self.database_url()).is_ok() {
+            "cyder_database_refactor_phase1_test"
+        } else {
+            phase2_source28_postgres::validate_url(self.database_url())?;
+            phase2_source28_postgres::DATABASE
+        };
         let mut conn = PgConnection::establish(self.database_url()).map_err(|e| e.to_string())?;
         let identity=diesel::sql_query("SELECT current_database()::text AS database_name,current_user::text AS user_name,current_setting('server_version_num')::text AS server_version_num").get_result::<PostgresIdentityRow>(&mut conn).map_err(|e|e.to_string())?;
-        if identity.database_name != "cyder_database_refactor_phase1_test"
+        if identity.database_name != expected_database
             || identity.user_name != "postgres"
             || identity
                 .server_version_num
@@ -398,7 +444,7 @@ impl TestDatabase {
     }
 
     pub async fn new_sqlite_facts_only27(file_name: &str) -> Self {
-        let database = Self::new_sqlite_default(file_name).await;
+        let database = Self::new_sqlite_source16_default(file_name).await;
         database
             .upgrade_to_facts_only27_boundary_for_test()
             .unwrap();
@@ -447,7 +493,7 @@ impl TestDatabase {
             "cyder_database_refactor_phase1_test",
             "postgres",
         );
-        let database = Self::new_postgres(database_url).await;
+        let database = Self::new_postgres_source16(database_url).await;
         database
             .upgrade_to_facts_only27_boundary_for_test()
             .unwrap();
@@ -541,6 +587,37 @@ impl TestDatabase {
             .to_string_lossy()
             .into_owned();
         drop(
+            StartupDatabaseConnection::establish(&db_url, config.sqlite_busy_timeout())
+                .expect("test startup database should establish"),
+        );
+        let runtime = Arc::new(
+            DatabaseRuntime::connect(&db_url, pool_size, config, Arc::clone(test_id_generator()))
+                .await
+                .expect("test database runtime should connect"),
+        );
+        historical_statistics_boundary(runtime.as_ref(), &db_url);
+        Self {
+            inner: Arc::new(TestDatabaseInner {
+                _temp_dir: Some(temp_dir),
+                db_url,
+                runtime,
+            }),
+        }
+    }
+
+    /// Frozen historical16 constructor; never follows Current.
+    pub async fn new_sqlite_source16(
+        file_name: &str,
+        pool_size: u32,
+        config: DatabaseIoConfig,
+    ) -> Self {
+        let temp_dir = tempfile::tempdir().expect("test database directory should create");
+        let db_url = temp_dir
+            .path()
+            .join(file_name)
+            .to_string_lossy()
+            .into_owned();
+        drop(
             StartupDatabaseConnection::establish_source_for_test(
                 &db_url,
                 config.sqlite_busy_timeout(),
@@ -564,6 +641,15 @@ impl TestDatabase {
 
     pub async fn new_sqlite_default(file_name: &str) -> Self {
         Self::new_sqlite(
+            file_name,
+            DEFAULT_TEST_DATABASE_POOL_SIZE,
+            DatabaseIoConfig::default(),
+        )
+        .await
+    }
+
+    pub async fn new_sqlite_source16_default(file_name: &str) -> Self {
+        Self::new_sqlite_source16(
             file_name,
             DEFAULT_TEST_DATABASE_POOL_SIZE,
             DatabaseIoConfig::default(),
@@ -598,6 +684,45 @@ impl TestDatabase {
         config: DatabaseIoConfig,
     ) -> Self {
         drop(
+            StartupDatabaseConnection::establish(database_url, config.sqlite_busy_timeout())
+                .expect("test PostgreSQL startup database should establish"),
+        );
+        let runtime = Arc::new(
+            DatabaseRuntime::connect(
+                database_url,
+                pool_size,
+                config,
+                Arc::clone(test_id_generator()),
+            )
+            .await
+            .expect("test PostgreSQL runtime should connect"),
+        );
+        historical_statistics_boundary(runtime.as_ref(), database_url);
+        Self {
+            inner: Arc::new(TestDatabaseInner {
+                _temp_dir: None,
+                db_url: database_url.to_string(),
+                runtime,
+            }),
+        }
+    }
+
+    pub async fn new_postgres(database_url: &str) -> Self {
+        Self::new_postgres_with_config(
+            database_url,
+            DEFAULT_TEST_DATABASE_POOL_SIZE,
+            DatabaseIoConfig::default(),
+        )
+        .await
+    }
+
+    /// Frozen historical16 PostgreSQL constructor; no Current bootstrap.
+    pub async fn new_postgres_source16_with_config(
+        database_url: &str,
+        pool_size: u32,
+        config: DatabaseIoConfig,
+    ) -> Self {
+        drop(
             StartupDatabaseConnection::establish_source_for_test(
                 database_url,
                 config.sqlite_busy_timeout(),
@@ -624,8 +749,8 @@ impl TestDatabase {
         }
     }
 
-    pub async fn new_postgres(database_url: &str) -> Self {
-        Self::new_postgres_with_config(
+    pub async fn new_postgres_source16(database_url: &str) -> Self {
+        Self::new_postgres_source16_with_config(
             database_url,
             DEFAULT_TEST_DATABASE_POOL_SIZE,
             DatabaseIoConfig::default(),

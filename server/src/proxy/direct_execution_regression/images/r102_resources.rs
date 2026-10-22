@@ -3,7 +3,7 @@ use super::*;
 use std::convert::Infallible;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use cyder_database::request_artifact::RequestArtifactV4Repository;
+use cyder_database::request_artifact::v22::RequestArtifactRepositoryV22;
 use cyder_domain::request_evidence::{ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4};
 use futures::StreamExt;
 use tokio::sync::watch;
@@ -199,7 +199,7 @@ async fn four_image_streams_hold_process_slots_slow_consumers_keep_them_and_fift
     assert_eq!(body["error"]["code"], "image_capacity_unavailable");
     assert_eq!(upstream.request_count().await, 4);
     fixture
-        .assert_v21(&fifth_request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v22(&fifth_request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
 
     let (first, first_request_id) = held.remove(0);
@@ -220,7 +220,7 @@ async fn four_image_streams_hold_process_slots_slow_consumers_keep_them_and_fift
         chunk.expect("remaining first SSE chunks must be readable");
     }
     fixture
-        .assert_v21(&first_request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&first_request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     for (response, request_id) in held {
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -228,7 +228,7 @@ async fn four_image_streams_hold_process_slots_slow_consumers_keep_them_and_fift
             .expect("held image response must complete");
         assert!(!body.is_empty());
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
     }
     assert_eq!(fixture.app_state.image_generation_admission().active(), 0);
@@ -244,7 +244,7 @@ async fn four_image_streams_hold_process_slots_slow_consumers_keep_them_and_fift
     drop(recovered);
     assert_eq!(fixture.app_state.image_generation_admission().active(), 0);
     fixture
-        .assert_v21(&recovered_request_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v22(&recovered_request_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     assert_eq!(
         upstream.request_count().await,
@@ -281,21 +281,21 @@ async fn artifact_writer_failure_preserves_image_response_and_persists_four_type
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let context =
-        RequestArtifactV4Repository::get_record_context(fixture.app_state.database(), &request_id)
+        RequestArtifactRepositoryV22::get_record_context(fixture.app_state.database(), &request_id)
             .await
             .unwrap();
     assert_eq!(context.artifacts.len(), 4);
     for artifact in context.artifacts {
         assert_eq!(
-            artifact.initial_manifest.capture_outcome(),
+            artifact.metadata.capture_outcome(),
             ArtifactCaptureOutcomeV4::Failed
         );
         assert_eq!(
-            artifact.initial_manifest.failure_code(),
+            artifact.metadata.failure_code,
             Some(ArtifactFailureCodeV4::WriterUnavailable)
         );
     }

@@ -274,7 +274,7 @@ impl UserCreditReplenishmentRepository {
         draft: UserUpdateDraft,
         audit: MutationAudit,
     ) -> Result<UserReenableResult, CreditReplenishmentRepositoryError> {
-        let account = UserRepository::get(database, user_id).await?;
+        let account = UserRepository::get_retiring_source28(database, user_id).await?;
         let plan = account
             .user
             .plan_update(expected_revision, now_ms, draft.identity())
@@ -762,7 +762,9 @@ impl UserCreditReplenishmentRepository {
                                     id: match &audit {
                                         MutationAudit::Required(audit) => {
                                             match audit.operation().target() {
-                                                OperationTarget::UserPlan { id, .. } => *id,
+                                                OperationTarget::UserPlan {
+                                                    id: Some(id), ..
+                                                } => *id,
                                                 _ => {
                                                     return Err(PersistenceError::ParamInvalid(
                                                         None,
@@ -837,7 +839,7 @@ impl UserCreditReplenishmentRepository {
                             OperationKind::UserPlanReplace,
                             OperationTarget::UserPlan {
                                 user_id: user.id,
-                                id: plan.id,
+                                id: Some(plan.id),
                             },
                             Some(plan.revision),
                         )?;

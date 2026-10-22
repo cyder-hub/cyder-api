@@ -1,6 +1,8 @@
 # 数据库一期升级与恢复（第 28 步）
 
-当前目标为 SQLite/PostgreSQL 成对的 **28 步、73 张业务表、667 列**；加上 Diesel 迁移记录表为 74 张物理表，最大业务表为 27 列。第 27 步的 85 表/766 列是冻结源基线。新增版本为 `20261014120000`，目录为 `2026-10-14-120000_database_refactor_phase1`；前 27 步 SQL 不变。
+> 本文仅记录已冻结的第28步历史边界，不是当前29步的升级指引。当前55表/489列、V22/V5、旧会话撤销及精确成套恢复限制见[二期升级与恢复](database-refactor-phase2-upgrade.md)。跨越28的旧源仍先执行本文的一期行为。
+
+本阶段的历史目标为 SQLite/PostgreSQL 成对的 **28 步、73 张业务表、667 列**；加上 Diesel 迁移记录表为 74 张物理表，最大业务表为 27 列。第 27 步的 85 表/766 列是冻结源基线。新增版本为 `20261014120000`，目录为 `2026-10-14-120000_database_refactor_phase1`；前 27 步 SQL 不变。
 
 本文描述已经实现并在隔离环境验证的行为，不表示已对真实环境部署。完整决议、目标字段和逐项证据见[一期任务文档](../task/database-refactor-phase1.md)、[升级验收](../task/evidence/database-refactor-phase1/upgrade-acceptance-task32.json)与[整链回归](../task/evidence/database-refactor-phase1/gateway-regression-task33.json)。
 

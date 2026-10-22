@@ -310,11 +310,6 @@ pub struct OperationsSelection {
 impl OperationsSelection {
     pub fn validate(self) -> Result<Self, OperationsError> {
         self.filters.validate()?;
-        if self.view == OperationsView::Component
-            && self.money_metric == OperationsMoneyMetric::WalletDebit
-        {
-            return Err(OperationsError::ComponentWalletDebit);
-        }
         Ok(self)
     }
 }

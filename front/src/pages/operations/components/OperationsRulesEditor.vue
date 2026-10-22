@@ -87,7 +87,7 @@ function apply() {
 function close(value: boolean) { open.value = value; if (!value) { controller?.abort(); editing.value = null; credentials.value = []; credentialLoading.value = false; } }
 function dispose() { disposed = true; close(false); knownCredentials.clear(); stopScope(); }
 const activeOwners=OPERATIONS_OWNERS.filter(owner=>owner!=="METRICS_RECONCILIATION"&&owner!=="COST_ANALYSIS_RECONCILIATION");
-const activeCostGaps=OPERATIONS_COST_GAPS.filter(gap=>gap!=="PENDING_PROJECTION");
+const activeCostGaps=OPERATIONS_COST_GAPS.filter(gap=>!["PENDING_PROJECTION","MISSING_FX"].includes(gap));
 const stopScope = onAccountScopeChange(dispose); onBeforeUnmount(dispose);
 </script>
 

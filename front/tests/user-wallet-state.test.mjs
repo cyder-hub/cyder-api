@@ -1,9 +1,10 @@
+import { isNegativePicoAmountString } from "../src/utils/exactAmounts.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   buildCreditAdjustmentPayload, buildCreditPlanPayload,
-  formatCreditAmount, newCreditOperationId, parseCreditMoneyInput,
+  formatCreditAmount, newCreditOperationId, parseCreditMoneyInput, planDraftFromPlan,
 } from "../src/composables/creditAccountState.ts";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
@@ -54,4 +55,20 @@ test("English and Chinese User copy covers zero, negative balance, and plan stat
     const messages = JSON.parse(await read(`../src/i18n/locales/${locale}/messages.json`));
     for (const key of ["blankUnlimited", "negativeBalance", "planDisabled", "walletUpdated", "secretOneTime"]) assert.ok(messages.userPage[key]);
   }
+});
+
+test("native plan reads preserve picos and safe input boundaries", () => {
+  assert.equal(parseCreditMoneyInput("9223372.036854"), 9_223_372_036_854);
+  assert.throws(() => parseCreditMoneyInput("9223372.036855"), /TOO_LARGE/);
+  const plan = { mode: "FIXED_GRANT", interval: "DAILY", amount_picos: "9007199254740993", cap_amount_picos: null };
+  assert.deepEqual(planDraftFromPlan(plan), { mode: "FIXED_GRANT", interval: "DAILY", grantAmount: "9007.199254740993", capAmount: "", targetAmount: "" });
+  assert.deepEqual(planDraftFromPlan({ ...plan, mode: "TOP_UP_TO", amount_picos: "1" }), { mode: "TOP_UP_TO", interval: "DAILY", grantAmount: "", capAmount: "", targetAmount: "0.000000000001" });
+});
+
+test("wallet sign derives from exact picos without server flags",()=>{
+  assert.equal(isNegativePicoAmountString("-9007199254740993"),true);
+  assert.equal(isNegativePicoAmountString("9007199254740993"),false);
+  assert.equal(isNegativePicoAmountString("0"),false);
+  assert.equal(isNegativePicoAmountString("-0"),false);
+  assert.equal(isNegativePicoAmountString("malformed"),false);
 });

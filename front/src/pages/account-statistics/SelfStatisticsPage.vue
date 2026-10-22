@@ -20,6 +20,7 @@ import { beginPageMeasurement } from "@/services/performance";
 import { createInitialRead } from "@/services/initialRead";
 import { Loader2, RefreshCw } from "lucide-vue-next";
 import { SELF_STATISTICS_PRESETS, type SelfStatisticsGroup, type SelfStatisticsGrouping, type SelfStatisticsOption, type SelfStatisticsOptionKind, type SelfStatisticsTotals } from "@/services/types/selfStatistics";
+import { outputRateText } from "@/utils/operationsStatisticsPresentation";
 import { formatIntegerString } from "@/utils/exactAmounts";
 import { createSelfStatisticsState } from "./statisticsState";
 import { statisticsCacheRatio, statisticsGroupKey, statisticsRecordQuery, statisticsTokenText, statisticsTokenTotal, statisticsTrendSeries, statisticsWalletText, type SelfStatisticsMetric } from "./statisticsPresentation";
@@ -45,8 +46,9 @@ const selectedNames = ref<Record<string, string>>({});
 
 function timestamp(value: number): string { return new Intl.DateTimeFormat(locale.value, { timeZone: data.value?.timezone, dateStyle: "short", timeStyle: "medium" }).format(new Date(value)); }
 const integer = (value: number | string) => formatIntegerString(String(value), locale.value) ?? t("selfStatistics.unknown");
+const rates = computed(() => data.value ? (['generation_output_rate', 'end_to_end_output_rate'] as const).map(key => ({key, rate:data.value!.totals[key], text:outputRateText(data.value!.totals[key],locale.value)})) : []);
 const coverage = computed(() => data.value?.query_complete ?? false);
-function count(value: number): string { return `${coverage.value ? "" : "≥"}${integer(value)}`; }
+function count(value: number | string): string { return `${coverage.value ? "" : "≥"}${integer(value)}`; }
 function token(value: SelfStatisticsTotals["tokens"]["input"], totals: SelfStatisticsTotals): string {
   return statisticsTokenText(value, totals.requests.total, coverage.value, t("selfStatistics.unknown"), locale.value);
 }
@@ -148,6 +150,8 @@ const chart = computed<EChartsOption>(() => {
         <div class="flex flex-wrap items-center justify-between gap-3 text-xs text-gray-500"><div class="space-y-1"><p>{{ data.timezone }} · {{ data.query_complete ? t("homeStats.factQueryComplete") : "" }}</p><p>{{ t("selfStatistics.asOf", { time: timestamp(data.as_of_ms) }) }}</p></div><div class="flex items-center gap-2"><Popover><PopoverTrigger as-child><Button variant="ghost" size="sm">{{ t("selfStatistics.help") }}</Button></PopoverTrigger><PopoverContent class="w-80 text-sm text-gray-600">{{ t("selfStatistics.evidenceHelp") }}</PopoverContent></Popover><Button variant="outline" size="sm" :disabled="state.loading" @click="records">{{ t("selfStatistics.records") }}</Button></div></div>
         <p v-if="!coverage" role="status" class="text-sm text-gray-600">{{ t("selfStatistics.building") }}</p>
         <StatsStrip :items="summary" :loading-text="t('common.loading')" grid-class="grid-cols-2 sm:grid-cols-3 xl:grid-cols-6" data-self-statistics-totals />
+        <section class="grid gap-4 border-b border-gray-100 pb-5 sm:grid-cols-2" data-self-output-rates><div v-for="rate in rates" :key="rate.key" class="text-xs"><h3 class="font-semibold">{{ t(`statisticsV22.rates.${rate.key}`) }}</h3><p class="mt-1 font-mono">{{ rate.text === null ? t('selfStatistics.unknown') : `${rate.key === 'end_to_end_output_rate' ? '≈' : ''}${rate.text} Token/s` }}</p><p class="mt-1 text-gray-500">{{ t(`statisticsV22.rateDefinitions.${rate.key}`) }}</p><p class="mt-1 text-gray-500">{{ t('operationsStatistics.samples', {valid:integer(rate.rate.valid_samples),missing:integer(rate.rate.missing_samples),na:integer(rate.rate.not_applicable_samples)}) }}</p></div></section>
+        <p class="text-xs text-gray-500">{{ t('statisticsV22.walletCoverage', {known:integer(data.totals.wallet.known_requests),unknown:integer(data.totals.wallet.unknown_requests),partial:integer(data.totals.wallet.partial_requests)}) }} · {{ t('statisticsV22.cacheSamples', {count:integer(data.totals.tokens.cache_ratio.valid_samples)}) }}</p>
         <section class="min-w-0 border-b border-gray-100 pb-5"><div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-base font-semibold">{{ t("selfStatistics.trend") }}</h2><Select v-model="metric"><SelectTrigger class="w-44"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="item in metrics" :key="item" :value="item">{{ t(`selfStatistics.metrics.${item}`) }}</SelectItem></SelectContent></Select></div><div class="mt-3 h-56 w-full min-w-0"><ECharts class="h-full w-full" :option="chart" /></div><Table class="sr-only"><caption>{{ t("selfStatistics.trend") }}</caption><TableHeader><TableRow><TableHead>{{ t("selfStatistics.bucket") }}</TableHead><TableHead>{{ t(`selfStatistics.metrics.${metric}`) }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="point in data.trend" :key="point.start_ms"><TableCell>{{ point.local_start }} · UTC{{ point.utc_offset_seconds >= 0 ? '+' : '' }}{{ point.utc_offset_seconds / 3600 }}</TableCell><TableCell>{{ trendValue(point.totals) }}</TableCell></TableRow></TableBody></Table></section>
         <section v-if="groups" class="min-w-0 space-y-3" data-self-statistics-groups>
           <h2 class="text-base font-semibold">{{ t(`selfStatistics.group.${state.grouping}`) }}</h2>

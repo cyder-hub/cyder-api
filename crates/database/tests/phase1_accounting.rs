@@ -521,8 +521,10 @@ async fn upgrade_and_defaults(db: TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_phase1_accounting_upgrade() {
-    upgrade_and_defaults(TestDatabase::new_sqlite_default("accounting-reset-source.sqlite").await)
-        .await;
+    upgrade_and_defaults(
+        TestDatabase::new_sqlite_source16_default("accounting-reset-source.sqlite").await,
+    )
+    .await;
 }
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
@@ -534,7 +536,7 @@ async fn postgres17_phase1_accounting_upgrade() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    upgrade_and_defaults(TestDatabase::new_postgres(&url).await).await;
+    upgrade_and_defaults(TestDatabase::new_postgres_source16(&url).await).await;
 }
 async fn audit_atomic_noop(db: TestDatabase) {
     use cyder_database::operation_audit::DatabaseMutationAudit;

@@ -224,9 +224,16 @@
     "copied": "已复制。",
     "copyFailed": "复制失败，请手动选中并复制密钥。",
     "secretAcknowledge": "我已保存密钥",
-    "childSaved": "对象 {id} 的命令已保存，请读回当前状态后再执行新命令。",
-    "childSavedReadFailed": "对象 {id} 的命令已保存，但当前状态读取失败。请先重新检查，再执行新命令。",
-    "savedKeySecretUnavailable": "Key 已保存，但未收到一次性明文。请先读回当前状态，需要新明文时再明确执行轮换。"
+    "childSaved": "命令已保存，请读回当前状态后再执行新命令。",
+    "childSavedReadFailed": "命令已保存，但当前状态读取失败。请先重新检查，再执行新命令。",
+    "savedKeySecretUnavailable": "Key 已保存，但未收到一次性明文。请先读回当前状态，需要新明文时再明确执行轮换。",
+    "enablePlan": "启用计划",
+    "planEnabled": "计划已启用。",
+    "planUserDisabled": "User已停用，计划不调度；恢复后只处理尚未完成的当前周期，不追补旧期。",
+    "planEnableHelp": "启用后仅在User也启用时处理尚未完成的当前周期，不追补旧期。",
+    "planSaveHelp": "保存只更新规则，保持现有开关；新计划先保存为停用，再单独启用。无未来生效日期。",
+    "adjustmentDelta": "本次操作的实际变化",
+    "adjustmentHistoricalResult": "本次操作后的历史余额"
   },
   "rateCardV3": {
     "scheduleTitle": "共享周期规则",
@@ -928,7 +935,7 @@
     "title": "汇率",
     "description": "管理 METERED 结算使用的不可变汇率事实，并查看服务端判定的来源健康状态。",
     "current": {
-      "title": "当前 USD 汇率",
+      "title": "当前 USD/CNY 汇率",
       "description": "当前值由服务端选择，只使用当前时点有效的事实。选择数值可查看无损比例和不可变事实。",
       "asOf": "选择时间：{time}",
       "available": "可用",
@@ -937,12 +944,9 @@
       "clickForExact": "选择以查看无损比例和事实",
       "exactRate": "{pair} 无损比例 {ratio}",
       "exactRatio": "无损规范化比例",
-      "observedAt": "观测时间",
       "effectiveAt": "生效时间",
       "source": "来源",
-      "derivation": "派生方式",
       "viewFact": "打开事实 #{id}",
-      "history": "近期有效事实（{count}）",
       "loadFailed": "当前汇率暂时不可用，请重试加载服务端选择的值。"
     },
     "status": {
@@ -951,17 +955,22 @@
       "loadFailed": "加载汇率来源状态失败：{error}",
       "mode": "模式",
       "provider": "Provider",
-      "lastSuccess": "最近成功",
+      "lastSuccess": "本进程最近成功",
       "age": "服务端报告时效",
       "providerDate": "Provider 日期",
       "fetchedAt": "抓取时间",
       "activeFact": "当前事实",
-      "lastError": "最近抓取结果"
+      "lastError": "最近抓取结果",
+      "lastAttempt": "本进程最近尝试"
     },
     "health": {
       "MISSING": {
         "label": "缺失",
-        "description": "当前没有不可变汇率事实；需要换算的 METERED 请求会被阻止。"
+        "description": "尚无有效USD/CNY事实，模型派发暂不可用。"
+      },
+      "NOT_REFRESHED": {
+        "label": "本进程未刷新",
+        "description": "进程重启未清除持久化汇率；自动抓取状态从本进程开始记录。"
       },
       "HEALTHY": {
         "label": "健康",
@@ -977,7 +986,7 @@
       },
       "MANUAL_OVERRIDE": {
         "label": "手工覆盖",
-        "description": "当前使用手工观测；请检查证据，并在合适时恢复自动刷新。"
+        "description": "当前使用人工录入的汇率事实。"
       },
       "DISABLED": {
         "label": "自动来源已停用",
@@ -989,98 +998,51 @@
       "automatic": "自动",
       "disabled": "自动来源已停用"
     },
-    "age": {
-      "minutes": "{count} 分钟",
-      "hours": "{count} 小时",
-      "days": "{count} 天"
-    },
     "manual": {
       "action": "录入手工汇率",
       "title": "录入手工汇率",
-      "description": "追加一对正向与反向不可变事实；这是管理员证据命令，不会编辑历史。",
-      "base": "基础币种",
-      "quote": "报价币种",
-      "rate": "汇率",
-      "rateHelp": "请输入 1 {base} 等于多少 {quote}，最多 12 位小数。",
-      "reason": "证据原因",
-      "operationId": "幂等操作 ID",
+      "description": "追加USD/CNY事实并关闭自动更新；历史事实保持不变。",
+      "rate": "1 USD 对应的 CNY",
+      "rateHelp": "请输入1 USD对应的CNY，最多12位小数。",
+      "reason": "说明（选填，最多500字符）",
       "submit": "记录事实",
-      "success": "手工汇率观测已记录。",
-      "replayed": "服务端已确认此前记录的同一手工观测。"
+      "success": "人工汇率已保存。",
+      "replayed": "服务端确认目标已满足。",
+      "reviewCurrent": "确认当前状态并保留草稿"
     },
     "validation": {
-      "CURRENCY_REQUIRED": "请输入两个币种代码。",
-      "CURRENCY_INVALID": "币种代码必须恰好包含三个 ASCII 字母。",
-      "PAIR_SAME": "基础币种和报价币种必须不同。",
       "RATE_REQUIRED": "请输入汇率。",
       "RATE_INVALID": "请使用不含符号、分隔符或指数的普通正十进制数。",
       "RATE_TOO_PRECISE": "汇率最多包含 12 位小数。",
       "RATE_TOO_LARGE": "缩放后的汇率超过支持的正整数范围。",
       "RATE_POSITIVE": "汇率必须大于零。",
-      "REASON_REQUIRED": "请输入证据原因。",
-      "REASON_TOO_LONG": "证据原因不得超过 500 个字符。"
+      "REASON_TOO_LONG": "证据原因不得超过 500 个字符。",
+      "STATE_REQUIRED": "请先读取有效的汇率状态。"
     },
     "automatic": {
       "title": "自动来源",
-      "description": "ECB 是唯一注册的 adapter；endpoint 与规范化规则由服务端固定，不接受任意 URL。",
+      "description": "自动从ECB获取USD/CNY汇率。开启后立即尝试刷新；失败时保留已有汇率。",
       "enable": "启用 ECB",
       "disable": "停用 ECB",
       "refresh": "立即刷新",
       "revision": "当前来源 revision：{revision}",
       "refreshSuccess": "ECB 刷新完成，服务端状态已重新加载。",
       "refreshFailed": "ECB 刷新以安全失败结束：{error}",
-      "disabledSuccess": "自动汇率来源已停用。"
-    },
-    "backfill": {
-      "title": "历史 USD 成本补齐",
-      "description": "按历史时点汇率规则为缺失的历史请求成本创建 USD 事实。服务端只运行一个任务；关闭此页面后重新打开仍可查看同一任务。",
-      "start": "运行历史补齐",
-      "runAgain": "再次运行",
-      "tracking": "正在跟踪任务",
-      "loading": "正在加载补齐状态...",
-      "updated": "更新于 {time}",
-      "finished": "完成于 {time}",
-      "scanned": "已扫描",
-      "succeeded": "已创建",
-      "skipped": "已跳过",
-      "failed": "失败",
-      "failureCode": "安全失败码：{code}",
-      "status": {
-        "RUNNING": "运行中",
-        "COMPLETED": "已完成",
-        "INTERRUPTED": "已中断",
-        "FAILED": "失败"
-      },
-      "errors": {
-        "alreadyRunning": "已有历史补齐任务运行中，当前任务状态已显示在下方。",
-        "noWork": "没有需要补齐的历史 USD 缺口。",
-        "shuttingDown": "网关正在关闭，请准备就绪后重试。",
-        "unknown": "历史补齐无法启动，当前事实未被更改。"
-      }
+      "disabledSuccess": "自动汇率来源已停用。",
+      "discarded": "状态已变化，过期刷新结果未采用；请查看当前状态。",
+      "unchanged": "自动更新设置已符合目标。"
     },
     "facts": {
       "title": "不可变汇率事实",
-      "description": "按降序 keyset 展示手工与 ECB 观测历史；事实只读。",
+      "description": "按生效时间降序查看人工与ECB的只读汇率事实。",
       "empty": "尚未记录汇率事实。",
       "loadFailed": "加载汇率事实失败：{error}",
       "loadMore": "加载更早事实",
       "pair": "币种对 / 事实",
-      "source": "来源 / 类型",
+      "source": "来源",
       "ratio": "规范化比例",
-      "derivation": "派生方式",
-      "observed": "观测时间",
       "reason": "证据",
-      "providerDate": "Provider 日期",
-      "publishedAt": "发布时间",
-      "fetchedAt": "抓取时间",
-      "publishedShort": "发布",
-      "fetchedShort": "抓取",
-      "parents": "父事实：{ids}"
-    },
-    "derivation": {
-      "DIRECT": "直接",
-      "INVERSE": "反向",
-      "CROSS": "交叉换算"
+      "providerDate": "Provider 日期"
     },
     "providerErrors": {
       "PROVIDER_REGISTRY_INVALID": "注册的 Provider 配置不可用。",
@@ -1097,16 +1059,27 @@
       "PARSE_LIMIT": "Provider 数据集超过规范化上限。",
       "PARSE_RATE": "Provider 数据集包含无效汇率。",
       "PARSE_TARGET_MISSING": "Provider 数据集缺少必需的目标币种。",
-      "NORMALIZE_OBSERVATION": "无法规范化 Provider 观测。",
-      "UNKNOWN": "自动 Provider 以安全内部类别失败。"
+      "UNKNOWN": "自动 Provider 以安全内部类别失败。",
+      "NORMALIZE_FACT": "无法规范化Provider汇率。",
+      "PERSISTENCE": "汇率持久化失败，保留此前有效事实。"
     },
     "errors": {
       "sourceSavedFollowupFailed": "源设置已保存，后续执行失败。请检查当前状态后再操作。",
       "validation": "汇率命令被拒绝，请检查输入值。",
-      "conflictReloaded": "汇率来源已变化或操作 ID 冲突；当前服务端状态已重载，请检查并提交新意图。",
+      "conflictReloaded": "汇率状态已变化；已重新读取，请检查当前值并显式确认后再提交，草稿未自动重放。",
       "refreshInProgress": "已有汇率刷新正在执行，当前状态已重载。",
       "unavailable": "汇率操作暂时不可用；当前事实保持不变。",
       "unknown": "汇率操作失败，显示的事实未被更改。"
+    },
+    "availability": {
+      "initialize": "尚未初始化汇率：请自动获取或人工录入USD/CNY；完成前无法派发模型请求。",
+      "retainedAfterFailure": "最近刷新失败；已有有效汇率仍可继续用于模型请求。",
+      "notRefreshed": "本进程尚未刷新；已保存的有效汇率仍可继续使用。",
+      "ready": "已有有效汇率，可派发模型请求。"
+    },
+    "sources": {
+      "ECB": "欧洲央行（ECB）",
+      "MANUAL": "人工录入"
     }
   },
   "costPage": {
@@ -1619,7 +1592,7 @@
       "title": "成本分析"
     },
     "fx": {
-      "lastObserved": "最近观测时间"
+      "currentEffective": "当前汇率生效时间"
     },
     "portable": {
       "title": "导出与导入",
@@ -1699,7 +1672,11 @@
       "showFilters": "展开筛选",
       "hideFilters": "收起筛选",
       "summaryActive": "已启用 {count} 个筛选条件。",
-      "summaryAll": "当前显示全部请求记录，未应用筛选。"
+      "summaryAll": "当前显示全部请求记录，未应用筛选。",
+      "moneyMetricLabel": "金额口径",
+      "adjustmentLabel": "命中调价规则",
+      "amountMinLabel": "原币金额下限",
+      "amountMaxLabel": "原币金额上限"
     },
     "table": {
       "model": "模型",
@@ -2150,7 +2127,7 @@
         "API_KEY_GOVERNANCE": "API Key 治理",
         "PROVIDER_KEY": "Provider Key",
         "REQUEST_PATCH": "Request Patch",
-        "TRANSFORM": "协议转换",
+        "TRANSFORM": "转换",
         "EVIDENCE": "证据",
         "USAGE": "用量",
         "BILLING": "计费",
@@ -2437,7 +2414,12 @@
         "generate_content": "Generate Content",
         "count_tokens": "Count Tokens",
         "openai_embeddings": "OpenAI Embeddings",
-        "rerank": "Rerank"
+        "rerank": "Rerank",
+        "ADMISSION": "准入",
+        "PARSE": "解析",
+        "PRE_DISPATCH": "派发前",
+        "UPSTREAM": "上游",
+        "DOWNSTREAM_DELIVERY": "下游发送"
       },
       "lifecycle": {
         "title": "生命周期",
@@ -3805,7 +3787,9 @@
       },
       "grantAmount": "补充金额",
       "capAmount": "余额上限",
-      "targetAmount": "目标余额"
+      "targetAmount": "目标余额",
+      "noCap": "不限",
+      "capHelp": "留空表示不限；可低于补充额度，按执行时余额计算实际发放。"
     }
   },
   "accessControlPage": {
@@ -4796,7 +4780,8 @@
     "timingMetric": {
       "ttft": "TTFT {value}",
       "tps": "TPS {value}",
-      "total": "总计 {value}"
+      "total": "总计 {value}",
+      "approximateTps": "≈{value} tokens/s"
     },
     "pageCount": "本页 {count} 条请求",
     "previous": "上一页",
@@ -5416,7 +5401,7 @@
     "empty": "此范围没有记录",
     "loadFailed": "统计加载失败，请重试",
     "optionsFailed": "历史选项加载失败，请重试",
-    "building": "历史统计重建中，已知结果为下界；完整趋势暂不可用。",
+    "building": "本次事实查询未完成，请重试。",
     "lagging": "近期事实尚在汇总，已知结果可能继续更新。",
     "evidenceHelp": "只统计本人的历史请求。Token 按请求整体口径计数；钱包金额仅为实际扣款。≥ 表示已知下界，未知值不会作为零绘制。分组共用同一份汇总和趋势。",
     "presets": {
@@ -5518,6 +5503,23 @@
       "MANUAL_DEDUCT": "人工减款",
       "MANUAL_SET": "余额设定差额",
       "COST_DEBIT": "请求扣费"
+    },
+    "cycles": {
+      "title": "周期执行记录",
+      "failed": "周期记录加载失败，请重试",
+      "empty": "暂无实际发放周期；零发放不生成周期记录。",
+      "executedAt": "实际执行时间",
+      "balanceBefore": "执行前余额",
+      "ruleVersion": "规则版本",
+      "bounds": "周期起止",
+      "reason": "执行原因",
+      "period": "当地周期",
+      "amount": "实际入账金额",
+      "reasons": {
+        "SCHEDULED": "到期执行",
+        "PLAN_ENABLED": "计划启用",
+        "USER_ENABLED": "User恢复启用"
+      }
     }
   },
   "selfConnection": {
@@ -5890,8 +5892,8 @@
       "LOGICAL": "Logical 模型"
     },
     "requestScope": "每个请求只计一次；用量和费用包含该请求的全部组件。",
-    "componentScope": "只汇总实际匹配的组件；Provider 与物理模型条件必须命中同一组件。",
-    "walletScope": "钱包实扣属于整次请求。查看组件前请先选择用户估值或上游成本。",
+    "componentScope": "汇总匹配的主模型或工具贡献；Provider 与物理模型须命中同一归属。调用次数只计主请求，工具不增加次数。",
+    "walletScope": "钱包实扣来自实际扣款；归属视角显示保存的主模型/工具 USD 份额，不产生独立扣款。",
     "moneyDefinitions": {
       "VALUATION": "用户估值：按用量和适用价格计算的价值，不代表钱包已扣款。",
       "COST": "上游成本：不可变成本事实中的金额，不代表用户应付金额。",
@@ -5949,9 +5951,7 @@
     "overflow": "超出直方图上界，仅有下界",
     "samples": "有效 {valid} · 缺失 {missing} · 不适用 {na}",
     "quantileDefinition": "P95/P99 是版本化直方图的近似桶范围，不是精确时点；低样本和溢出另行标记。",
-    "outputRate": "网关观测输出速率",
-    "outputRateDefinition": "仅计成功完成的流式对话主组件：完整文本输出 Token 总量 ÷ 首 Token 至终态的有效区间总量；不推算工具、非流式或缺样本。",
-    "cacheDefinition": "缓存读取 Token ÷ 有效组件的总输入 Token；这是 Token 比例，不是请求命中率。",
+    "cacheDefinition": "同一合格请求集合的 Σ缓存读取 Token ÷ Σ输入 Token；含成功、失败和取消，已知零参与，不对百分比求和或取均值。",
     "originalCurrencies": "原币金额（逐币种）",
     "affectedRequests": "有缺口的去重请求",
     "affectedComponents": "有缺口的去重组件",
@@ -5962,11 +5962,7 @@
     "gapKinds": {
       "unpriced": "未定价",
       "unknown_usage": "用量未知",
-      "missing_fx": "缺少汇率",
-      "pending_settlement": "待结算",
-      "uncertain_settlement": "结算不确定",
-      "pending_projection": "待投影",
-      "unclassified_policy": "策略未分类"
+      "uncertain_settlement": "未完整结算"
     },
     "order": "统一排序",
     "sharedModelPage": "三个图表共用这一个模型页和排序。全期总量独立聚合，不从当前页累加。",
@@ -6054,7 +6050,7 @@
     "comparisonTab": "周期比较",
     "qualityTab": "请求质量",
     "moneyTab": "金额覆盖",
-    "involvedRequests": "涉及请求数",
+    "involvedRequests": "主请求次数",
     "components": "执行组件数",
     "errors": "错误",
     "cancelled": "已取消"
@@ -6382,6 +6378,120 @@
       "ACCESS": "管理员会话已失去权限。",
       "UNAVAILABLE": "日志暂时不可用，请稍后重试。",
       "INVALID_FILE": "下载不完整或文件无效，请重试。"
+    }
+  },
+  "recordV22": {
+    "retiredFilters": "此链接包含已停用的筛选条件。请重置筛选后重新查询。",
+    "money": {
+      "valuation": "计价",
+      "cost": "成本",
+      "wallet": "钱包实扣"
+    },
+    "metrics": {
+      "VALUATION": "计价",
+      "COST": "成本",
+      "WALLET_DEBIT": "钱包实扣"
+    },
+    "status": {
+      "RATED": "完整计价",
+      "PARTIALLY_RATED": "部分计价",
+      "UNRATED": "未知价格",
+      "RATING_FAILED": "计价失败",
+      "NOT_BILLABLE": "不参与",
+      "NOT_REQUIRED": "无需结算",
+      "SETTLED": "已结算",
+      "PARTIALLY_SETTLED": "部分结算",
+      "UNSETTLED": "未能结算"
+    },
+    "owners": {
+      "primary": "主模型",
+      "tool": "图片工具"
+    },
+    "issues": {
+      "COMPONENT_MISMATCH": "归属证据不一致",
+      "MISSING_BINDING": "缺少保存的价卡绑定",
+      "MISSING_PRICE": "缺少适用价格",
+      "UNKNOWN_SPEC": "图片规格未知",
+      "UNMATCHED_SPEC": "图片规格没有匹配价格",
+      "TIER_BASIS_UNKNOWN": "阶梯依据未知",
+      "IMAGE_QUANTITY_CONFLICT": "图片用量冲突",
+      "USAGE_CONFLICT": "用量证据冲突",
+      "OVERFLOW": "金额或用量超出范围"
+    },
+    "imageClasses": {
+      "PREVIEW": "预览图片",
+      "FINAL": "最终图片",
+      "THOUGHT": "推理图片"
+    },
+    "quantity": "实际数量",
+    "detailUsage": "细分证据",
+    "unknownReason": "用量不可用",
+    "unknownQuantity": "未知",
+    "noSavedPrice": "无保存价项",
+    "unknownAmount": "未知金额",
+    "materialized": "已形成下游图片",
+    "notMaterialized": "未形成下游图片",
+    "savedPriceEvidence": "价格依据",
+    "rateVersion": "价卡版本 {id}",
+    "adjustment": "调价规则 {id}",
+    "scheduleVersion": "日历版本 {id}",
+    "inconsistentEvidence": "保存的价项与小计不一致，无法解释金额。",
+    "savedOnly": "小计使用本次保存的价项和倍率；部分计价仅包含已知贡献，钱包零实扣不表示完整结算。",
+    "upstreamReportedModel": "上游报告模型",
+    "usageStatus": "用量状态",
+    "usageStatuses": {
+      "FINAL_COMPLETE": "最终完整",
+      "FINAL_PARTIAL": "最终部分",
+      "NON_FINAL": "非最终观测"
+    },
+    "terminalStage": "终止阶段",
+    "httpStatus": "下游状态码",
+    "upstreamMethod": "上游方法",
+    "requestContract": "请求合同",
+    "downstreamUrl": "下游地址",
+    "upstreamUrl": "实际使用的上游地址",
+    "patch": "请求补丁",
+    "plannedRules": "计划应用 {count} 条规则",
+    "overrides": "覆盖关系 {count} 项",
+    "conflicts": "冲突 {count} 项",
+    "failedRule": "失败规则：版本 {version} / 序号 {ordinal}",
+    "patchStatuses": {
+      "NOT_NEEDED": "无需应用",
+      "NOT_APPLIED": "未应用",
+      "APPLIED": "已应用",
+      "FAILED": "应用失败"
+    },
+    "patchIssues": {
+      "UNSUPPORTED_REQUEST_CONTRACT": "请求合同不支持",
+      "DUPLICATE_SCOPE": "作用域重复",
+      "INVALID_RULES": "规则无效",
+      "CONFLICT": "规则冲突"
+    },
+    "fxOverflow": "{use}换算超出范围",
+    "fxUses": {
+      "TOOL_TO_PRICING": "工具计价",
+      "PRIMARY_TO_WALLET": "主模型钱包",
+      "TOOL_TO_WALLET": "工具钱包",
+      "PRICING_TO_USD": "计价转USD",
+      "WALLET_TO_USD": "钱包转USD"
+    },
+    "invalidMoneyRange": "请输入有效的原币金额范围，最多12位小数，且下限不得大于上限。",
+    "priceIssues": "价格原因"
+  },
+  "statisticsV22": {
+    "usageDetails": "展开用量细分",
+    "usageDetailsHelp": "读取保存用量，显示主模型和工具的分类数量；金额与请求总量仍读取摘要。",
+    "owners": "主模型与工具贡献数",
+    "affectedOwners": "受影响归属数",
+    "cacheSamples": "有效缓存样本：{count}",
+    "walletCoverage": "已知实扣：{known}；未知：{unknown}；未完整结算：{partial}",
+    "rates": {
+      "generation_output_rate": "生成 TPS",
+      "end_to_end_output_rate": "端到端 TPS"
+    },
+    "rateDefinitions": {
+      "generation_output_rate": "成功流式主请求中 N > 1 且 E > T：Σ(N−1) × 1000 / Σ(E−T)。",
+      "end_to_end_output_rate": "全部合格成功主请求，含非流式：ΣN × 1000 / Σ(E−S)。S 为实际派发，工具不增加样本。"
     }
   }
 }

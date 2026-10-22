@@ -2,13 +2,12 @@
 use super::{FactCell, FactSnapshot, PersistenceError, integrity};
 use cyder_domain::{
     enums::RequestRecordStatus,
-    statistics::{operations::*, quality::OperationsQualityTotals},
+    statistics::{operations::*, quality::OperationsQualityTotals, v22::StatisticsTotalsV22},
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactTotals {
-    pub totals: OperationsTotals,
+    pub totals: StatisticsTotalsV22,
     pub quality: OperationsQualityTotals,
-    pub wallet_usd: Option<OperationsMoneyTotals>,
     pub invalid_timing_count: u64,
     pub upstream_429_count: u64,
     pub upstream_availability_failure_count: u64,
@@ -16,9 +15,8 @@ pub struct FactTotals {
 impl FactTotals {
     pub fn empty(view: OperationsView) -> Self {
         Self {
-            totals: OperationsTotals::empty(view),
+            totals: StatisticsTotalsV22::empty(view),
             quality: OperationsQualityTotals::default(),
-            wallet_usd: (view == OperationsView::Request).then(OperationsMoneyTotals::default),
             invalid_timing_count: 0,
             upstream_429_count: 0,
             upstream_availability_failure_count: 0,
@@ -30,11 +28,6 @@ impl FactTotals {
         let mut next = self.clone();
         next.totals.merge(&other.totals).map_err(integrity)?;
         next.quality.merge(&other.quality).map_err(integrity)?;
-        match (&mut next.wallet_usd, &other.wallet_usd) {
-            (Some(a), Some(b)) => a.merge(b).map_err(integrity)?,
-            (None, None) => {}
-            _ => return Err(integrity("wallet visibility changed within a query")),
-        }
         for (target, value) in [
             (&mut next.invalid_timing_count, other.invalid_timing_count),
             (&mut next.upstream_429_count, other.upstream_429_count),
@@ -68,17 +61,18 @@ impl FactTotals {
             };
         }
         FactTotals {
-            totals: OperationsTotals {
+            totals: StatisticsTotalsV22 {
                 requests: cell.request.counts,
-                component_count: cell.usage.component_count,
+                owner_count: cell.usage.owner_count,
                 tokens: cell.usage.tokens,
-                usage: cell.usage.usage.clone(),
+                usage: cell.usage.usage,
+                quantities: cell.usage.quantities.clone(),
                 valuation: cell.money.valuation.clone(),
                 cost: cell.money.cost.clone(),
                 wallet: cell.money.wallet.clone(),
+                wallet_usd: cell.money.wallet_usd.clone(),
             },
             quality,
-            wallet_usd: cell.money.wallet_usd.clone(),
             invalid_timing_count: u64::from(
                 selection.view == OperationsView::Request && source.invalid_timing,
             ),

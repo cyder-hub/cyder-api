@@ -14,12 +14,11 @@ use crate::service::lifecycle::{TaskReporter, TaskTickOutcome};
 use crate::service::request_evidence::{
     RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
 };
+#[cfg(test)]
+use cyder_database::user::UserAccountSnapshot;
 use cyder_database::{
-    credit_account::{
-        CREDIT_RUNTIME_RECONCILIATION_PAGE_LIMIT, CreditAccountRepository, CreditAccountSnapshot,
-    },
+    credit_account::v2::{WalletRepositoryErrorV2, WalletRepositoryV2},
     runtime::DatabaseRuntime,
-    user::{UserAccountSnapshot, UserRepository},
 };
 
 use super::{
@@ -35,11 +34,9 @@ pub const CREDIT_RUNTIME_RECONCILIATION_INTERVAL_SECONDS: u64 = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CreditAdmissionError {
-    #[error("credit account balance is exhausted")]
+    #[error("User wallet balance is exhausted")]
     Exhausted(CreditRuntimeSnapshot),
-    #[error("credit account is closed")]
-    Closed(CreditRuntimeSnapshot),
-    #[error("credit account does not exist")]
+    #[error("User wallet does not exist")]
     AccountNotFound,
     #[error("credit state is unavailable: {0}")]
     StateUnavailable(String),
@@ -49,7 +46,7 @@ pub enum CreditAdmissionError {
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CreditRuntimeMutationError {
-    #[error("credit account has {0} request(s) in flight")]
+    #[error("User wallet has {0} request(s) in flight")]
     InFlight(u32),
     #[error(transparent)]
     Store(#[from] CreditRuntimeStoreError),
@@ -74,11 +71,11 @@ pub struct CreditRuntimeReconciliationResult {
 
 #[async_trait]
 pub trait CreditRuntimeSnapshotSource: Send + Sync {
-    async fn load_account(&self, account_id: i64) -> Result<Option<CreditRuntimeFacts>, String>;
+    async fn load_user(&self, user_id: i64) -> Result<Option<CreditRuntimeFacts>, String>;
 
-    async fn list_accounts(
+    async fn list_users(
         &self,
-        after_account_id: Option<i64>,
+        after_user_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<CreditRuntimeFacts>, String>;
 }
@@ -88,76 +85,51 @@ struct DatabaseCreditRuntimeSnapshotSource {
 }
 
 impl DatabaseCreditRuntimeSnapshotSource {
-    async fn verify_projection(
-        &self,
-        account: UserAccountSnapshot,
-    ) -> Result<CreditRuntimeFacts, String> {
-        let event =
-            CreditAccountRepository::audit_user_projection(&self.database, account.account_id)
-                .await
-                .map_err(|error| error.to_string())?;
-        if event.consistent {
-            return CreditRuntimeFacts::from_user_account(&account)
-                .map_err(|error| error.to_string());
-        }
-        crate::warn_event!(
-            "credit_runtime.projection_inconsistent",
-            credit_account_id = account.account_id,
-            transaction_count = event.transaction_count,
-            settlement_count = event.settlement_count,
-        );
-        CreditAccountRepository::rebuild_user_projection(&self.database, account.account_id)
+    async fn verified_user(&self, user_id: i64) -> Result<Option<CreditRuntimeFacts>, String> {
+        // The same native wallet lock covers its ledger/request verification and
+        // a needed repair. Retry repairs only projections, never monetary facts.
+        match WalletRepositoryV2::rebuild(&self.database, user_id, Utc::now().timestamp_millis())
             .await
-            .map_err(|error| error.to_string())?;
-        let verified =
-            CreditAccountRepository::audit_user_projection(&self.database, account.account_id)
-                .await
-                .map_err(|error| error.to_string())?;
-        if !verified.consistent {
-            return Err(format!(
-                "User Credit Account {} remained inconsistent after projection rebuild",
-                account.account_id
-            ));
+        {
+            Ok(event) => {
+                if event.changed {
+                    crate::warn_event!(
+                        "credit_runtime.projection_inconsistent",
+                        user_id = user_id,
+                        transaction_count = event.transaction_count,
+                        request_count = event.request_count
+                    );
+                }
+                Ok(Some(CreditRuntimeFacts::from_wallet(&event.authoritative)))
+            }
+            Err(WalletRepositoryErrorV2::NotFound(_)) => Ok(None),
+            Err(error) => Err(error.to_string()),
         }
-        let fresh = UserRepository::get_by_account_id(&self.database, account.account_id)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| {
-                format!(
-                    "User Credit Account {} disappeared after projection rebuild",
-                    account.account_id
-                )
-            })?;
-        CreditRuntimeFacts::from_user_account(&fresh).map_err(|error| error.to_string())
     }
 }
-
 #[async_trait]
 impl CreditRuntimeSnapshotSource for DatabaseCreditRuntimeSnapshotSource {
-    async fn load_account(&self, account_id: i64) -> Result<Option<CreditRuntimeFacts>, String> {
-        let account = UserRepository::get_by_account_id(&self.database, account_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        match account {
-            Some(account) => self.verify_projection(account).await.map(Some),
-            None => Ok(None),
-        }
+    async fn load_user(&self, user_id: i64) -> Result<Option<CreditRuntimeFacts>, String> {
+        self.verified_user(user_id).await
     }
-
-    async fn list_accounts(
+    async fn list_users(
         &self,
-        after_account_id: Option<i64>,
+        after_user_id: Option<i64>,
         limit: usize,
     ) -> Result<Vec<CreditRuntimeFacts>, String> {
-        let accounts =
-            UserRepository::list_account_snapshots_after(&self.database, after_account_id, limit)
-                .await
-                .map_err(|error| error.to_string())?;
-        let mut verified = Vec::with_capacity(accounts.len());
-        for account in accounts {
-            verified.push(self.verify_projection(account).await?);
+        let page = WalletRepositoryV2::list_after(&self.database, after_user_id, limit)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut result = Vec::with_capacity(page.len());
+        for wallet in page {
+            result.push(self.verified_user(wallet.user_id()).await?.ok_or_else(|| {
+                format!(
+                    "User wallet {} disappeared during reconciliation",
+                    wallet.user_id()
+                )
+            })?);
         }
-        Ok(verified)
+        Ok(result)
     }
 }
 
@@ -209,10 +181,10 @@ impl CreditRuntimeService {
             })
     }
 
-    pub async fn admit(&self, account_id: i64) -> Result<CreditRuntimeLease, CreditAdmissionError> {
+    pub async fn admit(&self, user_id: i64) -> Result<CreditRuntimeLease, CreditAdmissionError> {
         let now_ms = Utc::now().timestamp_millis();
         let lease_id = Uuid::new_v4().hyphenated().to_string();
-        match self.primary.admit(account_id, &lease_id, now_ms).await {
+        match self.primary.admit(user_id, &lease_id, now_ms).await {
             Ok(CreditRuntimeAdmissionOutcome::Admitted(snapshot)) => {
                 let (snapshot, stores) = self
                     .mirror_admission(&snapshot, &lease_id, now_ms, true)
@@ -222,23 +194,20 @@ impl CreditRuntimeService {
             Ok(CreditRuntimeAdmissionOutcome::Exhausted(snapshot)) => {
                 return Err(CreditAdmissionError::Exhausted(snapshot));
             }
-            Ok(CreditRuntimeAdmissionOutcome::Closed(snapshot)) => {
-                return Err(CreditAdmissionError::Closed(snapshot));
-            }
             Ok(CreditRuntimeAdmissionOutcome::MutationBlocked(_)) => {
                 return Err(CreditAdmissionError::StateUnavailable(
-                    "credit account identity mutation is in progress".to_string(),
+                    "User wallet identity mutation is in progress".to_string(),
                 ));
             }
             Ok(CreditRuntimeAdmissionOutcome::Missing)
             | Ok(CreditRuntimeAdmissionOutcome::Untrusted(_)) => {
                 return self
-                    .refresh_primary_or_use_fallback(account_id, lease_id, now_ms, None)
+                    .refresh_primary_or_use_fallback(user_id, lease_id, now_ms, None)
                     .await;
             }
             Err(CreditRuntimeStoreError::Integrity(error)) => {
                 return self
-                    .refresh_primary_or_use_fallback(account_id, lease_id, now_ms, Some(error))
+                    .refresh_primary_or_use_fallback(user_id, lease_id, now_ms, Some(error))
                     .await;
             }
             Err(CreditRuntimeStoreError::Unavailable(primary_error)) => {
@@ -247,7 +216,7 @@ impl CreditRuntimeService {
                     operation = "admit",
                     backend = self.primary.backend_name(),
                 );
-                match self.fallback.admit(account_id, &lease_id, now_ms).await {
+                match self.fallback.admit(user_id, &lease_id, now_ms).await {
                     Ok(CreditRuntimeAdmissionOutcome::Admitted(snapshot)) => {
                         return Ok(CreditRuntimeLease::new(
                             snapshot,
@@ -258,24 +227,15 @@ impl CreditRuntimeService {
                     Ok(CreditRuntimeAdmissionOutcome::Exhausted(snapshot)) => {
                         return Err(CreditAdmissionError::Exhausted(snapshot));
                     }
-                    Ok(CreditRuntimeAdmissionOutcome::Closed(snapshot)) => {
-                        return Err(CreditAdmissionError::Closed(snapshot));
-                    }
                     Ok(CreditRuntimeAdmissionOutcome::MutationBlocked(_)) => {
                         return Err(CreditAdmissionError::StateUnavailable(
-                            "credit account identity mutation is in progress".to_string(),
+                            "User wallet identity mutation is in progress".to_string(),
                         ));
                     }
                     Ok(CreditRuntimeAdmissionOutcome::Missing)
                     | Ok(CreditRuntimeAdmissionOutcome::Untrusted(_)) => {
                         return self
-                            .seed_and_admit(
-                                self.fallback.clone(),
-                                account_id,
-                                lease_id,
-                                now_ms,
-                                false,
-                            )
+                            .seed_and_admit(self.fallback.clone(), user_id, lease_id, now_ms, false)
                             .await
                             .map_err(|error| match error {
                                 CreditAdmissionError::StateUnavailable(database_error) => {
@@ -298,7 +258,7 @@ impl CreditRuntimeService {
 
     async fn refresh_primary_or_use_fallback(
         &self,
-        account_id: i64,
+        user_id: i64,
         lease_id: String,
         now_ms: i64,
         primary_integrity_error: Option<String>,
@@ -306,7 +266,7 @@ impl CreditRuntimeService {
         let refresh = self
             .seed_and_admit(
                 Arc::clone(&self.primary),
-                account_id,
+                user_id,
                 lease_id.clone(),
                 now_ms,
                 true,
@@ -322,7 +282,7 @@ impl CreditRuntimeService {
             }
             Err(other) => return Err(other),
         };
-        match self.fallback.admit(account_id, &lease_id, now_ms).await {
+        match self.fallback.admit(user_id, &lease_id, now_ms).await {
             Ok(CreditRuntimeAdmissionOutcome::Admitted(snapshot)) => Ok(CreditRuntimeLease::new(
                 snapshot,
                 lease_id,
@@ -331,12 +291,9 @@ impl CreditRuntimeService {
             Ok(CreditRuntimeAdmissionOutcome::Exhausted(snapshot)) => {
                 Err(CreditAdmissionError::Exhausted(snapshot))
             }
-            Ok(CreditRuntimeAdmissionOutcome::Closed(snapshot)) => {
-                Err(CreditAdmissionError::Closed(snapshot))
-            }
             Ok(CreditRuntimeAdmissionOutcome::MutationBlocked(_)) => {
                 Err(CreditAdmissionError::StateUnavailable(
-                    "credit account identity mutation is in progress".to_string(),
+                    "User wallet identity mutation is in progress".to_string(),
                 ))
             }
             Ok(CreditRuntimeAdmissionOutcome::Missing)
@@ -352,14 +309,14 @@ impl CreditRuntimeService {
     async fn seed_and_admit(
         &self,
         store: Arc<dyn CreditRuntimeStore>,
-        account_id: i64,
+        user_id: i64,
         lease_id: String,
         now_ms: i64,
         mirror_fallback: bool,
     ) -> Result<CreditRuntimeLease, CreditAdmissionError> {
         let account = self
             .source
-            .load_account(account_id)
+            .load_user(user_id)
             .await
             .map_err(CreditAdmissionError::StateUnavailable)?
             .ok_or(CreditAdmissionError::AccountNotFound)?;
@@ -368,7 +325,7 @@ impl CreditRuntimeService {
             .replace_if_newer(facts, now_ms)
             .await
             .map_err(map_store_admission_error)?;
-        match store.admit(account_id, &lease_id, now_ms).await {
+        match store.admit(user_id, &lease_id, now_ms).await {
             Ok(CreditRuntimeAdmissionOutcome::Admitted(snapshot)) => {
                 let (snapshot, stores) = if mirror_fallback {
                     self.mirror_admission(&snapshot, &lease_id, now_ms, true)
@@ -381,12 +338,9 @@ impl CreditRuntimeService {
             Ok(CreditRuntimeAdmissionOutcome::Exhausted(snapshot)) => {
                 Err(CreditAdmissionError::Exhausted(snapshot))
             }
-            Ok(CreditRuntimeAdmissionOutcome::Closed(snapshot)) => {
-                Err(CreditAdmissionError::Closed(snapshot))
-            }
             Ok(CreditRuntimeAdmissionOutcome::MutationBlocked(_)) => {
                 Err(CreditAdmissionError::StateUnavailable(
-                    "credit account identity mutation is in progress".to_string(),
+                    "User wallet identity mutation is in progress".to_string(),
                 ))
             }
             Ok(CreditRuntimeAdmissionOutcome::Missing)
@@ -416,12 +370,12 @@ impl CreditRuntimeService {
             .replace_if_newer(snapshot.facts.clone(), snapshot.verified_at)
             .await
         {
-            release_all(snapshot.facts.account_id, lease_id, &stores).await;
+            release_all(snapshot.facts.user_id, lease_id, &stores).await;
             return Err(map_store_admission_error(error));
         }
         match self
             .fallback
-            .admit(snapshot.facts.account_id, lease_id, now_ms)
+            .admit(snapshot.facts.user_id, lease_id, now_ms)
             .await
         {
             Ok(CreditRuntimeAdmissionOutcome::Admitted(authoritative)) => {
@@ -429,41 +383,37 @@ impl CreditRuntimeService {
                 Ok((authoritative, stores))
             }
             Ok(CreditRuntimeAdmissionOutcome::Exhausted(authoritative)) => {
-                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                release_all(snapshot.facts.user_id, lease_id, &stores).await;
                 Err(CreditAdmissionError::Exhausted(authoritative))
             }
-            Ok(CreditRuntimeAdmissionOutcome::Closed(authoritative)) => {
-                release_all(snapshot.facts.account_id, lease_id, &stores).await;
-                Err(CreditAdmissionError::Closed(authoritative))
-            }
             Ok(CreditRuntimeAdmissionOutcome::MutationBlocked(_)) => {
-                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                release_all(snapshot.facts.user_id, lease_id, &stores).await;
                 Err(CreditAdmissionError::StateUnavailable(
-                    "credit account identity mutation is in progress".to_string(),
+                    "User wallet identity mutation is in progress".to_string(),
                 ))
             }
             Ok(CreditRuntimeAdmissionOutcome::Missing)
             | Ok(CreditRuntimeAdmissionOutcome::Untrusted(_)) => {
-                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                release_all(snapshot.facts.user_id, lease_id, &stores).await;
                 Err(CreditAdmissionError::StateUnavailable(
                     "mirrored credit runtime state was not admissible".to_string(),
                 ))
             }
             Err(error) => {
-                release_all(snapshot.facts.account_id, lease_id, &stores).await;
+                release_all(snapshot.facts.user_id, lease_id, &stores).await;
                 Err(map_store_admission_error(error))
             }
         }
     }
 
-    pub async fn publish_snapshot(
+    pub async fn publish_wallet(
         &self,
-        account: &CreditAccountSnapshot,
+        wallet: &cyder_domain::credit::v2::CreditWalletV2,
     ) -> Result<CreditRuntimeReplaceOutcome, CreditRuntimeStoreError> {
-        self.publish_facts(CreditRuntimeFacts::from_account(account))
+        self.publish_facts(CreditRuntimeFacts::from_wallet(wallet))
             .await
     }
-
+    #[cfg(test)]
     pub async fn publish_user_snapshot(
         &self,
         account: &UserAccountSnapshot,
@@ -492,38 +442,38 @@ impl CreditRuntimeService {
         }
     }
 
-    pub async fn publish_account(
+    pub async fn publish_user(
         &self,
-        account_id: i64,
+        user_id: i64,
     ) -> Result<CreditRuntimeReplaceOutcome, CreditRuntimeStoreError> {
         let account = self
             .source
-            .load_account(account_id)
+            .load_user(user_id)
             .await
             .map_err(CreditRuntimeStoreError::Unavailable)?
             .ok_or_else(|| {
                 CreditRuntimeStoreError::Integrity(format!(
-                    "credit account {account_id} disappeared before runtime publish"
+                    "User wallet {user_id} disappeared before runtime publish"
                 ))
             })?;
         self.publish_facts(account).await
     }
 
-    pub async fn in_flight_count(&self, account_id: i64) -> Result<u32, CreditRuntimeStoreError> {
+    pub async fn in_flight_count(&self, user_id: i64) -> Result<u32, CreditRuntimeStoreError> {
         let now_ms = Utc::now().timestamp_millis();
-        let primary = match self.primary.snapshot(account_id, now_ms).await {
+        let primary = match self.primary.snapshot(user_id, now_ms).await {
             Ok(snapshot) => snapshot,
             Err(CreditRuntimeStoreError::Unavailable(_)) => {
                 return Ok(self
                     .fallback
-                    .snapshot(account_id, now_ms)
+                    .snapshot(user_id, now_ms)
                     .await?
                     .map(|snapshot| snapshot.in_flight_count)
                     .unwrap_or_default());
             }
             Err(error) => return Err(error),
         };
-        let fallback = self.fallback.snapshot(account_id, now_ms).await?;
+        let fallback = self.fallback.snapshot(user_id, now_ms).await?;
         Ok(primary
             .map(|snapshot| snapshot.in_flight_count)
             .unwrap_or_default()
@@ -537,21 +487,21 @@ impl CreditRuntimeService {
     /// Atomically closes request admission for an account only when every
     /// runtime backend proves that it has no live leases. The returned guard
     /// must span the durable identity mutation and runtime publication.
-    pub async fn begin_account_mutation(
+    pub async fn begin_wallet_mutation(
         &self,
-        account_id: i64,
-    ) -> Result<CreditRuntimeAccountMutation, CreditRuntimeMutationError> {
+        user_id: i64,
+    ) -> Result<CreditRuntimeWalletMutation, CreditRuntimeMutationError> {
         let now_ms = Utc::now().timestamp_millis();
         let account = self
             .source
-            .load_account(account_id)
+            .load_user(user_id)
             .await
             .map_err(|error| {
                 CreditRuntimeMutationError::Store(CreditRuntimeStoreError::Unavailable(error))
             })?
             .ok_or_else(|| {
                 CreditRuntimeMutationError::Store(CreditRuntimeStoreError::Integrity(format!(
-                    "credit account {account_id} disappeared before mutation admission"
+                    "User wallet {user_id} disappeared before mutation admission"
                 )))
             })?;
         let facts = account;
@@ -561,7 +511,7 @@ impl CreditRuntimeService {
         let mutation_id = Uuid::new_v4().hyphenated().to_string();
         let primary = self
             .primary
-            .begin_mutation(account_id, &mutation_id, now_ms)
+            .begin_mutation(user_id, &mutation_id, now_ms)
             .await?;
         match primary {
             CreditRuntimeMutationOutcome::Acquired(_) => {}
@@ -572,7 +522,7 @@ impl CreditRuntimeService {
             }
             CreditRuntimeMutationOutcome::Busy(_) => {
                 return Err(CreditRuntimeStoreError::Unavailable(
-                    "another credit account identity mutation is in progress".to_string(),
+                    "another User wallet identity mutation is in progress".to_string(),
                 )
                 .into());
             }
@@ -586,36 +536,36 @@ impl CreditRuntimeService {
 
         let fallback = self
             .fallback
-            .begin_mutation(account_id, &mutation_id, now_ms)
+            .begin_mutation(user_id, &mutation_id, now_ms)
             .await;
         let fallback = match fallback {
             Ok(outcome) => outcome,
             Err(error) => {
-                let _ = self.primary.end_mutation(account_id, &mutation_id).await;
+                let _ = self.primary.end_mutation(user_id, &mutation_id).await;
                 return Err(error.into());
             }
         };
         match fallback {
-            CreditRuntimeMutationOutcome::Acquired(_) => Ok(CreditRuntimeAccountMutation::new(
-                account_id,
+            CreditRuntimeMutationOutcome::Acquired(_) => Ok(CreditRuntimeWalletMutation::new(
+                user_id,
                 mutation_id,
                 vec![Arc::clone(&self.primary), self.fallback.clone()],
             )),
             CreditRuntimeMutationOutcome::InFlight(snapshot) => {
-                let _ = self.primary.end_mutation(account_id, &mutation_id).await;
+                let _ = self.primary.end_mutation(user_id, &mutation_id).await;
                 Err(CreditRuntimeMutationError::InFlight(
                     snapshot.in_flight_count,
                 ))
             }
             CreditRuntimeMutationOutcome::Busy(_) => {
-                let _ = self.primary.end_mutation(account_id, &mutation_id).await;
+                let _ = self.primary.end_mutation(user_id, &mutation_id).await;
                 Err(CreditRuntimeStoreError::Unavailable(
                     "another fallback credit identity mutation is in progress".to_string(),
                 )
                 .into())
             }
             CreditRuntimeMutationOutcome::Missing | CreditRuntimeMutationOutcome::Untrusted(_) => {
-                let _ = self.primary.end_mutation(account_id, &mutation_id).await;
+                let _ = self.primary.end_mutation(user_id, &mutation_id).await;
                 Err(CreditRuntimeStoreError::Integrity(
                     "fresh fallback credit runtime state was not mutation-ready".to_string(),
                 )
@@ -626,13 +576,13 @@ impl CreditRuntimeService {
 
     pub async fn snapshot(
         &self,
-        account_id: i64,
+        user_id: i64,
     ) -> Result<Option<CreditRuntimeSnapshot>, CreditRuntimeStoreError> {
         let now_ms = Utc::now().timestamp_millis();
-        match self.primary.snapshot(account_id, now_ms).await {
+        match self.primary.snapshot(user_id, now_ms).await {
             Ok(snapshot) => Ok(snapshot),
             Err(CreditRuntimeStoreError::Unavailable(_)) => {
-                self.fallback.snapshot(account_id, now_ms).await
+                self.fallback.snapshot(user_id, now_ms).await
             }
             Err(error) => Err(error),
         }
@@ -656,7 +606,7 @@ impl CreditRuntimeService {
             .to_owned();
         let accounts = match self
             .source
-            .list_accounts(cursor, CREDIT_RUNTIME_RECONCILIATION_PAGE_LIMIT)
+            .list_users(cursor, super::CREDIT_RUNTIME_PAGE_LIMIT)
             .await
         {
             Ok(accounts) => accounts,
@@ -665,6 +615,16 @@ impl CreditRuntimeService {
                 return Err(CreditRuntimeStoreError::Unavailable(error));
             }
         };
+        if accounts.len() > super::CREDIT_RUNTIME_PAGE_LIMIT {
+            self.finish_reconciliation(
+                0,
+                1,
+                Some("wallet snapshot source exceeded page bound".into()),
+            );
+            return Err(CreditRuntimeStoreError::Integrity(
+                "wallet snapshot source exceeded page bound".into(),
+            ));
+        }
         let mut repaired = 0_u16;
         let mut failed = 0_u16;
         let mut last_error = None;
@@ -685,8 +645,8 @@ impl CreditRuntimeService {
                 }
             }
         }
-        let next_cursor = if accounts.len() == CREDIT_RUNTIME_RECONCILIATION_PAGE_LIMIT {
-            accounts.last().map(|account| account.account_id)
+        let next_cursor = if accounts.len() == super::CREDIT_RUNTIME_PAGE_LIMIT {
+            accounts.last().map(|account| account.user_id)
         } else {
             None
         };
@@ -725,12 +685,14 @@ impl RequestRecordPersistedSink for CreditRuntimeService {
         &self,
         context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
-        let result = if let Some(account) = context.user_account.as_ref() {
-            self.publish_user_snapshot(account).await
-        } else if let Some(account) = context.credit_account.as_ref() {
-            self.publish_snapshot(account).await
-        } else {
-            return Ok(());
+        let result = match context.native_wallet.as_ref() {
+            Some(wallet) => self.publish_wallet(wallet).await,
+            #[cfg(test)]
+            None if context.user_account.is_some() => {
+                self.publish_user_snapshot(context.user_account.as_ref().unwrap())
+                    .await
+            }
+            None => return Ok(()),
         };
         result
             .map(|_| ())
@@ -754,17 +716,17 @@ pub struct CreditRuntimeLease {
     released: Arc<AtomicBool>,
 }
 
-pub struct CreditRuntimeAccountMutation {
-    account_id: i64,
+pub struct CreditRuntimeWalletMutation {
+    user_id: i64,
     mutation_id: String,
     stores: Vec<Arc<dyn CreditRuntimeStore>>,
     released: Arc<AtomicBool>,
 }
 
-impl CreditRuntimeAccountMutation {
-    fn new(account_id: i64, mutation_id: String, stores: Vec<Arc<dyn CreditRuntimeStore>>) -> Self {
+impl CreditRuntimeWalletMutation {
+    fn new(user_id: i64, mutation_id: String, stores: Vec<Arc<dyn CreditRuntimeStore>>) -> Self {
         Self {
-            account_id,
+            user_id,
             mutation_id,
             stores,
             released: Arc::new(AtomicBool::new(false)),
@@ -775,21 +737,21 @@ impl CreditRuntimeAccountMutation {
         if self.released.swap(true, Ordering::AcqRel) {
             return;
         }
-        end_mutation_all(self.account_id, &self.mutation_id, &self.stores).await;
+        end_mutation_all(self.user_id, &self.mutation_id, &self.stores).await;
     }
 }
 
-impl Drop for CreditRuntimeAccountMutation {
+impl Drop for CreditRuntimeWalletMutation {
     fn drop(&mut self) {
         if self.released.swap(true, Ordering::AcqRel) {
             return;
         }
-        let account_id = self.account_id;
+        let user_id = self.user_id;
         let mutation_id = self.mutation_id.clone();
         let stores = self.stores.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                end_mutation_all(account_id, &mutation_id, &stores).await;
+                end_mutation_all(user_id, &mutation_id, &stores).await;
             });
         }
     }
@@ -809,8 +771,8 @@ impl CreditRuntimeLease {
         }
     }
 
-    pub fn account_id(&self) -> i64 {
-        self.snapshot.facts.account_id
+    pub fn user_id(&self) -> i64 {
+        self.snapshot.facts.user_id
     }
 
     /// Immutable facts observed by the atomic admission that owns this lease.
@@ -822,7 +784,7 @@ impl CreditRuntimeLease {
         if self.released.swap(true, Ordering::AcqRel) {
             return;
         }
-        release_all(self.account_id(), &self.lease_id, &self.stores).await;
+        release_all(self.user_id(), &self.lease_id, &self.stores).await;
     }
 }
 
@@ -831,41 +793,37 @@ impl Drop for CreditRuntimeLease {
         if self.released.swap(true, Ordering::AcqRel) {
             return;
         }
-        let account_id = self.account_id();
+        let user_id = self.user_id();
         let lease_id = self.lease_id.clone();
         let stores = self.stores.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                release_all(account_id, &lease_id, &stores).await;
+                release_all(user_id, &lease_id, &stores).await;
             });
         }
     }
 }
 
-async fn release_all(account_id: i64, lease_id: &str, stores: &[Arc<dyn CreditRuntimeStore>]) {
+async fn release_all(user_id: i64, lease_id: &str, stores: &[Arc<dyn CreditRuntimeStore>]) {
     let now_ms = Utc::now().timestamp_millis();
     for store in stores {
-        if let Err(_error) = store.release(account_id, lease_id, now_ms).await {
+        if let Err(_error) = store.release(user_id, lease_id, now_ms).await {
             crate::warn_event!(
                 "credit_runtime.lease_release_failed",
                 backend = store.backend_name(),
-                credit_account_id = account_id,
+                user_id = user_id,
             );
         }
     }
 }
 
-async fn end_mutation_all(
-    account_id: i64,
-    mutation_id: &str,
-    stores: &[Arc<dyn CreditRuntimeStore>],
-) {
+async fn end_mutation_all(user_id: i64, mutation_id: &str, stores: &[Arc<dyn CreditRuntimeStore>]) {
     for store in stores {
-        if let Err(_error) = store.end_mutation(account_id, mutation_id).await {
+        if let Err(_error) = store.end_mutation(user_id, mutation_id).await {
             crate::warn_event!(
                 "credit_runtime.mutation_release_failed",
                 backend = store.backend_name(),
-                credit_account_id = account_id,
+                user_id = user_id,
             );
         }
     }

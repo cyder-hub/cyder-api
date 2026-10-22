@@ -1,7 +1,7 @@
-// Frozen frontend V2 golden helpers. Current pages only import the V4 editor.
+// Frozen frontend V2 golden helpers. Current pages only import the V5 editor.
 import type { BillingScene, PriceProfile } from "../../src/services/types/index.ts";
-import { formatMinuteOfDay, parseMinuteOfDay } from "../../src/pages/rate-card/composables/rateCardNumbers.ts";
-import { buildProfile, createPriceItem, initialSelectorIds, parseEffectiveFrom, editableBand, type EditableProfileFields, type PricingEditorIssue } from "../../src/pages/rate-card/composables/pricingProfileEditor.ts";
+import { formatMinuteOfDay, parseMinuteOfDay } from "./legacyRateCardNumbers.ts";
+import { buildProfile, createPriceItem, initialSelectorIds, parseEffectiveFrom, editableBand, type EditableProfileFields, type PricingEditorIssue } from "./legacyPricingProfileEditor.ts";
 export type DaySelector =
   | { kind: "EVERY_DAY" }
   | { kind: "WEEKDAYS" }

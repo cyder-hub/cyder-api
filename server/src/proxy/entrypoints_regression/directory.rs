@@ -102,7 +102,7 @@ async fn logical_only_access_matches_four_protocol_directories_execution_and_den
             json_body(response).await
         );
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
     }
     assert_eq!(upstream.requests().await.len(), 4);
@@ -329,7 +329,10 @@ async fn logical_target_switch_passes_silent_denial_until_explicit_target_deny()
         serde_json::json!({"model":"group-switch-public","messages":[{"role":"user","content":"new target"}]})).await;
     assert_eq!(accepted.status(), StatusCode::OK);
     let _ = json_body(accepted).await;
-    assert_eq!(fixture.request_summary(&request_id).await.status, "SUCCESS");
+    assert_eq!(
+        fixture.request_summary(&request_id).await.record.status,
+        "SUCCESS"
+    );
     assert_eq!(
         serde_json::from_slice::<Value>(&upstream.requests().await[1].body).unwrap()["model"],
         "upstream-new-target"

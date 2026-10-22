@@ -45,8 +45,8 @@ Current code already provides:
 - single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, group-based Logical and physical authorization, four-protocol directory/execution, and one frozen physical target per request
 - User governance: shared RPM, concurrency, wallet and replenishment; Key expiry and credential state
 - admin/manager-managed User Groups and an optional default group for new Users; an admin-governed global per-User Key limit (default 5)
-- immutable UsageFact evidence for supported billable operations with current Evidence V20 User attribution
-- versioned Rate Cards, FX and promotion inputs, immutable CostFacts, cost analysis, and User-wallet monetary governance
+- immutable native Evidence V22 for supported billable operations, binding the actual User and subordinate Key/Credential
+- Pricing V5 with fixed units and USD/CNY, shared exact FX history, immutable saved usage/pricing/money facts, cost analysis and User-wallet governance
 - provider runtime aggregation and operational status views
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`
 - minimal `/api/health` liveness and Database/Evidence-aware `/api/ready` readiness
@@ -284,7 +284,7 @@ A resolved request freezes the full public name, Logical identity, physical
 Provider and Model, selected Channel API, request contract, capability plan,
 credential identity, and evaluated Request Patch plan before dispatch. The
 runtime dispatches at most once. Responses keep the requested public identity,
-while immutable Evidence V20 records the owning User and the actual primary and optional tool
+while immutable Evidence V22 records the owning User and the actual primary and optional tool
 components that executed.
 
 Availability Explain reads the same Catalog and trusted User Group snapshot as
@@ -345,15 +345,28 @@ Million-scale tests, the prior capacity matrix and ignored-test sweeps are **SKI
 
 ### RequestRecord evidence and operations
 
-The current terminal schema uses an ordered 27-step SQLite/PostgreSQL chain.
-Steps 20/21 preserve sensitive-content and fixed-role/TOTP contracts; step 23 adds audit and step 25 notifications. Historical steps 22/24/26 created/reset derived statistics. Step 27 drops only 29 approved derived tables and their summary objects and adds three nonunique wallet/FX indexes. The 85 retained business tables have at most 28 columns; source and financial facts remain intact. Historical statistics read facts directly with no result cache or rebuild/ USD-backfill worker. New terminal transactions atomically save applicable USD. See [performance logs](docs/performance-logs.md) and [deployment](docs/deployment.md) for default-enabled file collection, admin export, the 300-second query budget and normal Docker upgrade/rollback boundaries. A new database runs the
-full chain; an existing database at a supported contiguous prefix runs its pending
-increments in one outer transaction. The historical R10.2 increment retained Manager authentication,
-all downstream API Keys and their then-current governance state, Provider/Model/Logical/Patch
-configuration, non-request Credit state, FX, and Provider credentials while
-rebuilding incompatible request, pricing, Usage, Cost, settlement,
-Artifact-metadata, metric, and analysis structures; see
-[`docs/r10.2-operator-cutover.md`](docs/r10.2-operator-cutover.md).
+The current paired SQLite/PostgreSQL chain has **29 steps, 55 business tables
+and 489 columns, with a maximum of 28 columns per table**. Frozen step 27 retained
+85 tables/766 columns; historical step 28 reached 73/667 and performed its
+phase-one conversion/reset. Step 29 atomically clears the approved 26-table old
+request/financial history, retires 20 tables, zeros User wallets, disables
+retained plans and revokes every old browser session. Source28 calendars,
+adjustments, model modes/card bindings, identity, credentials and audit/notification
+history retain their specified ownership. Repeated Current 29 startup validates
+without repeating the reset. Empty databases and supported contiguous 16–28
+prefixes run the pending chain in one outer transaction.
+
+Read [phase-two upgrade and recovery](docs/database-refactor-phase2-upgrade.md)
+before starting a new process: preserve a matched old program/UI/config/Secret,
+DB and Local/S3 object set first. PostgreSQL exact catalog recovery uses the
+verified physical backup/WAL path; `pg_dump` is not an equivalent restore at this
+boundary. An old program rejects 29, and restoring an old snapshot discards new
+facts. [Phase one](docs/database-refactor-phase1-upgrade.md) and
+[R10.2 cutover](docs/r10.2-operator-cutover.md) describe their historical boundaries.
+Historical statistics read saved facts directly, with no result cache, rebuild
+worker or later USD backfill. See [performance logs](docs/performance-logs.md)
+and [usage accounting](docs/home-usage-accounting.md).
+
 The R10.6/R10.8 increment adds CLIProxyAPI, SiliconFlow, and Rules V4, and the
 R10.4/R10.7 increment adds OpenRouter and OpenCode Zen under Rules V5 while
 preserving the complete current database graph; neither increment requires an
@@ -384,23 +397,30 @@ Channel API definitions publish the complete operation set they implement.
 Local model-directory routes remain outside this billable Evidence boundary.
 
 Every authenticated registered operation freezes at most one terminal
-`EvidenceEnvelopeV20`. The normalized graph contains the owning User ID/name
-and subordinate Key identity, one immutable RequestRecord, the requested
-Logical identity when present, the selected
-Channel API and frozen execution components, Usage V2 quantities and image
-results, RatingContext V5, CostFact V6 components, CreditSettlement V3,
-ordered Diagnostic Event V5 / Timeline V3, and up to four Artifact V4
-manifests in
-`DownstreamRequest -> UpstreamRequest -> UpstreamResponse -> DownstreamResponse`
-order. The database commits that graph atomically with first-writer-wins
-idempotency. Unknown usage, image specification, price, or FX stays explicit;
-it is never converted into a fabricated zero.
+**Evidence V22**. Its core tables are `request_record`(28 columns),
+`request_record_data`(28),`request_record_tool`(12) and `request_artifact`(14).
+The request root binds the actual User, subordinate Key/Credential and retained
+model/Provider versions. Ordinary data columns hold timing, usage and valuation,
+cost and wallet summaries; `detail_json` and `billing_json` retain the saved
+explanation. A hosted tool owns a share, not an extra primary request or TPS.
+Diagnostic Event V5/Timeline V3 and four-stage Artifact capture keep their
+existing contracts.
 
-Provider response usage is decoded into transform-owned transient wire
-observations. The request owner projects those observations into typed Usage
-V2 before freezing the terminal graph. The supervised finalizer receives Usage
-V2 only, resolves the owning Artifact capture handles in canonical order, and
-submits the sealed V20 envelope to the bounded Evidence Writer.
+Transform-owned observations pass through the native normalizer and frozen
+Pricing V5 calculator. The finalizer resolves owned captures in canonical
+`DownstreamRequest -> UpstreamRequest -> UpstreamResponse -> DownstreamResponse`
+order. One bounded Writer atomically commits the native graph, applicable
+adjuncts and at most one actual `COST_DEBIT`, with first-writer-wins idempotency.
+Unknown usage/specification/price remains explicit. Known posted zero and
+incomplete settlement are separate facts; no automatic later rerating/debit runs.
+
+V5 prices use fixed million-Token and one-Image/Request units and USD/CNY.
+Every dispatch freezes one committed effective USD/CNY fact; no effective fact
+blocks model dispatch in all four accounting modes, while login and basic
+health/readiness remain available. Initialize FX through management. List and
+ordinary statistics reads use indexed summaries; detailed usage JSON is read
+only when requested. Personal pages expose only the current User's permitted
+wallet and usage explanation.
 
 RequestRecord and Diagnostic facts never store request or response bodies,
 headers, cookies, API keys, Provider credentials, tool/media payloads, raw

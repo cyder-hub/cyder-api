@@ -172,6 +172,7 @@ test("retired owner and projection keys remain readable and survive edits to liv
   const legacy = [];
   for (const owner of ["METRICS_RECONCILIATION", "COST_ANALYSIS_RECONCILIATION"]) for (const kind of ["OWNER_FAILURE", "PERSISTENT_BACKLOG"]) legacy.push({ ...rule(kind), scope: { type: "OWNER", owner } });
   legacy.push({ ...rule("COST_COMPLETENESS"), scope: { type: "COST_GAP", category: "PENDING_PROJECTION" } });
+  legacy.push({ ...rule("COST_COMPLETENESS"), scope: { type: "COST_GAP", category: "MISSING_FX" } });
   assert.equal(validOperationsRules(legacy), true);
   assert.ok(legacy.every(retiredOperationsRule));
   assert.equal(retiredOperationsRule(rule("OWNER_FAILURE")), false);
@@ -179,5 +180,5 @@ test("retired owner and projection keys remain readable and survive edits to liv
   const saved = { ...settings(), rules: legacy };
   const draft = operationsSettingsDraft(saved);
   draft.rules.push(rule("UPSTREAM_AVAILABILITY"));
-  assert.deepEqual(operationsSettingsPayload(saved, draft).rules.slice(0,5), legacy);
+  assert.deepEqual(operationsSettingsPayload(saved, draft).rules.slice(0,6), legacy);
 });

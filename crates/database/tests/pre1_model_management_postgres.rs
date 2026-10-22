@@ -10,7 +10,7 @@ async fn postgres17_own_wallet_pricing_uses_frozen_evidence_and_user_ownership()
         fixture::POSTGRES_DATABASE,
         "postgres",
     );
-    let database = cyder_database::TestDatabase::new_postgres(&url).await;
+    let database = cyder_database::TestDatabase::new_postgres_source16(&url).await;
     fixture::wallet_matrix(&database).await;
     database.runtime().close_and_drain().await;
 }

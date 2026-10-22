@@ -191,6 +191,7 @@ management_routes! {
         ("GET", "/user/{user_id}/plan"),
         ("PUT", "/user/{user_id}/plan"),
         ("POST", "/user/{user_id}/plan/disable"),
+        ("POST", "/user/{user_id}/plan/enable"),
     ],
     KeyPolicyManagement => [
         ("GET", "/user-key-policy"),

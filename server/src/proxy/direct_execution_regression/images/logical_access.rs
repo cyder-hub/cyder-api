@@ -26,7 +26,7 @@ async fn logical_only_primary_does_not_authorize_its_independent_hosted_image_to
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(upstream.requests().await.is_empty());
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     fixture.close().await;
     upstream.stop().await;
@@ -136,20 +136,17 @@ async fn logical_only_rebinding_after_dispatch_preserves_old_identity_and_new_ca
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let old = fixture.request_summary(&old_request_id).await;
-    assert_eq!(old.requested_model_name, "logical-only-frozen");
     assert_eq!(
-        old.upstream_model_name.as_deref(),
+        old.record.requested_model_name.as_deref(),
+        Some("logical-only-frozen")
+    );
+    assert_eq!(
+        old.display.upstream_model_name.as_deref(),
         Some("upstream-image-model")
     );
-    assert_eq!(
-        QueryV2Repository::load_cost_components(fixture.database(), old.record_id)
-            .await
-            .unwrap()[0]
-            .model_id,
-        old_model_id
-    );
+    assert_eq!(old.record.model_id, Some(old_model_id));
     fixture
-        .assert_v21(&old_request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&old_request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, new_request_id) = fixture
         .post_json(
@@ -160,14 +157,11 @@ async fn logical_only_rebinding_after_dispatch_preserves_old_identity_and_new_ca
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let new = fixture.request_summary(&new_request_id).await;
-    assert_eq!(new.upstream_model_name.as_deref(), Some("new-upstream"));
     assert_eq!(
-        QueryV2Repository::load_cost_components(fixture.database(), new.record_id)
-            .await
-            .unwrap()[0]
-            .model_id,
-        target.id
+        new.display.upstream_model_name.as_deref(),
+        Some("new-upstream")
     );
+    assert_eq!(new.record.model_id, Some(target.id));
     let calls = captured.lock().await;
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0]["model"], "upstream-image-model");

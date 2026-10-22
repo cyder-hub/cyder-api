@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn auth_http_logout_all_revokes_current_and_other_sessions() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-logout-all.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-logout-all.sqlite").await;
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
@@ -100,8 +100,10 @@ async fn auth_http_logout_all_revokes_current_and_other_sessions() {
 
 #[tokio::test]
 async fn auth_http_sensitive_storage_failures_preserve_or_delete_browser_state_by_contract() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-sensitive-storage-failures.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_source16_default(
+        "controller-auth-sensitive-storage-failures.sqlite",
+    )
+    .await;
     assert!(user_transition::apply(&test_db_context, false).unwrap());
 
     (async {
@@ -208,7 +210,7 @@ async fn auth_http_sensitive_storage_failures_preserve_or_delete_browser_state_b
 #[tokio::test]
 async fn auth_http_rejects_bad_headers_and_oversized_or_legacy_bodies() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-rejections.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-rejections.sqlite").await;
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
@@ -282,7 +284,7 @@ fn mediator_cookie_policy_uses_secure_prefix_and_matching_delete_attributes_in_p
 #[tokio::test]
 async fn auth_http_browser_boundary_rejects_unsafe_requests_before_credentials_change() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-browser-boundary.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-browser-boundary.sqlite").await;
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
@@ -409,7 +411,7 @@ async fn auth_http_browser_boundary_rejects_unsafe_requests_before_credentials_c
 #[tokio::test]
 async fn auth_http_login_rate_limit_uses_peer_ip_and_ignores_forwarded_headers() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-peer-rate-limit.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-peer-rate-limit.sqlite").await;
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
@@ -485,7 +487,8 @@ async fn auth_http_login_rate_limit_uses_peer_ip_and_ignores_forwarded_headers()
 #[tokio::test]
 async fn auth_http_login_rate_limit_uses_client_identity_from_trusted_proxy() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("controller-auth-forwarded-rate-limit.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("controller-auth-forwarded-rate-limit.sqlite")
+            .await;
 
     (async {
         let app_state = create_test_app_state(test_db_context.clone()).await;
@@ -564,7 +567,8 @@ async fn auth_http_login_rate_limit_uses_client_identity_from_trusted_proxy() {
 
 #[tokio::test]
 async fn manager_router_access_guard_enforces_the_in_memory_credential_epoch() {
-    let test_db_context = TestDatabase::new_sqlite_default("manager-access-guard.sqlite").await;
+    let test_db_context =
+        TestDatabase::new_sqlite_source16_default("manager-access-guard.sqlite").await;
     assert!(user_transition::apply(&test_db_context, false).unwrap());
 
     (async {
@@ -697,7 +701,8 @@ async fn manager_router_access_guard_enforces_the_in_memory_credential_epoch() {
 #[tokio::test]
 async fn manager_router_access_guard_reports_unavailable_session_registry() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-access-session-unavailable.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-access-session-unavailable.sqlite")
+            .await;
 
     (async {
         let initial_state = create_test_app_state(test_db_context.clone()).await;
@@ -736,7 +741,7 @@ async fn manager_router_access_guard_reports_unavailable_session_registry() {
 #[tokio::test]
 async fn manager_router_access_guard_reports_unavailable_corrupt_credential() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-access-guard-corrupt.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-access-guard-corrupt.sqlite").await;
 
     (async {
         ManagerCredential::insert_unchecked_for_test(

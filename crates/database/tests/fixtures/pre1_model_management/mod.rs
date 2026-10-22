@@ -424,13 +424,13 @@ pub async fn batch_cas_matrix(database: &TestDatabase) {
         CatalogV2Repository::get_model(&runtime, 100).await.unwrap(),
         saved
     );
-    use cyder_domain::cost::rate_card::v4::*;
-    let payload=ValidatedPricingPayloadV4::try_new(BillingScene::Conversation,None,serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":5,"pricing_quantity":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap()).unwrap();
-    cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::insert_with_initial_version(
+    use cyder_domain::cost::rate_card::v5::*;
+    let payload=ValidatedPricingPayloadV5::try_new(BillingScene::Conversation,None,serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":5},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap()).unwrap();
+    cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::insert_with_initial_version(
         &runtime,
-        RateCardAggregateV4 {
-            root:RateCardRootV4{id:3000,name_key:"batch".into(),name:"Batch".into(),description:None,scene:BillingScene::Conversation,currency_code:CurrencyCode::parse("USD").unwrap(),archived_at:None,revision:0,created_at:1,updated_at:1},
-            versions:vec![RateCardVersionV4{id:3001,rate_card_id:3000,effective_from:1,pricing_schema_version:4,pricing_payload:payload.canonical().into(),schedule_id:None,payload_hash:payload.digest(),cancelled_at:None,cancellation_reason:None,created_at:1}],
+        RateCardAggregateV5 {
+            root:RateCardRootV5{id:3000,name_key:"batch".into(),name:"Batch".into(),description:None,scene:BillingScene::Conversation,currency_code:CurrencyCode::parse("USD").unwrap(),archived_at:None,revision:0,created_at:1,updated_at:1},
+            versions:vec![RateCardVersionV5{id:3001,rate_card_id:3000,effective_from:1,pricing_schema_version:5,pricing_payload:payload.canonical().into(),schedule_id:None,payload_hash:payload.digest(),cancelled_at:None,cancellation_reason:None,created_at:1}],
         },2,
     ).await.unwrap();
     let first = profiles

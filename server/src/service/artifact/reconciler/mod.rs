@@ -11,14 +11,15 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ArtifactObjectBackend, ArtifactObjectFileError, ArtifactObjectReadOpenError,
-    ArtifactObjectScanCursor, ArtifactObjectScanError, ArtifactObjectScannedEntry,
-    ArtifactObjectStateV4, ArtifactReconcileTick, ArtifactStorageBackendV4, ArtifactWriter,
+    ArtifactObjectBackend, ArtifactObjectFileError, ArtifactObjectKeyV1,
+    ArtifactObjectReadOpenError, ArtifactObjectScanCursor, ArtifactObjectScanError,
+    ArtifactObjectScannedEntry, ArtifactObjectStateV4, ArtifactReconcileTick,
+    ArtifactStorageBackendV4, ArtifactWriter,
 };
 use crate::config::RequestArtifactConfig;
 use crate::service::lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard};
 use cyder_database::{
-    request_artifact::{ArtifactLifecycleCursor, RequestArtifactV4Repository},
+    request_artifact::{ArtifactLifecycleCursor, v22::RequestArtifactRepositoryV22},
     runtime::DatabaseRuntime,
 };
 
@@ -394,7 +395,7 @@ impl ArtifactReconciler {
             {
                 continue;
             }
-            let exists = RequestArtifactV4Repository::final_reference_exists(
+            let exists = RequestArtifactRepositoryV22::final_reference_exists(
                 &self.database,
                 key.request_id(),
                 key.artifact_kind(),
@@ -533,7 +534,7 @@ impl ArtifactReconciler {
             .expect("Artifact database cursor mutex poisoned")
             .cursor
             .clone();
-        let rows = match RequestArtifactV4Repository::list_present(
+        let rows = match RequestArtifactRepositoryV22::list_present(
             &self.database,
             cursor,
             self.batch_size,
@@ -557,30 +558,27 @@ impl ArtifactReconciler {
                 cursor.generation = cursor.generation.saturating_add(1);
             } else if let Some(last) = rows.last() {
                 cursor.cursor = Some(ArtifactLifecycleCursor {
-                    request_record_id: last.artifact.request_record_id,
-                    artifact_kind: last.artifact.initial_manifest.artifact_kind(),
+                    request_record_id: last.metadata.request_record_id.get(),
+                    artifact_kind: last.metadata.artifact_kind,
                 });
             }
         }
 
         for row in rows {
-            let manifest = &row.artifact.initial_manifest;
-            if manifest.storage_backend() != Some(self.backend.storage_backend()) {
+            let metadata = &row.metadata;
+            if metadata.storage_backend != Some(self.backend.storage_backend()) {
                 tick.errors = tick.errors.saturating_add(1);
                 continue;
             }
-            let Some(stored_size) = manifest
-                .stored_size_bytes()
-                .and_then(|value| u64::try_from(value).ok())
+            let Some(stored_size) = metadata
+                .stored_size_bytes
+                .and_then(|value| u64::try_from(value.get()).ok())
             else {
                 tick.errors = tick.errors.saturating_add(1);
                 continue;
             };
-            let Some(object_key) = manifest.object_key() else {
-                tick.errors = tick.errors.saturating_add(1);
-                continue;
-            };
-            let artifact_kind = manifest.artifact_kind();
+            let artifact_kind = metadata.artifact_kind;
+            let object_key = ArtifactObjectKeyV1::for_request(&row.request_id, artifact_kind);
             let Some(permit) = self.writer.acquire_blocking_permit().await else {
                 tick.errors = tick.errors.saturating_add(1);
                 continue;
@@ -617,10 +615,10 @@ impl ArtifactReconciler {
             let Some((next_state, transition)) = transition else {
                 continue;
             };
-            match RequestArtifactV4Repository::transition_state(
+            match RequestArtifactRepositoryV22::transition_state(
                 &self.database,
                 &row.request_id,
-                manifest.artifact_kind(),
+                metadata.artifact_kind,
                 ArtifactObjectStateV4::Present,
                 next_state,
                 tick.ran_at,

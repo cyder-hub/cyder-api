@@ -65,23 +65,27 @@ async fn default_import_is_visible_to_allow_group_executes_without_wallet_and_re
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let summary = fixture.request_summary(&request_id).await;
-    let costs = QueryV2Repository::load_cost_components(fixture.database(), summary.record_id)
-        .await
-        .unwrap();
-    assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].model_id, model_id);
-    assert!(!costs[0].wallet_debit_enabled);
-    assert_eq!(costs[0].rate_card_id, None);
-    assert_eq!(costs[0].source_amount_picos, None);
-    assert_eq!(costs[0].rating_status, "UNRATED");
+    let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary.record.model_id, Some(model_id));
+    assert!(detail.billing.tool.is_none());
+    let profile = detail.history.primary.as_ref().unwrap();
+    assert!(!profile.accounting_mode.requires_wallet());
+    assert_eq!(profile.rate_card_version_id, None);
+    assert_eq!(summary.data.pricing_amount_picos, None);
+    assert_eq!(summary.data.pricing_status, "UNRATED");
     let after = user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(before.projection, after.projection);
+    assert_eq!(before, after);
     assert_eq!(upstream.requests().await.len(), 1);
     let wire: Value = serde_json::from_slice(&upstream.requests().await[0].body).unwrap();
     assert_eq!(wire["model"], "Org/Imported-V1");
@@ -97,7 +101,7 @@ async fn default_import_is_visible_to_allow_group_executes_without_wallet_and_re
     let (response, denied_id) = fixture.post_json("/openai/chat/completions", request).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     fixture
-        .assert_v21(&denied_id, "CONVERSATION", "ERROR", false)
+        .assert_v22(&denied_id, "CONVERSATION", "ERROR", false)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     fixture.close().await;

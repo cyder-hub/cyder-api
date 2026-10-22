@@ -630,7 +630,10 @@ INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mo
 }
 #[tokio::test]
 async fn sqlite_phase1_rate_migration() {
-    migration_preservation(TestDatabase::new_sqlite_default("rate-json-source.sqlite").await).await;
+    migration_preservation(
+        TestDatabase::new_sqlite_source16_default("rate-json-source.sqlite").await,
+    )
+    .await;
 }
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
@@ -642,7 +645,7 @@ async fn postgres17_phase1_rate_migration() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    migration_preservation(TestDatabase::new_postgres(&url).await).await;
+    migration_preservation(TestDatabase::new_postgres_source16(&url).await).await;
 }
 
 async fn atomic_audit(db: TestDatabase) {

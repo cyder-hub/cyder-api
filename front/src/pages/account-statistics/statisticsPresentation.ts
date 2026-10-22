@@ -4,28 +4,26 @@ import { formatIntegerString, formatPicoAmountString, formatRatioPercent, picosT
 export type SelfStatisticsMetric = "REQUESTS" | "SUCCESS" | "FAILED" | "TOKENS" | "WALLET";
 
 export function statisticsTokenTotal(totals: SelfStatisticsTotals): SelfStatisticsTokenValue {
-  const values = [totals.tokens.input, totals.tokens.output];
-  return { known_sum: values.reduce((sum, value) => sum + BigInt(value.known_sum), 0n).toString(),
-    known_samples: values.reduce((sum, value) => sum + value.known_samples, 0),
-    unknown_samples: values.reduce((sum, value) => sum + value.unknown_samples, 0) };
+  return totals.tokens.known_token_lower_bound;
 }
 
-export function statisticsTokenText(value: SelfStatisticsTokenValue, requests: number, coverage: boolean, unknown: string, locale?: string): string {
-  if ((requests > 0 || !coverage) && value.known_samples === 0 && BigInt(value.known_sum) === 0n) return unknown;
+export function statisticsTokenText(value: SelfStatisticsTokenValue, requests: string | number, coverage: boolean, unknown: string, locale?: string): string {
+  if ((BigInt(requests) > 0n || !coverage) && BigInt(value.known_samples) === 0n && BigInt(value.known_sum) === 0n) return unknown;
   const exact = formatIntegerString(value.known_sum, locale);
   if (exact === null) return unknown;
-  return `${!coverage || value.unknown_samples > 0 ? "≥" : ""}${exact}`;
+  return `${!coverage || BigInt(value.unknown_samples) > 0n ? "≥" : ""}${exact}`;
 }
 
 export function statisticsWalletText(totals: SelfStatisticsTotals, coverage: boolean, unknown: string): string {
   const wallet = totals.wallet;
-  if (!coverage && wallet.known_requests === 0 || wallet.complete_debit_picos === null && wallet.known_requests === 0) return `${wallet.currency} ${unknown}`;
+  if (!coverage && BigInt(wallet.known_requests) === 0n || wallet.complete_debit_picos === null && BigInt(wallet.known_requests) === 0n) return `${wallet.currency} ${unknown}`;
   const exact = formatPicoAmountString(wallet.complete_debit_picos ?? wallet.known_debit_picos, wallet.currency);
-  return exact === null ? `${wallet.currency} ${unknown}` : `${!coverage || wallet.complete_debit_picos === null ? "≥" : ""}${exact}`;
+  // Settlement incompleteness is separate from the exact sum of posted debits.
+  return exact === null ? `${wallet.currency} ${unknown}` : `${!coverage || BigInt(wallet.unknown_requests) > 0n ? "≥" : ""}${exact}`;
 }
 
 export function statisticsCacheRatio(totals: SelfStatisticsTotals): string | null {
-  if (totals.tokens.cache_ratio.valid_components === 0) return null;
+  if (BigInt(totals.tokens.cache_ratio.valid_samples) === 0n) return null;
   return formatRatioPercent(totals.tokens.cache_ratio.read_tokens, totals.tokens.cache_ratio.total_input_tokens);
 }
 
@@ -33,13 +31,13 @@ export function statisticsCacheRatio(totals: SelfStatisticsTotals): string | nul
 export function statisticsTrendSeries(page: SelfStatisticsUsage, metric: SelfStatisticsMetric): Array<number | null> {
   return page.trend.map(({ totals }) => {
     if (!page.query_complete) return null;
-    if (metric === "WALLET") return picosToChartNumber(totals.wallet.complete_debit_picos);
+    if (metric === "WALLET") return BigInt(totals.wallet.unknown_requests) > 0n ? null : picosToChartNumber(totals.wallet.known_debit_picos);
     if (metric === "TOKENS") {
       const value = statisticsTokenTotal(totals);
-      if (value.unknown_samples > 0 || totals.requests.total > 0 && value.known_samples === 0) return null;
+      if (BigInt(value.unknown_samples) > 0n || BigInt(totals.requests.total) > 0n && BigInt(value.known_samples) === 0n) return null;
       const number = Number(value.known_sum); return Number.isFinite(number) ? number : null;
     }
-    return totals.requests[metric === "REQUESTS" ? "total" : metric === "SUCCESS" ? "success" : "failed"];
+    return Number(totals.requests[metric === "REQUESTS" ? "total" : metric === "SUCCESS" ? "success" : "failed"]);
   });
 }
 

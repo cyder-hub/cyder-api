@@ -3,7 +3,6 @@ mod fixture;
 
 use cyder_database::{
     CandidateFailure, TestDatabase,
-    credit_replenishment::user::UserCreditReplenishmentRepository,
     startup::StartupDatabaseConnection,
     user::UserRepository,
     user_auth::{BootstrapAdminInput, NewUserSession},
@@ -36,7 +35,7 @@ fn input(username: &str, opening_balance: i64) -> CreateAuthenticatedUserInput {
 }
 
 async fn candidate_database(database: &TestDatabase) {
-    fixture::install(database, fixture::Case::retained()).await;
+    fixture::install_current_upgrade_source(database, fixture::Case::retained()).await;
     assert!(
         database
             .apply_candidate_user_login(
@@ -62,7 +61,7 @@ async fn assert_create_and_rollback(database: &TestDatabase) {
     let created = UserAuthRepository::create_user(database, input("new_login_user", 25))
         .await
         .unwrap();
-    assert!(created.user_id > 0 && created.account_id > 0);
+    assert!(created.user_id > 0);
     assert_eq!(created.credential_revision, 1);
     let credential = UserAuthRepository::load(database, created.user_id)
         .await
@@ -73,14 +72,14 @@ async fn assert_create_and_rollback(database: &TestDatabase) {
     assert_eq!(
         rows(
             database,
-            "SELECT a.currency_code || ':' || CAST(b.available_amount_picos AS TEXT) AS value FROM credit_account a JOIN credit_balance_projection b ON b.credit_account_id=a.id JOIN users u ON u.id=a.user_id WHERE u.username='new_login_user'"
+            "SELECT a.currency_code || ':' || CAST(a.available_amount_picos AS TEXT) AS value FROM credit_account a JOIN users u ON u.id=a.user_id WHERE u.username='new_login_user'"
         ),
         ["USD:25000000"]
     );
     assert_eq!(
         rows(
             database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction t JOIN credit_account a ON a.id=t.credit_account_id JOIN users u ON u.id=a.user_id WHERE u.username='new_login_user' AND t.kind='OPENING_GRANT'"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction t JOIN users u ON u.id=t.user_id WHERE u.username='new_login_user' AND t.kind='OPENING_GRANT'"
         ),
         ["1"]
     );
@@ -118,7 +117,7 @@ async fn assert_create_and_rollback(database: &TestDatabase) {
 }
 
 async fn assert_concurrent_bootstrap(database: &TestDatabase) {
-    fixture::install(
+    fixture::install_current_upgrade_source(
         database,
         fixture::Case {
             with_users: true,
@@ -251,7 +250,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
     );
     let wallet_before = rows(
         database,
-        "SELECT CAST(id AS TEXT) || ':' || CAST(user_id AS TEXT) || ':' || currency_code AS value FROM credit_account ORDER BY id",
+        "SELECT CAST(user_id AS TEXT) || ':' || currency_code AS value FROM credit_account ORDER BY user_id",
     );
     let business_before = fixture::source_graph(database);
 
@@ -425,7 +424,7 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
     assert_eq!(
         rows(
             database,
-            "SELECT CAST(id AS TEXT) || ':' || CAST(user_id AS TEXT) || ':' || currency_code AS value FROM credit_account ORDER BY id"
+            "SELECT CAST(user_id AS TEXT) || ':' || currency_code AS value FROM credit_account ORDER BY user_id"
         ),
         wallet_before
     );
@@ -434,13 +433,13 @@ async fn assert_reset_and_disable_are_target_scoped(database: &TestDatabase) {
         "api_key",
         "api_key_credential",
         "credit_account",
-        "credit_balance_projection",
         "credit_replenishment_plan",
         "credit_replenishment_plan_version",
         "credit_replenishment_cycle",
         "request_record",
-        "cost_fact",
-        "request_usage_fact",
+        "request_record_data",
+        "request_record_tool",
+        "request_artifact",
     ] {
         assert_eq!(
             business_after[table], business_before[table],
@@ -460,7 +459,7 @@ async fn assert_policy_disable_revokes_auth_atomically(database: &TestDatabase) 
         .await
         .unwrap();
     insert_session(database, created.user_id, EPOCH, "policy-session", 830001).await;
-    let update = UserCreditReplenishmentRepository::update_user_authenticated(
+    let update = UserRepository::update_with_auth_revocation(
         database,
         created.user_id,
         0,
@@ -475,9 +474,9 @@ async fn assert_policy_disable_revokes_auth_atomically(database: &TestDatabase) 
     )
     .await
     .unwrap();
-    assert_eq!(update.update.user.revision(), 1);
-    assert!(!update.update.user.is_enabled());
-    assert_eq!(update.update.user.nickname(), "Disabled by operator");
+    assert_eq!(update.user.revision(), 1);
+    assert!(!update.user.is_enabled());
+    assert_eq!(update.user.nickname(), "Disabled by operator");
     let credential = UserAuthRepository::load(database, created.user_id)
         .await
         .unwrap();
@@ -491,7 +490,7 @@ async fn assert_policy_disable_revokes_auth_atomically(database: &TestDatabase) 
         ["user-disabled"]
     );
     assert!(
-        UserCreditReplenishmentRepository::update_user_authenticated(
+        UserRepository::update_with_auth_revocation(
             database,
             created.user_id,
             0,
@@ -654,75 +653,103 @@ async fn assert_self_change_replaces_only_own_session_atomically(database: &Test
 
 #[tokio::test]
 async fn sqlite_authenticated_user_creation_and_faults_are_one_transaction() {
-    let database = TestDatabase::new_sqlite_default("login-create-repository.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("login-create-repository.sqlite").await;
     assert_create_and_rollback(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_bootstrap_race_creates_one_admin_wallet_and_session() {
-    let database = TestDatabase::new_sqlite_default("login-bootstrap-repository.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("login-bootstrap-repository.sqlite").await;
     assert_concurrent_bootstrap(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_reset_cas_and_disable_are_target_scoped() {
-    let database = TestDatabase::new_sqlite_default("login-reset-repository.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("login-reset-repository.sqlite").await;
     assert_reset_and_disable_are_target_scoped(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_self_change_replaces_only_own_session_atomically() {
-    let database = TestDatabase::new_sqlite_default("login-self-change-repository.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("login-self-change-repository.sqlite").await;
     assert_self_change_replaces_only_own_session_atomically(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_policy_disable_revokes_auth_atomically() {
-    let database = TestDatabase::new_sqlite_default("login-policy-disable.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("login-policy-disable.sqlite").await;
     assert_policy_disable_revokes_auth_atomically(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_authenticated_user_creation_and_faults_are_one_transaction() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_create_and_rollback(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_bootstrap_race_creates_one_admin_wallet_and_session() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_concurrent_bootstrap(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_reset_cas_and_disable_are_target_scoped() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_reset_and_disable_are_target_scoped(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_self_change_replaces_only_own_session_atomically() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_self_change_replaces_only_own_session_atomically(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_policy_disable_revokes_auth_atomically() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_policy_disable_revokes_auth_atomically(&database).await;
 }

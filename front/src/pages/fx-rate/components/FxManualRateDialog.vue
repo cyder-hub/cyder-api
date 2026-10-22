@@ -1,91 +1,42 @@
 <script setup lang="ts">
-import { reactive, watch } from "vue";
+import { reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Label } from "@/components/ui/label";
 import { toastController } from "@/services/uiFeedback";
-import type { ManualFxRatePayload } from "@/services/types";
-import {
-  buildManualFxRatePayload,
-  FxRateInputError,
-  newFxOperationId,
-} from "../composables/fxRateState";
+import type { FxRateStatus, FxStatePair, ManualFxRatePayload } from "@/services/types";
+import { buildManualFxRatePayload, fxStatePair, FxRateInputError } from "../composables/fxRateState";
 
-const props = defineProps<{
-  open: boolean;
-  busy: boolean;
-  intentResetToken: number;
-}>();
+const props = defineProps<{ open: boolean; busy: boolean; status: FxRateStatus | null; intentResetToken: number }>();
 const emit = defineEmits<{
   (event: "update:open", value: boolean): void;
   (event: "submit", payload: ManualFxRatePayload): void;
 }>();
 const { t } = useI18n();
-const form = reactive({
-  operationId: "",
-  baseCurrency: "USD",
-  quoteCurrency: "CNY",
-  rate: "",
-  reason: "",
-});
-let submittedFingerprint: string | null = null;
-
-function resetIntent(clearForm: boolean) {
-  form.operationId = newFxOperationId();
-  submittedFingerprint = null;
-  if (clearForm) {
-    form.baseCurrency = "USD";
-    form.quoteCurrency = "CNY";
+const form = reactive({ rate: "", reason: "" });
+const expected = ref<FxStatePair | null>(null);
+const needsReview = ref(false);
+function acceptCurrentState() {
+  expected.value = props.status ? fxStatePair(props.status) : null;
+  needsReview.value = false;
+}
+watch(() => props.open, (open) => {
+  if (open) {
     form.rate = "";
     form.reason = "";
+    acceptCurrentState();
   }
-}
-
-watch(
-  () => props.open,
-  (open) => {
-    if (open) resetIntent(true);
-  },
-);
-watch(
-  () => props.intentResetToken,
-  () => {
-    if (props.open) resetIntent(false);
-  },
-);
-
+});
+// A conflict requires an explicit review; refreshing the page state never replays this draft.
+watch(() => props.intentResetToken, () => { if (props.open) needsReview.value = true; });
 function submit() {
-  try {
-    let payload = buildManualFxRatePayload(form);
-    const fingerprint = JSON.stringify([
-      payload.base_currency,
-      payload.quote_currency,
-      payload.rate_picos,
-      payload.reason,
-    ]);
-    if (submittedFingerprint !== null && submittedFingerprint !== fingerprint) {
-      form.operationId = newFxOperationId();
-      payload = buildManualFxRatePayload(form);
-    }
-    submittedFingerprint = fingerprint;
-    emit("submit", payload);
-  } catch (error: unknown) {
-    toastController.error(
-      error instanceof FxRateInputError
-        ? t(`fxRatePage.validation.${error.code}`)
-        : t("common.unknownError"),
-    );
+  if (!expected.value || needsReview.value || props.busy) return;
+  try { emit("submit", buildManualFxRatePayload({ ...form, expected: expected.value })); }
+  catch (error: unknown) {
+    toastController.error(error instanceof FxRateInputError ? t(`fxRatePage.validation.${error.code}`) : t("common.unknownError"));
   }
 }
 </script>
@@ -93,34 +44,29 @@ function submit() {
 <template>
   <Dialog :open="open" @update:open="!busy && emit('update:open', $event)">
     <DialogContent class="sm:max-w-lg">
-      <form @submit.prevent="submit">
+      <form class="flex flex-col gap-5" @submit.prevent="submit">
         <DialogHeader>
           <DialogTitle>{{ t("fxRatePage.manual.title") }}</DialogTitle>
           <DialogDescription>{{ t("fxRatePage.manual.description") }}</DialogDescription>
         </DialogHeader>
-        <div class="grid grid-cols-1 gap-4 py-5 sm:grid-cols-2">
-          <div class="space-y-1.5">
-            <Label for="fx-base-currency">{{ t("fxRatePage.manual.base") }}</Label>
-            <Input id="fx-base-currency" v-model="form.baseCurrency" maxlength="3" autocomplete="off" class="uppercase" :disabled="busy" />
-          </div>
-          <div class="space-y-1.5">
-            <Label for="fx-quote-currency">{{ t("fxRatePage.manual.quote") }}</Label>
-            <Input id="fx-quote-currency" v-model="form.quoteCurrency" maxlength="3" autocomplete="off" class="uppercase" :disabled="busy" />
-          </div>
-          <div class="space-y-1.5 sm:col-span-2">
-            <Label for="fx-rate">{{ t("fxRatePage.manual.rate") }}</Label>
-            <Input id="fx-rate" v-model="form.rate" inputmode="decimal" autocomplete="off" class="font-mono" :disabled="busy" />
-            <p class="text-xs leading-5 text-gray-500">{{ t("fxRatePage.manual.rateHelp", { base: form.baseCurrency.toUpperCase() || 'BASE', quote: form.quoteCurrency.toUpperCase() || 'QUOTE' }) }}</p>
-          </div>
-          <div class="space-y-1.5 sm:col-span-2">
-            <Label for="fx-reason">{{ t("fxRatePage.manual.reason") }}</Label>
-            <Textarea id="fx-reason" v-model="form.reason" maxlength="500" :disabled="busy" class="min-h-24" />
-          </div>
-          <p class="break-all font-mono text-[11px] leading-5 text-gray-400 sm:col-span-2">{{ t("fxRatePage.manual.operationId") }}: {{ form.operationId }}</p>
+        <FieldGroup>
+          <Field>
+            <FieldLabel for="fx-manual-rate">{{ t("fxRatePage.manual.rate") }}</FieldLabel>
+            <Input id="fx-manual-rate" v-model="form.rate" inputmode="decimal" autocomplete="off" class="font-mono" :disabled="busy" />
+            <FieldDescription>{{ t("fxRatePage.manual.rateHelp") }}</FieldDescription>
+          </Field>
+          <Field>
+            <FieldLabel for="fx-reason">{{ t("fxRatePage.manual.reason") }}</FieldLabel>
+            <Textarea id="fx-reason" v-model="form.reason" :disabled="busy" class="min-h-24" />
+          </Field>
+        </FieldGroup>
+        <div v-if="needsReview" class="flex flex-col gap-2" role="alert">
+          <p class="text-sm text-destructive">{{ t("fxRatePage.errors.conflictReloaded") }}</p>
+          <Button type="button" variant="outline" :disabled="busy || !status" @click="acceptCurrentState">{{ t("fxRatePage.manual.reviewCurrent") }}</Button>
         </div>
         <DialogFooter>
           <Button type="button" variant="ghost" :disabled="busy" @click="emit('update:open', false)">{{ t("common.cancel") }}</Button>
-          <Button type="submit" :disabled="busy">{{ busy ? t("common.saving") : t("fxRatePage.manual.submit") }}</Button>
+          <Button type="submit" :disabled="busy || !expected || needsReview">{{ busy ? t("common.saving") : t("fxRatePage.manual.submit") }}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

@@ -172,8 +172,7 @@ impl ApiKeyAdminService {
             can_reveal: detail.can_reveal,
         };
         let created = ApiKeyDetailWithSecret { detail, reveal };
-        self.publish_credit_runtime(created.detail.credit_account.id)
-            .await;
+        self.publish_credit_runtime(created.detail.id).await;
         self.run_post_commit_effects(vec![
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ApiKeyId {
                 id: created.detail.id,
@@ -459,7 +458,7 @@ impl ApiKeyAdminService {
             .catalog()
             .finish_api_key_snapshot_mutation_committed(acl_fence, committed_at)
             .await;
-        self.publish_credit_runtime(account.id).await;
+        self.publish_credit_runtime(account.api_key_id).await;
 
         self.run_post_commit_effects(vec![AdminMutationEffect::event(api_key_mutation_event(
             "delete",
@@ -481,12 +480,26 @@ impl ApiKeyAdminService {
         let _ = self.mutation_runner.execute(&effects).await;
     }
 
-    async fn publish_credit_runtime(&self, account_id: i64) {
-        if let Err(_error) = self.credit_runtime.publish_account(account_id).await {
+    async fn publish_credit_runtime(&self, api_key_id: i64) {
+        let result = async {
+            let key = cyder_database::api_key::ApiKeyRepository::get_by_id(
+                &self.mutation_runner.database(),
+                api_key_id,
+            )
+            .await
+            .map_err(|error| {
+                crate::service::runtime::credit::CreditRuntimeStoreError::Unavailable(
+                    error.to_string(),
+                )
+            })?;
+            self.credit_runtime.publish_user(key.user_id).await
+        }
+        .await;
+        if let Err(_error) = result {
             crate::warn_event!(
                 "credit_runtime.post_commit_publish_failed",
                 source = "manager_api_key",
-                credit_account_id = account_id,
+                api_key_id = api_key_id
             );
         }
     }

@@ -484,7 +484,8 @@ COMMIT;", owner=caller.user_id(), hash={ use sha2::Digest; format!("{:x}",sha2::
 
 #[tokio::test]
 async fn sqlite_v20_terminal_graph_is_atomic_owner_checked_and_idempotent() {
-    let database = TestDatabase::new_sqlite_default("user_foundation_terminal.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user_foundation_terminal.sqlite").await;
     assert_terminal_v20(&database).await;
 }
 
@@ -493,6 +494,6 @@ async fn sqlite_v20_terminal_graph_is_atomic_owner_checked_and_idempotent() {
 async fn postgres17_v20_terminal_graph_is_atomic_owner_checked_and_idempotent() {
     let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_terminal_v20(&database).await;
 }

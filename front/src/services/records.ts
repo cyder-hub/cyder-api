@@ -1,7 +1,7 @@
 import { getRawManagerResponse, request } from "./http";
 import { buildRecordListQuery } from "./query";
 import type {
-  RequestDiagnosticTimeline,
+  RequestDiagnosticFacts,
   RequestArtifactContentResponse,
   RequestArtifactList,
   RequestArtifactPathKind,
@@ -43,7 +43,7 @@ export function getRequestEvidenceRuntime(
 
 export function getRequestRecordDiagnostics(
   requestId: string,
-): Promise<RequestDiagnosticTimeline> {
+): Promise<RequestDiagnosticFacts> {
   return request.get(
     `/api/admin/request-records/${encodeURIComponent(requestId)}/diagnostics`,
   );

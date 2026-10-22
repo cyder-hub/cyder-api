@@ -118,12 +118,12 @@ async fn exact_json_number_and_bearer_error_contract_are_no_store() {
     let (user, key) = create_key(&app_state, "http_exact", true, None).await;
     database
         .execute_unbounded_fixture_batch(format!(
-            "UPDATE credit_balance_projection
+            "UPDATE credit_account
                 SET revision = revision + 1,
                     available_amount_picos = 29050000000001,
                     updated_at = updated_at + 1
-              WHERE credit_account_id = {}",
-            user.wallet.account_id
+              WHERE user_id = {}",
+            user.id
         ))
         .await
         .unwrap();
@@ -137,7 +137,7 @@ async fn exact_json_number_and_bearer_error_contract_are_no_store() {
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(
         body_bytes(response).await,
-        br#"{"balance":"29.050000000001","balance_number":29.050000000001,"currency":"CNY"}"#
+        br#"{"balance_picos":"29050000000001","currency":"CNY"}"#
     );
 
     for authorization in [
@@ -195,30 +195,17 @@ async fn exact_json_number_and_bearer_error_contract_are_no_store() {
 
 #[test]
 fn response_number_preserves_zero_negative_twelve_digits_and_integer_boundaries() {
-    for (balance, expected) in [
-        (
-            "0",
-            r#"{"balance":"0","balance_number":0,"currency":"USD"}"#,
-        ),
-        (
-            "-0.000000000001",
-            r#"{"balance":"-0.000000000001","balance_number":-0.000000000001,"currency":"USD"}"#,
-        ),
-        (
-            "9223372.036854775807",
-            r#"{"balance":"9223372.036854775807","balance_number":9223372.036854775807,"currency":"USD"}"#,
-        ),
-        (
-            "-9223372.036854775808",
-            r#"{"balance":"-9223372.036854775808","balance_number":-9223372.036854775808,"currency":"USD"}"#,
-        ),
-    ] {
-        let response = AccountBalanceResponse::try_from(AccountBalanceView {
-            balance: balance.to_string(),
+    for balance in [0_i64, -1, i64::MAX, i64::MIN] {
+        let response = AccountBalanceResponse::from(AccountBalanceView {
+            balance_picos: balance.to_string(),
             currency: AccountCurrency::Usd,
-        })
-        .unwrap();
-        assert_eq!(serde_json::to_string(&response).unwrap(), expected);
+        });
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value["balance_picos"], balance.to_string());
+        assert_eq!(value["currency"], "USD");
+        assert_eq!(value.as_object().unwrap().len(), 2);
+        assert!(value.get("balance").is_none());
+        assert!(value.get("balance_number").is_none());
     }
 }
 
@@ -269,8 +256,8 @@ async fn disabled_expired_account_and_service_failures_map_to_public_codes() {
         create_key(&app_state, "http_unavailable", true, None).await;
     database
         .execute_unbounded_fixture_batch(format!(
-            "DELETE FROM credit_balance_projection WHERE credit_account_id = {}",
-            unavailable_user.wallet.account_id
+            "DELETE FROM credit_account WHERE user_id = {}",
+            unavailable_user.id
         ))
         .await
         .unwrap();
@@ -319,8 +306,8 @@ fn openapi_pins_the_independent_path_exact_number_and_public_errors() {
         0
     );
     assert_eq!(
-        document["components"]["schemas"]["AccountBalance"]["properties"]["balance_number"]["type"],
-        "number"
+        document["components"]["schemas"]["AccountBalance"]["properties"]["balance_picos"]["type"],
+        "string"
     );
     for code in [
         "INVALID_API_KEY",

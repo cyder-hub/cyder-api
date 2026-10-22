@@ -20,8 +20,8 @@ fn records(url: &str) -> Vec<(Value, Vec<String>)> {
         .collect()
 }
 fn price() -> Value {
-    json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{
-        "selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":123,"pricing_quantity":1},
+    json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":"0","items":[{
+        "selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":"123"},
         "charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})
 }
 fn schedule() -> Value {
@@ -45,7 +45,7 @@ pub(super) async fn contract(
     assert!(records(url).is_empty());
     let now = chrono::Utc::now().timestamp_millis();
     let effective = now + 1000;
-    let create = json!({"pricing_schema_version":4,"schedule_id":null,"name":"private-price-card","description":"private-description",
+    let create = json!({"pricing_schema_version":5,"schedule_id":null,"name":"private-price-card","description":"private-description",
         "scene":"CONVERSATION","currency_code":"USD","effective_from":effective,"pricing":price()});
     assert_eq!(
         send(
@@ -81,19 +81,21 @@ pub(super) async fn contract(
         url,
         "CREATE TRIGGER pricing_audit_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.sequence=0 BEGIN SELECT RAISE(ABORT,'controlled audit fault'); END;",
     );
+    let rejected = send(
+        router,
+        request(
+            Method::POST,
+            "/api/admin/rate-card",
+            Some(manager),
+            Some(create.clone()),
+        ),
+    )
+    .await;
     assert_eq!(
-        send(
-            router,
-            request(
-                Method::POST,
-                "/api/admin/rate-card",
-                Some(manager),
-                Some(create.clone())
-            )
-        )
-        .await
-        .0,
-        StatusCode::INTERNAL_SERVER_ERROR
+        rejected.0,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "{}",
+        rejected.1
     );
     execute(url, "DROP TRIGGER pricing_audit_fault;");
     let card = call(
@@ -111,7 +113,7 @@ pub(super) async fn contract(
     ))
     .await;
     let path = format!("/api/admin/rate-card/{id}/version");
-    let publish = json!({"pricing_schema_version":4,"schedule_id":null,"expected_revision":0,"effective_from":effective+600_000,"pricing":price()});
+    let publish = json!({"pricing_schema_version":5,"schedule_id":null,"expected_revision":0,"effective_from":effective+600_000,"pricing":price()});
     let updated = call(router, manager, Method::POST, &path, publish.clone()).await;
     assert_eq!(updated["revision"], 1);
     assert_ne!(
@@ -268,20 +270,17 @@ pub(super) async fn contract(
         ),
     )
     .await;
-    let revision = status["data"]["source_state"]["revision"].as_i64().unwrap();
+    let revision = status["data"]["revision"].as_i64().unwrap();
     let configured = call(
         router,
         manager,
         Method::PUT,
         "/api/admin/fx-rates/automatic-source",
-        json!({"expected_revision":revision,"enabled":false}),
+        json!({"expected_revision":revision,"expected_fact_id":status["data"]["current_fact_id"],"enabled":false}),
     )
     .await;
-    assert_eq!(
-        configured["status"]["source_state"]["automatic_enabled"],
-        false
-    );
-    let manual_input = json!({"operation_id":uuid::Uuid::new_v4().to_string(),"base_currency":"USD","quote_currency":"CNY","rate_picos":"7000000000000","reason":"private-manual-reason"});
+    assert_eq!(configured["status"]["automatic_enabled"], false);
+    let manual_input = json!({"expected_revision":configured["status"]["revision"],"expected_fact_id":configured["status"]["current_fact_id"],"rate_picos":"7000000000000","reason":"private-manual-reason"});
     let manual = call(
         router,
         manager,
@@ -304,15 +303,13 @@ pub(super) async fn contract(
         false
     );
     assert_eq!(records(url).len(), before);
-    let revision = manual["status"]["source_state"]["revision"]
-        .as_i64()
-        .unwrap();
+    let revision = manual["status"]["revision"].as_i64().unwrap();
     call(
         router,
         manager,
         Method::PUT,
         "/api/admin/fx-rates/automatic-source",
-        json!({"expected_revision":revision,"enabled":false}),
+        json!({"expected_revision":revision,"expected_fact_id":manual["status"]["current_fact_id"],"enabled":false}),
     )
     .await;
     assert_eq!(records(url).len(), before);

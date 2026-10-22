@@ -89,7 +89,7 @@ impl CatalogService {
             "timeline",
             || async {
                 let aggregate =
-                    match cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::get(
+                    match cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get(
                         &self.database,
                         rate_card_id,
                         chrono::Utc::now().timestamp_millis(),
@@ -222,7 +222,7 @@ impl CatalogService {
             &cache_key,
             "published_version",
             || async {
-                match cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::get_version(
+                match cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_version(
                     &self.database,
                     version_id,
                     chrono::Utc::now().timestamp_millis(),

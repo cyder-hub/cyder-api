@@ -795,8 +795,13 @@ fn persistence_concurrency_remains_single_writer_for_sqlite() {
     assert_eq!(persistence_concurrency(DatabaseBackendKind::Postgres, 3), 3);
 }
 
-#[path = "../../../../../crates/database/tests/fixtures/phase1_terminal_v21.rs"]
-mod current_terminal_fixture;
+use cyder_database::test_support::{
+    phase2_terminal as native_fixture, phase2_terminal_read::load_terminal,
+};
+use cyder_domain::cost::accounting::AccountingMode;
+
+// These seven cases exercise the retained V17/V18 historical contracts. Their
+// Source16 schema is explicit; current Writer coverage below uses Current29/V22.
 
 #[tokio::test]
 async fn v17_submission_retries_then_flushes_and_drains_under_the_same_owner() {
@@ -1122,41 +1127,54 @@ async fn writer_rejects_new_v17_submission_after_owner_drain() {
 #[tokio::test]
 async fn repository_writer_persists_current_v21_graph_visible_to_manager_queries() {
     let database = TestDatabase::new_sqlite_default("v21-writer-repository.sqlite").await;
-    let existing = current_terminal_fixture::setup(&database).await;
-    assert_eq!(
-        cyder_database::terminal_v21::TerminalStoreV21::persist(&database, existing.clone(),)
+    native_fixture::seed(&database, AccountingMode::CostOnly, false).await;
+    let existing = native_fixture::input(23000, AccountingMode::CostOnly, None);
+    assert!(matches!(
+        cyder_database::terminal_v22::TerminalStoreV22::persist(&database, existing.clone())
             .await
             .unwrap(),
-        cyder_database::terminal_v21::TerminalPersistOutcomeV21::Inserted
-    );
+        cyder_database::terminal_v22::TerminalPersistOutcomeV22::Inserted(_)
+    ));
     let restarted = EvidenceWriter::new(database.runtime());
-    assert!(restarted.admit_input(existing.clone()).await.accepted());
+    assert!(restarted.admit_input(existing).await.accepted());
     let restart_flush = restarted.flush().await.unwrap();
     assert_eq!(restart_flush.inserted, 0, "{restart_flush:?}");
     assert_eq!(restart_flush.already_persisted, 1, "{restart_flush:?}");
     assert!(restarted.close_and_drain().await.completed);
 
     let writer = EvidenceWriter::new(database.runtime());
-    let request_id = "12000000-0000-4000-8000-000000000004";
-    assert!(
-        writer
-            .admit_input(current_terminal_fixture::reidentify(
-                &existing, 23001, request_id
-            ))
-            .await
-            .accepted()
-    );
+    let next = native_fixture::input(23001, AccountingMode::CostOnly, None);
+    let request_id = next
+        .terminal()
+        .input()
+        .record
+        .request_id
+        .as_str()
+        .to_owned();
+    assert!(writer.admit_input(next).await.accepted());
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1, "{flush:?}");
+    let committed = load_terminal(&database, &request_id).await.unwrap();
+    assert_eq!(committed.input().data.record_format_version, 22);
+    assert_eq!(committed.input().data.cost_amount_picos.unwrap().get(), 10);
 
-    let row =
-        cyder_database::query_v2::QueryV2Repository::get_request(&database, request_id.to_string())
-            .await
-            .unwrap();
-    assert_eq!(row.status, "SUCCESS");
-    assert_eq!(row.terminal_stage, "DOWNSTREAM_DELIVERY");
-    assert_eq!(row.usage_finality.as_deref(), Some("FINAL"));
-    assert_eq!(row.cost.component_count, 1);
+    let row = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        &database,
+        request_id.to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(row.summary.record.status, "SUCCESS");
+    assert_eq!(
+        serde_json::to_value(row.detail.terminal_stage).unwrap(),
+        "DOWNSTREAM_DELIVERY"
+    );
+    assert_eq!(
+        row.summary.data.usage_status.as_deref(),
+        Some("FINAL_COMPLETE")
+    );
+    assert_eq!(row.summary.record.model_id, Some(10));
+    assert!(row.billing.tool.is_none());
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
 }
@@ -1165,8 +1183,15 @@ async fn repository_writer_persists_current_v21_graph_visible_to_manager_queries
 async fn repository_performance_trace_preserves_write_retry_and_parent_link() {
     use crate::service::{bootstrap::TestAppStateBuilder, performance_log::tests::events};
     let database = TestDatabase::new_sqlite_default("writer-performance.sqlite").await;
-    let input = current_terminal_fixture::setup(&database).await;
-    let parent = input.envelope.request_id().as_str().to_owned();
+    native_fixture::seed(&database, AccountingMode::CostOnly, false).await;
+    let input = native_fixture::input(23000, AccountingMode::CostOnly, None);
+    let parent = input
+        .terminal()
+        .input()
+        .record
+        .request_id
+        .as_str()
+        .to_owned();
     let app = TestAppStateBuilder::new(database.clone())
         .performance_log_config(Default::default())
         .build()
@@ -1199,39 +1224,52 @@ async fn repository_performance_trace_preserves_write_retry_and_parent_link() {
 
 #[tokio::test]
 async fn repository_writer_persists_current_v21_and_preserves_idempotency() {
-    let database = TestDatabase::new_sqlite_default("v21-writer-idempotency.sqlite").await;
-    let input = current_terminal_fixture::setup(&database).await;
-    let request_id = input.envelope.request_id().as_str().to_owned();
+    let database = TestDatabase::new_sqlite_default("v22-writer-idempotency.sqlite").await;
+    native_fixture::seed(&database, AccountingMode::CostOnly, false).await;
+    let input = native_fixture::input(23000, AccountingMode::CostOnly, None);
+    let request_id = input
+        .terminal()
+        .input()
+        .record
+        .request_id
+        .as_str()
+        .to_owned();
     let writer = EvidenceWriter::new(database.runtime());
     assert!(writer.admit_input(input.clone()).await.accepted());
     assert_eq!(writer.flush().await.unwrap().inserted, 1);
+    let original = load_terminal(&database, &request_id).await.unwrap();
     assert!(writer.admit_input(input).await.accepted());
     let retry = writer.flush().await.unwrap();
     assert_eq!(retry.inserted, 1);
     assert_eq!(retry.already_persisted, 1);
-    let summary =
-        cyder_database::terminal_v21::TerminalStoreV21::load_summary(&database, request_id.clone())
+    let stored = load_terminal(&database, &request_id).await.unwrap();
+    assert_eq!(stored, original);
+    assert_eq!(stored.input().data.cost_amount_picos.unwrap().get(), 10);
+    assert!(stored.input().tool.is_none());
+    assert_eq!(
+        stored
+            .input()
+            .data
+            .billing_json
+            .billing_profile_version_id
+            .unwrap()
+            .get(),
+        31
+    );
+    assert!(stored.input().data.billing_json.schedule.is_none());
+    assert_eq!(stored.input().data.wallet_amount_picos.get(), 0);
+    assert!(
+        cyder_database::credit_account::v2::WalletRepositoryV2::get(&database, 7)
             .await
-            .unwrap();
-    assert_eq!(summary.cost_components, 1);
-    assert_eq!(summary.debit_count, 0);
-    let row = cyder_database::query_v2::QueryV2Repository::get_request(&database, request_id)
-        .await
-        .unwrap();
-    assert_eq!(row.cost.component_count, 1);
-    let components =
-        cyder_database::query_v2::QueryV2Repository::load_cost_components(&database, 23000)
-            .await
-            .unwrap();
-    assert_eq!(components.len(), 1);
-    assert!(components[0].schedule.is_none());
+            .is_err()
+    );
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn v18_periodic_writer_saves_selected_schedule_and_single_credit_debit() {
-    let database = TestDatabase::new_sqlite_default("v18-periodic-writer.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("v18-periodic-writer.sqlite").await;
     seed_terminal_input_identities(&database).await;
     let (pricing, schedule) = seed_v3_schedule_card(&database).await;
     database.execute_unbounded_fixture_batch(
@@ -1301,7 +1339,7 @@ async fn v18_periodic_writer_saves_selected_schedule_and_single_credit_debit() {
 
 #[tokio::test]
 async fn v18_writer_rates_historical_v2_card_without_schedule_reference() {
-    let database = TestDatabase::new_sqlite_default("v18-v2-card-writer.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("v18-v2-card-writer.sqlite").await;
     seed_terminal_input_identities(&database).await;
     let card = seed_v2_card(&database, false).await;
     database.execute_unbounded_fixture_batch(
@@ -1329,7 +1367,7 @@ async fn v18_writer_rates_historical_v2_card_without_schedule_reference() {
 
 #[tokio::test]
 async fn v18_writer_retains_legacy_v2_periodic_price_without_new_schedule_ref() {
-    let database = TestDatabase::new_sqlite_default("v18-v2-periodic-writer.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("v18-v2-periodic-writer.sqlite").await;
     seed_terminal_input_identities(&database).await;
     let card = seed_v2_card(&database, true).await;
     database.execute_unbounded_fixture_batch(
@@ -1360,7 +1398,7 @@ async fn v18_writer_retains_legacy_v2_periodic_price_without_new_schedule_ref() 
 
 #[tokio::test]
 async fn model_diagnostics_context_is_atomic_idempotent_and_part_of_conflict_identity() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-context.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("v17-diagnostic-context.sqlite").await;
     seed_terminal_input_identities(&database).await;
     let request_id = "12000000-0000-4000-8000-000000000005";
     let input = diagnostic_terminal_input(
@@ -1412,7 +1450,8 @@ async fn model_diagnostics_context_is_atomic_idempotent_and_part_of_conflict_ide
 
 #[tokio::test]
 async fn model_diagnostics_predispatch_failure_persists_context_without_channel_or_execution() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-predispatch.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("v17-diagnostic-predispatch.sqlite").await;
     seed_terminal_input_identities(&database).await;
     let request_id = "12000000-0000-4000-8000-000000000006";
     let input = predispatch_diagnostic_terminal_input(request_id, 1006);
@@ -1443,7 +1482,8 @@ async fn model_diagnostics_predispatch_failure_persists_context_without_channel_
 
 #[tokio::test]
 async fn model_diagnostics_invalid_context_rolls_back_the_entire_terminal_graph() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-rollback.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("v17-diagnostic-rollback.sqlite").await;
     seed_terminal_input_identities(&database).await;
     let request_id = "12000000-0000-4000-8000-000000000007";
     let mut missing = diagnostic_terminal_input(
@@ -1516,7 +1556,8 @@ async fn model_diagnostics_invalid_context_rolls_back_the_entire_terminal_graph(
 
 #[tokio::test]
 async fn model_diagnostics_database_rejects_admin_channel_without_matching_context() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-db-cross-check.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("v17-diagnostic-db-cross-check.sqlite").await;
     seed_terminal_input_identities(&database).await;
     let request_id = "12000000-0000-4000-8000-000000000008";
     let mut ordinary_predispatch = predispatch_diagnostic_terminal_input(request_id, 1008);
@@ -1587,19 +1628,20 @@ impl RequestRecordPersistedSink for UserAccountSink {
         &self,
         context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
-        for kind in ["VALUATION", "WALLET_DEBIT"] {
-            assert!(
-                cyder_database::query_v2::QueryV2Repository::load_usd_projection(
-                    &self.1,
-                    context.request_record_id,
-                    kind,
-                )
-                .await
-                .unwrap()
-                .is_some(),
-                "USD must be committed before any notification"
-            );
-        }
+        let stored = load_terminal(&self.1, &context.request_id).await.unwrap();
+        assert_eq!(stored.input().data.cost_usd_amount_picos.unwrap().get(), 10);
+        assert_eq!(
+            stored.input().data.wallet_usd_amount_picos.unwrap().get(),
+            10
+        );
+        let wallet = cyder_database::credit_account::v2::WalletRepositoryV2::get(&self.1, 7)
+            .await
+            .unwrap();
+        assert_eq!(
+            wallet,
+            context.native_wallet.clone().unwrap(),
+            "wallet must be committed before notification"
+        );
         self.0.lock().unwrap().push(context);
         Ok(())
     }
@@ -1607,29 +1649,30 @@ impl RequestRecordPersistedSink for UserAccountSink {
 
 #[tokio::test]
 async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_notifies_once() {
-    let database = TestDatabase::new_sqlite_default("v21-writer-user-wallet.sqlite").await;
-    let mut input = current_terminal_fixture::setup_mode(
-        &database,
-        cyder_domain::cost::accounting::AccountingMode::WalletAndCost,
-    )
-    .await;
-    let owner_id = input.envelope.user_identity().user_id();
-    let account_id = input
-        .envelope
-        .request_record()
-        .execution
-        .as_ref()
-        .unwrap()
-        .credit
-        .as_ref()
-        .unwrap()
-        .credit_account_id;
-    let base_bytes = input.canonical_size_bytes();
-    let prepared = current_terminal_fixture::summary(&input, 1);
-    let summary = prepared.validate().unwrap();
-    input.sensitive_content_summary = Some(prepared);
-    let exact_bytes = input.canonical_size_bytes();
+    use cyder_database::{
+        credit_account::v2::WalletRepositoryV2 as Wallets, terminal_v22::TerminalRequestInputV22,
+    };
+    let database = TestDatabase::new_sqlite_default("v22-writer-user-wallet.sqlite").await;
+    native_fixture::seed(&database, AccountingMode::WalletAndCost, true).await;
+    let input = native_fixture::input(23000, AccountingMode::WalletAndCost, None);
+    let request_id = input
+        .terminal()
+        .input()
+        .record
+        .request_id
+        .as_str()
+        .to_owned();
+    let absent = TerminalRequestInputV22::new(
+        input.terminal().clone(),
+        input.usage().clone(),
+        input.pricing().cloned().map(Box::new),
+        Some(native_fixture::diagnostic(23000)),
+        None,
+    );
+    let base_bytes = absent.buffered_size_bytes().unwrap();
+    let exact_bytes = input.buffered_size_bytes().unwrap();
     assert!(exact_bytes > base_bytes);
+    let summary = native_fixture::sensitive(23000).validate().unwrap();
     let sink = Arc::new(UserAccountSink(
         std::sync::Mutex::new(Vec::new()),
         database.runtime(),
@@ -1643,7 +1686,7 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
         sink.clone(),
     );
     assert!(matches!(
-        budget_writer.admit_input(input.clone()).await,
+        budget_writer.admit_input(input).await,
         EvidenceAdmissionResult::Gap {
             reason: EvidenceGapReason::EnvelopeExceedsBufferBudget,
             ..
@@ -1651,7 +1694,8 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
     ));
     assert_eq!(budget_writer.snapshot().buffered_bytes, 0);
     assert!(budget_writer.close_and_drain().await.completed);
-    let before = current_terminal_fixture::fingerprints(&database);
+    let input = native_fixture::input(23000, AccountingMode::WalletAndCost, None);
+    let before = Wallets::get(&database, 7).await.unwrap();
     database.execute_batch("CREATE TRIGGER test_writer_sensitive_summary_failure BEFORE INSERT ON request_sensitive_content_summary BEGIN SELECT RAISE(ABORT,'synthetic writer summary failure'); END;").await.unwrap();
     let failed_writer =
         EvidenceWriter::with_config_and_sink(database.runtime(), Default::default(), sink.clone());
@@ -1660,12 +1704,29 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
     assert_eq!(fault.gaps, 1);
     assert_eq!(failed_writer.snapshot().permanent_failures, 1);
     assert_eq!(failed_writer.snapshot().buffered_bytes, 0);
-    assert_eq!(current_terminal_fixture::fingerprints(&database), before);
+    assert_eq!(Wallets::get(&database, 7).await.unwrap(), before);
+    assert!(matches!(
+        load_terminal(&database, &request_id).await,
+        Err(
+            cyder_database::terminal_v22::TerminalStoreV22Error::Database(
+                diesel::result::Error::NotFound
+            )
+        )
+    ));
     assert!(sink.0.lock().unwrap().is_empty());
     assert!(
         cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
-            &database.runtime(),
-            input.envelope.request_id().as_str().into()
+            &database,
+            request_id.clone()
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        cyder_database::model_diagnostics::RequestDiagnosticContextRepository::load_by_request_id(
+            &database,
+            request_id.clone()
         )
         .await
         .unwrap()
@@ -1690,27 +1751,50 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
     let replay = writer.flush().await.unwrap();
     assert_eq!(replay.inserted, 1);
     assert_eq!(replay.already_persisted, 1);
-    let mut absent = input.clone();
-    absent.sensitive_content_summary = None;
+    // A same-pair retry returns the committed result before examining its body.
     assert!(writer.admit_input(absent).await.accepted());
+    let retry = writer.flush().await.unwrap();
+    assert_eq!(retry.already_persisted, 2);
+    assert_eq!(retry.conflicts, 0);
+    // A reused UUID paired with a different record id remains a conflict.
+    let other = native_fixture::input(23001, AccountingMode::WalletAndCost, None);
+    let mut graph = other.terminal().input().clone();
+    graph.record.request_id = RequestRecordId::parse(&request_id).unwrap();
+    let conflict = TerminalRequestInputV22::new(
+        cyder_domain::request_evidence::v22::TerminalRecordV22::try_new(graph).unwrap(),
+        other.usage().clone(),
+        other.pricing().cloned().map(Box::new),
+        Some(native_fixture::diagnostic(23001)),
+        Some(native_fixture::sensitive(23001)),
+    );
+    assert!(writer.admit_input(conflict).await.accepted());
     assert_eq!(writer.flush().await.unwrap().conflicts, 1);
     assert_eq!(writer.snapshot().buffered_bytes, 0);
     assert_eq!(
         cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
-            &database.runtime(),
-            input.envelope.request_id().as_str().into()
+            &database, request_id
         )
         .await
         .unwrap(),
         Some(summary)
     );
     let contexts = sink.0.lock().unwrap();
-    assert_eq!(contexts.len(), 1);
-    assert!(contexts[0].credit_account.is_none());
-    let wallet = contexts[0].user_account.as_ref().unwrap();
-    assert_eq!(wallet.user.id(), owner_id);
-    assert_eq!(wallet.account_id, account_id);
+    assert_eq!(contexts.len(), 3);
+    assert!(
+        contexts
+            .iter()
+            .all(|c| c.credit_account.is_none() && c.user_account.is_none())
+    );
+    assert!(
+        contexts
+            .iter()
+            .all(|c| c.native_wallet.as_ref().unwrap().user_id() == 7)
+    );
     drop(contexts);
+    let wallet = Wallets::get(&database, 7).await.unwrap();
+    assert_eq!(wallet.revision(), 1);
+    assert_eq!(wallet.amounts().available(), -5);
+    assert_eq!(wallet.amounts().consumed(), 10);
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
 }

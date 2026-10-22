@@ -8,9 +8,8 @@ use cyder_database::{
     user::{UserKeyRepository, UserRepository},
     user_key_policy::UserKeyPolicyRepository,
 };
-use cyder_domain::{
-    credit::format_picos_decimal,
-    statistics::{StatisticsGranularity, StatisticsPreset, StatisticsRange, StatisticsTimezone},
+use cyder_domain::statistics::{
+    StatisticsGranularity, StatisticsPreset, StatisticsRange, StatisticsTimezone,
 };
 use serde::Serialize;
 
@@ -18,7 +17,7 @@ use super::{SelfAccountError, SelfAccountService, SelfSubject};
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfOverview {
-    pub balance: String,
+    pub balance_picos: String,
     pub currency: String,
     pub rate_limit_rpm: Option<i32>,
     pub max_concurrent_requests: Option<i32>,
@@ -89,8 +88,8 @@ impl SelfAccountService {
             .collect::<BTreeSet<_>>();
         let admission = account.admission_policy.governance();
         Ok(SelfOverview {
-            balance: format_picos_decimal(account.available_amount_picos),
-            currency: account.currency.as_str().to_owned(),
+            balance_picos: account.wallet.amounts().available().to_string(),
+            currency: account.wallet.currency().as_str().to_owned(),
             rate_limit_rpm: admission.rate_limit_rpm(),
             max_concurrent_requests: admission.max_concurrent_requests(),
             key_count: keys.total,
@@ -159,25 +158,16 @@ impl SelfAccountService {
 
 impl SelfHomeTotals {
     fn from_db(
-        value: cyder_domain::statistics::self_statistics::SelfStatisticsTotals,
+        value: cyder_domain::statistics::v22::PersonalTotalsV22,
     ) -> Result<Self, SelfAccountError> {
-        let input_unknown = value
-            .tokens
-            .uncached_input
-            .unknown_samples
-            .checked_add(value.tokens.cache_write_input.unknown_samples)
-            .and_then(|count| count.checked_add(value.tokens.cache_read_input.unknown_samples))
-            .ok_or(SelfAccountError::Unavailable)?;
+        let input_unknown = value.usage.input_tokens.unknown_samples;
         let request_count = value
             .requests
             .total_count()
             .map_err(|_| SelfAccountError::Unavailable)?;
-        let has_input_evidence = value.tokens.uncached_input.known_samples > 0
-            || value.tokens.cache_write_input.known_samples > 0
-            || value.tokens.cache_read_input.known_samples > 0
-            || input_unknown > 0;
-        let has_output_evidence =
-            value.tokens.output.known_samples > 0 || value.tokens.output.unknown_samples > 0;
+        let has_input_evidence = value.usage.input_tokens.known_samples > 0 || input_unknown > 0;
+        let has_output_evidence = value.usage.output_tokens.known_samples > 0
+            || value.usage.output_tokens.unknown_samples > 0;
         let has_wallet_known = value.wallet.known_requests > 0;
         Ok(Self {
             request_count,
@@ -185,18 +175,11 @@ impl SelfHomeTotals {
             error_count: value.requests.error_count,
             cancelled_count: value.requests.cancelled_count,
             input_tokens_known: (request_count == 0 || has_input_evidence)
-                .then(|| {
-                    value
-                        .tokens
-                        .input_known_lower_bound()
-                        .map(|amount| amount.to_string())
-                })
-                .transpose()
-                .map_err(|_| SelfAccountError::Unavailable)?,
+                .then(|| value.usage.input_tokens.known_sum.to_string()),
             input_tokens_unknown_samples: input_unknown,
             output_tokens_known: (request_count == 0 || has_output_evidence)
-                .then(|| value.tokens.output.known_sum.to_string()),
-            output_tokens_unknown_samples: value.tokens.output.unknown_samples,
+                .then(|| value.usage.output_tokens.known_sum.to_string()),
+            output_tokens_unknown_samples: value.usage.output_tokens.unknown_samples,
             wallet_currency: value
                 .wallet
                 .currency

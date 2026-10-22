@@ -4,7 +4,7 @@ use current_fixture::{AT, NOW, fixture, setup_mode};
 use cyder_database::{
     TestDatabase,
     query_v2::*,
-    statistics::{facts::*, *},
+    source28_statistics::{facts::*, *},
     terminal_v21::*,
 };
 use cyder_domain::{
@@ -18,20 +18,23 @@ macro_rules! paired {
     ($sq:ident,$pg:ident,$case:ident) => {
         #[tokio::test]
         async fn $sq() {
-            $case(TestDatabase::new_sqlite_default(concat!(stringify!($sq), ".sqlite")).await)
-                .await;
+            $case(
+                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sq), ".sqlite"))
+                    .await,
+            )
+            .await;
         }
         #[tokio::test]
-        #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
+        #[ignore = "requires owned phase2 PostgreSQL17 fixture for frozen Source28 history"]
         async fn $pg() {
             let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-            TestDatabase::validate_phase1_postgres_url(&url).unwrap();
+            cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
             TestDatabase::reset_dedicated_postgres17_schema(
                 &url,
-                "cyder_database_refactor_phase1_test",
+                cyder_database::test_support::phase2_source28_postgres::DATABASE,
                 "postgres",
             );
-            $case(TestDatabase::new_postgres(&url).await).await;
+            $case(TestDatabase::new_postgres_source16(&url).await).await;
         }
     };
 }

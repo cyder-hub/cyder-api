@@ -17,7 +17,7 @@ BEGIN;
         INSERT INTO rate_card(id,name_key,name,billing_scene,currency_code,revision,created_at,updated_at)
         VALUES(100,'self-read-price','Self read price','CONVERSATION','USD',0,1,1);
         INSERT INTO rate_card_version(id,rate_card_id,effective_from,pricing_schema_version,pricing_payload,schedule_id,canonical_sha256,created_at)
-        VALUES(101,100,1,4,'__PAYLOAD__',NULL,__DIGEST__,1);
+        VALUES(101,100,1,5,'__PAYLOAD__',NULL,__DIGEST__,1);
         INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at)
         VALUES(30,20,'CONVERSATION',31,0,1,1),(32,10,'CONVERSATION',33,0,1,1);
         INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at)

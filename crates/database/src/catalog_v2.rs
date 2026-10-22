@@ -2,6 +2,12 @@
 //! scene-owned billing. This module has no retired kind discriminator or single-card
 //! projection.
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "test_support/source28_adjustment.rs"]
+mod source28_adjustment;
+#[cfg(any(test, feature = "test-support"))]
+pub use source28_adjustment::Source28AdjustmentRepository;
+
 use crate::operation_audit::{
     DatabaseMutationAudit,
     mutation::{MutationAudit, append_mutation_audit},
@@ -1060,6 +1066,16 @@ let actual = diesel_async::RunQueryDsl::get_result::<AdjustmentRow>(diesel::sql_
         now: i64,
         audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
+        let reference_predicate = if database.backend()
+            == crate::runtime::DatabaseBackendKind::Postgres
+        {
+            "billing_json::jsonb->>'pricing_adjustment_id'=CAST($1 AS TEXT) OR billing_json::jsonb->'tool'->>'pricing_adjustment_id'=CAST($1 AS TEXT)"
+        } else {
+            "CAST(json_extract(billing_json,'$.pricing_adjustment_id') AS TEXT)=CAST($1 AS TEXT) OR CAST(json_extract(billing_json,'$.tool.pricing_adjustment_id') AS TEXT)=CAST($1 AS TEXT)"
+        };
+        let delete_query = format!(
+            "DELETE FROM pricing_adjustment WHERE id=$1 AND starts_at>$2 AND stopped_at IS NULL AND NOT EXISTS (SELECT 1 FROM request_record_data WHERE {reference_predicate})"
+        );
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
@@ -1070,9 +1086,7 @@ let locked=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE model SE
 if locked!=1{return Err(CatalogV2PersistenceError::InvalidBinding);}
 let actual = diesel_async::RunQueryDsl::get_result::<AdjustmentRow>(diesel::sql_query("SELECT id,model_id,name,description,factor_ppm,starts_at,ends_at,stopped_at,created_at FROM pricing_adjustment WHERE id=$1").bind::<BigInt,_>(adjustment_id), &mut *conn).await.optional().map_err(PersistenceError::from)?.ok_or(CatalogV2PersistenceError::InvalidBinding)?;
                         let affected = diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query(
-                                "DELETE FROM pricing_adjustment WHERE id=$1 AND starts_at>$2 AND stopped_at IS NULL AND NOT EXISTS (SELECT 1 FROM cost_component WHERE pricing_adjustment_id=$1)",
-                            )
+                            diesel::sql_query(delete_query)
                             .bind::<BigInt, _>(adjustment_id)
                             .bind::<BigInt, _>(now),
                             &mut *conn,

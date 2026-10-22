@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { database, delay, productionConsole, root, wait } from "./helpers/productionConsole.mjs";
+import { database, delay, productionConsole, initializeFx, root, wait } from "./helpers/productionConsole.mjs";
 
 const section = process.argv.includes("--section") ? process.argv[process.argv.indexOf("--section") + 1] : "audit";
 if(section==='all') {const {runAllOperationsSmoke}=await import('./fixtures/pre1OperationsAll.mjs');runAllOperationsSmoke();process.exit(0);}
@@ -18,7 +18,7 @@ assert.equal(section, "audit", "implemented sections are audit/statistics/settin
 const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
 const auditMessages = messages.operationAudit;
 const app = await productionConsole();
-const report = { result: "pending", chrome: app.version, production_router: true, sqlite_steps: 25, sections: ["audit"], checks: [], artifactDir: app.artifactDir };
+const report = { result: "pending", chrome: app.version, production_router: true, sqlite_steps: 29, sections: ["audit"], checks: [], artifactDir: app.artifactDir };
 const upstreamCalls = [];
 const upstream = createServer(async (request, response) => {
   let body = ""; for await (const part of request) body += part;
@@ -33,6 +33,7 @@ try {
   const password = "Operation audit browser administrator password 123";
   const admin = app.ok(await app.api("POST", "/api/auth/bootstrap", { password }), "bootstrap");
   const access = admin.access_token;
+  await initializeFx(app, access);
   const approve = async scope => app.ok(await app.api("POST", "/api/auth/reauth", { scope, method: "password", password }, access), "approval").approval_ticket;
   const createUser = async username => app.ok(await app.api("POST", "/api/admin/user", { username, nickname: username, currency_code: "USD", opening_balance_micros: 0, approval_ticket: await approve("user_create") }, access), "create User");
   const manager = await createUser("auditmanager"), user = await createUser("audituser");
@@ -44,12 +45,13 @@ try {
   const model = app.ok(await app.api("POST", "/api/admin/model", { provider_id: provider.id, public_name: "audit-model", upstream_model_name: "synthetic-audit-model", capabilities: ["CONVERSATION"], is_enabled: true, direct_access_enabled: true, billing_profiles: [] }, managerAccess), "manager model");
   app.ok(await app.api("POST", "/api/admin/model/batch-update", { kind: "MODEL_STATE", targets: [{ model_id: model.id, expected_revision: 0 }], patch: { is_enabled: false } }, managerAccess), "real parent and child batch");
   // Native wallet command commits, then the real read-back/synchronization fails.
+  const admissionPolicy=database(app.dbPath,"import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT * FROM user_admission_policy WHERE user_id=?',(int(sys.argv[2]),)).fetchone()));c.close()",[String(user.user.id)]);
   database(app.dbPath, String.raw`import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]); uid=int(sys.argv[2]); aid=int(sys.argv[3]);c.executescript(f"CREATE TRIGGER audit_browser_saved_fault AFTER INSERT ON credit_adjustment_receipt WHEN NEW.credit_account_id={aid} BEGIN UPDATE users SET rate_limit_rpm=2147483648 WHERE id={uid}; END;");c.close()`, [String(user.user.id), String(user.user.wallet.account_id)]);
+c=sqlite3.connect(sys.argv[1]);uid=int(sys.argv[2]);c.executescript(f"CREATE TRIGGER audit_browser_saved_fault AFTER INSERT ON credit_adjustment_receipt WHEN NEW.user_id={uid} BEGIN DELETE FROM user_admission_policy WHERE user_id={uid}; END;");c.close()`, [String(user.user.id)]);
   const walletResponse = await app.api("POST", `/api/admin/user/${user.user.id}/wallet/adjustments`, { operation_id: randomUUID(), operation: "ADD", amount_micros: 10, reason: "synthetic private reason never appears in audit" }, access);
   assert.equal(walletResponse.status, 503); assert.equal(walletResponse.code, 1548);
-  database(app.dbPath, String.raw`import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]);c.execute('DROP TRIGGER audit_browser_saved_fault');c.execute('UPDATE users SET rate_limit_rpm=NULL WHERE id=?',(int(sys.argv[2]),));c.commit();c.close()`, [String(user.user.id)]);
+  database(app.dbPath, String.raw`import sqlite3,sys,json
+c=sqlite3.connect(sys.argv[1]);c.execute('DROP TRIGGER audit_browser_saved_fault');c.execute('INSERT INTO user_admission_policy VALUES(?,?,?,?,?,?)',json.loads(sys.argv[2]));c.commit();c.close()`, [JSON.stringify(admissionPolicy)]);
   // A real successful temporary check loses its terminal append. After a real
   // process restart it is settled UNKNOWN, with no repeat upstream execution.
   database(app.dbPath, String.raw`import sqlite3,sys

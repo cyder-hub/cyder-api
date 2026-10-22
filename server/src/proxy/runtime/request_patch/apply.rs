@@ -282,43 +282,99 @@ pub(crate) fn apply_request_patches_with_context(
     request_patches: &[RuntimeResolvedRequestPatch],
     protection: RequestPatchProtectionContext,
 ) -> Result<(), ProxyError> {
+    apply_request_patches_with_observer(data, url, headers, request_patches, protection, None)
+}
+
+pub(crate) fn apply_request_patches_with_observer(
+    data: &mut Value,
+    url: &mut Url,
+    headers: &mut HeaderMap,
+    request_patches: &[RuntimeResolvedRequestPatch],
+    protection: RequestPatchProtectionContext,
+    observer: Option<&RequestEvidenceHandle>,
+) -> Result<(), ProxyError> {
     let identity_before = project_request_semantic_identity(data);
     for rule in request_patches {
-        if validate_reserved_target_for_context(protection, rule.placement, &rule.target).is_err() {
-            return Err(patch_error(format!(
-                "{} targets reserved {:?} path '{}'",
+        let result = (|| -> Result<(), ProxyError> {
+            if validate_reserved_target_for_context(protection, rule.placement, &rule.target)
+                .is_err()
+            {
+                return Err(patch_error(format!(
+                    "{} targets reserved {:?} path '{}'",
+                    rule.source_label(),
+                    rule.placement,
+                    rule.target
+                )));
+            }
+            debug!(
+                "Applying request patch {} to {:?} '{}'",
                 rule.source_label(),
                 rule.placement,
                 rule.target
-            )));
-        }
-        debug!(
-            "Applying request patch {} to {:?} '{}'",
-            rule.source_label(),
-            rule.placement,
-            rule.target
-        );
-        match rule.placement {
-            RequestPatchPlacement::Header => apply_header_request_patch(headers, rule)?,
-            RequestPatchPlacement::Query => apply_query_request_patch(url, rule)?,
-            RequestPatchPlacement::Body => {
-                let segments = parse_json_pointer_segments(&rule.target)?;
-                match rule.operation {
-                    RequestPatchOperation::Set => {
-                        let mut value = Some(parse_request_patch_value(rule)?);
-                        set_body_pointer_value(data, &segments, &rule.target, &mut value)?;
-                    }
-                    RequestPatchOperation::Remove => {
-                        remove_body_pointer_value(data, &segments, &rule.target)?;
+            );
+            match rule.placement {
+                RequestPatchPlacement::Header => apply_header_request_patch(headers, rule)?,
+                RequestPatchPlacement::Query => apply_query_request_patch(url, rule)?,
+                RequestPatchPlacement::Body => {
+                    let segments = parse_json_pointer_segments(&rule.target)?;
+                    match rule.operation {
+                        RequestPatchOperation::Set => {
+                            let mut value = Some(parse_request_patch_value(rule)?);
+                            set_body_pointer_value(data, &segments, &rule.target, &mut value)?;
+                        }
+                        RequestPatchOperation::Remove => {
+                            remove_body_pointer_value(data, &segments, &rule.target)?;
+                        }
                     }
                 }
             }
+
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if let Some(observer) = observer {
+                let (_, version, _) = runtime_patch_source_identity(&rule.source);
+                let failed = cyder_domain::request_evidence::v22::FactIdV22::try_new(version)
+                    .ok()
+                    .zip(rule.source_rule_ordinal)
+                    .map(|(version_id, rule_ordinal)| {
+                        cyder_domain::request_evidence::v22::PatchRuleReferenceV22 {
+                            version_id,
+                            rule_ordinal,
+                        }
+                    });
+                observer.record_patch_application_v22(
+                    cyder_domain::request_evidence::v22::PatchApplicationResultV22::Failed,
+                    failed,
+                );
+            }
+            return Err(error);
         }
     }
-    validate_projected_semantic_identity_unchanged(&identity_before, data).map_err(|error| {
-        patch_error(format!(
-            "Request Patch changed protected semantic identity: {error}"
-        ))
-    })?;
+    let identity_result = validate_projected_semantic_identity_unchanged(&identity_before, data)
+        .map_err(|error| {
+            patch_error(format!(
+                "Request Patch changed protected semantic identity: {error}"
+            ))
+        });
+    if let Err(error) = identity_result {
+        if let Some(observer) = observer {
+            observer.record_patch_application_v22(
+                cyder_domain::request_evidence::v22::PatchApplicationResultV22::Failed,
+                None,
+            );
+        }
+        return Err(error);
+    }
+    if let Some(observer) = observer {
+        observer.record_patch_application_v22(
+            if request_patches.is_empty() {
+                cyder_domain::request_evidence::v22::PatchApplicationResultV22::NotNeeded
+            } else {
+                cyder_domain::request_evidence::v22::PatchApplicationResultV22::Applied
+            },
+            None,
+        );
+    }
     Ok(())
 }

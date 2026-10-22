@@ -67,8 +67,11 @@ fn sqlite_current_diesel_schema_queries_registered_user_tables() {
     );
     assert!(
         sqlite::credit_account::table
-            .select((sqlite::credit_account::id, sqlite::credit_account::user_id))
-            .load::<(i64, i64)>(&mut db)
+            .select((
+                sqlite::credit_account::user_id,
+                sqlite::credit_account::currency_code
+            ))
+            .load::<(i64, String)>(&mut db)
             .unwrap()
             .is_empty()
     );
@@ -76,7 +79,7 @@ fn sqlite_current_diesel_schema_queries_registered_user_tables() {
         sqlite::request_record::table
             .select((
                 sqlite::request_record::user_id,
-                sqlite::request_record::username_snapshot,
+                sqlite::request_record::requested_model_name,
             ))
             .load::<(i64, Option<String>)>(&mut db)
             .unwrap()
@@ -95,7 +98,7 @@ fn sqlite_current_diesel_schema_queries_registered_user_tables() {
 }
 
 #[test]
-#[ignore = "requires the dedicated PostgreSQL 18 User login database"]
+#[ignore = "requires the dedicated PostgreSQL17 User login test database"]
 fn postgres_current_diesel_schema_queries_registered_user_tables() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
@@ -149,10 +152,10 @@ fn postgres_current_diesel_schema_queries_registered_user_tables() {
     assert!(
         postgres::credit_account::table
             .select((
-                postgres::credit_account::id,
                 postgres::credit_account::user_id,
+                postgres::credit_account::currency_code,
             ))
-            .load::<(i64, i64)>(&mut db)
+            .load::<(i64, String)>(&mut db)
             .unwrap()
             .is_empty()
     );
@@ -160,7 +163,7 @@ fn postgres_current_diesel_schema_queries_registered_user_tables() {
         postgres::request_record::table
             .select((
                 postgres::request_record::user_id,
-                postgres::request_record::username_snapshot,
+                postgres::request_record::requested_model_name,
             ))
             .load::<(i64, Option<String>)>(&mut db)
             .unwrap()

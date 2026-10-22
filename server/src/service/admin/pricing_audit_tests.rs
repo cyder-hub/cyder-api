@@ -2,7 +2,7 @@ use super::*;
 use cyder_domain::{
     cost::{
         pricing_schedule::{BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1},
-        rate_card::v4::PricingPayloadV4,
+        rate_card::v5::PricingPayloadV5,
     },
     model::BillingScene,
     user::UserOperation,
@@ -10,7 +10,7 @@ use cyder_domain::{
 use diesel::{QueryableByName, sql_types::Text};
 use model::audit_tests::{actor, current_database};
 use pricing_schedule::CreatePricingScheduleInput;
-use rate_card::CreateRateCardV4Input;
+use rate_card::CreateRateCardV5Input;
 
 #[derive(QueryableByName)]
 struct Row {
@@ -67,12 +67,12 @@ async fn contract(is_schedule: bool) {
                 .map(|value| value.id)
                 .map_err(|error| error.to_string())
         } else {
-            let pricing: PricingPayloadV4 = serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE",
-                "base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":1,"pricing_quantity":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap();
+            let pricing: PricingPayloadV5 = serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE",
+                "base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap();
             rate_card::RateCardAdminService::new(runner)
-                .create_v4_audited(
+                .create_v5_audited(
                     &current_actor,
-                    CreateRateCardV4Input {
+                    CreateRateCardV5Input {
                         name: "Private rate".into(),
                         description: None,
                         scene: BillingScene::Conversation,
@@ -119,7 +119,7 @@ async fn contract(is_schedule: bool) {
         );
     } else {
         assert_eq!(
-            cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::list(
+            cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::list(
                 &db.runtime(),
                 now
             )

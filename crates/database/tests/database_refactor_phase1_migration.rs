@@ -177,8 +177,11 @@ fn phase1_current_diesel_schemas_match_the_independent_manifest() {
     ))
     .unwrap();
     for (backend, schema) in [
-        ("sqlite", include_str!("../src/schema/sqlite.rs")),
-        ("postgres", include_str!("../src/schema/postgres.rs")),
+        ("sqlite", include_str!("../src/schema/source28_sqlite.rs")),
+        (
+            "postgres",
+            include_str!("../src/schema/source28_postgres.rs"),
+        ),
     ] {
         let mut tables = std::collections::BTreeMap::new();
         for block in schema.split("diesel::table! {").skip(1) {
@@ -224,9 +227,9 @@ fn phase1_current_diesel_schemas_match_the_independent_manifest() {
 
 #[tokio::test]
 async fn sqlite_current_28_real_startup_accepts_source_prefix_and_refuses_invalid_registration() {
-    let db = TestDatabase::new_sqlite_default("phase1-current-entry.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-current-entry.sqlite").await;
     // The empty historical16 fixture exercises the previously supported prefix.
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     let data = phase1::source_fingerprints(&db);
     assert_eq!(data.len(), 73);
     assert_eq!(
@@ -236,13 +239,13 @@ async fn sqlite_current_28_real_startup_accepts_source_prefix_and_refuses_invali
         ),
         ["20261014120000"]
     );
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     assert_eq!(phase1::source_fingerprints(&db), data);
     db.execute_batch("DELETE FROM __diesel_schema_migrations WHERE version='20261012090000'")
         .await
         .unwrap();
     assert!(
-        db.upgrade_to_current_boundary_for_test()
+        db.upgrade_to_phase1_boundary_for_test()
             .unwrap_err()
             .contains("non-contiguous")
     );
@@ -253,7 +256,7 @@ async fn sqlite_current_28_real_startup_accepts_source_prefix_and_refuses_invali
         "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version",
     );
     assert!(
-        db.upgrade_to_current_boundary_for_test()
+        db.upgrade_to_phase1_boundary_for_test()
             .unwrap_err()
             .contains("unknown")
     );
@@ -322,7 +325,7 @@ async fn sqlite_28_empty_database_reaches_exact_target_and_restart_is_read_only(
 
 #[tokio::test]
 async fn sqlite_28_nonempty_upgrade_preserves_configuration_and_resets_only_approved_data() {
-    let db = TestDatabase::new_sqlite_default("phase1-upgrade.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-upgrade.sqlite").await;
     phase1::seed_source27(&db).await;
     phase1::seed_conversion_timeline(&db).await;
     let before = phase1::source_fingerprints(&db);
@@ -388,7 +391,7 @@ async fn sqlite_28_nonempty_upgrade_preserves_configuration_and_resets_only_appr
 
 #[tokio::test]
 async fn sqlite_28_upgrade_preserves_empty_provider_mask_segments() {
-    let db = TestDatabase::new_sqlite_default("phase1-short-provider-masks.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-short-provider-masks.sqlite").await;
     assert_empty_provider_mask_segments_survive_upgrade(db).await;
 }
 
@@ -428,7 +431,7 @@ async fn assert_empty_provider_mask_segments_survive_upgrade(db: TestDatabase) {
     let before = phase1::rows(&db, retained);
     assert_eq!(before.len(), 8);
 
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     assert_eq!(
         phase1::rows(
             &db,
@@ -445,7 +448,7 @@ async fn assert_empty_provider_mask_segments_survive_upgrade(db: TestDatabase) {
         ["20261014120000"]
     );
     let target = phase1::source_fingerprints(&db);
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     assert_eq!(phase1::source_fingerprints(&db), target);
     db.runtime().close_and_drain().await;
 }
@@ -459,7 +462,7 @@ async fn sqlite_28_all_five_failures_restore_source_and_allow_old_contract_write
         Phase1MigrationFailure::BeforeConstraintsRestore,
         Phase1MigrationFailure::BeforeRegistration,
     ] {
-        let db = TestDatabase::new_sqlite_default("phase1-rollback.sqlite").await;
+        let db = TestDatabase::new_sqlite_source16_default("phase1-rollback.sqlite").await;
         phase1::seed_source27(&db).await;
         phase1::seed_conversion_timeline(&db).await;
         let before = phase1::source_fingerprints(&db);
@@ -536,7 +539,7 @@ async fn sqlite_28_restart_refuses_changed_catalog_and_down_refuses_lossy_restor
 
 #[tokio::test]
 async fn sqlite_28_constraints_reject_wrong_owners_calendar_bindings_and_history_changes() {
-    let db = TestDatabase::new_sqlite_default("phase1-constraints.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-constraints.sqlite").await;
     phase1::seed_source27(&db).await;
     phase1::seed_conversion_timeline(&db).await;
     db.apply_phase1_sqlite_for_test(1_800_000_000_000, Phase1MigrationFailure::None)
@@ -675,7 +678,7 @@ INSERT INTO cost_component(request_record_id,component_ordinal,status,billing_mo
         db.apply_phase1_sqlite_for_test(1_800_000_000_020, Phase1MigrationFailure::None)
     };
     assert!(!repeated.unwrap());
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     assert_eq!(phase1::source_fingerprints(&db), populated);
     if !postgres {
         assert_eq!(
@@ -717,7 +720,7 @@ async fn sqlite_phase1_preparation_empty_has_only_default_settings_and_no_writes
 
 #[tokio::test]
 async fn sqlite_phase1_preparation_maps_identity_times_limits_and_resets_exactly() {
-    let db = TestDatabase::new_sqlite_default("phase1-prepare.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-prepare.sqlite").await;
     phase1::seed_source27(&db).await;
     db.execute_batch("UPDATE users SET rate_limit_rpm=13,max_concurrent_requests=7 WHERE username='chen'; UPDATE credit_balance_projection SET revision=9223372036854775807 WHERE credit_account_id=80; INSERT INTO credit_replenishment_plan(id,credit_account_id,revision,enabled,next_scheduled_at,created_at,updated_at) VALUES(9700,80,6,FALSE,NULL,1,1); INSERT INTO credit_replenishment_plan_version(id,plan_id,version_no,schema_version,mode,amount_picos,cap_amount_picos,interval_kind,timezone,effective_from,created_at) VALUES(9701,9700,1,1,'TOP_UP_TO',1000000,NULL,'DAILY','UTC',1,1); BEGIN; INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at) VALUES(9702,1,9703,'phase1-required-scenes',0,1,1); INSERT INTO model_version(id,model_id,provider_id,version_no,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at) VALUES(9703,9702,1,1,'phase1-required-scenes','fixture-upstream',TRUE,TRUE,1); INSERT INTO model_version_capability VALUES(9703,'CONVERSATION'),(9703,'CONVERSATION_IMAGE_OUTPUT'),(9703,'COUNT_TOKENS'); COMMIT;").await.unwrap();
     let before = phase1::source_fingerprints(&db);
@@ -851,7 +854,7 @@ async fn sqlite_phase1_preparation_rejects_noncontiguous_source_markers() {
 
 #[tokio::test]
 async fn sqlite_phase1_preparation_failure_and_id_collision_roll_back_source() {
-    let db = TestDatabase::new_sqlite_default("phase1-prepare-failure.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-prepare-failure.sqlite").await;
     phase1::seed_source27(&db).await;
     let before = phase1::source_fingerprints(&db);
     assert!(
@@ -876,7 +879,7 @@ async fn sqlite_phase1_preparation_failure_and_id_collision_roll_back_source() {
 
 #[tokio::test]
 async fn sqlite_phase1_preparation_refuses_auth_time_and_changed_revision_overflow() {
-    let db = TestDatabase::new_sqlite_default("phase1-prepare-overflow.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-prepare-overflow.sqlite").await;
     phase1::seed_source27(&db).await;
     db.execute_batch("UPDATE user_auth_session SET idle_expires_at=9223372036854776,absolute_expires_at=9223372036854776 WHERE id=9502").await.unwrap();
     let before = phase1::source_fingerprints(&db);
@@ -913,7 +916,7 @@ async fn sqlite_phase1_preparation_refuses_unapproved_reference_into_reset_set()
 
 #[tokio::test]
 async fn sqlite_phase1_preparation_refuses_broken_key_pointer_without_selecting_max() {
-    let db = TestDatabase::new_sqlite_default("phase1-prepare-pointer.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-prepare-pointer.sqlite").await;
     phase1::seed_source27(&db).await;
     // Malformed historical input is deliberately installed through the
     // connection-owned fixture API; production constraints stay enabled.
@@ -932,7 +935,7 @@ async fn sqlite_phase1_preparation_refuses_broken_key_pointer_without_selecting_
 
 #[tokio::test]
 async fn sqlite_nonempty_source_covers_preservation_and_reset_domains() {
-    let db = TestDatabase::new_sqlite_default("phase1-source.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-source.sqlite").await;
     phase1::seed_source27(&db).await;
     phase1::assert_source27(&db);
     phase1::assert_seed_coverage(&db);
@@ -945,7 +948,7 @@ async fn sqlite_nonempty_source_covers_preservation_and_reset_domains() {
 
 #[tokio::test]
 async fn sqlite_phase1_conversion_stages_retained_versions_and_explains_all_discards() {
-    let db = TestDatabase::new_sqlite_default("phase1-conversion.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-conversion.sqlite").await;
     phase1::seed_source27(&db).await;
     phase1::seed_conversion_timeline(&db).await;
     let before = phase1::source_fingerprints(&db);
@@ -1060,7 +1063,7 @@ async fn sqlite_phase1_conversion_stages_retained_versions_and_explains_all_disc
 
 #[tokio::test]
 async fn sqlite_phase1_conversion_hash_failure_rolls_back_all_preparation() {
-    let db = TestDatabase::new_sqlite_default("phase1-conversion-fault.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-conversion-fault.sqlite").await;
     phase1::seed_source27(&db).await;
     db.execute_batch("UPDATE rate_card_version SET canonical_sha256=X'0000000000000000000000000000000000000000000000000000000000000000' WHERE id=(SELECT MIN(id) FROM rate_card_version WHERE pricing_schema_version=3)").await.unwrap();
     let before = phase1::source_fingerprints(&db);
@@ -1075,7 +1078,7 @@ async fn sqlite_phase1_conversion_hash_failure_rolls_back_all_preparation() {
 
 #[tokio::test]
 async fn sqlite_phase1_conversion_calendar_hash_failure_preserves_source_and_protection() {
-    let db = TestDatabase::new_sqlite_default("phase1-calendar-fault.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("phase1-calendar-fault.sqlite").await;
     phase1::seed_source27(&db).await;
     phase1::seed_conversion_timeline(&db).await;
     let protection=phase1::rows(&db,"SELECT sql AS value FROM sqlite_master WHERE name='trg_pricing_schedule_version_immutable_update'")[0].clone();
@@ -1136,7 +1139,7 @@ async fn postgres17_current_28_accepts_the_supported_earlier_prefix() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     assert_eq!(
         phase1::rows(
             &db,
@@ -1144,7 +1147,7 @@ async fn postgres17_current_28_accepts_the_supported_earlier_prefix() {
         ),
         ["16"]
     );
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     let target = phase1::source_fingerprints(&db);
     assert_eq!(target.len(), 73);
     assert_eq!(
@@ -1161,7 +1164,7 @@ async fn postgres17_current_28_accepts_the_supported_earlier_prefix() {
         ),
         ["20261014120000"]
     );
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     assert_eq!(phase1::source_fingerprints(&db), target);
     db.runtime().close_and_drain().await;
 }
@@ -1176,20 +1179,20 @@ async fn postgres17_current_28_real_startup_preserves_restart_and_registration_g
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     phase1::seed_source27(&db).await;
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     let data = phase1::source_fingerprints(&db);
     let catalog = db.phase1_postgres_catalog_for_test().unwrap();
     assert_eq!(data.len(), 73);
-    db.upgrade_to_current_boundary_for_test().unwrap();
+    db.upgrade_to_phase1_boundary_for_test().unwrap();
     assert_eq!(phase1::source_fingerprints(&db), data);
     assert_eq!(db.phase1_postgres_catalog_for_test().unwrap(), catalog);
     db.execute_batch("DELETE FROM __diesel_schema_migrations WHERE version='20261012090000'")
         .await
         .unwrap();
     assert!(
-        db.upgrade_to_current_boundary_for_test()
+        db.upgrade_to_phase1_boundary_for_test()
             .unwrap_err()
             .contains("non-contiguous")
     );
@@ -1217,7 +1220,7 @@ async fn postgres17_28_invalid_source_and_lossy_down_are_atomic() {
             "cyder_database_refactor_phase1_test",
             "postgres",
         );
-        let db = TestDatabase::new_postgres(&url).await;
+        let db = TestDatabase::new_postgres_source16(&url).await;
         phase1::seed_source27(&db).await;
         db.execute_batch(sql).await.unwrap();
         let data = phase1::source_fingerprints(&db);
@@ -1273,7 +1276,7 @@ async fn postgres17_28_all_five_failures_restore_schema_and_source() {
             "cyder_database_refactor_phase1_test",
             "postgres",
         );
-        let db = TestDatabase::new_postgres(&url).await;
+        let db = TestDatabase::new_postgres_source16(&url).await;
         phase1::seed_source27(&db).await;
         phase1::seed_conversion_timeline(&db).await;
         let data = phase1::source_fingerprints(&db);
@@ -1324,7 +1327,7 @@ async fn postgres17_28_upgrade_preserves_empty_provider_mask_segments() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     assert_empty_provider_mask_segments_survive_upgrade(db).await;
 }
 
@@ -1338,7 +1341,7 @@ async fn postgres17_28_constraints_and_restart() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     phase1::seed_source27(&db).await;
     phase1::seed_conversion_timeline(&db).await;
     db.apply_phase1_postgres_for_test(1_800_000_000_000, Phase1MigrationFailure::None)
@@ -1371,7 +1374,7 @@ async fn postgres17_28_empty_and_nonempty_upgrade() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     phase1::seed_source27(&db).await;
     phase1::seed_conversion_timeline(&db).await;
     let source = phase1::source_fingerprints(&db);
@@ -1445,7 +1448,7 @@ async fn postgres17_nonempty_source_is_pinned_to_27() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     phase1::seed_source27(&db).await;
     phase1::assert_source27(&db);
     phase1::assert_seed_coverage(&db);

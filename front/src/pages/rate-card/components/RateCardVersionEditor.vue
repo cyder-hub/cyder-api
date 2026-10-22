@@ -33,8 +33,8 @@ import {
   type EditablePriceBand,
   type EditablePriceItem,
 } from "../composables/pricingProfileEditor";
-import type { PricingProfileV4EditorState } from "../composables/pricingProfileV4Editor";
-import { addPricingTier as addTier } from "../composables/pricingProfileV4Editor";
+import type { PricingProfileV5EditorState } from "../composables/pricingProfileV5Editor";
+import { addPricingTier as addTier } from "../composables/pricingProfileV5Editor";
 import { usePricingQuantityText } from "../composables/pricingQuantity";
 import RateCardSchedulePicker from "./RateCardSchedulePicker.vue";
 import RateCardSpecPriceEditor from "./RateCardSpecPriceEditor.vue";
@@ -44,17 +44,13 @@ const props = defineProps<{
   currency: string;
   disabled?: boolean;
 }>();
-const editor = defineModel<PricingProfileV4EditorState>({ required: true });
+const editor = defineModel<PricingProfileV5EditorState>({ required: true });
 const selectorToAdd = ref("");
 const expandedSpec = ref<string[]>([]);
 const quantityText = usePricingQuantityText();
 
 function quantityLabel(item: EditablePriceItem): string {
-  const quantity = Number(item.pricingQuantity);
-  return quantityText(
-    item.selectorId,
-    Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1,
-  );
+  return quantityText(item.selectorId);
 }
 const bands = computed(() => [editor.value.base, ...editor.value.tiers]);
 const availableSelectors = computed(() =>

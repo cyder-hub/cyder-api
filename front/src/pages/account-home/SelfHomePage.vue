@@ -16,7 +16,7 @@ import { Loader2, RefreshCw } from "lucide-vue-next";
 import type { SelfHomeStatistics, SelfHomeTotals, SelfOverview } from "@/services/types/self";
 import { toastController } from "@/services/uiFeedback";
 import { copyText } from "@/utils/clipboard";
-import { formatIntegerString } from "@/utils/exactAmounts";
+import { formatIntegerString, formatPicoAmountString } from "@/utils/exactAmounts";
 import { knownTokenTotal, selfBaseUrls, selfTrendSeries, tokenEvidenceIncomplete, walletText, type SelfTrendMetric } from "./homePresentation";
 
 const { t, locale } = useAppI18n();
@@ -143,7 +143,7 @@ async function copyBase(url: string): Promise<void> {
     <section v-if="overview" class="rounded-lg border border-gray-200 bg-white p-4 sm:p-5" data-self-overview>
       <h2 class="text-base font-semibold text-gray-900">{{ t("selfHome.account") }}</h2>
       <dl class="mt-3 grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-        <div><dt class="text-xs text-gray-500">{{ t("selfHome.balance") }}</dt><dd class="mt-1 font-semibold tabular-nums text-gray-900">{{ overview.currency }} {{ overview.balance }}</dd></div>
+        <div><dt class="text-xs text-gray-500">{{ t("selfHome.balance") }}</dt><dd class="mt-1 font-semibold tabular-nums text-gray-900">{{ formatPicoAmountString(overview.balance_picos, overview.currency) }}</dd></div>
         <div><dt class="text-xs text-gray-500">{{ t("selfHome.keys") }}</dt><dd class="mt-1 font-medium tabular-nums">{{ integer(overview.key_count) }} / {{ integer(overview.max_keys_per_user) }}</dd></div>
         <div><dt class="text-xs text-gray-500">{{ t("selfHome.resources") }}</dt><dd class="mt-1 font-medium tabular-nums">{{ t("selfHome.providerModelCount", { providers: overview.visible_provider_count, models: overview.visible_model_count }) }}</dd></div>
         <div><dt class="text-xs text-gray-500">{{ t("selfHome.rpm") }}</dt><dd class="mt-1 font-medium">{{ overview.rate_limit_rpm === null ? t("selfHome.unlimited") : integer(overview.rate_limit_rpm) }}</dd></div>

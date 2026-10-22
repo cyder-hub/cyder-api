@@ -32,7 +32,7 @@ async fn price_simulation_http_rejects_unknown_fields_limits_and_returns_exact_d
     db.execute_batch(format!("BEGIN; INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(3,1,TRUE,'QUEUE',2,'DEEPSEEK',2,'{}'); UPDATE provider SET current_version_id=3,revision=1,updated_at=2 WHERE id=1; COMMIT;",config.to_string().replace('\'',"''"))).await.unwrap();
     let state = create_test_app_state(db.clone()).await;
     let router = create_price_simulation_router().with_state(state.clone());
-    let pricing = json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":7,"pricing_quantity":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null});
+    let pricing = json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":"0","items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":"7"},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null});
     let draft = json!({"scene":"CONVERSATION","currency":"USD","pricing_at":1,"pricing_payload":pricing,"schedule_id":null,"usage":{}});
     let model = json!({"expected_model_revision":0,"expected_profile_revision":0,"scene":"CONVERSATION","pricing_at":10,"usage":{"quantities":[{"key":cyder_domain::usage::v2::TOKEN_INPUT_STANDARD,"value":{"state":"KNOWN","quantity":"3"}}]}});
     for (body, status) in [
@@ -144,12 +144,11 @@ fn price_simulation_openapi_matches_closed_requests_response_and_string_amounts(
             Some(false)
         );
     }
-    for name in [
-        "quantity",
-        "unit_amount_picos",
-        "pricing_quantity",
-        "amount_picos",
-    ] {
+    assert!(
+        rate["components"]["schemas"]["PriceSimulationLine"]["properties"]["pricing_quantity"]
+            .is_null()
+    );
+    for name in ["quantity", "unit_amount_picos", "amount_picos"] {
         assert_eq!(
             rate["components"]["schemas"]["PriceSimulationLine"]["properties"][name]["type"]
                 .as_str(),

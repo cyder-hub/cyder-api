@@ -39,14 +39,14 @@ The codebase already has:
 - Ollama deployments are connected through the ordinary `OPENAI_COMPATIBLE` Source recipe; they do not add a fifth wire family or branded runtime path
 - deep protocol transformation, including streaming/tool/reasoning/multimodal paths
 - provider/model/User management, with API Keys issued beneath Users
-- single-target Logical Models with renameable public names, four-protocol base-name directory/execution, group-based logical/physical authorization, and immutable Evidence V13 identity snapshots
+- single-target Logical Models with renameable public names, four-protocol base-name directory/execution, group-based logical/physical authorization, and immutable version-bound historical model identity
 - User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry and credential state remain Key-scoped
 - admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
 - seven personal console pages: Home, Records, Statistics, Credit, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
 - whole-request personal statistics directly from retained facts, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 28-step paired SQLite/PostgreSQL migration chain; frozen step 27 removes 29 derived tables and retains the historical 85-table/766-column source; step 28 applies the approved phase-one JSON/config conversion and one-time 27-table request/financial reset, zeros wallet projections and disables retained plans, reaching 73 business tables/667 columns (maximum 27 columns)
-- immutable UsageFact evidence for billable gateway operations, with current Evidence V21 User attribution, RatingContext V6, CostFact V7 and Settlement V3
-- Pricing V4 JSON Rate Cards, schema-1 JSON shared calendars, model-owned immutable Pricing Adjustments, retained FX and new immutable CostFacts, cost analysis, and User-wallet monetary governance
+- a 29-step paired SQLite/PostgreSQL migration chain: frozen step 27 retains the historical 85-table/766-column source; frozen step 28 reaches 73/667; step 29 applies the approved 26-table request/financial reset and 20-table retirement, reaching 55 business tables/489 columns (maximum 28)
+- native immutable Evidence V22 in request_record/request_record_data/request_record_tool/request_artifact (28/28/12/14 columns), with saved usage/pricing JSON, ordinary-column summaries, atomic User-wallet debit and exact three-view USD shares
+- Pricing V5 JSON Rate Cards with fixed units of one million Tokens and one Image/Request, USD/CNY, schema-1 calendars, immutable model-owned adjustments, one shared rational USD/CNY fact history and User-owned wallet/plan governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
 - fixed 12-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
@@ -80,11 +80,20 @@ recreate the retired request bundle contract.
 
 When deciding what to build next, bias toward those areas.
 
-Current phase-one upgrade and complete DB/Artifact backup/rollback behavior are documented in
-[`docs/database-refactor-phase1-upgrade.md`](docs/database-refactor-phase1-upgrade.md).
-Existing model scenes become `VALUATION_ONLY` with no card; new models default to
-`COST_ONLY` with no card, and missing prices remain Unknown. Provider balance queries
-use fixed DeepSeek/OpenRouter/SiliconFlow strategies; no editable balance configuration.
+Current upgrade and matched program/UI/config/Secret/DB/Artifact recovery are documented in
+[`docs/database-refactor-phase2-upgrade.md`](docs/database-refactor-phase2-upgrade.md).
+Step 29 revokes all old browser sessions, zeros User wallets and disables retained
+plans while preserving Source28 model modes/card bindings, calendars and adjustments.
+Only upgrades crossing historical step 28 apply its `VALUATION_ONLY`/no-card reset;
+new models default to `COST_ONLY` with no card and missing prices stay Unknown.
+No effective USD/CNY fact blocks model dispatch in all four accounting modes;
+initialize it through the FX management flow. Current wallet caches use User-owned
+`credit_balance:v3`; a posted zero is known independently of settlement completeness.
+PostgreSQL exact catalog recovery requires the verified physical backup/WAL path;
+logical dumps are not an equivalent restore for this boundary. Historical step 28
+behavior remains in [the phase-one guide](docs/database-refactor-phase1-upgrade.md).
+Provider balance queries use fixed DeepSeek/OpenRouter/SiliconFlow strategies;
+no editable balance configuration.
 
 ## Tech Stack
 

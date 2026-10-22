@@ -72,7 +72,7 @@ fn profile(amount: i64) -> PriceProfileV2 {
 
 #[tokio::test]
 async fn relational_schedule_roundtrip_cas_and_mixed_rate_history() {
-    let db = TestDatabase::new_sqlite_default("periodic-pricing-repository.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("periodic-pricing-repository.sqlite").await;
     let runtime = db.runtime();
     let root = PricingScheduleRootV1 {
         id: 100,
@@ -419,7 +419,7 @@ async fn relational_schedule_roundtrip_cas_and_mixed_rate_history() {
 
 #[tokio::test]
 async fn dispatch_pricing_does_not_rebuild_retained_or_cancelled_version_graphs() {
-    let db = TestDatabase::new_sqlite_default("pricing-bounded-read.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("pricing-bounded-read.sqlite").await;
     let runtime = db.runtime();
     let pricing = ValidatedPricingPayloadV2::try_new(
         BillingScene::Conversation,
@@ -506,7 +506,7 @@ async fn dispatch_pricing_does_not_rebuild_retained_or_cancelled_version_graphs(
 
 #[tokio::test]
 async fn referenced_first_future_version_cannot_be_cancelled() {
-    let db = TestDatabase::new_sqlite_default("periodic-pricing-cancel.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("periodic-pricing-cancel.sqlite").await;
     let runtime = db.runtime();
     let root = PricingScheduleRootV1 {
         id: 700,

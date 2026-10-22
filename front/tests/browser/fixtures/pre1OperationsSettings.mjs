@@ -7,7 +7,7 @@ import { productionConsole, database, delay, wait, root } from "../helpers/produ
 export async function runSettingsSmoke() {
   const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
   const m = messages.operationsSettings, app = await productionConsole();
-  const report = { result: "pending", chrome: app.version, production_router: true, sqlite_steps: 25, sections: ["settings"], checks: [], artifactDir: app.artifactDir };
+  const report = { result: "pending", chrome: app.version, production_router: true, sqlite_steps: 29, sections: ["settings"], checks: [], artifactDir: app.artifactDir };
   let connections = 0;
   const receiver = createServer(socket => { connections++; socket.destroy(); });
   await new Promise(resolve => receiver.listen(0, "127.0.0.1", resolve));
@@ -20,7 +20,7 @@ c=sqlite3.connect(sys.argv[1]); row=c.execute('SELECT revision,settings_payload,
     const password = "Notification settings browser administrator password 123";
     const admin = app.ok(await app.api("POST", "/api/auth/bootstrap", { password }), "bootstrap"), access = admin.access_token;
     const fx = app.ok(await app.api("GET", "/api/admin/fx-rates/status", undefined, access), "FX status");
-    app.ok(await app.api("PUT", "/api/admin/fx-rates/automatic-source", { expected_revision: fx.source_state.revision, enabled: false }, access), "disable unused automatic FX fixture");
+    assert.equal(fx.automatic_enabled, false);
     const approve = async scope => app.ok(await app.api("POST", "/api/auth/reauth", { scope, method: "password", password }, access), "approval").approval_ticket;
     const createUser = async username => app.ok(await app.api("POST", "/api/admin/user", { username, nickname: username, currency_code: "USD", opening_balance_micros: 0, approval_ticket: await approve("user_create") }, access), "User creation");
     const manager = await createUser("notificationmanager"), user = await createUser("notificationuser");
@@ -30,7 +30,7 @@ c=sqlite3.connect(sys.argv[1]); row=c.execute('SELECT revision,settings_payload,
     page = await app.tab(); await page.viewport(1440, 1000); await page.login("admin", password);
     await page.navigate("/app/admin/settings"); await page.wait("Boolean(document.querySelector('[data-notification-settings-entry]'))", "admin settings entry");
     await page.click("[data-notification-settings-entry] button"); await page.wait("Boolean(document.querySelector('#notification-test'))", "dedicated notification settings page");
-    const initial = snapshot(); assert.equal(initial.steps, 25); assert.equal(initial.revision, 1);
+    const initial = snapshot(); assert.equal(initial.steps, 29); assert.equal(initial.revision, 1);
     await page.click("#notification-test"); await page.wait(`document.querySelector('[data-notification-error] [role=alert]')?.textContent === ${JSON.stringify(m.errors.notAdmitted)}`, "unconfigured test feedback");
     assert.equal(snapshot().admissions, initial.admissions + 1); assert.equal(connections, 0);
     report.checks.push("unconfigured test durably reports not admitted with zero I/O");

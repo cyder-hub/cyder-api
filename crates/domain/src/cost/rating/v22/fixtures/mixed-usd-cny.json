@@ -1,0 +1,19 @@
+{
+  "description": "Independent half-up oracle: primary 2 tokens at 1 pico/token and 1.5x; tool 5 tokens at 1 CNY pico/token; 1 USD = 3/2 CNY; both modes WALLET_AND_COST, wallet CNY.",
+  "expected": {
+    "pricing": "6",
+    "cost": "6",
+    "wallet": "10",
+    "pricing_usd": "6",
+    "cost_usd": "6",
+    "wallet_usd": "7",
+    "primary_pricing_usd": "3",
+    "tool_pricing_usd": "3",
+    "primary_cost_usd": "3",
+    "tool_cost_usd": "3",
+    "primary_wallet_usd": "3",
+    "tool_wallet_usd": "4",
+    "tool_wallet": "5",
+    "cost_debit": "-10"
+  }
+}

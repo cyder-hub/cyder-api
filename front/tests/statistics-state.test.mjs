@@ -72,7 +72,7 @@ test("applied URL selection round-trips without browser timezone or draft values
       start_offset_seconds: -14_400, end_offset_seconds: -18_000,
     },
     filters:{physical_model_id:"91",provider_id:"2",user_id:"7",api_key_id:"9223372036854775807",protocol:"ANTHROPIC"},
-    metric:"WALLET_DEBIT",view:"REQUEST",grouping:"LOGICAL",order:"MONEY",modelPage:{limit:50,offset:0},
+    includeUsageDetails:false,metric:"WALLET_DEBIT",view:"REQUEST",grouping:"LOGICAL",order:"MONEY",modelPage:{limit:50,offset:0},
   };
   const encoded = encodeStatisticsSelection(selection, "USAGE").toString();
   assert.deepEqual(decodeStatisticsSelection(encoded, "USAGE"), selection);
@@ -252,15 +252,15 @@ test("exact money and ratio text retain values above Number safe integer; chart 
 
 test("chart series leave unknown gaps and keep exact money for tooltips", () => {
   const unknown = { known_sum: "0", known_samples: 0, unknown_samples: 1 };
-  const zero = { known_sum: "0", known_samples: 0, unknown_samples: 0 };
+  const zero = { known_sum: "0", known_samples: "1", unknown_samples: "0" };
   const known = { known_sum: "9007199254740993", known_samples: 1, unknown_samples: 0 };
   const money={source_picos:{},known_usd_picos:"90071992547409931234567890",usd_value_picos:null,known_usd_components:0,complete:false};
   const trend=[
-    {totals:{requests:{total:1,success:0,error:1,cancelled:0},tokens:{uncached_input:unknown,cache_write_input:zero,cache_read_input:known,output:zero},valuation:money,quality:{ttft:{sum_ms:"0",valid_samples:0}}}},
-    {totals:{requests:{total:0,success:0,error:0,cancelled:0},tokens:{uncached_input:zero,cache_write_input:zero,cache_read_input:zero,output:zero},valuation:{...money,usd_value_picos:"0",complete:true},quality:{ttft:{sum_ms:"0",valid_samples:1}}}},
+    {totals:{requests:{total:1,success:0,error:1,cancelled:0},usage:{input_tokens:unknown,cache_read_input_tokens:known,output_tokens:zero},valuation:money,quality:{ttft:{sum_ms:"0",valid_samples:0}}}},
+    {totals:{requests:{total:0,success:0,error:0,cancelled:0},usage:{input_tokens:zero,cache_read_input_tokens:zero,output_tokens:zero},valuation:{...money,usd_value_picos:"0",complete:true},quality:{ttft:{sum_ms:"0",valid_samples:1}}}},
   ];
   assert.deepEqual(moneyTrendSeries(trend), [null, 0]);
-  assert.deepEqual(tokenTrendSeries(trend).uncached, [null, 0]);
+  assert.deepEqual(tokenTrendSeries(trend).input, [null, 0]);
   assert.deepEqual(requestTrendSeries(trend).failure, [1, 0]);
   assert.deepEqual(ttftTrendSeries(trend), [null, 0]);
   assert.equal(exactMoneyTooltip(money), "USD 90071992547409.93123456789");
@@ -289,7 +289,7 @@ test("view, model page and all historical identities remain conjunctive without 
   state.setModelPage({limit:100,offset:100});await settle();
   state.setGrouping("LOGICAL");await settle();assert.deepEqual(state.snapshot().applied.filters,filters);assert.equal(state.snapshot().applied.modelPage.offset,0);
   state.setView("COMPONENT");await settle();assert.deepEqual(state.snapshot().applied.filters,filters);
-  state.setMetric("WALLET_DEBIT");assert.equal(state.snapshot().applied.metric,"VALUATION");
+  state.setMetric("WALLET_DEBIT");await settle();assert.equal(state.snapshot().applied.metric,"WALLET_DEBIT");
   const selection=state.snapshot().applied;assert.deepEqual(decodeStatisticsSelection(encodeStatisticsSelection(selection,"USAGE").toString(),"USAGE"),selection);
   const payload=f.calls.usage.at(-1);assert.equal(payload.filters.physical_model_id,"9007199254740993");assert.equal(payload.filters.provider_id,"9223372036854775807");assert.equal(payload.view,"COMPONENT");assert.equal(payload.grouping,"LOGICAL");assert.deepEqual(payload.expected_definition,{statistics_epoch:3,quality_version:1,histogram_version:1});
   state.stop();

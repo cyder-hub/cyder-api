@@ -4,23 +4,19 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use bytes::BytesMut;
 use chrono::NaiveDate;
 use futures::StreamExt;
 use reqwest::{Client, StatusCode, Url, header};
-use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout_at};
 
-use {
-    cyder_domain::cost::rate_card::CurrencyCode,
-    cyder_domain::enums::FxRateProvider,
-    cyder_domain::fx::{FxObservationCandidate, FxRatio},
-};
+use cyder_domain::fx::FxRatio;
 
-use super::super::provider::{FxProviderError, FxProviderObservation, FxRateProviderAdapter};
+use super::super::{current::FxRateFetcher, provider::FxProviderError};
 
-pub(crate) const ECB_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A?lastNObservations=1&format=csvdata&detail=dataonly";
+// ECB documents '+' as the OR operator for a series-key dimension:
+// https://data.ecb.europa.eu/help/api/data
+pub(crate) const ECB_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data/EXR/D.USD+CNY.EUR.SP00.A?lastNObservations=1&format=csvdata&detail=dataonly";
 pub(crate) const ECB_TOTAL_TIMEOUT: Duration = Duration::from_secs(10);
 pub(crate) const ECB_MAX_BODY_BYTES: usize = 1_048_576;
 pub(crate) const ECB_MAX_REDIRECTS: usize = 2;
@@ -76,7 +72,10 @@ impl EcbRateProvider {
         }
     }
 
-    async fn fetch_body(&self, client: &Client) -> Result<Vec<u8>, FxProviderError> {
+    pub(in crate::service::fx_rate) async fn fetch_body(
+        &self,
+        client: &Client,
+    ) -> Result<Vec<u8>, FxProviderError> {
         let deadline = Instant::now() + self.timeout;
         let mut current = self.endpoint.clone();
         for redirect_count in 0..=ECB_MAX_REDIRECTS {
@@ -148,26 +147,6 @@ impl Default for EcbRateProvider {
     }
 }
 
-#[async_trait]
-impl FxRateProviderAdapter for EcbRateProvider {
-    fn provider(&self) -> FxRateProvider {
-        FxRateProvider::Ecb
-    }
-
-    async fn fetch(
-        &self,
-        client: Arc<Client>,
-        fetched_at: i64,
-        server_local_date: NaiveDate,
-    ) -> Result<FxProviderObservation, FxProviderError> {
-        if fetched_at < 0 {
-            return Err(FxProviderError::InvalidObservation);
-        }
-        let body = self.fetch_body(&client).await?;
-        parse_ecb_csv(&body, fetched_at, server_local_date)
-    }
-}
-
 fn validate_response_headers(response: &reqwest::Response) -> Result<(), FxProviderError> {
     if response
         .content_length()
@@ -197,11 +176,25 @@ fn validate_response_headers(response: &reqwest::Response) -> Result<(), FxProvi
     Ok(())
 }
 
-pub(crate) fn parse_ecb_csv(
+pub(in crate::service::fx_rate) fn parse_ecb_candidate(
     body: &[u8],
     fetched_at: i64,
-    server_local_date: NaiveDate,
-) -> Result<FxProviderObservation, FxProviderError> {
+) -> Result<cyder_domain::fx::v2::FxFactCandidateV2, FxProviderError> {
+    let (date, legs) = parse_ecb_legs(body, fetched_at)?;
+    let usd = *legs
+        .get("USD")
+        .ok_or(FxProviderError::MissingAccountTarget)?;
+    let cny = *legs
+        .get("CNY")
+        .ok_or(FxProviderError::MissingAccountTarget)?;
+    cyder_domain::fx::v2::FxFactCandidateV2::ecb(date, usd, date, cny)
+        .map_err(|_| FxProviderError::InvalidObservation)
+}
+
+fn parse_ecb_legs(
+    body: &[u8],
+    fetched_at: i64,
+) -> Result<(NaiveDate, BTreeMap<String, FxRatio>), FxProviderError> {
     if body.is_empty() || body.len() > ECB_MAX_BODY_BYTES || fetched_at < 0 {
         return Err(if body.len() > ECB_MAX_BODY_BYTES {
             FxProviderError::BodyTooLarge
@@ -261,25 +254,7 @@ pub(crate) fn parse_ecb_csv(
             return Err(FxProviderError::InvalidCsv);
         }
     }
-    let (provider_date, raw_legs) = observations
-        .last_key_value()
-        .ok_or(FxProviderError::InvalidCsv)?;
-    let mut legs = BTreeMap::<CurrencyCode, FxRatio>::new();
-    for currency in ["CNY", "USD", "JPY", "GBP"] {
-        let ratio = raw_legs
-            .get(currency)
-            .copied()
-            .ok_or(FxProviderError::MissingAccountTarget)?;
-        legs.insert(
-            CurrencyCode::parse(currency).expect("closed FX currency belongs to ISO registry"),
-            ratio,
-        );
-    }
-    let candidate =
-        FxObservationCandidate::ecb(*provider_date, server_local_date, fetched_at, &legs)
-            .map_err(|_| FxProviderError::InvalidObservation)?;
-    let raw_sha256 = Sha256::digest(body).into();
-    FxProviderObservation::try_new(candidate, fetched_at, fetched_at, raw_sha256)
+    observations.pop_last().ok_or(FxProviderError::InvalidCsv)
 }
 
 fn validate_headers(
@@ -326,6 +301,27 @@ fn parse_decimal_ratio(value: &str) -> Result<FxRatio, FxProviderError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn independent_fx_requires_only_same_date_usd_and_cny_legs() {
+        let csv = b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-10-20,1.16\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-10-20,8.41\n";
+        let candidate = super::parse_ecb_candidate(csv, 1_900_000_000_000).unwrap();
+        assert_eq!(
+            candidate.ratio(),
+            cyder_domain::fx::FxRatio::try_new(29, 4).unwrap()
+        );
+        assert_eq!(candidate.provider_date().unwrap().to_string(), "2026-10-20");
+        let different =
+            std::str::from_utf8(csv)
+                .unwrap()
+                .replacen("A,2026-10-20,8.41", "A,2026-10-21,8.41", 1);
+        assert!(matches!(
+            super::parse_ecb_candidate(different.as_bytes(), 1_900_000_000_000),
+            Err(super::FxProviderError::MissingAccountTarget)
+        ));
+        assert!(super::ECB_ENDPOINT.contains("D.USD+CNY.EUR.SP00.A?"));
+        assert!(!super::ECB_ENDPOINT.contains("JPY"));
+    }
+
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -340,54 +336,40 @@ mod tests {
     }
 
     #[test]
-    fn official_csv_shape_selects_one_provider_date_and_derives_account_pairs_exactly() {
-        let input = parse_ecb_csv(OFFICIAL_SHAPE.as_bytes(), 100, local_date()).unwrap();
-        let candidate = input.candidate();
+    fn official_csv_shape_selects_one_date_and_derives_only_usd_cny_exactly() {
+        let candidate = parse_ecb_candidate(OFFICIAL_SHAPE.as_bytes(), 100).unwrap();
         assert_eq!(
             candidate.provider_date(),
             Some(NaiveDate::from_ymd_opt(2026, 8, 24).unwrap())
         );
-        assert_eq!(candidate.facts().len(), 10);
-        let usd_cny = candidate
-            .facts()
-            .iter()
-            .find(|fact| {
-                fact.pair().base().as_str() == "USD" && fact.pair().quote().as_str() == "CNY"
-            })
-            .unwrap();
-        assert_eq!(
-            usd_cny.derivation(),
-            cyder_domain::enums::FxRateDerivation::Cross
-        );
-        assert_eq!(usd_cny.ratio(), FxRatio::try_new(78_414, 11_664).unwrap());
+        assert_eq!(candidate.ratio(), FxRatio::try_new(78_414, 11_664).unwrap());
+        assert_eq!(candidate.source(), cyder_domain::fx::v2::FxSourceV2::Ecb);
+        assert!(candidate.manual_reason().is_none());
     }
 
     #[test]
     fn parser_accepts_reordered_fields_and_rejects_invalid_rows_and_limits() {
         let reordered = "OBS_VALUE,TIME_PERIOD,EXR_SUFFIX,EXR_TYPE,CURRENCY_DENOM,CURRENCY,FREQ,KEY\n7.8414,2026-08-24,A,SP00,EUR,CNY,D,EXR.D.CNY.EUR.SP00.A\n1.1664,2026-08-24,A,SP00,EUR,USD,D,EXR.D.USD.EUR.SP00.A\n171.23,2026-08-24,A,SP00,EUR,JPY,D,EXR.D.JPY.EUR.SP00.A\n0.85,2026-08-24,A,SP00,EUR,GBP,D,EXR.D.GBP.EUR.SP00.A\n";
-        assert!(parse_ecb_csv(reordered.as_bytes(), 1, local_date()).is_ok());
+        assert!(parse_ecb_candidate(reordered.as_bytes(), 1).is_ok());
         for invalid in [
             "",
             "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,-1\n",
             "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,1.1234567890123\n",
             "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,7\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,8\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-08-24,1\n",
         ] {
-            assert!(parse_ecb_csv(invalid.as_bytes(), 1, local_date()).is_err());
+            assert!(parse_ecb_candidate(invalid.as_bytes(), 1).is_err());
         }
         let missing_usd = "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,7\n";
         assert!(matches!(
-            parse_ecb_csv(missing_usd.as_bytes(), 1, local_date()),
+            parse_ecb_candidate(missing_usd.as_bytes(), 1),
             Err(FxProviderError::MissingAccountTarget)
         ));
 
         let with_irrelevant_currency =
             format!("{OFFICIAL_SHAPE}EXR.D.CHF.EUR.SP00.A,D,CHF,EUR,SP00,A,2026-08-24,0.95\n");
-        let base = parse_ecb_csv(OFFICIAL_SHAPE.as_bytes(), 1, local_date()).unwrap();
-        let extra = parse_ecb_csv(with_irrelevant_currency.as_bytes(), 2, local_date()).unwrap();
-        assert_eq!(
-            base.candidate().business_sha256(),
-            extra.candidate().business_sha256()
-        );
+        let base = parse_ecb_candidate(OFFICIAL_SHAPE.as_bytes(), 1).unwrap();
+        let extra = parse_ecb_candidate(with_irrelevant_currency.as_bytes(), 2).unwrap();
+        assert!(base.same_business_content(&extra));
 
         let header = "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
         let code = |index: usize| {
@@ -404,7 +386,7 @@ mod tests {
             ));
         }
         assert!(matches!(
-            parse_ecb_csv(too_many_series.as_bytes(), 1, local_date()),
+            parse_ecb_candidate(too_many_series.as_bytes(), 1),
             Err(FxProviderError::ResponseLimit)
         ));
 
@@ -417,7 +399,7 @@ mod tests {
             ));
         }
         assert!(matches!(
-            parse_ecb_csv(too_many_observations.as_bytes(), 1, local_date()),
+            parse_ecb_candidate(too_many_observations.as_bytes(), 1),
             Err(FxProviderError::ResponseLimit)
         ));
     }
@@ -459,12 +441,7 @@ mod tests {
         ])
         .await;
         let adapter = EcbRateProvider::new_for_test(endpoint, Duration::from_secs(1));
-        assert!(
-            adapter
-                .fetch(test_client(), 100, local_date())
-                .await
-                .is_ok()
-        );
+        assert!(adapter.fetch(test_client(), 100).await.is_ok());
 
         let cross_origin = serve(vec![
             "HTTP/1.1 302 Found\r\nLocation: https://example.com/data\r\nContent-Length: 0\r\n\r\n"
@@ -473,7 +450,7 @@ mod tests {
         .await;
         let adapter = EcbRateProvider::new_for_test(cross_origin, Duration::from_secs(1));
         assert!(matches!(
-            adapter.fetch(test_client(), 100, local_date()).await,
+            adapter.fetch(test_client(), 100).await,
             Err(FxProviderError::Redirect)
         ));
 
@@ -484,7 +461,7 @@ mod tests {
         .await;
         let adapter = EcbRateProvider::new_for_test(wrong_type, Duration::from_secs(1));
         assert!(matches!(
-            adapter.fetch(test_client(), 100, local_date()).await,
+            adapter.fetch(test_client(), 100).await,
             Err(FxProviderError::ContentType)
         ));
 
@@ -495,7 +472,7 @@ mod tests {
         .await;
         let adapter = EcbRateProvider::new_for_test(oversized, Duration::from_secs(1));
         assert!(matches!(
-            adapter.fetch(test_client(), 100, local_date()).await,
+            adapter.fetch(test_client(), 100).await,
             Err(FxProviderError::BodyTooLarge)
         ));
 
@@ -507,7 +484,7 @@ mod tests {
         .await;
         let adapter = EcbRateProvider::new_for_test(excessive_redirects, Duration::from_secs(1));
         assert!(matches!(
-            adapter.fetch(test_client(), 100, local_date()).await,
+            adapter.fetch(test_client(), 100).await,
             Err(FxProviderError::Redirect)
         ));
     }
@@ -525,7 +502,7 @@ mod tests {
             Duration::from_millis(25),
         );
         assert!(matches!(
-            adapter.fetch(test_client(), 100, local_date()).await,
+            adapter.fetch(test_client(), 100).await,
             Err(FxProviderError::Timeout)
         ));
     }

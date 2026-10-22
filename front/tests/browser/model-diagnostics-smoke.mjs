@@ -93,6 +93,7 @@ const server = createServer(async (req, res) => {
   const path = url.pathname; state.httpPaths.push(path); state.httpPaths = state.httpPaths.slice(-50);
   if (path === "/api/auth/bootstrap/status") return json(res, 200, { initialized: true });
   if (path === "/api/auth/access") return json(res, 200, { access_token: "browser-token", subject: { user_id: 1, username: "admin", nickname: "Administrator", role: "admin", is_enabled: true }, reauth: { scope: "secret_governance", method: "password", verified_until: 4_000_000_000 } });
+  if (path === "/api/admin/performance-logs/status") return json(res, 200, { collector: { enabled: false, state: "DISABLED", losses: { queue_full: 0, byte_limit: 0, invalid_event: 0, after_close: 0, io_unconfirmed: 0, shutdown_unconfirmed: 0 }, tail_loss_unknown: true }, files: 0, disk_bytes: 0, available_file_time_range: { from_ms: null, to_ms: null, basis: "FILE_CREATION_UTC" }, export_active: false, max_compressed_bytes: 67108864, max_source_files: 256 });
   if (path === "/api/admin/provider/channel-definitions") return json(res, 200, [definition]);
   if (path === "/api/admin/provider/summary/list") return json(res, 200, [{ id: 7, provider_key: provider.provider_key, name: provider.name, is_enabled: true, channel_type: "OPENAI", balance_query_available: false }]);
   if (path === "/api/admin/provider/balance-query/options") return json(res, 200, { auth_types: ["BEARER_API_KEY"], currency_registry: { published_at: "2026-09-22T00:00:00Z", snapshot_at: "2026-09-22T00:00:00Z", active_codes: ["USD"] } });

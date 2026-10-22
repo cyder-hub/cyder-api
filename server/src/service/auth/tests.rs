@@ -13,6 +13,7 @@ mod audit;
 #[path = "../../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
 mod fixture;
 mod phase1_auth;
+mod phase2_upgrade;
 #[path = "tests/security.rs"]
 mod security;
 #[path = "tests/totp_users.rs"]
@@ -84,7 +85,7 @@ async fn candidate(database: &TestDatabase) {
 }
 
 async fn candidate_with_case(database: &TestDatabase, case: fixture::Case) {
-    fixture::install(database, case).await;
+    fixture::install_current_upgrade_source(database, case).await;
     assert!(
         database
             .apply_candidate_user_login(AccountCurrency::Usd, NOW * 1_000, CandidateFailure::None)
@@ -1217,7 +1218,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
 async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
     let mut case = fixture::Case::retained();
     case.totp = fixture::TotpCase::Undecryptable;
-    fixture::install(database, case).await;
+    fixture::install_current_upgrade_source(database, case).await;
     assert!(
         database
             .apply_candidate_user_login(AccountCurrency::Usd, NOW * 1_000, CandidateFailure::None)
@@ -1670,56 +1671,61 @@ fn unknown_and_existing_usernames_have_the_same_account_limit() {
 
 #[tokio::test]
 async fn sqlite_shared_auth_uses_user_identity_and_password_cas() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-login.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("shared-auth-login.sqlite").await;
     assert_login_and_mutation(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_uninitialized_admin_bootstrap_is_atomic() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-bootstrap.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("shared-auth-bootstrap.sqlite").await;
     assert_uninitialized_admin_bootstrap_uses_user_wallet_and_session(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_lost_one_time_password_requires_reset() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-publication.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("shared-auth-publication.sqlite").await;
     assert_publication_failure_is_recoverable(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_session_lifecycle_and_refresh_replay_are_user_scoped() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-sessions.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("shared-auth-sessions.sqlite").await;
     assert_session_lifecycle_is_user_scoped(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_password_change_admin_logout_and_reset_are_isolated() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-session-change.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("shared-auth-session-change.sqlite").await;
     assert_password_change_and_admin_logout_are_isolated(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_admin_totp_challenges_are_bound_and_single_use() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-totp-challenges.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("shared-auth-totp-challenges.sqlite").await;
     assert_admin_totp_challenges_are_bound_and_single_use(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_admin_recovery_replaces_codes_and_only_own_sessions() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-totp-recovery.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("shared-auth-totp-recovery.sqlite").await;
     assert_admin_recovery_replaces_codes_and_only_own_sessions(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_preserved_legacy_totp_can_recover() {
     let database =
-        TestDatabase::new_sqlite_default("shared-auth-legacy-totp-recovery.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("shared-auth-legacy-totp-recovery.sqlite").await;
     assert_preserved_legacy_totp_can_recover(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_self_totp_enrollment_keeps_approval_ownership() {
-    let database = TestDatabase::new_sqlite_default("shared-auth-totp-enroll.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("shared-auth-totp-enroll.sqlite").await;
     assert_self_totp_enrollment_keeps_approval_ownership(&database).await;
 }
 
@@ -1728,7 +1734,7 @@ async fn sqlite_self_totp_enrollment_keeps_approval_ownership() {
 async fn postgres17_shared_auth_uses_user_identity_and_password_cas() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_login_and_mutation(&database).await;
 }
 
@@ -1737,7 +1743,7 @@ async fn postgres17_shared_auth_uses_user_identity_and_password_cas() {
 async fn postgres17_uninitialized_admin_bootstrap_is_atomic() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_uninitialized_admin_bootstrap_uses_user_wallet_and_session(&database).await;
 }
 
@@ -1746,7 +1752,7 @@ async fn postgres17_uninitialized_admin_bootstrap_is_atomic() {
 async fn postgres17_lost_one_time_password_requires_reset() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_publication_failure_is_recoverable(&database).await;
 }
 
@@ -1755,7 +1761,7 @@ async fn postgres17_lost_one_time_password_requires_reset() {
 async fn postgres17_session_lifecycle_and_refresh_replay_are_user_scoped() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_session_lifecycle_is_user_scoped(&database).await;
 }
 
@@ -1764,7 +1770,7 @@ async fn postgres17_session_lifecycle_and_refresh_replay_are_user_scoped() {
 async fn postgres17_password_change_admin_logout_and_reset_are_isolated() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_password_change_and_admin_logout_are_isolated(&database).await;
 }
 
@@ -1773,7 +1779,7 @@ async fn postgres17_password_change_admin_logout_and_reset_are_isolated() {
 async fn postgres17_admin_totp_challenges_are_bound_and_single_use() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_admin_totp_challenges_are_bound_and_single_use(&database).await;
 }
 
@@ -1782,7 +1788,7 @@ async fn postgres17_admin_totp_challenges_are_bound_and_single_use() {
 async fn postgres17_admin_recovery_replaces_codes_and_only_own_sessions() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_admin_recovery_replaces_codes_and_only_own_sessions(&database).await;
 }
 
@@ -1791,7 +1797,7 @@ async fn postgres17_admin_recovery_replaces_codes_and_only_own_sessions() {
 async fn postgres17_preserved_legacy_totp_can_recover() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_preserved_legacy_totp_can_recover(&database).await;
 }
 
@@ -1800,6 +1806,6 @@ async fn postgres17_preserved_legacy_totp_can_recover() {
 async fn postgres17_self_totp_enrollment_keeps_approval_ownership() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_self_totp_enrollment_keeps_approval_ownership(&database).await;
 }

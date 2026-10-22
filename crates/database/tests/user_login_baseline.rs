@@ -138,7 +138,7 @@ async fn assert_case_matrix(database: &TestDatabase, case: fixture::Case) {
 
 #[tokio::test]
 async fn sqlite_17_step_source_retains_auth_and_business_graph() {
-    let database = TestDatabase::new_sqlite_default("user-login-retained.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-login-retained.sqlite").await;
     assert_retained_source(&database).await;
 }
 
@@ -200,7 +200,7 @@ async fn sqlite_17_step_source_covers_auth_states_and_admin_collision() {
             },
         ),
     ] {
-        let database = TestDatabase::new_sqlite_default(&format!("{name}.sqlite")).await;
+        let database = TestDatabase::new_sqlite_source16_default(&format!("{name}.sqlite")).await;
         assert_case_matrix(&database, case).await;
     }
 }
@@ -210,7 +210,7 @@ async fn sqlite_17_step_source_covers_auth_states_and_admin_collision() {
 async fn postgres17_17_step_source_retains_auth_and_business_graph() {
     let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_retained_source(&database).await;
 }
 
@@ -261,7 +261,7 @@ async fn postgres17_17_step_source_covers_auth_states_and_admin_collision() {
             fixture::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         assert_case_matrix(&database, case).await;
     }
 }

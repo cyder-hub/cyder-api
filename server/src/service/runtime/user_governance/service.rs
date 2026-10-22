@@ -4,10 +4,9 @@ use std::{
 };
 
 use chrono::Utc;
+#[cfg(test)]
+use cyder_database::credit_replenishment::CreditReplenishmentRepositoryError;
 use cyder_database::{
-    credit_replenishment::{
-        CreditReplenishmentRepositoryError, user::UserCreditReplenishmentRepository,
-    },
     runtime::DatabaseRuntime,
     user::{UserRepository, UserRepositoryError, UserUpdateResult},
 };
@@ -44,6 +43,7 @@ impl UserGovernanceClock for UtcUserGovernanceClock {
 pub enum UserPolicyUpdateError {
     #[error(transparent)]
     Repository(#[from] UserRepositoryError),
+    #[cfg(test)]
     #[error(transparent)]
     Replenishment(#[from] CreditReplenishmentRepositoryError),
     #[error(
@@ -62,6 +62,7 @@ pub enum UserPolicyUpdateError {
 /// snapshots after restart or concurrent cache backfill.
 pub struct UserGovernanceService {
     database: Arc<DatabaseRuntime>,
+    timezone: chrono_tz::Tz,
     store: Arc<dyn UserRuntimeStore>,
     clock: Arc<dyn UserGovernanceClock>,
     policy_fence: RwLock<()>,
@@ -69,6 +70,10 @@ pub struct UserGovernanceService {
 }
 
 impl UserGovernanceService {
+    pub fn with_timezone(mut self, timezone: chrono_tz::Tz) -> Self {
+        self.timezone = timezone;
+        self
+    }
     pub fn new_memory(database: Arc<DatabaseRuntime>) -> Self {
         Self::new_with_store(database, Arc::new(MemoryUserRuntimeStore::default()))
     }
@@ -102,6 +107,7 @@ impl UserGovernanceService {
     ) -> Self {
         Self {
             database,
+            timezone: chrono_tz::UTC,
             store,
             clock,
             policy_fence: RwLock::new(()),
@@ -121,12 +127,13 @@ impl UserGovernanceService {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
-        self.write_user_policy(UserCreditReplenishmentRepository::update_user(
+        self.write_user_policy(UserRepository::update_in_timezone(
             self.database.as_ref(),
             user_id,
             expected_revision,
             now,
             draft,
+            self.timezone,
         ))
         .await
     }
@@ -139,30 +146,24 @@ impl UserGovernanceService {
         draft: UserUpdateDraft,
         audit: cyder_database::operation_audit::DatabaseMutationAudit,
     ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
-        self.write_user_policy(
-            UserCreditReplenishmentRepository::update_user_authenticated_audited(
-                self.database.as_ref(),
-                user_id,
-                expected_revision,
-                now,
-                draft,
-                audit,
-            ),
-        )
+        self.write_user_policy(UserRepository::update_authenticated_audited(
+            self.database.as_ref(),
+            user_id,
+            expected_revision,
+            now,
+            draft,
+            self.timezone,
+            audit,
+        ))
         .await
     }
 
     async fn write_user_policy(
         &self,
-        write: impl std::future::Future<
-            Output = Result<
-                cyder_database::credit_replenishment::user::UserReenableResult,
-                CreditReplenishmentRepositoryError,
-            >,
-        >,
+        write: impl std::future::Future<Output = Result<UserUpdateResult, UserRepositoryError>>,
     ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
         let _fence = self.policy_fence.write().await;
-        let updated = write.await?.update;
+        let updated = write.await?;
         let user_id = updated.user.id();
         let revision = UserGovernanceRevision::try_new(
             updated.user.revision(),

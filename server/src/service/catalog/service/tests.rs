@@ -281,35 +281,32 @@ async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_cont
 
 #[tokio::test]
 async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
-    use cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository as Rates;
+    use cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as Rates;
     use cyder_domain::{
         cost::rate_card::{
             ChargeTrigger, CurrencyCode,
-            v2::{PriceBandV2, PriceItemV2, PriceSelectorV2, UnitPriceV2},
-            v4::*,
+            v2::PriceSelectorV2,
+            v5::*,
+            v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
         },
         model::BillingScene,
     };
     let now = chrono::Utc::now().timestamp_millis();
-    let db = cyder_database::TestDatabase::new_sqlite_phase1_for_test(
-        "current-v4-price-cache.sqlite",
-        now,
-    )
-    .await;
+    let db =
+        cyder_database::TestDatabase::new_sqlite_default("current-v4-price-cache.sqlite").await;
     let rt = db.runtime();
-    let pricing = ValidatedPricingPayloadV4::try_new(
+    let pricing = ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
         None,
-        PricingPayloadV4 {
-            standard: Some(PriceProfileV4 {
-                tier_mode: TierModeV4::None,
-                base: PriceBandV2 {
+        PricingPayloadV5 {
+            standard: Some(PriceProfileV5 {
+                tier_mode: TierModeV5::None,
+                base: PriceBandV5 {
                     min_basis_quantity: 0,
-                    items: vec![PriceItemV2 {
+                    items: vec![PriceItemV5 {
                         selector: PriceSelectorV2::RequestCount,
-                        unit_price: UnitPriceV2::Flat {
+                        unit_price: UnitPriceV5::Flat {
                             amount_picos: 9_007_199_254_740_993,
-                            pricing_quantity: 1,
                         },
                         charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
                     }],
@@ -320,8 +317,8 @@ async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
         },
     )
     .unwrap();
-    let initial = RateCardAggregateV4 {
-        root: RateCardRootV4 {
+    let initial = RateCardAggregateV5 {
+        root: RateCardRootV5 {
             id: 10,
             name_key: "current".into(),
             name: "Current".into(),
@@ -333,11 +330,11 @@ async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
             created_at: 1,
             updated_at: 1,
         },
-        versions: vec![RateCardVersionV4 {
+        versions: vec![RateCardVersionV5 {
             id: 9000,
             rate_card_id: 10,
             effective_from: 100,
-            pricing_schema_version: 4,
+            pricing_schema_version: 5,
             pricing_payload: pricing.canonical().into(),
             schedule_id: None,
             payload_hash: pricing.digest(),
@@ -362,7 +359,7 @@ async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(published.pricing_schema_version, 4);
+    assert_eq!(published.pricing_schema_version, 5);
     assert_eq!(
         (*published).clone().try_into_rating_snapshot().unwrap(),
         pricing

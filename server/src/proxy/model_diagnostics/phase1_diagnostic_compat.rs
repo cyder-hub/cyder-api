@@ -113,6 +113,69 @@ async fn fixture(name: &str) -> (MockUpstream, ImageRouterFixture, DiagnosticTar
     (upstream, fixture, target)
 }
 #[tokio::test]
+async fn native_diagnostic_http_receipt_and_retained_context_share_the_committed_request() {
+    use cyder_database::model_diagnostics::RequestDiagnosticContextRepository;
+    let (upstream, fixture, target) = fixture("native-diagnostic-http.sqlite").await;
+    let before = crate::persistence_fixture::sqlite_phase1_diagnostic_shape(
+        fixture.test_database().database_url(),
+        None,
+    );
+    let (_, token, claims) = prepare(&fixture, target).await;
+    let (status, body) = http_execute(&fixture, target.provider_id, &token, 1).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["result"]["status"], "SUCCEEDED");
+    assert_eq!(
+        body["data"]["result"]["persistence_statuses"][0],
+        "INSERTED"
+    );
+    let request = body["data"]["result"]["request_ids"][0].as_str().unwrap();
+    let terminal = fixture.committed_terminal(request).await;
+    let record = &terminal.input().record;
+    assert_eq!(terminal.input().data.record_format_version, 22);
+    assert_eq!(record.api_key_id.get(), claims.consumer_api_key_id);
+    assert_eq!(record.provider_id.unwrap().get(), target.provider_id);
+    assert_eq!(record.model_id.unwrap().get(), target.model_id);
+    assert_eq!(
+        record.provider_credential_id.unwrap().get(),
+        target.credential_id
+    );
+    let context = RequestDiagnosticContextRepository::load_by_request_id(
+        fixture.database(),
+        request.to_owned(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(context.request_id().as_str(), request);
+    let identity = context.selection().identity();
+    assert_eq!(identity.provider_id(), record.provider_id.unwrap().get());
+    assert_eq!(
+        identity.provider_version_id(),
+        record.provider_version_id.unwrap().get()
+    );
+    assert_eq!(identity.model_id(), record.model_id.unwrap().get());
+    assert_eq!(
+        identity.model_version_id(),
+        record.model_version_id.unwrap().get()
+    );
+    assert_eq!(context.selection().credential_id(), target.credential_id);
+    let after = crate::persistence_fixture::sqlite_phase1_diagnostic_shape(
+        fixture.test_database().database_url(),
+        Some(request),
+    );
+    assert_eq!(before.0, after.0);
+    assert_eq!(after.0.iter().map(|v| v.1).sum::<i64>(), 36);
+    assert_eq!(
+        after.1, 0,
+        "formal execution cannot resume transform projection writes"
+    );
+    assert_eq!(after.2.unwrap(), context.canonical_payload().unwrap());
+    assert_eq!(upstream.requests().await.len(), 1);
+    upstream.stop().await;
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn phase1_diagnostic_compat_current_http_context_and_signature_stay_bounded() {
     let (upstream, fixture, target) = fixture("phase1-diagnostic-http.sqlite").await;
     let before = crate::persistence_fixture::sqlite_phase1_diagnostic_shape(
@@ -169,7 +232,7 @@ async fn phase1_diagnostic_compat_current_http_context_and_signature_stay_bounde
     .await
     .unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["data"]["result"]["status"], "SUCCEEDED");
+    assert_eq!(body["data"]["result"]["status"], "SUCCEEDED", "{body}");
     assert_eq!(
         body["data"]["result"]["persistence_statuses"][0],
         "INSERTED"
@@ -199,12 +262,15 @@ async fn phase1_diagnostic_compat_current_http_context_and_signature_stay_bounde
             "temporary/credential field persisted: {field}"
         );
     }
-    let record = QueryV2Repository::get_request(fixture.database(), request.to_owned())
-        .await
-        .unwrap();
-    assert_eq!(record.api_key_credential_id, actual.credential_id);
-    assert_eq!(record.api_key_name, actual.name);
-    assert_eq!(record.api_key_mask, actual.key_mask);
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_request(
+        fixture.database(),
+        request.to_owned(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(record.record.api_key_credential_id, actual.credential_id);
+    assert_eq!(record.display.api_key_name, actual.name);
+    assert_eq!(record.display.api_key_mask, actual.key_mask);
     upstream.stop().await;
     fixture.close().await;
 }

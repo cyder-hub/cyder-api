@@ -8,6 +8,7 @@
           :filters="draftFilters"
           :applied-filters="store.filters"
           :advanced-open="advancedFiltersOpen"
+          :reset-required="retiredFiltersPresent"
           :provider-options="filterOptions.providers"
           :model-options="filterOptions.models"
           :logical-model-options="filterOptions.logicalModels"
@@ -35,6 +36,7 @@
           :current-page="currentPage"
           :page-size="pageSize"
           :total="total"
+          :money-metric="store.filters.money_metric"
           @open="openRecord"
           @page="loadPage"
           @retry="retryList"
@@ -113,6 +115,7 @@ import {
   DEFAULT_PAYLOAD_ROUTE_STAGE,
   DEFAULT_RECORD_LIMIT,
   DEFAULT_RECORD_FILTERS,
+  validRecordMoneyFilters,
   buildClosedRecordQuery,
   buildOpenRecordLocation,
   buildPayloadAnalysisQuery,
@@ -129,6 +132,7 @@ import type { FilterOption, RecordFilters as RecordFilterState } from "./types";
 
 const { t } = useI18n();
 const route = useRoute();
+const retiredFiltersPresent = computed(() => parseRecordRouteState(route.query).retiredFilterKeys.length > 0);
 const router = useRouter();
 const statisticsBacklink=computed(()=>statisticsBacklinkQuery(route.query.statistics_scope));
 const recordHistoryScope=computed(()=>buildOperationsHistoryScope(parseRecordRouteState(route.query).filters));
@@ -259,6 +263,10 @@ const normalizeRoute = async () => {
 
 const applyRouteState = async (forceList = false) => {
   const parsed = parseRecordRouteState(route.query);
+  if (parsed.retiredFilterKeys.length) {
+    list.rejectFilters(t("recordV22.retiredFilters"));
+    return;
+  }
   const pendingInputs = [...dirtyInputFilters].map((key) => [key, draftFilters[key]] as const);
   Object.assign(draftFilters, parsed.filters);
   for (const [key, value] of pendingInputs) draftFilters[key] = value as never;
@@ -310,6 +318,7 @@ const replaceListFilters = async () => {
   if (refreshUnchangedQuery) await loadFirst(draftFilters, "", DEFAULT_RECORD_LIMIT);
 };
 const applyFilters = async () => {
+  if (!validRecordMoneyFilters(draftFilters)) { toastController.error(t("recordV22.invalidMoneyRange")); return; }
   advancedFiltersOpen.value = false;
   dirtyInputFilters.clear();
   await replaceListFilters();
@@ -380,6 +389,10 @@ const exportPayloadResult = () => {
 };
 const retryList = () => {
   const parsed = parseRecordRouteState(route.query);
+  if (parsed.retiredFilterKeys.length) {
+    list.rejectFilters(t("recordV22.retiredFilters"));
+    return;
+  }
   return loadFirst(parsed.filters, parsed.cursor, parsed.limit);
 };
 

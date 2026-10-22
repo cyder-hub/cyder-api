@@ -73,8 +73,11 @@ pub(crate) struct RequestRecordPersistedContext {
     pub(crate) request_id: String,
     pub(crate) api_key_id: i64,
     pub(crate) completed_at: i64,
+    #[cfg(test)]
     pub(crate) credit_account: Option<CreditAccountSnapshot>,
+    #[cfg(test)]
     pub(crate) user_account: Option<UserAccountSnapshot>,
+    pub(crate) native_wallet: Option<cyder_domain::credit::v2::CreditWalletV2>,
     #[cfg(test)]
     pub(crate) final_error_stage: Option<cyder_domain::enums::ExecutionStage>,
     #[cfg(test)]
@@ -137,12 +140,19 @@ pub(super) async fn dispatch_post_commit_notification(
     attempt_count: u32,
     context: RequestRecordPersistedContext,
     credit_lease: Option<CreditRuntimeLease>,
+    already_persisted: bool,
 ) {
+    let persistence = if already_persisted {
+        RequestCompletionPersistence::AlreadyPersisted
+    } else {
+        RequestCompletionPersistence::Inserted
+    };
     match sender.clone().try_reserve_owned() {
         Ok(permit) => {
-            let (sequence, shared, completion) = submission.complete_inserted(attempt_count);
+            let (sequence, shared, completion) =
+                submission.complete_committed(attempt_count, already_persisted);
             if let Some(completion) = completion {
-                completion.complete(RequestCompletionPersistence::Inserted);
+                completion.complete(persistence);
             }
             shared.mark_notification_pending();
             permit.send(PostCommitNotification::new(
@@ -153,10 +163,11 @@ pub(super) async fn dispatch_post_commit_notification(
             ));
         }
         Err(mpsc::error::TrySendError::Full(_)) => {
-            let (sequence, shared, completion) = submission.complete_inserted(attempt_count);
+            let (sequence, shared, completion) =
+                submission.complete_committed(attempt_count, already_persisted);
             shared.complete_notification(sequence, NotificationOutcome::Deferred, false);
             if let Some(completion) = completion {
-                completion.complete(RequestCompletionPersistence::Inserted);
+                completion.complete(persistence);
             }
             crate::warn_event!(
                 "request_evidence.persisted_sink_deferred",
@@ -167,10 +178,11 @@ pub(super) async fn dispatch_post_commit_notification(
             }
         }
         Err(mpsc::error::TrySendError::Closed(_)) => {
-            let (sequence, shared, completion) = submission.complete_inserted(attempt_count);
+            let (sequence, shared, completion) =
+                submission.complete_committed(attempt_count, already_persisted);
             shared.complete_notification(sequence, NotificationOutcome::Deferred, false);
             if let Some(completion) = completion {
-                completion.complete(RequestCompletionPersistence::Inserted);
+                completion.complete(persistence);
             }
             crate::warn_event!(
                 "request_evidence.persisted_sink_deferred",

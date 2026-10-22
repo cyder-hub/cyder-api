@@ -2,7 +2,8 @@ use super::*;
 
 #[tokio::test]
 async fn manager_totp_disabled_and_enabled_login_session_contracts_are_distinct() {
-    let disabled_db = TestDatabase::new_sqlite_default("manager-totp-disabled-login.sqlite").await;
+    let disabled_db =
+        TestDatabase::new_sqlite_source16_default("manager-totp-disabled-login.sqlite").await;
     (async {
         let service = test_auth_service(&disabled_db).await;
         service
@@ -19,7 +20,8 @@ async fn manager_totp_disabled_and_enabled_login_session_contracts_are_distinct(
     })
     .await;
 
-    let enabled_db = TestDatabase::new_sqlite_default("manager-totp-enabled-login.sqlite").await;
+    let enabled_db =
+        TestDatabase::new_sqlite_source16_default("manager-totp-enabled-login.sqlite").await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);
@@ -115,7 +117,7 @@ async fn manager_totp_disabled_and_enabled_login_session_contracts_are_distinct(
 #[tokio::test]
 async fn manager_totp_challenge_containers_enforce_binding_ttl_attempts_replacement_and_capacity() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-totp-challenge-containers.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-challenge-containers.sqlite").await;
     (async {
         let service = test_auth_service(&test_db_context).await;
         let now = 1_800_000_000;
@@ -372,7 +374,8 @@ async fn manager_totp_challenge_containers_enforce_binding_ttl_attempts_replacem
 #[tokio::test]
 async fn manager_totp_protection_is_independent_bounded_and_dummy_verifier_is_valid() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-totp-independent-protection.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-independent-protection.sqlite")
+            .await;
     (async {
         let service = test_auth_service(&test_db_context).await;
         let now = 1_800_000_000;
@@ -422,7 +425,7 @@ async fn manager_totp_protection_is_independent_bounded_and_dummy_verifier_is_va
 #[tokio::test]
 async fn manager_totp_enroll_replace_and_disable_rotate_epoch_sessions_and_recovery_codes() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-totp-service-lifecycle.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-service-lifecycle.sqlite").await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);
@@ -587,7 +590,7 @@ async fn manager_totp_enroll_replace_and_disable_rotate_epoch_sessions_and_recov
 #[tokio::test]
 async fn manager_totp_unavailable_keeps_sessions_operational_and_recovery_rebinds() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-totp-unavailable-recovery.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-unavailable-recovery.sqlite").await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);
@@ -815,7 +818,7 @@ async fn manager_totp_unavailable_keeps_sessions_operational_and_recovery_rebind
 #[tokio::test]
 async fn manager_totp_same_step_login_and_sensitive_verification_have_one_winner() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-totp-cross-scenario-cas.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-cross-scenario-cas.sqlite").await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);
@@ -897,8 +900,10 @@ async fn manager_totp_same_step_login_and_sensitive_verification_have_one_winner
 
 #[tokio::test]
 async fn manager_secret_governance_password_reauth_is_fixed_non_sliding_and_session_bound() {
-    let test_db_context =
-        TestDatabase::new_sqlite_default("manager-secret-governance-password-reauth.sqlite").await;
+    let test_db_context = TestDatabase::new_sqlite_source16_default(
+        "manager-secret-governance-password-reauth.sqlite",
+    )
+    .await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);
@@ -961,7 +966,8 @@ async fn manager_secret_governance_password_reauth_is_fixed_non_sliding_and_sess
 #[tokio::test]
 async fn manager_secret_governance_totp_reauth_consumes_once_and_is_lost_on_restart() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-secret-governance-totp-reauth.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-secret-governance-totp-reauth.sqlite")
+            .await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);
@@ -1043,7 +1049,7 @@ async fn manager_secret_governance_totp_reauth_consumes_once_and_is_lost_on_rest
 #[tokio::test]
 async fn manager_totp_stale_cas_result_cannot_replace_rotated_epoch_snapshot() {
     let test_db_context =
-        TestDatabase::new_sqlite_default("manager-totp-stale-cas-install.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-stale-cas-install.sqlite").await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);
@@ -1111,7 +1117,8 @@ async fn manager_totp_stale_cas_result_cannot_replace_rotated_epoch_snapshot() {
 
 #[tokio::test]
 async fn manager_totp_future_step_requires_waiting_past_persisted_watermark() {
-    let test_db_context = TestDatabase::new_sqlite_default("manager-totp-future-step.sqlite").await;
+    let test_db_context =
+        TestDatabase::new_sqlite_source16_default("manager-totp-future-step.sqlite").await;
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     ({
         let now = Arc::clone(&now);

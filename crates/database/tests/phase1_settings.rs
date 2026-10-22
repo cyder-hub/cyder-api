@@ -29,7 +29,7 @@ fn draft(name: &str, enabled: bool) -> GroupDraft {
     }
 }
 async fn create_user(db: &TestDatabase, name: &str) -> i64 {
-    UserRepository::create_with_account(
+    UserRepository::create_source28_with_account(
         &db.runtime(),
         CreateUserInput {
             username: name.into(),
@@ -186,7 +186,7 @@ async fn strict_settings(db: TestDatabase) {
     db.execute_batch("DELETE FROM system_setting WHERE setting_key='user.default_group_id'")
         .await
         .unwrap();
-    let result = UserRepository::create_with_account(
+    let result = UserRepository::create_source28_with_account(
         &runtime,
         CreateUserInput {
             username: "must_rollback".into(),

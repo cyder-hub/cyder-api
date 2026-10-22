@@ -31,15 +31,29 @@ pub fn start(database: &TestDatabase) -> Result<StartupDatabaseConnection, Strin
     .map_err(|e| e.to_string())
 }
 pub async fn install(database: &TestDatabase, steps: usize) {
+    install_inner(database, steps, false).await
+}
+pub async fn install_current_upgrade_source(database: &TestDatabase, steps: usize) {
+    install_inner(database, steps, true).await
+}
+async fn install_inner(database: &TestDatabase, steps: usize, valid_provider: bool) {
     assert!((16..=19).contains(&steps));
     if steps == 16 {
-        previous::foundation::seed(database).await;
+        if valid_provider {
+            previous::foundation::seed_current_upgrade_source(database).await;
+        } else {
+            previous::foundation::seed(database).await;
+        }
         // The older finance fixture uses a placeholder verifier. A supported
         // startup origin requires a real bounded PHC-shaped Manager credential.
         database.execute_batch("UPDATE manager_credential SET password_verifier='$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00',credential_epoch='00000000-0000-4000-8000-000000000102'").await.unwrap();
         return;
     }
-    previous::install(database, previous::Case::retained()).await;
+    if valid_provider {
+        previous::install_current_upgrade_source(database, previous::Case::retained()).await;
+    } else {
+        previous::install(database, previous::Case::retained()).await;
+    }
     if steps >= 18 {
         assert!(
             database

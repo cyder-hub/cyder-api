@@ -15,14 +15,14 @@ import type {
   PriceBand,
   PriceItem,
   PriceProfile,
-  PricingPayloadV4,
+  PricingPayloadV5,
   UnitPrice,
 } from "@/services/types";
 import { formatPicoAmount } from "../composables/rateCardNumbers";
 import { selectorId } from "../composables/pricingProfileEditor";
 import { usePricingQuantityText } from "../composables/pricingQuantity";
 
-const props = defineProps<{ pricing: PricingPayloadV4; scheduleId?: number | null; currency: string }>();
+const props = defineProps<{ pricing: PricingPayloadV5; scheduleId?: number | null; currency: string }>();
 const { t } = useI18n();
 const quantityText = usePricingQuantityText();
 
@@ -179,7 +179,7 @@ function triggerLabel(item: PriceItem): string | null {
                   {{ $t(`rateCardV2.selectors.${row.id}`) }}
                 </p>
                 <p class="mt-1 text-[11px] text-gray-500">
-                  {{ quantityText(row.id, row.item.unit_price.pricing_quantity)
+                  {{ quantityText(row.id)
                   }}<template v-if="triggerLabel(row.item)">
                     · {{ triggerLabel(row.item) }}</template
                   >
@@ -289,7 +289,7 @@ function triggerLabel(item: PriceItem): string | null {
             {{ $t(`rateCardV2.selectors.${row.id}`) }}
           </p>
           <p class="mt-1 text-xs text-gray-500">
-            {{ quantityText(row.id, row.item.unit_price.pricing_quantity)
+            {{ quantityText(row.id)
             }}<template v-if="triggerLabel(row.item)">
               · {{ triggerLabel(row.item) }}</template
             >

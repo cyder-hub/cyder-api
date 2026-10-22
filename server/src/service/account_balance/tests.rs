@@ -19,8 +19,8 @@ mod baseline;
 mod transition;
 
 async fn candidate_state(file_name: &str) -> (TestDatabase, Arc<AppState>) {
-    let database = TestDatabase::new_sqlite_default(file_name).await;
-    baseline::seed(&database).await;
+    let database = TestDatabase::new_sqlite_source16_default(file_name).await;
+    baseline::seed_current_upgrade_source(&database).await;
     assert!(transition::apply(&database, false).unwrap());
     transition::upgrade_current_for_key_tests(&database).await;
     transition::install_current_key_policy_for_test(&database, 100).await;
@@ -88,14 +88,14 @@ async fn exact_user_wallet_balance_is_shared_across_keys_and_ignores_generation_
         .await
         .unwrap();
     database.execute_batch(format!(
-        "UPDATE credit_balance_projection SET revision=revision+1,available_amount_picos=29050000000001,updated_at=updated_at+1 WHERE credit_account_id={}",
-        user.wallet.account_id,
+        "UPDATE credit_account SET revision=revision+1,available_amount_picos=29050000000001,updated_at=updated_at+1 WHERE user_id={}",
+        user.id,
     )).await.unwrap();
     let before = baseline::accounting::snapshot::rows(
         &database,
         &format!(
-            "SELECT CAST(revision AS TEXT)||':'||CAST(available_amount_picos AS TEXT) AS value FROM credit_balance_projection WHERE credit_account_id={}",
-            user.wallet.account_id,
+            "SELECT CAST(revision AS TEXT)||':'||CAST(available_amount_picos AS TEXT) AS value FROM credit_account WHERE user_id={}",
+            user.id,
         ),
     );
     let governed = state
@@ -131,7 +131,7 @@ async fn exact_user_wallet_balance_is_shared_across_keys_and_ignores_generation_
         assert_eq!(
             state.account_balance().query(&state, secret).await,
             Ok(AccountBalanceView {
-                balance: "29.050000000001".into(),
+                balance_picos: "29050000000001".into(),
                 currency: AccountCurrency::Cny,
             })
         );
@@ -140,8 +140,8 @@ async fn exact_user_wallet_balance_is_shared_across_keys_and_ignores_generation_
     let after = baseline::accounting::snapshot::rows(
         &database,
         &format!(
-            "SELECT CAST(revision AS TEXT)||':'||CAST(available_amount_picos AS TEXT) AS value FROM credit_balance_projection WHERE credit_account_id={}",
-            user.wallet.account_id,
+            "SELECT CAST(revision AS TEXT)||':'||CAST(available_amount_picos AS TEXT) AS value FROM credit_account WHERE user_id={}",
+            user.id,
         ),
     );
     assert_eq!(after, before);
@@ -263,8 +263,8 @@ async fn missing_user_projection_shutdown_and_database_close_fail_closed() {
         create_user_key(&state, "balance_missing", AccountCurrency::Cny, true, None).await;
     database
         .execute_batch(format!(
-            "DELETE FROM credit_balance_projection WHERE credit_account_id={}",
-            user.wallet.account_id
+            "DELETE FROM credit_account WHERE user_id={}",
+            user.id
         ))
         .await
         .unwrap();
@@ -310,8 +310,8 @@ async fn balance_queries_follow_each_user_account_without_cross_owner_leakage() 
     let (second, second_key) =
         create_user_key(&state, "balance_second", AccountCurrency::Usd, true, None).await;
     database.execute_batch(format!(
-        "UPDATE credit_balance_projection SET revision=revision+1,available_amount_picos=1,updated_at=updated_at+1 WHERE credit_account_id={};UPDATE credit_balance_projection SET revision=revision+1,available_amount_picos=-1,updated_at=updated_at+1 WHERE credit_account_id={}",
-        first.wallet.account_id, second.wallet.account_id,
+        "UPDATE credit_account SET revision=revision+1,available_amount_picos=1,updated_at=updated_at+1 WHERE user_id={};UPDATE credit_account SET revision=revision+1,available_amount_picos=-1,updated_at=updated_at+1 WHERE user_id={}",
+        first.id, second.id,
     )).await.unwrap();
     assert_eq!(
         state
@@ -320,7 +320,7 @@ async fn balance_queries_follow_each_user_account_without_cross_owner_leakage() 
             .await
             .unwrap(),
         AccountBalanceView {
-            balance: "0.000000000001".into(),
+            balance_picos: "1".into(),
             currency: AccountCurrency::Cny,
         }
     );
@@ -331,7 +331,7 @@ async fn balance_queries_follow_each_user_account_without_cross_owner_leakage() 
             .await
             .unwrap(),
         AccountBalanceView {
-            balance: "-0.000000000001".into(),
+            balance_picos: "-1".into(),
             currency: AccountCurrency::Usd,
         }
     );

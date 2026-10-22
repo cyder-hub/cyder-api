@@ -33,16 +33,6 @@ impl CostFactHttpError {
     }
 }
 
-impl From<CostFactAdminError> for CostFactHttpError {
-    fn from(error: CostFactAdminError) -> Self {
-        if error.is_request_not_found() {
-            Self::not_found(error.to_string())
-        } else {
-            Self::internal()
-        }
-    }
-}
-
 impl IntoResponse for CostFactHttpError {
     fn into_response(self) -> Response {
         (
@@ -60,19 +50,31 @@ pub(super) async fn get_request_record_cost_facts(
     State(app_state): State<std::sync::Arc<AppState>>,
     Path(request_id): Path<String>,
     RawQuery(raw_query): RawQuery,
-) -> Result<HttpResult<CostFactView>, CostFactHttpError> {
+) -> Result<HttpResult<serde_json::Value>, Response> {
     if raw_query.is_some_and(|query| !query.is_empty()) {
-        return Err(CostFactHttpError::validation(
-            "cost-facts does not accept query parameters",
-        ));
+        return Err(
+            CostFactHttpError::validation("cost-facts does not accept query parameters")
+                .into_response(),
+        );
     }
     let request_id = RequestRecordId::parse(&request_id)
-        .map_err(|error| CostFactHttpError::validation(error.to_string()))?;
+        .map_err(|error| CostFactHttpError::validation(error.to_string()).into_response())?;
+    let source = app_state.clone();
     let view = app_state
-        .admin()
-        .cost_fact
-        .get(request_id.as_str())
+        .metrics()
+        .read_record(move || async move { source.admin().cost_fact.get(request_id.as_str()).await })
         .await
-        .map_err(CostFactHttpError::from)?;
+        .map_err(|error| match error {
+            RequestRecordReadError::QueryBusy | RequestRecordReadError::QueryTimeout => {
+                ManagerApiError::from(error).into_response()
+            }
+            RequestRecordReadError::Persistence(
+                cyder_database::error::PersistenceError::NotFound(message),
+            ) => CostFactHttpError::not_found(
+                message.unwrap_or_else(|| "RequestRecord was not found".into()),
+            )
+            .into_response(),
+            _ => CostFactHttpError::internal().into_response(),
+        })?;
     Ok(HttpResult::new(view))
 }

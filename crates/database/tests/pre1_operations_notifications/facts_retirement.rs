@@ -19,15 +19,24 @@ fn retired_keys() -> Vec<EventKey> {
             category: CostGapKind::PendingProjection,
         },
     });
+    keys.push(EventKey {
+        rule: RuleKind::CostCompleteness,
+        scope: EventScope::CostGap {
+            category: CostGapKind::MissingFx,
+        },
+    });
     keys
 }
 async fn retirement(db: &TestDatabase) {
-    start_source27(db);
+    retirement_case(db, false).await;
+}
+async fn retirement_case(db: &TestDatabase, fx_dispatching: bool) {
+    start(db);
     let configured = configure(db).await;
     let revision = configured.settings.revision;
     // Create historical jobs with the old contract, then install its exact
     // persisted retired event shape. New admission must never create these.
-    for id in 10..15 {
+    for id in 10..16 {
         let value = event(id);
         OperationsRepository::apply_event(
             &db.runtime(),
@@ -61,7 +70,10 @@ async fn retirement(db: &TestDatabase) {
         .unwrap()
         .unwrap();
     assert_eq!(dispatch.job.id().get(), 111);
-    let keys = retired_keys();
+    let mut keys = retired_keys();
+    if fx_dispatching {
+        keys.swap(1, 5);
+    }
     let mut legacy = configured.clone();
     legacy.settings.rules = keys
         .iter()
@@ -77,7 +89,7 @@ async fn retirement(db: &TestDatabase) {
     ))
     .await
     .unwrap();
-    for (id, key) in (10..15).zip(&keys) {
+    for (id, key) in (10..16).zip(&keys) {
         let value = OperationsEvent::active(
             EventId::new(id).unwrap(),
             *key,
@@ -107,15 +119,15 @@ async fn retirement(db: &TestDatabase) {
         OperationsRepository::settings(&db.runtime()).await.unwrap(),
         legacy
     );
-    let before_finance = finance(db);
-    // Fence is effective while all five events are still ACTIVE.
+    let before_finance = native_finance(db);
+    // Fence is effective while all six events are still ACTIVE.
     assert!(
         OperationsRepository::claim(&db.runtime(), AttemptId::new(302).unwrap(), 2)
             .await
             .unwrap()
             .is_none()
     );
-    for id in 112..115 {
+    for id in 112..116 {
         assert_eq!(
             OperationsRepository::job(&db.runtime(), NotificationId::new(id).unwrap())
                 .await
@@ -175,7 +187,7 @@ async fn retirement(db: &TestDatabase) {
         DeliveryState::RetryPending
     );
     drop_trigger(db, "operations_event_stage").await;
-    for id in 10..15 {
+    for id in 10..16 {
         let stored = OperationsRepository::event(&db.runtime(), EventId::new(id).unwrap())
             .await
             .unwrap();
@@ -205,7 +217,7 @@ async fn retirement(db: &TestDatabase) {
             db,
             "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operations_event_stage WHERE lifecycle='CLOSED_BY_CONFIGURATION'"
         ),
-        vec!["5"]
+        vec!["6"]
     );
     assert_eq!(
         OperationsRepository::job(&db.runtime(), NotificationId::new(110).unwrap())
@@ -262,7 +274,7 @@ async fn retirement(db: &TestDatabase) {
         ),
         saved
     );
-    assert_eq!(finance(db), before_finance);
+    assert_eq!(native_finance(db), before_finance);
     // Existing enabled legacy keys survive an unrelated update.
     let mut changed = legacy.clone();
     changed.settings.rules.push(
@@ -282,9 +294,22 @@ async fn retirement(db: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(&changed.settings.rules[..5], &legacy.settings.rules);
+    assert_eq!(&changed.settings.rules[..6], &legacy.settings.rules);
     let mut disabled = changed.clone();
     disabled.settings.rules[0].enabled = false;
+    disabled
+        .settings
+        .rules
+        .iter_mut()
+        .filter(|r| {
+            matches!(
+                r.scope,
+                EventScope::CostGap {
+                    category: CostGapKind::MissingFx
+                }
+            )
+        })
+        .for_each(|r| r.enabled = false);
     let disabled = OperationsRepository::update_settings(
         &db.runtime(),
         changed.settings.revision,
@@ -329,4 +354,113 @@ async fn sqlite_retired_facts_rules_close_atomically_and_fence_legacy_delivery()
 #[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
 async fn postgres17_retired_facts_rules_close_atomically_and_fence_legacy_delivery() {
     retirement(&database(true).await).await;
+}
+
+#[tokio::test]
+async fn sqlite_missing_fx_dispatch_outcome_remains_unknown_before_retired_retry_cancellation() {
+    retirement_case(&database(false).await, true).await;
+}
+#[tokio::test]
+#[ignore = "requires owned isolated PostgreSQL17 phase2 fixture"]
+async fn postgres17_missing_fx_dispatch_outcome_remains_unknown_before_retired_retry_cancellation()
+{
+    retirement_case(&database(true).await, true).await;
+}
+
+async fn missing_fx_late_close(db: &TestDatabase) {
+    start(db);
+    let settings = configure(db).await;
+    for id in 1000..1500 {
+        OperationsRepository::apply_event(db, event(id), None, vec![], None, 0)
+            .await
+            .unwrap();
+    }
+    let value = event(2000);
+    OperationsRepository::apply_event(
+        db,
+        value.clone(),
+        None,
+        vec![notice(
+            3000,
+            &value,
+            settings.settings.revision,
+            NotificationPhase::First,
+        )],
+        None,
+        0,
+    )
+    .await
+    .unwrap();
+    let key = EventKey {
+        rule: RuleKind::CostCompleteness,
+        scope: EventScope::CostGap {
+            category: CostGapKind::MissingFx,
+        },
+    };
+    let historic =
+        OperationsEvent::active(value.id(), key, value.evidence().clone(), false, 0).unwrap();
+    db.execute_batch(format!(
+        "UPDATE operations_event SET event_key='{}',event_payload='{}' WHERE id=2000",
+        serde_json::to_string(&key).unwrap().replace('\'', "''"),
+        serde_json::to_string(&historic)
+            .unwrap()
+            .replace('\'', "''")
+    ))
+    .await
+    .unwrap();
+    let first =
+        OperationsRepository::active_page_with_budget(db, 0, OperationsReadBudget::default())
+            .await
+            .unwrap();
+    assert_eq!(first.len(), 500);
+    assert!(!first.iter().any(|x| x.stored.event.id() == value.id()));
+    let before = OperationsRepository::job(db, NotificationId::new(3000).unwrap())
+        .await
+        .unwrap();
+    assert!(
+        OperationsRepository::claim(db, AttemptId::new(4000).unwrap(), 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let after = OperationsRepository::job(db, NotificationId::new(3000).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(after.state(), DeliveryState::Cancelled);
+    assert_eq!(after.key(), before.key());
+    let mut before_payload = serde_json::to_value(&before).unwrap();
+    let mut after_payload = serde_json::to_value(&after).unwrap();
+    for payload in [&mut before_payload, &mut after_payload] {
+        payload.as_object_mut().unwrap().remove("state");
+        payload.as_object_mut().unwrap().remove("terminal_at_ms");
+    }
+    assert_eq!(
+        after_payload, before_payload,
+        "retirement changes lifecycle only; frozen target and payload stay unchanged"
+    );
+    assert_eq!(
+        OperationsRepository::event(db, value.id())
+            .await
+            .unwrap()
+            .event
+            .lifecycle(),
+        EventLifecycle::Active
+    );
+    assert!(
+        rows(
+            db,
+            "SELECT CAST(id AS TEXT) AS value FROM operations_notification_attempt"
+        )
+        .is_empty()
+    );
+    db.runtime().close_and_drain().await;
+}
+#[tokio::test]
+async fn sqlite_missing_fx_claim_fence_precedes_the_next_close_page() {
+    missing_fx_late_close(&database(false).await).await;
+}
+#[tokio::test]
+#[ignore = "requires owned isolated PostgreSQL17 phase2 fixture"]
+async fn postgres17_missing_fx_claim_fence_precedes_the_next_close_page() {
+    missing_fx_late_close(&database(true).await).await;
 }

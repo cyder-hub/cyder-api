@@ -1297,11 +1297,11 @@ async fn additional_contract(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_model_logical_and_patch_commit_with_audit_or_roll_back() {
-    contract(&TestDatabase::new_sqlite_default("model-audit.sqlite").await).await;
+    contract(&TestDatabase::new_sqlite_source16_default("model-audit.sqlite").await).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_operation_audit_test"]
+#[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
 async fn postgres17_model_logical_and_patch_commit_with_audit_or_roll_back() {
-    contract(&TestDatabase::new_postgres(&pg_url()).await).await;
+    contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

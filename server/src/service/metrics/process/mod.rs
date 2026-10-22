@@ -37,16 +37,19 @@ use cyder_database::runtime::DatabaseRuntime;
 
 use crate::config::PrometheusConfig;
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
+#[cfg(test)]
 use cyder_domain::{
     cost::rating::v4::{CostFactStatusV4, CostFactV4},
-    enums::{DownstreamProtocol, RequestRecordStatus, UpstreamProtocol},
-    request_evidence::{
-        DiagnosticDetailV5, DiagnosticEventV5, v17::EvidenceEnvelopeV17, v18::EvidenceEnvelopeV18,
-    },
+    request_evidence::{v17::EvidenceEnvelopeV17, v18::EvidenceEnvelopeV18},
     usage::v2::{
         RequestUsageFact, UsageFactApplicability, UsageFactCompleteness, UsageFactFinality,
-        UsageMeasure, UsageQuantityKey, UsageQuantitySource, UsageQuantityValue,
+        UsageQuantityKey, UsageQuantityValue,
     },
+};
+use cyder_domain::{
+    enums::{DownstreamProtocol, RequestRecordStatus, UpstreamProtocol},
+    request_evidence::{DiagnosticDetailV5, DiagnosticEventV5},
+    usage::v2::{UsageMeasure, UsageQuantitySource},
 };
 use runtime::RuntimeSnapshotCollector;
 
@@ -282,6 +285,7 @@ impl ProcessMetrics {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn record_terminal_graph(
         &self,
         envelope: &EvidenceEnvelopeV17,
@@ -308,6 +312,7 @@ impl ProcessMetrics {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn record_terminal_graph_v18(
         &self,
         envelope: &EvidenceEnvelopeV18,
@@ -334,6 +339,7 @@ impl ProcessMetrics {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn record_terminal_graph_v19(
         &self,
         envelope: &cyder_domain::request_evidence::v19::EvidenceEnvelopeV19,
@@ -373,6 +379,7 @@ impl ProcessMetrics {
             diagnostic_events,
         );
     }
+    #[cfg(test)]
     pub(crate) fn record_terminal_graph_v21(
         &self,
         envelope: &cyder_domain::request_evidence::v21::EvidenceEnvelopeV21,
@@ -409,6 +416,84 @@ impl ProcessMetrics {
                 .execution
                 .as_ref()
                 .map(|execution| execution.request_contract.wire_protocol()),
+            diagnostic_events,
+        );
+    }
+
+    pub(crate) fn record_terminal_v22(
+        &self,
+        terminal: &cyder_domain::request_evidence::v22::TerminalRecordV22,
+        diagnostic_events: &[DiagnosticEventV5],
+    ) {
+        use cyder_domain::request_evidence::v22::{
+            MoneyCurrencyV22, PricingStatusV22 as P, WalletSettlementStatusV22 as W,
+        };
+        let input = terminal.input();
+        let data = &input.data;
+        let no_wallet = data.wallet_settlement_status == W::NotRequired;
+        self.record_best_effort(RecordingComponent::Usage, |inner| {
+            record_native_usage_v22(inner, input, no_wallet)
+        });
+        if data.upstream_request_sent_after_ms.is_some() {
+            self.record_best_effort(RecordingComponent::Cost, |inner| {
+                let mut wallet = vec![data.wallet_settlement_status];
+                if let Some(tool) = &input.tool {
+                    wallet = vec![
+                        tool.primary_wallet_settlement_status,
+                        tool.tool_wallet_settlement_status,
+                    ];
+                }
+                let any_wallet = wallet.iter().any(|s| *s != W::NotRequired);
+                let any_no_wallet = wallet.contains(&W::NotRequired);
+                let billing_mode = match (any_no_wallet, any_wallet) {
+                    (true, true) => "mixed",
+                    (false, true) => "metered",
+                    _ => "free",
+                };
+                let rating_status = match data.pricing_status {
+                    P::Rated => "rated",
+                    P::PartiallyRated => "partially_rated",
+                    P::Unrated => "unrated",
+                    P::RatingFailed => "rating_failed",
+                    P::NotBillable => "not_billable",
+                };
+                increment_counter(
+                    inner,
+                    &inner.cost_facts.get_or_create_owned(&CostFactLabels {
+                        billing_mode,
+                        rating_status,
+                    }),
+                    1,
+                    RecordingComponent::Cost,
+                );
+                if let Some((currency, amount)) =
+                    data.pricing_currency_code.zip(data.pricing_amount_picos)
+                {
+                    increment_counter(
+                        inner,
+                        &inner
+                            .cost_amount_picos
+                            .get_or_create_owned(&CostAmountLabels {
+                                currency: match currency {
+                                    MoneyCurrencyV22::Usd => "USD",
+                                    MoneyCurrencyV22::Cny => "CNY",
+                                }
+                                .to_owned(),
+                                amount_kind: if data.pricing_status == P::Rated {
+                                    "calculated"
+                                } else {
+                                    "known_subtotal"
+                                },
+                            }),
+                        amount.get() as u64,
+                        RecordingComponent::Cost,
+                    );
+                }
+            });
+        }
+        self.record_diagnostic_metrics(
+            input.record.downstream_protocol,
+            data.detail_json.request_contract.map(|c| c.wire_protocol()),
             diagnostic_events,
         );
     }
@@ -595,7 +680,7 @@ impl ProcessMetrics {
     }
 
     #[cfg(test)]
-    fn encode_for_test(&self) -> String {
+    pub(crate) fn encode_for_test(&self) -> String {
         match PrometheusExporter::from_process_metrics(self) {
             Some(exporter) => exporter.encode().expect("test exposition should encode"),
             None => "# EOF\n".to_string(),
@@ -612,6 +697,7 @@ impl ProcessMetrics {
     }
 }
 
+#[cfg(test)]
 fn record_usage_fact_v2(
     inner: &ProcessMetricsInner,
     fact: &RequestUsageFact,
@@ -625,6 +711,7 @@ fn record_usage_fact_v2(
     record_usage_fact_for_policy(inner, fact, no_wallet);
 }
 
+#[cfg(test)]
 fn record_usage_fact_for_policy(
     inner: &ProcessMetricsInner,
     fact: &RequestUsageFact,
@@ -701,6 +788,90 @@ fn record_usage_fact_for_policy(
     }
 }
 
+fn record_native_usage_v22(
+    inner: &ProcessMetricsInner,
+    input: &cyder_domain::request_evidence::v22::TerminalRecordInputV22,
+    no_wallet: bool,
+) {
+    use cyder_domain::request_evidence::v22::UsageStatusV22;
+    let sent = input.data.upstream_request_sent_after_ms.is_some();
+    let billability = if !sent || no_wallet {
+        "not_billable"
+    } else {
+        "billable"
+    };
+    let status = input.data.usage_status;
+    increment_counter(
+        inner,
+        &inner.usage_facts.get_or_create_owned(&UsageFactLabels {
+            billability,
+            completeness: if matches!(status, None | Some(UsageStatusV22::FinalComplete)) {
+                "complete"
+            } else {
+                "partial"
+            },
+            finality: if status == Some(UsageStatusV22::NonFinal) {
+                "non_final"
+            } else {
+                "final"
+            },
+        }),
+        u64::from(sent),
+        RecordingComponent::Usage,
+    );
+    for quantity in input.data.billing_json.usage.iter().chain(
+        input
+            .data
+            .billing_json
+            .tool
+            .iter()
+            .flat_map(|t| t.usage.iter()),
+    ) {
+        let meter = match quantity.measure {
+            UsageMeasure::Token => "token",
+            UsageMeasure::Image => "image",
+        };
+        let state = match quantity.source {
+            Some(UsageQuantitySource::ProviderReported) => "known_provider_reported",
+            Some(_) => "known_gateway_observed",
+            None => "unavailable",
+        };
+        increment_counter(
+            inner,
+            &inner
+                .usage_meter_observations
+                .get_or_create_owned(&ProviderUsageObservationLabels {
+                    meter,
+                    billability,
+                    state,
+                }),
+            1,
+            RecordingComponent::Usage,
+        );
+        if let Some(value) = quantity.quantity {
+            let source = match quantity.source.expect("validated native quantity source") {
+                UsageQuantitySource::ProviderReported => "provider_reported",
+                UsageQuantitySource::GatewayObserved => "gateway_observed",
+                UsageQuantitySource::ContractGuaranteed => "contract_guaranteed",
+                UsageQuantitySource::CalculatedResidual => "calculated_residual",
+            };
+            increment_counter(
+                inner,
+                &inner
+                    .usage_quantity
+                    .get_or_create_owned(&UsageQuantityLabels {
+                        meter,
+                        billability,
+                        source,
+                    }),
+                value.get() as u64,
+                RecordingComponent::Usage,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 const fn usage_quantity_family(key: UsageQuantityKey) -> &'static str {
     match key.measure {
         UsageMeasure::Token => "token",
@@ -708,6 +879,7 @@ const fn usage_quantity_family(key: UsageQuantityKey) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn record_cost_fact_v4(inner: &ProcessMetricsInner, fact: &CostFactV4) {
     let any_free = fact
         .components()
@@ -726,6 +898,7 @@ fn record_cost_fact_v4(inner: &ProcessMetricsInner, fact: &CostFactV4) {
     );
 }
 
+#[cfg(test)]
 fn record_cost_parts(
     inner: &ProcessMetricsInner,
     any_free: bool,

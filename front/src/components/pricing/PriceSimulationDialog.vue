@@ -12,10 +12,12 @@ import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { simulatePrice, type PriceSimulationResponse, type PriceSimulationTarget } from "@/services/priceSimulation";
+import { usePricingQuantityText } from "@/pages/rate-card/composables/pricingQuantity";
 import { formatPicoAmountString, formatRatioPercent } from "@/utils/exactAmounts";
 import { normalizeError } from "@/utils/error";
 import { applyPreset, buildSimulationUsage, canAcceptSimulation, emptyUsageDraft, labelToken, presetsForScene, selectorLabelId, simulationPricingAt, simulationSignature, specLabels, totalInputQuantity, type SimulationPreset } from "./priceSimulationState";
 
+const quantityText = usePricingQuantityText();
 const props = withDefaults(defineProps<{ target: PriceSimulationTarget | null; layer?: "base" | "nested" }>(), { layer: "base" });
 const open = defineModel<boolean>("open", { required: true });
 const { t } = useI18n();
@@ -156,7 +158,7 @@ onBeforeUnmount(() => { invalidate(); result.value = null; });
           </dl>
           <p v-if="result.context.schedule" class="text-xs text-gray-600">{{ $t("priceSimulation.scheduleResult") }}: {{ $t(`priceSimulation.scheduleReasons.${result.context.schedule.reason}`) }}</p>
           <div v-if="result.lines.length" class="app-scroll-x rounded-lg border border-gray-200">
-            <Table><TableHeader><TableRow><TableHead>{{ $t("priceSimulation.quantity") }}</TableHead><TableHead>{{ $t("priceSimulation.count") }}</TableHead><TableHead>{{ $t("priceSimulation.unit") }}</TableHead><TableHead>{{ $t("priceSimulation.rule") }}</TableHead><TableHead class="text-right">{{ $t("priceSimulation.amount") }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="line in result.lines" :key="line.ordinal"><TableCell>{{ selectorLabelId(line.selector) ? $t(`rateCardV2.selectors.${selectorLabelId(line.selector)}`) : $t('priceSimulation.quantity') }}</TableCell><TableCell class="font-mono">{{ line.quantity }}</TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ formatPicoAmountString(line.unit_amount_picos, result.currency) }} / {{ line.pricing_quantity }}</TableCell><TableCell>{{ $t(`priceSimulation.sources.${line.price_source}`) }}</TableCell><TableCell class="whitespace-nowrap text-right font-mono">{{ formatPicoAmountString(line.amount_picos, result.currency) }}</TableCell></TableRow></TableBody></Table>
+            <Table><TableHeader><TableRow><TableHead>{{ $t("priceSimulation.quantity") }}</TableHead><TableHead>{{ $t("priceSimulation.count") }}</TableHead><TableHead>{{ $t("priceSimulation.unit") }}</TableHead><TableHead>{{ $t("priceSimulation.rule") }}</TableHead><TableHead class="text-right">{{ $t("priceSimulation.amount") }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="line in result.lines" :key="line.ordinal"><TableCell>{{ selectorLabelId(line.selector) ? $t(`rateCardV2.selectors.${selectorLabelId(line.selector)}`) : $t('priceSimulation.quantity') }}</TableCell><TableCell class="font-mono">{{ line.quantity }}</TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ formatPicoAmountString(line.unit_amount_picos, result.currency) }}<span v-if="selectorLabelId(line.selector)"> / {{ quantityText(selectorLabelId(line.selector)!) }}</span></TableCell><TableCell>{{ $t(`priceSimulation.sources.${line.price_source}`) }}</TableCell><TableCell class="whitespace-nowrap text-right font-mono">{{ formatPicoAmountString(line.amount_picos, result.currency) }}</TableCell></TableRow></TableBody></Table>
           </div>
           <ul v-if="result.issues.length" class="space-y-1 text-sm text-gray-600"><li v-for="(issue, index) in result.issues" :key="index"><span v-if="issue.selector && selectorLabelId(issue.selector)">{{ $t(`rateCardV2.selectors.${selectorLabelId(issue.selector)}`) }}: </span>{{ $t(`priceSimulation.issues.${issue.code}`) }}</li></ul>
           <p class="text-xs text-gray-500">{{ $t("priceSimulation.resultHint") }}</p>

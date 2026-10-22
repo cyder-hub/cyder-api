@@ -333,7 +333,8 @@ async fn assert_no_manager_case(database: &TestDatabase, with_users: bool) {
 #[tokio::test]
 async fn sqlite_candidate_retains_source_and_uses_selected_admin_currency() {
     for (name, currency) in [("usd", AccountCurrency::Usd), ("cny", AccountCurrency::Cny)] {
-        let database = TestDatabase::new_sqlite_default(&format!("candidate-{name}.sqlite")).await;
+        let database =
+            TestDatabase::new_sqlite_source16_default(&format!("candidate-{name}.sqlite")).await;
         assert_retained_upgrade(&database, currency).await;
     }
 }
@@ -345,11 +346,14 @@ async fn sqlite_candidate_rolls_back_faults_and_admin_name_collision() {
         CandidateFailure::DuplicateAdminUserId,
         CandidateFailure::DuplicateAdminAccountId,
     ] {
-        let database =
-            TestDatabase::new_sqlite_default(&format!("candidate-fault-{failure:?}.sqlite")).await;
+        let database = TestDatabase::new_sqlite_source16_default(&format!(
+            "candidate-fault-{failure:?}.sqlite"
+        ))
+        .await;
         assert_failures_rollback(&database, failure).await;
     }
-    let database = TestDatabase::new_sqlite_default("candidate-admin-collision.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("candidate-admin-collision.sqlite").await;
     fixture::install(
         &database,
         fixture::Case {
@@ -372,9 +376,10 @@ async fn sqlite_candidate_rolls_back_faults_and_admin_name_collision() {
 #[tokio::test]
 async fn sqlite_candidate_keeps_empty_and_uninitialized_user_sources_bootstrappable() {
     for with_users in [false, true] {
-        let database =
-            TestDatabase::new_sqlite_default(&format!("candidate-no-manager-{with_users}.sqlite"))
-                .await;
+        let database = TestDatabase::new_sqlite_source16_default(&format!(
+            "candidate-no-manager-{with_users}.sqlite"
+        ))
+        .await;
         assert_no_manager_case(&database, with_users).await;
     }
 }
@@ -386,7 +391,8 @@ async fn sqlite_candidate_preserves_disabled_and_unavailable_totp_states() {
         fixture::TotpCase::Undecryptable,
     ] {
         let database =
-            TestDatabase::new_sqlite_default(&format!("candidate-totp-{totp:?}.sqlite")).await;
+            TestDatabase::new_sqlite_source16_default(&format!("candidate-totp-{totp:?}.sqlite"))
+                .await;
         assert_totp_state_copy(&database, totp).await;
     }
 }
@@ -401,7 +407,7 @@ async fn postgres17_candidate_retains_source_and_uses_selected_admin_currency() 
             fixture::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         assert_retained_upgrade(&database, currency).await;
     }
 }
@@ -420,11 +426,11 @@ async fn postgres17_candidate_rolls_back_faults_and_admin_name_collision() {
             fixture::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         assert_failures_rollback(&database, failure).await;
     }
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     fixture::install(
         &database,
         fixture::Case {
@@ -454,7 +460,7 @@ async fn postgres17_candidate_keeps_empty_and_uninitialized_user_sources_bootstr
             fixture::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         assert_no_manager_case(&database, with_users).await;
     }
 }
@@ -472,7 +478,7 @@ async fn postgres17_candidate_preserves_disabled_and_unavailable_totp_states() {
             fixture::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         assert_totp_state_copy(&database, totp).await;
     }
 }

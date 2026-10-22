@@ -1,4 +1,4 @@
-"""Independent native contract for the ordered R10 migration chain and periodic pricing increment.
+"""Frozen Source16 contract plus the complete ordered migration-file registry.
 
 The checker creates only scratch SQLite databases or transaction-owned
 PostgreSQL schemas. It never upgrades or writes a business database.
@@ -65,11 +65,19 @@ def validate_migration_files(backend: str) -> None:
         "2026-10-02-090000_operation_audit",
         "2026-10-03-100000_operations_statistics",
         "2026-10-04-090000_operations_notifications",
+        "2026-10-08-100000_operations_statistics_summary",
+        "2026-10-12-090000_facts_only_queries",
+        "2026-10-14-120000_database_refactor_phase1",
+        "2026-10-20-120000_database_refactor_phase2",
     ]
     assert actual == [folder for _, folder in MIGRATIONS] + current_tails
     for folder in current_tails:
         assert (root / folder / "up.sql").is_file()
-        assert not (root / folder / "down.sql").exists()
+        guarded_down = folder in {
+            "2026-10-14-120000_database_refactor_phase1",
+            "2026-10-20-120000_database_refactor_phase2",
+        }
+        assert (root / folder / "down.sql").exists() is guarded_down
     for index, (_, folder) in enumerate(MIGRATIONS):
         assert (root / folder / "up.sql").is_file()
         assert (root / folder / "down.sql").is_file() is (index < 2)
@@ -492,10 +500,12 @@ def main() -> int:
     parser.add_argument("--postgres-container", default="cyder-r102-schema-pg")
     args = parser.parse_args()
     expected_layout()
-    # The historical source layout stays within 32 columns. Current operations
-    # keys use wider typed tables, so the product explicitly enables Diesel 64.
+    # Frozen Source16 is max26 and Current29 is max28; both use Diesel's
+    # ordinary 32-column support, without the retired 64/128-column expansion.
     manifest = tomllib.loads((ROOT / "crates/database/Cargo.toml").read_text())
-    assert "64-column-tables" in manifest["dependencies"]["diesel"]["features"]
+    assert not {"64-column-tables", "128-column-tables"}.intersection(
+        manifest["dependencies"]["diesel"]["features"]
+    )
     count = (
         run_sqlite()
         if args.backend == "sqlite"

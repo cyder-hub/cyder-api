@@ -25,12 +25,12 @@ const artifact = (kind, overrides = {}) => ({
   object_state: "PRESENT",
   captured_at: 1_700_000_000_000,
   object_state_updated_at: 1_700_000_000_000,
-  last_verified_at: null,
+
   ...overrides,
 });
 
 const metadata = (requestId, artifacts, overrides = {}) => ({
-  artifact_schema_version: 4,
+  record_format_version: 22,
   request_id: requestId,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,
@@ -283,14 +283,14 @@ test("evidence identity ignores verification time but invalidates on storage evi
   assert.equal(refreshes, 1);
 
   const before = artifactEvidenceIdentity(initialArtifact);
-  const verificationOnly = artifact("DOWNSTREAM_REQUEST", {
-    last_verified_at: 1_700_000_010_000,
+  const verifiedAgain = artifact("DOWNSTREAM_REQUEST", {
+
   });
   assert.equal(
     artifactEvidenceIdentityKey(before),
-    artifactEvidenceIdentityKey(artifactEvidenceIdentity(verificationOnly)),
+    artifactEvidenceIdentityKey(artifactEvidenceIdentity(verifiedAgain)),
   );
-  state.reconcileMetadata(metadata("request-a", [verificationOnly]));
+  state.reconcileMetadata(metadata("request-a", [verifiedAgain]));
   assert.ok(state.results.inspect.value);
 
   state.reconcileMetadata(

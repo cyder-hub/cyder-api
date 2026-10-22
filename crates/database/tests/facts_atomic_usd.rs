@@ -502,7 +502,7 @@ async fn matrix(db: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_native_terminal_usd_is_atomic_unknown_and_frozen() {
-    let db = TestDatabase::new_sqlite_default("facts-atomic-usd.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("facts-atomic-usd.sqlite").await;
     matrix(&db).await;
 }
 
@@ -511,6 +511,6 @@ async fn sqlite_native_terminal_usd_is_atomic_unknown_and_frozen() {
 async fn postgres17_native_terminal_usd_is_atomic_unknown_and_frozen() {
     let url = fixture::baseline::accounting::dedicated_postgres_url(PG_NAME);
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_NAME, "postgres");
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     matrix(&db).await;
 }

@@ -271,7 +271,14 @@ mod tests {
         );
         assert_eq!(
             a["current"]["totals"]["requests"]["total"],
-            expected.current.totals.totals.requests.total().unwrap()
+            expected
+                .current
+                .totals
+                .totals
+                .requests
+                .total()
+                .unwrap()
+                .to_string()
         );
         assert_eq!(
             a["current"]["totals"]["quality"]["ttft"]["sum_ms"],

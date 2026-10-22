@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 use super::api_key_acl_rule::{self as api_key_acl_repository, ApiKeyAclRuleRepository};
 use super::{
     DbResult,
+    runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+};
+#[cfg(any(test, feature = "test-support"))]
+use super::{
     credit::{
         CreditAccountRow, CreditBalanceProjectionRow, CreditReplenishmentPlanRow,
         CreditReplenishmentPlanVersionRow, CreditTransactionRow,
@@ -15,7 +19,6 @@ use super::{
         ApiKeyAccountBalanceSnapshot, CreditAccountRepository, CreditAccountRepositoryError,
     },
     credit_replenishment::CreditReplenishmentRepositoryError,
-    runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 use crate::StoredSecretEnvelope;
 use crate::error::PersistenceError;

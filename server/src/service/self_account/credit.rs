@@ -5,10 +5,12 @@ use super::{SelfAccountError, SelfAccountService, SelfSubject};
 use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
-    user::self_credit::{UserSelfCreditPosition, UserSelfCreditRepository},
+    user::self_credit::{
+        UserSelfCreditCyclePosition, UserSelfCreditPosition, UserSelfCreditRepository,
+    },
 };
 use cyder_domain::{
-    credit::{AccountCurrency, format_picos_decimal},
+    credit::AccountCurrency,
     enums::{CreditReplenishmentInterval, CreditReplenishmentMode, CreditTransactionKind},
 };
 use serde::Serialize;
@@ -18,9 +20,7 @@ pub(crate) struct SelfCreditPlan {
     pub enabled: bool,
     pub mode: CreditReplenishmentMode,
     pub amount_picos: String,
-    pub amount: String,
     pub cap_amount_picos: Option<String>,
-    pub cap_amount: Option<String>,
     pub interval: CreditReplenishmentInterval,
     pub timezone: String,
     pub next_scheduled_at: Option<i64>,
@@ -30,7 +30,6 @@ pub(crate) struct SelfCreditPlan {
 pub(crate) struct SelfCreditSummary {
     pub currency: AccountCurrency,
     pub balance_picos: String,
-    pub balance: String,
     pub as_of_ms: i64,
     pub plan: Option<SelfCreditPlan>,
 }
@@ -38,7 +37,9 @@ pub(crate) struct SelfCreditSummary {
 #[derive(Debug, Serialize)]
 pub(crate) struct SelfCreditCycle {
     pub local_cycle_key: String,
-    pub scheduled_at: i64,
+    pub timezone: String,
+    pub starts_at: i64,
+    pub ends_at: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -46,7 +47,6 @@ pub(crate) struct SelfCreditTransaction {
     pub id: String,
     pub kind: CreditTransactionKind,
     pub amount_picos: String,
-    pub amount: String,
     pub currency: AccountCurrency,
     pub created_at: i64,
     pub request_id: Option<String>,
@@ -72,12 +72,16 @@ fn read_error(error: PersistenceError) -> SelfAccountError {
 /// The cursor contains only bounded position data. It never chooses an owner,
 /// account, currency or query predicate; altering it can only move within your
 /// own ledger. The first admission time remains fixed across pages.
-fn parse_cursor(value: &str, now: i64) -> Result<(i64, UserSelfCreditPosition), SelfAccountError> {
+fn parse_position(
+    value: &str,
+    now: i64,
+    prefix: &str,
+) -> Result<(i64, UserSelfCreditPosition), SelfAccountError> {
     if value.len() > 65 {
         return Err(SelfAccountError::Invalid);
     }
     let fields = value.split(':').collect::<Vec<_>>();
-    if fields.len() != 4 || fields[0] != "v1" {
+    if fields.len() != 4 || fields[0] != prefix {
         return Err(SelfAccountError::Invalid);
     }
     let number = |value: &str| {
@@ -111,24 +115,19 @@ impl SelfAccountService {
         Ok(SelfCreditSummary {
             currency: value.currency,
             balance_picos: value.balance_picos.to_string(),
-            balance: format_picos_decimal(value.balance_picos),
             as_of_ms,
-            plan: value.plan.map(|plan| SelfCreditPlan {
-                enabled: plan.enabled,
-                mode: plan.latest_version.mode,
-                amount_picos: plan.latest_version.amount_picos.to_string(),
-                amount: format_picos_decimal(plan.latest_version.amount_picos),
-                cap_amount_picos: plan
-                    .latest_version
-                    .cap_amount_picos
-                    .map(|value| value.to_string()),
-                cap_amount: plan
-                    .latest_version
-                    .cap_amount_picos
-                    .map(format_picos_decimal),
-                interval: plan.latest_version.interval,
-                timezone: plan.latest_version.timezone,
-                next_scheduled_at: plan.next_scheduled_at,
+            plan: value.plan.map(|snapshot| {
+                let rules = snapshot.version.rules();
+                let terms = rules.terms();
+                SelfCreditPlan {
+                    enabled: snapshot.plan.enabled(),
+                    mode: terms.mode(),
+                    amount_picos: terms.amount_picos().to_string(),
+                    cap_amount_picos: terms.cap_amount_picos().map(|v| v.to_string()),
+                    interval: rules.interval(),
+                    timezone: rules.timezone().name().into(),
+                    next_scheduled_at: snapshot.plan.next_scheduled_at(),
+                }
             }),
         })
     }
@@ -145,7 +144,7 @@ impl SelfAccountService {
         let now = Utc::now().timestamp_millis();
         let (as_of_ms, after) = match cursor {
             Some(value) => {
-                let (snapshot, position) = parse_cursor(value, now)?;
+                let (snapshot, position) = parse_position(value, now, "v1")?;
                 (snapshot, Some(position))
             }
             None => (now, None),
@@ -166,13 +165,14 @@ impl SelfAccountService {
                 id: row.id.to_string(),
                 kind: row.kind,
                 amount_picos: row.amount_picos.to_string(),
-                amount: format_picos_decimal(row.amount_picos),
                 currency: page.currency,
                 created_at: row.created_at,
                 request_id: row.request_id,
                 cycle: row.cycle.map(|cycle| SelfCreditCycle {
                     local_cycle_key: cycle.local_cycle_key,
-                    scheduled_at: cycle.scheduled_at,
+                    timezone: cycle.timezone,
+                    starts_at: cycle.starts_at,
+                    ends_at: cycle.ends_at,
                 }),
             })
             .collect();
@@ -181,6 +181,88 @@ impl SelfAccountService {
             next_cursor: page
                 .next
                 .map(|position| format!("v1:{as_of_ms}:{}:{}", position.created_at, position.id)),
+            as_of_ms,
+            limit,
+        })
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SelfCreditCycleEntry {
+    pub id: String,
+    pub plan_version_id: String,
+    pub balance_before_picos: String,
+    #[serde(flatten)]
+    pub cycle: SelfCreditCycle,
+    pub amount_picos: String,
+    pub currency: AccountCurrency,
+    pub execution_reason: &'static str,
+    pub executed_at: i64,
+}
+#[derive(Debug, Serialize)]
+pub(crate) struct SelfCreditCycles {
+    pub items: Vec<SelfCreditCycleEntry>,
+    pub next_cursor: Option<String>,
+    pub as_of_ms: i64,
+    pub limit: i64,
+}
+impl SelfAccountService {
+    pub(crate) async fn credit_cycles(
+        &self,
+        subject: &SelfSubject,
+        cursor: Option<&str>,
+        limit: i64,
+    ) -> Result<SelfCreditCycles, SelfAccountError> {
+        if !(1..=100).contains(&limit) {
+            return Err(SelfAccountError::Invalid);
+        }
+        let now = Utc::now().timestamp_millis();
+        let (as_of_ms, after) = match cursor {
+            Some(value) => {
+                let (snapshot, position) = parse_position(value, now, "c1")?;
+                (
+                    snapshot,
+                    Some(UserSelfCreditCyclePosition {
+                        executed_at: position.created_at,
+                        id: position.id,
+                    }),
+                )
+            }
+            None => (now, None),
+        };
+        let page = UserSelfCreditRepository::cycles(
+            &self.database,
+            subject.user_id(),
+            as_of_ms,
+            after,
+            limit,
+        )
+        .await
+        .map_err(read_error)?;
+        let items = page
+            .items
+            .into_iter()
+            .map(|row| SelfCreditCycleEntry {
+                id: row.id.to_string(),
+                plan_version_id: row.plan_version_id.to_string(),
+                balance_before_picos: row.balance_before_picos.to_string(),
+                cycle: SelfCreditCycle {
+                    local_cycle_key: row.cycle.local_cycle_key,
+                    timezone: row.cycle.timezone,
+                    starts_at: row.cycle.starts_at,
+                    ends_at: row.cycle.ends_at,
+                },
+                amount_picos: row.amount_picos.to_string(),
+                currency: page.currency,
+                execution_reason: row.execution_reason.as_str(),
+                executed_at: row.executed_at,
+            })
+            .collect();
+        Ok(SelfCreditCycles {
+            items,
+            next_cursor: page
+                .next
+                .map(|p| format!("c1:{as_of_ms}:{}:{}", p.executed_at, p.id)),
             as_of_ms,
             limit,
         })
@@ -206,10 +288,13 @@ mod tests {
             "v1:100:1:+2",
             "v1:100:1: 2",
         ] {
-            assert!(parse_cursor(value, 100).is_err(), "{value}");
+            assert!(parse_position(value, 100, "v1").is_err(), "{value}");
         }
+        assert!(parse_position("v1:100:1:2", 100, "c1").is_err());
+        assert!(parse_position("c1:100:1:2", 100, "v1").is_err());
+        assert!(parse_position("c1:100:1:2", 100, "c1").is_ok());
         assert_eq!(
-            parse_cursor("v1:100:1:9223372036854775807", 100).unwrap(),
+            parse_position("v1:100:1:9223372036854775807", 100, "v1").unwrap(),
             (
                 100,
                 UserSelfCreditPosition {
@@ -226,18 +311,17 @@ mod tests {
             id: i64::MAX.to_string(),
             kind: CreditTransactionKind::ManualSet,
             amount_picos: "-9007199254740993".into(),
-            amount: format_picos_decimal(-9007199254740993),
             currency: AccountCurrency::Cny,
             created_at: 100,
             request_id: None,
             cycle: None,
         };
         let value = serde_json::to_value(row).unwrap();
-        assert_eq!(value["amount"], "-9007.199254740993");
+        assert!(value.get("amount").is_none());
         assert_eq!(value["amount_picos"], "-9007199254740993");
         assert_eq!(value["currency"], "CNY");
         let keys = value.as_object().unwrap();
-        assert_eq!(keys.len(), 8);
+        assert_eq!(keys.len(), 7);
         for field in [
             "reason",
             "remark",

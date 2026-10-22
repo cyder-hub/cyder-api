@@ -2,7 +2,10 @@ use crate::service::catalog::CatalogService;
 use std::borrow::Cow;
 
 pub(crate) mod accounting;
+mod v5;
+pub(crate) mod wire;
 use cyder_database::catalog_v2::CatalogV2Repository;
+pub(crate) use v5::*;
 
 use cyder_domain::{cost::rate_card::v2::PricingAdjustmentV2, usage::v2::UsageComponentIdentity};
 
@@ -24,7 +27,7 @@ pub(crate) struct ValuationPriceFailure {
 }
 
 pub(crate) struct ValuationPriceResolution {
-    pub(crate) price: cyder_domain::cost::rating::v7::FrozenValuationPriceV2,
+    pub(crate) price: FrozenValuationPriceV5,
     pub(crate) valid_until: Option<i64>,
 }
 
@@ -87,7 +90,7 @@ pub(crate) async fn resolve_valuation_price_for_model(
     .await
 }
 
-/// Shared saved-schedule selection for production and hypothetical V4 drafts.
+/// Shared immutable schedule selection for Current29 pricing.
 pub(crate) async fn resolve_price_schedule(
     catalog: &CatalogService,
     schedule_id: i64,
@@ -138,7 +141,7 @@ async fn resolve_valuation_price_inner(
     supplied_adjustments: Option<&[PricingAdjustmentV2]>,
 ) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
     let snapshot =
-        cyder_database::catalog_v2::rate_card_json::RateCardJsonRepository::get_for_pricing(
+        cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_for_pricing(
             database,
             rate_card_id,
             pricing_at,
@@ -182,7 +185,7 @@ async fn resolve_valuation_price_inner(
     let pricing = version
         .validated_pricing(&snapshot.root)
         .map_err(|_| invalid())?;
-    let rate_card = cyder_domain::cost::rating::v7::FrozenRateCardV4::try_new(
+    let rate_card = ResolvedRateCardV5::try_new(
         rate_card_id,
         version.id,
         version.effective_from,
@@ -239,7 +242,7 @@ async fn resolve_valuation_price_inner(
             valid_until,
         })?;
     Ok(ValuationPriceResolution {
-        price: cyder_domain::cost::rating::v7::FrozenValuationPriceV2 {
+        price: FrozenValuationPriceV5 {
             rate_card,
             adjustment,
             dispatch_price_issues: vec![],
@@ -256,9 +259,8 @@ mod tests {
     use super::*;
     use cyder_domain::{
         cost::{
-            accounting::AccountingMode,
-            rate_card::CurrencyCode,
-            rating::{v6::FrozenAccountingProfileV1, v7::FrozenComponentPricingV2},
+            accounting::AccountingMode, rate_card::CurrencyCode,
+            rating::v6::FrozenAccountingProfileV1,
         },
         model::BillingScene,
         usage::v2::UsageComponentRole,
@@ -276,10 +278,17 @@ mod tests {
 
     #[tokio::test]
     async fn adjustment_publication_is_visible_to_runtime_rating_after_cache_prime() {
-        let (db, catalog) = crate::service::price_simulation::tests::fixture(
+        let db = cyder_database::TestDatabase::new_sqlite_default(
             "rating-adjustment-publication.sqlite",
         )
         .await;
+        db.execute_transactional_fixture_batch("INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at) VALUES(1,2,'simulation','Simulation',0,1,1);
+       INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,TRUE,'QUEUE',1,'DEEPSEEK',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
+       INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at) VALUES(10,1,11,'model',0,1,1);
+       INSERT INTO model_version_capability(model_version_id,capability) VALUES(11,'CONVERSATION');
+       INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at) VALUES(11,10,1,'model','upstream',FALSE,TRUE,1);").await.unwrap();
+        super::accounting::tests::card(&db, "USD", 20).await;
+        let catalog = CatalogService::new(db.runtime(), true).await;
         let runtime = db.runtime();
         let target = AccountingRatingDispatchTarget {
             identity: UsageComponentIdentity::new(
@@ -299,7 +308,7 @@ mod tests {
                 profile_id: 30,
                 profile_version_id: 31,
                 accounting_mode: AccountingMode::WalletAndCost,
-                rate_card_id: Some(200),
+                rate_card_id: Some(100),
             },
         };
         assert!(
@@ -313,13 +322,12 @@ mod tests {
             &catalog,
             &runtime,
             target.clone(),
-            Some(&CurrencyCode::parse("USD").unwrap()),
             100,
             Instant::now() + Duration::from_secs(1),
         )
         .await
         .unwrap();
-        let FrozenComponentPricingV2::Ready(price) = before.component.pricing else {
+        let super::accounting::ComponentPriceV22::Ready(price) = before.component.pricing else {
             panic!("price must be ready")
         };
         assert!(price.adjustment.is_none());
@@ -347,13 +355,12 @@ mod tests {
             &catalog,
             &runtime,
             target.clone(),
-            Some(&CurrencyCode::parse("USD").unwrap()),
             100,
             Instant::now() + Duration::from_secs(1),
         )
         .await
         .unwrap();
-        let FrozenComponentPricingV2::Ready(price) = after.component.pricing else {
+        let super::accounting::ComponentPriceV22::Ready(price) = after.component.pricing else {
             panic!("published adjustment must be selected");
         };
         assert_eq!(price.adjustment.unwrap().factor_ppm, 500_000);
@@ -367,13 +374,13 @@ mod tests {
             &catalog,
             &runtime,
             target,
-            Some(&CurrencyCode::parse("USD").unwrap()),
             100,
             Instant::now() + Duration::from_secs(1),
         )
         .await
         .unwrap();
-        let FrozenComponentPricingV2::Ready(stopped_price) = stopped.component.pricing else {
+        let super::accounting::ComponentPriceV22::Ready(stopped_price) = stopped.component.pricing
+        else {
             panic!("base price must remain ready after the adjustment stops");
         };
         assert!(stopped_price.adjustment.is_none());

@@ -60,12 +60,9 @@ export function committedUserReceipt(error: unknown): { id: number; revision: nu
   return Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(revision) && revision >= 0 ? { id, revision } : null;
 }
 
-export interface UserChildCommittedReceipt {
-  type: "USER_WALLET" | "USER_PLAN" | "USER_KEY";
-  userId: number;
-  id: number;
-  revision: number;
-}
+export type UserChildCommittedReceipt =
+  | { type: "USER_KEY"; userId: number; id: number; revision: number }
+  | { type: "USER_WALLET" | "USER_PLAN"; userId: number; id?: number; revision: number };
 
 export function committedUserChildReceipt(error: unknown): UserChildCommittedReceipt | null {
   const response = (error as { response?: { status?: number; data?: Record<string, unknown> } } | null)?.response;
@@ -77,7 +74,9 @@ export function committedUserChildReceipt(error: unknown): UserChildCommittedRec
   if (!expected || data?.symbol !== expected[0] || data.committed !== true) return null;
   const resource = data.resource as { type?: unknown; user_id?: unknown; id?: unknown; revision?: unknown } | undefined;
   if (resource?.type !== expected[1] || !Number.isSafeInteger(resource.user_id) || (resource.user_id as number) <= 0
-    || !Number.isSafeInteger(resource.id) || (resource.id as number) <= 0
+    || resource.id !== undefined && (!Number.isSafeInteger(resource.id) || (resource.id as number) <= 0)
     || !Number.isSafeInteger(resource.revision) || (resource.revision as number) < 0) return null;
-  return { type: resource.type as UserChildCommittedReceipt["type"], userId: resource.user_id as number, id: resource.id as number, revision: resource.revision as number };
+  const receipt = { userId: resource.user_id as number, revision: resource.revision as number };
+  if (resource.type === "USER_KEY") return resource.id === undefined ? null : { type: "USER_KEY", ...receipt, id: resource.id as number };
+  return { type: resource.type as "USER_WALLET" | "USER_PLAN", ...receipt, ...(resource.id === undefined ? {} : { id: resource.id as number }) };
 }

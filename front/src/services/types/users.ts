@@ -7,17 +7,13 @@ import type {
 } from "./creditAccounts";
 
 export interface UserWallet {
-  account_id: number;
+  user_id: number;
   currency_code: AccountCurrency;
-  status: "OPEN" | "CLOSED";
   revision: number;
-  balance_revision: number;
-  available_amount_micros: number;
-  available_sub_micro_nonzero: boolean;
-  consumed_amount_micros: number;
-  consumed_sub_micro_nonzero: boolean;
+  updated_at: number;
+  available_amount_picos: string;
+  consumed_amount_picos: string;
   unknown_exposure_count: number;
-  is_negative: boolean;
 }
 
 export interface User {
@@ -83,8 +79,8 @@ export interface UserWalletAdjustmentPayload {
 export interface UserWalletAdjustment {
   operation_id: string;
   created: boolean;
-  applied_delta_micros: number;
-  resulting_available_amount_micros: number;
+  applied_delta_picos: string;
+  resulting_available_amount_picos: string;
   wallet: UserWallet;
 }
 

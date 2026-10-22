@@ -249,13 +249,30 @@ impl ReadQuery {
     fn new(
         scope: &OperationReadScope,
         f: OperationAuditFilters,
+        backend: crate::runtime::DatabaseBackendKind,
     ) -> Result<Self, OperationAuditRepositoryError> {
         f.validate()?;
         let authorized = sql_scope(scope, "a")?;
         let parent_scope = sql_scope(scope, "parent")?;
+        let target_match = match f.target.as_ref() {
+            Some(OperationTarget::UserWallet { user_id, id: None })
+            | Some(OperationTarget::UserPlan { user_id, id: None }) => {
+                let kind = label(&f.target.as_ref().unwrap().kind())?;
+                let owner = match backend {
+                    crate::runtime::DatabaseBackendKind::Sqlite => {
+                        "json_extract(a.target_key,'$.user_id')"
+                    }
+                    crate::runtime::DatabaseBackendKind::Postgres => {
+                        "CAST(a.target_key::jsonb->>'user_id' AS BIGINT)"
+                    }
+                };
+                format!("(a.target_kind='{kind}' AND {owner}={user_id})")
+            }
+            _ => "(p.target_key IS NULL OR a.target_key=p.target_key)".to_owned(),
+        };
         // Fixed parameter appearance/bind order is shared by SQLite and PG.
         let cte = format!(
-            "WITH parameters AS (SELECT CAST($1 AS BIGINT) AS from_ms,CAST($2 AS BIGINT) AS to_ms,CAST($3 AS BIGINT) AS actor,CAST($4 AS TEXT) AS kind,CAST($5 AS TEXT) AS target_kind,CAST($6 AS TEXT) AS target_key,CAST($7 AS TEXT) AS phase,CAST($8 AS TEXT) AS result,CAST($9 AS BIGINT) AS parent_id,CAST($10 AS TEXT) AS request_id),filtered AS (SELECT a.*,s.phase AS latest_phase,s.result AS latest_result FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id AND s.sequence=(SELECT MAX(last.sequence) FROM operation_audit_stage last WHERE last.operation_id=a.id) CROSS JOIN parameters p WHERE {authorized} AND (p.from_ms IS NULL OR a.occurred_at>=p.from_ms) AND (p.to_ms IS NULL OR a.occurred_at<p.to_ms) AND (p.actor IS NULL OR a.actor_user_id=p.actor) AND (p.kind IS NULL OR a.operation_kind=p.kind) AND (p.target_kind IS NULL OR a.target_kind=p.target_kind) AND (p.target_key IS NULL OR a.target_key=p.target_key) AND (p.phase IS NULL OR s.phase=p.phase) AND (p.result IS NULL OR s.result=p.result) AND (p.parent_id IS NULL OR (a.parent_operation_id=p.parent_id AND EXISTS (SELECT 1 FROM operation_audit parent WHERE parent.id=p.parent_id AND {parent_scope}))) AND (p.request_id IS NULL OR a.request_id=p.request_id OR EXISTS (SELECT 1 FROM operation_audit_stage linked WHERE linked.operation_id=a.id AND linked.request_id=p.request_id)))"
+            "WITH parameters AS (SELECT CAST($1 AS BIGINT) AS from_ms,CAST($2 AS BIGINT) AS to_ms,CAST($3 AS BIGINT) AS actor,CAST($4 AS TEXT) AS kind,CAST($5 AS TEXT) AS target_kind,CAST($6 AS TEXT) AS target_key,CAST($7 AS TEXT) AS phase,CAST($8 AS TEXT) AS result,CAST($9 AS BIGINT) AS parent_id,CAST($10 AS TEXT) AS request_id),filtered AS (SELECT a.*,s.phase AS latest_phase,s.result AS latest_result FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id AND s.sequence=(SELECT MAX(last.sequence) FROM operation_audit_stage last WHERE last.operation_id=a.id) CROSS JOIN parameters p WHERE {authorized} AND (p.from_ms IS NULL OR a.occurred_at>=p.from_ms) AND (p.to_ms IS NULL OR a.occurred_at<p.to_ms) AND (p.actor IS NULL OR a.actor_user_id=p.actor) AND (p.kind IS NULL OR a.operation_kind=p.kind) AND (p.target_kind IS NULL OR a.target_kind=p.target_kind) AND {target_match} AND (p.phase IS NULL OR s.phase=p.phase) AND (p.result IS NULL OR s.result=p.result) AND (p.parent_id IS NULL OR (a.parent_operation_id=p.parent_id AND EXISTS (SELECT 1 FROM operation_audit parent WHERE parent.id=p.parent_id AND {parent_scope}))) AND (p.request_id IS NULL OR a.request_id=p.request_id OR EXISTS (SELECT 1 FROM operation_audit_stage linked WHERE linked.operation_id=a.id AND linked.request_id=p.request_id)))"
         );
         Ok(Self {
             cte,
@@ -360,7 +377,7 @@ impl OperationAuditRepository {
         if !(1..=100).contains(&limit) || cursor.is_some_and(|v| v.occurred_at < 0) {
             return Err(OperationAuditError::InvalidState.into());
         }
-        let f = ReadQuery::new(&scope, filters)?;
+        let f = ReadQuery::new(&scope, filters, database.backend())?;
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection|Box::pin(async move {
             let postgres=matches!(&*connection,crate::runtime::RuntimeConnection::Postgres(_));
             db_execute!(connection as conn,no_models,{
@@ -382,7 +399,7 @@ impl OperationAuditRepository {
         scope: OperationReadScope,
         id: OperationId,
     ) -> Result<Option<OperationAuditDetail>, OperationAuditRepositoryError> {
-        let f = ReadQuery::new(&scope, OperationAuditFilters::default())?;
+        let f = ReadQuery::new(&scope, OperationAuditFilters::default(), database.backend())?;
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection|Box::pin(async move {
             let postgres=matches!(&*connection,crate::runtime::RuntimeConnection::Postgres(_));
             db_execute!(connection as conn,no_models,{
@@ -402,7 +419,7 @@ impl OperationAuditRepository {
         scope: OperationReadScope,
         filters: OperationAuditFilters,
     ) -> Result<OperationAuditOptions, OperationAuditRepositoryError> {
-        let f = ReadQuery::new(&scope, filters)?;
+        let f = ReadQuery::new(&scope, filters, database.backend())?;
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection|Box::pin(async move {
             let postgres=matches!(&*connection,crate::runtime::RuntimeConnection::Postgres(_));
             db_execute!(connection as conn,no_models,{

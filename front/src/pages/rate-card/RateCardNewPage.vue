@@ -27,25 +27,25 @@ import {
   validateRateCardIdentity,
 } from "./composables/rateCardCreateState";
 import {
-  buildPricingV4Payload,
-  buildPricingV4Structure,
-  createEmptyPricingV4Editor,
-} from "./composables/pricingProfileV4Editor";
+  buildPricingV5Payload,
+  buildPricingV5Structure,
+  createEmptyPricingV5Editor,
+} from "./composables/pricingProfileV5Editor";
 
 const router = useRouter();
 const { t } = useI18n();
 const form = ref(createRateCardCreateState());
-const editor = ref(createEmptyPricingV4Editor(form.value.scene));
+const editor = ref(createEmptyPricingV5Editor(form.value.scene));
 const issues = ref<{ path: string; code: string; message: string }[]>([]);
 const error = ref<string | null>(null);
 const submitting = ref(false);
 const previewOpen = ref(false);
 const simulationOpen = ref(false);
 const simulationTarget = computed<PriceSimulationTarget>(() => {
-  const structure = buildPricingV4Structure(editor.value, form.value.scene);
+  const structure = buildPricingV5Structure(editor.value, form.value.scene);
   return { kind: "DRAFT", scene: form.value.scene, currency: form.value.currency, scheduleId: editor.value?.mode === "SCHEDULED" ? editor.value.scheduleId : null, pricing: structure.ok ? structure.pricing : null };
 });
-const previewPricing = ref<ReturnType<typeof buildPricingV4Payload> | null>(null);
+const previewPricing = ref<ReturnType<typeof buildPricingV5Payload> | null>(null);
 const scenes: BillingScene[] = [
   "CONVERSATION",
   "IMAGE_GENERATION",
@@ -59,19 +59,19 @@ const validation = computed(() => validateRateCardIdentity(form.value));
 
 function changeScene(value: unknown): void {
   form.value.scene = String(value) as BillingScene;
-  editor.value = createEmptyPricingV4Editor(form.value.scene);
+  editor.value = createEmptyPricingV5Editor(form.value.scene);
   issues.value = [];
   previewOpen.value = false;
 }
 function preview(): void {
-  const result = buildPricingV4Payload(editor.value, form.value.scene);
+  const result = buildPricingV5Payload(editor.value, form.value.scene);
   previewPricing.value = result;
   issues.value = result.ok ? [] : result.issues;
   previewOpen.value = result.ok;
 }
 async function submit(): Promise<void> {
   if (!validation.value.valid || submitting.value) return;
-  const result = buildPricingV4Payload(editor.value, form.value.scene);
+  const result = buildPricingV5Payload(editor.value, form.value.scene);
   if (!result.ok) {
     issues.value = result.issues;
     return;
@@ -80,7 +80,7 @@ async function submit(): Promise<void> {
   error.value = null;
   try {
     const created = await createRateCard({
-      pricing_schema_version: 4,
+      pricing_schema_version: 5,
       name: form.value.name.trim(),
       description: form.value.description.trim() || null,
       scene: form.value.scene,

@@ -1,3 +1,5 @@
+import { REQUEST_ERROR_CODES } from "../../../services/types/records.ts";
+import { parsePicoAmount } from "../../rate-card/composables/rateCardNumbers.ts";
 import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from "vue-router";
 import type {
   ChannelApiId,
@@ -8,14 +10,6 @@ import type {
   RequestRecordStatus,
   ResponseVisibility,
 } from "../../../services/types/index.ts";
-import {
-  TRANSFORM_ACTIONS,
-  TRANSFORM_DIAGNOSTIC_OUTCOMES,
-  TRANSFORM_FAILURE_ORIGINS,
-  TRANSFORM_ISSUE_OUTCOMES,
-  TRANSFORM_REASON_CODES,
-  TRANSFORM_SEGMENTS,
-} from "../../../services/types/records.ts";
 import type { PayloadAnalysisMode } from "../payload-analysis/contracts";
 import { OPERATIONS_VIEWS, OPERATIONS_GROUPINGS, OPERATIONS_GROUP_KINDS, OPERATIONS_TRAFFIC_SOURCES, OPERATIONS_RESPONSE_MODES, OPERATIONS_FAILURE_CATEGORIES } from "../../../services/types/operationsStatistics.ts";
 import type {
@@ -26,6 +20,7 @@ import type {
 
 export const DEFAULT_RECORD_LIMIT = 50;
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
+  money_metric: "VALUATION", amount_min: "", amount_max: "", has_pricing_adjustment: "ALL",
   view: "ALL", grouping: "ALL", group_kind: "ALL", group_id: "", primary_model_id: "",
   response_mode: "ALL", source: "ALL", failure_category: "ALL",
   request_source: "ALL",
@@ -52,15 +47,10 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   total_duration_ms_max: "",
   known_token_lower_bound_min: "",
   known_token_lower_bound_max: "",
-  transform_outcome: "ALL",
-  transform_segment: "ALL",
-  transform_issue_outcome: "ALL",
-  transform_action: "ALL",
-  transform_reason_code: "ALL",
-  transform_failure_origin: "ALL",
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
+  "amount_min", "amount_max", "has_pricing_adjustment",
   "view", "grouping", "group_kind", "group_id", "primary_model_id", "response_mode", "source", "failure_category",
   "request_id",
   "client_request_id",
@@ -79,12 +69,6 @@ export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
   "total_duration_ms_max",
   "known_token_lower_bound_min",
   "known_token_lower_bound_max",
-  "transform_outcome",
-  "transform_segment",
-  "transform_issue_outcome",
-  "transform_action",
-  "transform_reason_code",
-  "transform_failure_origin",
 ];
 
 export const RECORD_TABS = ["overview", "diagnostics", "payload"] as const;
@@ -118,28 +102,11 @@ const CHANNEL_API_IDS = new Set<ChannelApiId>([
 const REQUESTED_MODEL_NAMESPACES = new Set<RequestedModelNamespaceFilter>(["DIRECT", "LOGICAL"]);
 const REQUESTED_MODEL_VARIANTS = new Set<RequestedModelVariantFilter>(["BASE", "SUFFIX"]);
 const VISIBILITIES = new Set<ResponseVisibility>(["not_visible", "headers_committed", "body_started", "unknown"]);
-export const RECORD_ERROR_CODES = [
-  "authentication_error", "api_key_disabled_error", "api_key_expired_error", "invalid_request_error",
-  "permission_error", "request_body_too_large_error", "unsupported_capability_error",
-  "request_patch_conflict_error", "rate_limit_error", "concurrency_limit_error",
-  "quota_exhausted_error", "credit_balance_exhausted", "service_unavailable",
-  "configuration_restart_required", "client_cancelled_error", "gateway_shutdown_error", "server_error",
-  "protocol_transform_error", "provider_configuration_error", "downstream_send_error",
-  "upstream_invalid_request_error", "upstream_authentication_error", "upstream_rate_limit_error",
-  "upstream_payload_too_large_error", "upstream_timeout_error", "upstream_service_error",
-  "upstream_unexpected_status_error", "upstream_connect_error", "upstream_request_error",
-  "upstream_response_error", "image_capacity_unavailable",
-] as const;
+export const RECORD_ERROR_CODES = REQUEST_ERROR_CODES;
 const ERROR_CODES = new Set<string>(RECORD_ERROR_CODES);
-const TRANSFORM_OUTCOME_SET = new Set(TRANSFORM_DIAGNOSTIC_OUTCOMES);
-const TRANSFORM_SEGMENT_SET = new Set(TRANSFORM_SEGMENTS);
-const TRANSFORM_ISSUE_OUTCOME_SET = new Set(TRANSFORM_ISSUE_OUTCOMES);
-const TRANSFORM_ACTION_SET = new Set(TRANSFORM_ACTIONS);
-const TRANSFORM_REASON_CODE_SET = new Set(TRANSFORM_REASON_CODES);
-const TRANSFORM_FAILURE_ORIGIN_SET = new Set(TRANSFORM_FAILURE_ORIGINS);
-const TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY = "transform_failure_origin_is_null";
 
 const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
+  money_metric: "money_metric", amount_min: "amount_min", amount_max: "amount_max", has_pricing_adjustment: "has_pricing_adjustment",
   view: "view", grouping: "grouping", group_kind: "group_kind", group_id: "group_id", primary_model_id: "primary_model_id",
   response_mode: "response_mode", source: "source", failure_category: "failure_category",
   request_source: "request_source",
@@ -166,16 +133,9 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   total_duration_ms_max: "total_duration_ms_max",
   known_token_lower_bound_min: "known_token_lower_bound_min",
   known_token_lower_bound_max: "known_token_lower_bound_max",
-  transform_outcome: "transform_outcome",
-  transform_segment: "transform_segment",
-  transform_issue_outcome: "transform_issue_outcome",
-  transform_action: "transform_action",
-  transform_reason_code: "transform_reason_code",
-  transform_failure_origin: "transform_failure_origin",
 };
 export const RECORD_LIST_ROUTE_KEYS = [
   ...Object.values(ROUTE_FILTER_KEYS),
-  TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY,
   "cursor",
   "limit",
 ] as const;
@@ -205,6 +165,9 @@ const recordTabs = new Set<string>(RECORD_TABS);
 const payloadStages = new Set<string>(PAYLOAD_ROUTE_STAGES);
 const payloadModes = new Set<string>(PAYLOAD_ROUTE_MODES);
 
+const isRetiredRecordFilter = (key: string) => key.startsWith("transform_") ||
+  ["stream_mode", "upstream_protocol", "upstream_protocol_is_null", "terminal_stage"].includes(key);
+
 export interface ParsedRecordRouteState {
   filters: RecordFilters;
   cursor: string;
@@ -212,6 +175,7 @@ export interface ParsedRecordRouteState {
   selectedRequestId: string;
   recordTab: RecordTab;
   invalidRecordTab: boolean;
+  retiredFilterKeys: string[];
   payloadStage: PayloadRouteStage;
   payloadMode: PayloadAnalysisMode;
   invalidPayloadParams: boolean;
@@ -230,15 +194,13 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
   const mode = selectedRequestId && modeValid ? rawMode as PayloadAnalysisMode : DEFAULT_PAYLOAD_ROUTE_MODE;
   let stage = selectedRequestId && stageValid ? rawStage as PayloadRouteStage : DEFAULT_PAYLOAD_ROUTE_STAGE;
   if (mode === "events" && stage !== "upstream_response" && stage !== "downstream_response") stage = "upstream_response";
-  const failureOriginNull = single(query[TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY]);
-  const transformFailureOrigin = failureOriginNull === "true"
-    ? "NULL"
-    : failureOriginNull === "false"
-      ? "NOT_NULL"
-      : enumValue(text("transform_failure_origin"), TRANSFORM_FAILURE_ORIGIN_SET);
   return {
+    retiredFilterKeys: Object.keys(query).filter(isRetiredRecordFilter),
     filters: {
-      view: enumValue(text("view"), new Set(OPERATIONS_VIEWS)),
+      money_metric: text("money_metric") === "COST" || text("money_metric") === "WALLET_DEBIT" ? text("money_metric") as RecordFilters["money_metric"] : "VALUATION",
+      amount_min: amountPicos(text("amount_min")) === undefined ? "" : text("amount_min"),
+      amount_max: amountPicos(text("amount_max")) === undefined ? "" : text("amount_max"),
+      has_pricing_adjustment: text("has_pricing_adjustment") === "true" || text("has_pricing_adjustment") === "false" ? text("has_pricing_adjustment") as RecordFilters["has_pricing_adjustment"] : "ALL",      view: enumValue(text("view"), new Set(OPERATIONS_VIEWS)),
       grouping: enumValue(text("grouping"), new Set(OPERATIONS_GROUPINGS)),
       group_kind: enumValue(text("group_kind"), new Set(OPERATIONS_GROUP_KINDS)),
       group_id: historicalKeyId(text("group_id")), primary_model_id: historicalKeyId(text("primary_model_id")),
@@ -262,19 +224,13 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       status: enumValue(text("status"), STATUSES),
       downstream_protocol: enumValue(text("downstream_protocol"), PROTOCOLS),
       visibility: enumValue(text("visibility"), VISIBILITIES),
-      error_code: ERROR_CODES.has(text("error_code")) ? text("error_code") : "ALL",
+      error_code: ERROR_CODES.has(text("error_code")) ? text("error_code") as RecordFilters["error_code"] : "ALL",
       received_at_from: text("received_at_from"),
       received_at_to: text("received_at_to"),
       total_duration_ms_min: nonNegativeNumberString(text("total_duration_ms_min")),
       total_duration_ms_max: nonNegativeNumberString(text("total_duration_ms_max")),
       known_token_lower_bound_min: nonNegativeInt64String(text("known_token_lower_bound_min")),
       known_token_lower_bound_max: nonNegativeInt64String(text("known_token_lower_bound_max")),
-      transform_outcome: enumValue(text("transform_outcome"), TRANSFORM_OUTCOME_SET),
-      transform_segment: enumValue(text("transform_segment"), TRANSFORM_SEGMENT_SET),
-      transform_issue_outcome: enumValue(text("transform_issue_outcome"), TRANSFORM_ISSUE_OUTCOME_SET),
-      transform_action: enumValue(text("transform_action"), TRANSFORM_ACTION_SET),
-      transform_reason_code: enumValue(text("transform_reason_code"), TRANSFORM_REASON_CODE_SET),
-      transform_failure_origin: transformFailureOrigin,
     },
     cursor: single(query.cursor),
     limit: Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100 ? rawLimit : DEFAULT_RECORD_LIMIT,
@@ -288,6 +244,16 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       (rawMode && (!selectedRequestId || !modeValid)),
     ),
   };
+}
+
+function amountPicos(value: string): string | undefined {
+  if (!value.trim()) return undefined;
+  try { return parsePicoAmount(value); } catch { return undefined; }
+}
+export function validRecordMoneyFilters(filters: RecordFilters): boolean {
+  const min = amountPicos(filters.amount_min), max = amountPicos(filters.amount_max);
+  return (!filters.amount_min.trim() || min !== undefined) && (!filters.amount_max.trim() || max !== undefined)
+    && (min === undefined || max === undefined || BigInt(min) <= BigInt(max));
 }
 
 const numericParam = (value: string) => {
@@ -338,8 +304,9 @@ export function buildRecordListParams(
   page = 1,
   snapshotAt?: number | null,
 ): RequestRecordListParams {
-  const failureOrigin = filters.transform_failure_origin;
   return {
+    money_metric: filters.money_metric, amount_picos_min: amountPicos(filters.amount_min), amount_picos_max: amountPicos(filters.amount_max),
+    has_pricing_adjustment: filters.has_pricing_adjustment === "ALL" ? undefined : filters.has_pricing_adjustment === "true",
     view: selected(filters.view), grouping: selected(filters.grouping), group_kind: selected(filters.group_kind),
     group_id: historicalKeyId(filters.group_id) || undefined, primary_model_id: historicalKeyId(filters.primary_model_id) || undefined,
     response_mode: selected(filters.response_mode), source: selected(filters.source), failure_category: selected(filters.failure_category),
@@ -367,13 +334,6 @@ export function buildRecordListParams(
     total_duration_ms_max: numericParam(filters.total_duration_ms_max),
     known_token_lower_bound_min: filters.known_token_lower_bound_min || undefined,
     known_token_lower_bound_max: filters.known_token_lower_bound_max || undefined,
-    transform_outcome: selected(filters.transform_outcome),
-    transform_segment: selected(filters.transform_segment),
-    transform_issue_outcome: selected(filters.transform_issue_outcome),
-    transform_action: selected(filters.transform_action),
-    transform_reason_code: selected(filters.transform_reason_code),
-    transform_failure_origin: failureOrigin === "ALL" || failureOrigin === "NULL" || failureOrigin === "NOT_NULL" ? undefined : failureOrigin,
-    transform_failure_origin_is_null: failureOrigin === "NULL" ? true : failureOrigin === "NOT_NULL" ? false : undefined,
     page,
     page_size: limit,
     snapshot_at: snapshotAt ?? undefined,
@@ -390,13 +350,12 @@ export function mergeRecordFiltersIntoQuery(
   limit = DEFAULT_RECORD_LIMIT,
 ): LocationQueryRaw {
   const next: LocationQueryRaw = { ...current };
+  for (const key of Object.keys(next)) if (isRetiredRecordFilter(key)) delete next[key];
   for (const key of RECORD_LIST_ROUTE_KEYS) delete next[key];
   for (const [filterKey, routeKey] of Object.entries(ROUTE_FILTER_KEYS) as Array<[keyof RecordFilters, string]>) {
     const value = filters[filterKey];
     if (value === "" || value === "ALL") continue;
-    if (filterKey === "transform_failure_origin" && (value === "NULL" || value === "NOT_NULL")) {
-      next[TRANSFORM_FAILURE_ORIGIN_IS_NULL_ROUTE_KEY] = String(value === "NULL");
-    } else if (filterKey === "received_at_from" || filterKey === "received_at_to") {
+    if (filterKey === "received_at_from" || filterKey === "received_at_to") {
       const timestamp = timestampParam(value);
       if (timestamp !== undefined) next[routeKey] = String(timestamp);
     } else {
@@ -415,7 +374,7 @@ export const recordListRouteMatches = (
   limit = DEFAULT_RECORD_LIMIT,
 ) => {
   const parsed = parseRecordRouteState(query);
-  return recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
+  return parsed.retiredFilterKeys.length === 0 && recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
     recordFilterSignature(filters, cursor, limit);
 };
 

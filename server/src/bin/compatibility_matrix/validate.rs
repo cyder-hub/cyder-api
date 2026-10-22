@@ -31,11 +31,11 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
     let expected = ProductBoundary {
         administrator_model: "single_administrator_gateway".into(),
         max_business_dispatches: 1,
-        evidence_schema: "V18".into(),
+        evidence_schema: "V22".into(),
         usage_schema: "V2".into(),
-        cost_schema: "V5".into(),
-        settlement_schema: "V2".into(),
-        artifact_schema: "V4".into(),
+        cost_schema: "request_record_data + request_record_tool".into(),
+        settlement_schema: "wallet_settlement_status + credit_transaction".into(),
+        artifact_schema: "request_artifact".into(),
         old_business_schema: "rejected".into(),
         evidence: vec![
             "r102-workspace-gate".into(),
@@ -64,6 +64,10 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "r105r109-diagnostics".into(),
             "r105r109-browser-channel".into(),
             "periodic-pricing-shared-route".into(),
+            "phase2-v22-format".into(),
+            "phase2-v22-rating".into(),
+            "phase2-v5-pricing".into(),
+            "phase2-browser-current".into(),
         ],
     };
     (boundary == &expected)
@@ -326,8 +330,8 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
         "issue",
     ];
     if usage.schema_version != 2
-        || usage.evidence_schema_version != 18
-        || usage.storage != "normalized_request_component_graph"
+        || usage.evidence_schema_version != 22
+        || usage.storage != "request_record_data.billing_json"
         || usage
             .semantic_dimensions
             .iter()
@@ -349,9 +353,12 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
                 "r104r107-svg-flat".to_string(),
                 "r105r109-billing".to_string(),
                 "periodic-pricing-v18-domain".to_string(),
+                "phase2-v22-format".to_string(),
+                "phase2-v22-rating".to_string(),
+                "phase2-v5-pricing".to_string(),
             ]
     {
-        return Err("usage contract must pin Usage V2, Evidence V18, and explicit unknowns".into());
+        return Err("usage contract must pin Usage V2 keys, Evidence V22, saved billing JSON, and explicit unknowns".into());
     }
     Ok(())
 }

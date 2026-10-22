@@ -13,9 +13,8 @@ paths:
       description: >-
         This operation does not consume generation quotas or concurrency,
         mutate the account, create evidence, settle costs, or include unposted
-        request costs. Clients requiring exact arithmetic must use balance;
-        balance_number is a convenience JSON number and may lose precision in
-        clients that decode every number as IEEE-754 double. This route is
+        request costs. balance_picos is the sole amount field, an exact signed
+        integer string in units of 10^-12 currency. This route is
         independent of every public AI protocol family, accepts no account
         selector or non-empty query parameters, and does not enable public CORS.
       security:
@@ -34,8 +33,7 @@ paths:
               examples:
                 cny:
                   value:
-                    balance: '29.05'
-                    balance_number: 29.05
+                    balance_picos: '29050000000000'
                     currency: CNY
         '400':
           $ref: '#/components/responses/InvalidRequest'
@@ -61,15 +59,12 @@ components:
     AccountBalance:
       type: object
       additionalProperties: false
-      required: [balance, balance_number, currency]
+      required: [balance_picos, currency]
       properties:
-        balance:
+        balance_picos:
           type: string
-          pattern: '^-?(0|[1-9][0-9]*)(\.[0-9]{1,12})?$'
-          description: Exact canonical decimal derived directly from persisted picos.
-        balance_number:
-          type: number
-          description: Convenience numeric form of the same decimal; not the exact-computation field.
+          pattern: '^-?(0|[1-9][0-9]*)$'
+          description: Exact signed available balance in integer picos.
         currency:
           type: string
           enum: [CNY, USD]

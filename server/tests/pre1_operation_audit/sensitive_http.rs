@@ -359,7 +359,15 @@ pub(super) async fn contract(
         server.abort();
     }
 
-    // Actual Artifact lifecycle write failure withholds its verified tail.
+    // An already-PRESENT verification is read-only. A restored MISSING object
+    // must commit its actual state transition before releasing the verified tail.
+    execute(
+        url,
+        &format!(
+            "UPDATE request_artifact SET object_state='MISSING',object_state_updated_at={} WHERE request_record_id=(SELECT record_id FROM request_record WHERE request_id='{request_id}') AND artifact_kind='DOWNSTREAM_RESPONSE'",
+            chrono::Utc::now().timestamp_millis()
+        ),
+    );
     execute(
         url,
         "CREATE TRIGGER sensitive_artifact_write_fault BEFORE UPDATE ON request_artifact BEGIN SELECT RAISE(ABORT,'controlled artifact read writeback failure'); END;",
@@ -374,11 +382,25 @@ pub(super) async fn contract(
     assert!(to_bytes(response.into_body(), 20_000_000).await.is_err());
     terminal(url, &id, "READ_INTERRUPTED").await;
     execute(url, "DROP TRIGGER sensitive_artifact_write_fault;");
+    let recovered = router
+        .clone()
+        .oneshot(request(Method::GET, &path, Some(manager), None))
+        .await
+        .unwrap();
+    assert_eq!(recovered.status(), StatusCode::OK);
+    let recovered_id = reads(url).last().unwrap().0["id"].clone();
+    assert!(
+        !to_bytes(recovered.into_body(), 20_000_000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    terminal(url, &recovered_id, "READ_COMPLETED").await;
 
     // Missing object uses the same persisted manifest, with no source/evidence rewrite.
     let kind = cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest;
     let manifest =
-        cyder_database::request_artifact::RequestArtifactV4Repository::get_record_context(
+        cyder_database::request_artifact::v22::RequestArtifactRepositoryV22::get_record_context(
             database,
             &request_id,
         )
@@ -386,10 +408,13 @@ pub(super) async fn contract(
         .unwrap()
         .artifacts
         .into_iter()
-        .find(|a| a.initial_manifest.artifact_kind() == kind)
-        .unwrap()
-        .initial_manifest;
-    fs::remove_file(artifacts.join(manifest.object_key().unwrap().as_str())).unwrap();
+        .find(|a| a.metadata.artifact_kind == kind)
+        .unwrap();
+    let object_key = cyder_domain::request_evidence::ArtifactObjectKeyV1::for_request(
+        &manifest.request_id,
+        kind,
+    );
+    fs::remove_file(artifacts.join(object_key.as_str())).unwrap();
     let missing_path =
         format!("/api/admin/request-records/{request_id}/artifacts/downstream-request/content");
     assert_eq!(

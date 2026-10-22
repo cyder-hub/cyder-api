@@ -18,7 +18,7 @@ try {
   // Only mutable fixture governance metadata is made unreadable, after the
   // actual business + audit transaction. Financial and credential facts stay exact.
   database(app.dbPath,String.raw`import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]); c.executescript("""CREATE TRIGGER browser_user_saved_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND (SELECT operation_kind FROM operation_audit WHERE id=NEW.operation_id)='USER_CREATE' BEGIN UPDATE users SET rate_limit_rpm=2147483648 WHERE id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;"""); c.close()`);
+c=sqlite3.connect(sys.argv[1]); c.executescript("""CREATE TABLE browser_user_policy_restore AS SELECT * FROM user_admission_policy WHERE 0; CREATE TRIGGER browser_user_saved_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND (SELECT operation_kind FROM operation_audit WHERE id=NEW.operation_id)='USER_CREATE' BEGIN INSERT INTO browser_user_policy_restore SELECT * FROM user_admission_policy WHERE user_id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); DELETE FROM user_admission_policy WHERE user_id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;"""); c.close()`);
   const before=page.requests.length;
   await page.eval("document.querySelector('#create-user-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
   await page.wait("Boolean(document.querySelector('[data-modal-layer=system] input[type=password]'))","one-use create approval");
@@ -35,7 +35,7 @@ oid,payload=a[0]; root=json.loads(payload); uid=root['target']['id']; print(json
   assert.equal(page.requests.slice(before).filter(({url,method})=>method==="POST"&&new URL(url).pathname.replace(/\/$/,"")==="/api/admin/user").length,1);
   assert.equal(await page.eval("Boolean(document.querySelector('#issued-user-password'))"),false);
   database(app.dbPath,String.raw`import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]);c.execute('DROP TRIGGER browser_user_saved_fault');c.execute('UPDATE users SET rate_limit_rpm=NULL WHERE id=?',(int(sys.argv[2]),));c.commit();c.close()`,[String(saved.id)]);
+c=sqlite3.connect(sys.argv[1]);c.execute('DROP TRIGGER browser_user_saved_fault');assert c.execute('SELECT count(*) FROM browser_user_policy_restore').fetchone()[0]==1;c.execute('INSERT INTO user_admission_policy SELECT * FROM browser_user_policy_restore');c.execute('DROP TABLE browser_user_policy_restore');c.commit();c.close()`,[String(saved.id)]);
   await page.navigate(`/app/admin/user/${saved.id}?saved=1&created=1`);
   await page.wait("document.querySelector('#detail-nickname')?.value==='Browser saved User'","actual saved User read-back");
   await page.wait(`document.body.textContent.includes(${JSON.stringify(messages.userPage.createdSaved)})`,"lost one-time password directs an explicit reset");

@@ -4,7 +4,7 @@ use crate::TestDatabase;
 #[tokio::test]
 async fn manager_auth_instance_repository_covers_rotation_revoke_and_cleanup() {
     let database =
-        TestDatabase::new_sqlite_default("manager-auth-instance-repository.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-auth-instance-repository.sqlite").await;
     let runtime = database.runtime();
     let key_id = "a".repeat(64);
     let other_key_id = "b".repeat(64);

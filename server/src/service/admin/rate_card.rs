@@ -2,13 +2,13 @@ use std::sync::Arc;
 
 use cyder_database::catalog_v2::{
     CatalogV2PersistenceError, CatalogV2Repository,
-    rate_card_json::RateCardJsonRepository as RateCards,
+    rate_card_json::v5::RateCardPricingRepositoryV5 as RateCards,
 };
 use cyder_domain::{
     cost::rate_card::{
         CurrencyCode,
         v2::{PricingAdjustmentV2, RateCardV2Error},
-        v4::*,
+        v5::*,
     },
     model::BillingScene,
 };
@@ -30,9 +30,9 @@ pub enum RateCardAdminError {
     #[error(transparent)]
     Contract(#[from] RateCardV2Error),
     #[error(transparent)]
-    ContractV4(#[from] RateCardV4Error),
+    ContractV5(#[from] RateCardV5Error),
     #[error(transparent)]
-    Lifecycle(#[from] RateCardLifecycleErrorV4),
+    Lifecycle(#[from] RateCardLifecycleErrorV5),
     #[error(transparent)]
     ScheduleCatalog(#[from] crate::service::catalog::PricingScheduleCatalogError),
     #[error(transparent)]
@@ -52,21 +52,21 @@ mod source_fixture;
 pub use source_fixture::CreateRateCardInput;
 
 #[derive(Debug, Clone)]
-pub struct CreateRateCardV4Input {
+pub struct CreateRateCardV5Input {
     pub name: String,
     pub description: Option<String>,
     pub scene: BillingScene,
     pub currency_code: String,
     pub effective_from: i64,
     pub schedule_id: Option<i64>,
-    pub pricing: PricingPayloadV4,
+    pub pricing: PricingPayloadV5,
 }
 #[derive(Debug, Clone)]
-pub struct CreateRateCardVersionV4Input {
+pub struct CreateRateCardVersionV5Input {
     pub expected_revision: i64,
     pub effective_from: i64,
     pub schedule_id: Option<i64>,
-    pub pricing: PricingPayloadV4,
+    pub pricing: PricingPayloadV5,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct RateCardVersionDetail {
@@ -74,7 +74,8 @@ pub struct RateCardVersionDetail {
     pub effective_from: i64,
     pub pricing_schema_version: u32,
     pub schedule_id: Option<i64>,
-    pub pricing: PricingPayloadV4,
+    #[serde(serialize_with = "crate::service::rating_context::wire::serialize")]
+    pub pricing: PricingPayloadV5,
     pub payload_hash: String,
     pub cancelled_at: Option<i64>,
     pub cancellation_reason: Option<String>,
@@ -174,18 +175,18 @@ impl RateCardAdminService {
     }
 
     #[cfg(test)]
-    pub async fn create_v4(
+    pub async fn create_v5(
         &self,
-        input: CreateRateCardV4Input,
+        input: CreateRateCardV5Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
-        self.create_v4_with_actor(MutationCommandActor::HistoricalFixture, input)
+        self.create_v5_with_actor(MutationCommandActor::HistoricalFixture, input)
             .await
     }
 
-    pub(crate) async fn create_v4_audited(
+    pub(crate) async fn create_v5_audited(
         &self,
         actor: &VerifiedOperationActor,
-        input: CreateRateCardV4Input,
+        input: CreateRateCardV5Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         actor.mark_command_started();
         let evidence_actor = actor.clone();
@@ -197,7 +198,7 @@ impl RateCardAdminService {
                 &evidence_actor,
                 OperationKind::RateCardCreate,
                 None,
-                service.create_v4_with_actor(command_actor, input),
+                service.create_v5_with_actor(command_actor, input),
                 rate_card_failure,
             )
             .await
@@ -206,10 +207,10 @@ impl RateCardAdminService {
         .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
     }
 
-    async fn create_v4_with_actor(
+    async fn create_v5_with_actor(
         &self,
         actor: MutationCommandActor,
-        input: CreateRateCardV4Input,
+        input: CreateRateCardV5Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
         let catalog = self.mutation_runner.catalog();
@@ -218,14 +219,14 @@ impl RateCardAdminService {
         let currency_code = CurrencyCode::parse(&input.currency_code)
             .map_err(|error| RateCardAdminError::InvalidInput(Some(error.to_string())))?;
         let pricing =
-            ValidatedPricingPayloadV4::try_new(input.scene, input.schedule_id, input.pricing)?;
+            ValidatedPricingPayloadV5::try_new(input.scene, input.schedule_id, input.pricing)?;
         let schedule_id = pricing.schedule_id();
         let effective_from = input.effective_from;
         let runner = Arc::clone(&self.mutation_runner);
         self.write_audited(async move {
             let now = chrono::Utc::now().timestamp_millis().max(0);
-            let aggregate = RateCardAggregateV4 {
-                root: RateCardRootV4 {
+            let aggregate = RateCardAggregateV5 {
+                root: RateCardRootV5 {
                     id,
                     name_key: input.name.trim().to_lowercase(),
                     name: input.name,
@@ -237,11 +238,11 @@ impl RateCardAdminService {
                     created_at: now,
                     updated_at: now,
                 },
-                versions: vec![RateCardVersionV4 {
+                versions: vec![RateCardVersionV5 {
                     id: version_id,
                     rate_card_id: id,
                     effective_from: input.effective_from,
-                    pricing_schema_version: PRICING_V4_SCHEMA_VERSION,
+                    pricing_schema_version: PRICING_V5_SCHEMA_VERSION,
                     schedule_id,
                     pricing_payload: pricing.canonical().to_owned(),
                     payload_hash: pricing.digest(),
@@ -302,20 +303,20 @@ impl RateCardAdminService {
     }
 
     #[cfg(test)]
-    pub async fn create_version_v4(
+    pub async fn create_version_v5(
         &self,
         id: i64,
-        input: CreateRateCardVersionV4Input,
+        input: CreateRateCardVersionV5Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
-        self.create_version_v4_with_actor(MutationCommandActor::HistoricalFixture, id, input)
+        self.create_version_v5_with_actor(MutationCommandActor::HistoricalFixture, id, input)
             .await
     }
 
-    pub(crate) async fn create_version_v4_audited(
+    pub(crate) async fn create_version_v5_audited(
         &self,
         actor: &VerifiedOperationActor,
         id: i64,
-        input: CreateRateCardVersionV4Input,
+        input: CreateRateCardVersionV5Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         actor.mark_command_started();
         let evidence_actor = actor.clone();
@@ -327,7 +328,7 @@ impl RateCardAdminService {
                 &evidence_actor,
                 OperationKind::RateCardVersionCreate,
                 Some(id),
-                service.create_version_v4_with_actor(command_actor, id, input),
+                service.create_version_v5_with_actor(command_actor, id, input),
                 rate_card_failure,
             )
             .await
@@ -336,11 +337,11 @@ impl RateCardAdminService {
         .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
     }
 
-    async fn create_version_v4_with_actor(
+    async fn create_version_v5_with_actor(
         &self,
         actor: MutationCommandActor,
         id: i64,
-        input: CreateRateCardVersionV4Input,
+        input: CreateRateCardVersionV5Input,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
         let catalog = self.mutation_runner.catalog();
@@ -348,7 +349,7 @@ impl RateCardAdminService {
         self.write_audited(async move {
             let now = chrono::Utc::now().timestamp_millis().max(0);
             let mut aggregate = RateCards::get(&database, id, now).await?;
-            let pricing = ValidatedPricingPayloadV4::try_new(
+            let pricing = ValidatedPricingPayloadV5::try_new(
                 aggregate.root.scene,
                 input.schedule_id,
                 input.pricing,
@@ -369,7 +370,7 @@ impl RateCardAdminService {
                 pricing,
                 now,
             )?;
-            let RateCardVersionPlanV4::Create {
+            let RateCardVersionPlanV5::Create {
                 new_revision,
                 ref version,
                 ..
@@ -468,7 +469,7 @@ impl RateCardAdminService {
             let now = chrono::Utc::now().timestamp_millis().max(0);
             let mut aggregate = RateCards::get(&database, id, now).await?;
             let plan = aggregate.plan_cancel(expected_revision, version_id, now, reason)?;
-            let RateCardCancellationPlanV4::Cancel {
+            let RateCardCancellationPlanV5::Cancel {
                 new_revision,
                 ref reason,
                 ..
@@ -742,7 +743,7 @@ impl RateCardAdminService {
     }
 }
 
-fn project_rate_card(mut value: RateCardAggregateV4) -> Result<RateCardDetail, RateCardAdminError> {
+fn project_rate_card(mut value: RateCardAggregateV5) -> Result<RateCardDetail, RateCardAdminError> {
     value
         .versions
         .sort_by_key(|v| (v.effective_from, v.created_at, v.id));
@@ -823,11 +824,11 @@ fn rate_card_failure(error: &RateCardAdminError) -> Option<OperationResult> {
     match error {
         RateCardAdminError::Persistence(error) => super::audit::catalog_failure(error),
         RateCardAdminError::Contract(RateCardV2Error::RevisionConflict)
-        | RateCardAdminError::Lifecycle(RateCardLifecycleErrorV4::RevisionConflict) => {
+        | RateCardAdminError::Lifecycle(RateCardLifecycleErrorV5::RevisionConflict) => {
             Some(OperationResult::Conflict)
         }
         RateCardAdminError::Contract(_)
-        | RateCardAdminError::ContractV4(_)
+        | RateCardAdminError::ContractV5(_)
         | RateCardAdminError::Lifecycle(_)
         | RateCardAdminError::InvalidInput(_) => Some(OperationResult::InvalidInput),
         RateCardAdminError::NotFound(_) => Some(OperationResult::NotFound),

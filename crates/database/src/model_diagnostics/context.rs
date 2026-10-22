@@ -10,7 +10,7 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedRequestDiagnosticContextV1 {
     pub schema_version: i64,
     pub entry_kind: String,
@@ -383,7 +383,7 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_request_diagnostic_context_is_atomic_and_idempotent() {
-        let database = TestDatabase::new_sqlite_default("diagnostic-context.sqlite").await;
+        let database = TestDatabase::new_sqlite_source16_default("diagnostic-context.sqlite").await;
         exercise_context_contract(&database).await;
         exercise_template_upgrade_contract(&database).await;
     }

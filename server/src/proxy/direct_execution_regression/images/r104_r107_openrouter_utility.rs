@@ -2,7 +2,7 @@
 //!
 //! These tests enter through the public OpenAI surface, use the current
 //! authentication/catalog path, dispatch to a loopback mock at the platform's
-//! own `/api/v1/...` root, and then read the persisted V17 usage graph. They
+//! own `/api/v1/...` root, and then read the persisted V22 unified usage facts. They
 //! never contact a real provider and they never discover capability upstream.
 
 use super::*;
@@ -55,18 +55,21 @@ async fn persisted_quantity(
     cache_kind: &str,
     purpose: &str,
 ) -> Option<i64> {
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.to_owned())
-        .await
-        .unwrap();
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.to_owned(),
+    )
+    .await
+    .unwrap();
+    let quantities = record.billing.usage.clone();
     quantities
         .iter()
         .filter(|row| {
-            row.direction == direction && row.cache_kind == cache_kind && row.purpose == purpose
+            serde_json::to_value(row.direction).unwrap() == direction
+                && serde_json::to_value(row.cache_kind).unwrap() == cache_kind
+                && serde_json::to_value(row.purpose).unwrap() == purpose
         })
-        .map(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
+        .map(|row| row.quantity.map(|n| n.get()))
         .next()
         .flatten()
 }
@@ -129,24 +132,25 @@ async fn r104_r107_openrouter_embeddings_dispatch_the_text_contract_through_logi
     assert_eq!(wire["user"], "operator-1");
 
     fixture
-        .assert_v21(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v22(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     // `prompt_tokens`/`total_tokens` are the declared token contract.
     assert_eq!(
         persisted_quantity(&fixture, &request_id, "INPUT", "UNCACHED", "STANDARD").await,
         Some(16)
     );
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .unwrap();
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let quantities = record.billing.usage.clone();
     assert!(
-        quantities.iter().all(
-            |row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(4)
-                && row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(4000)
-        ),
+        quantities
+            .iter()
+            .all(|row| row.quantity.map(|n| n.get()) != Some(4)
+                && row.quantity.map(|n| n.get()) != Some(4000)),
         "the platform cost must never become a token quantity: {quantities:?}"
     );
 
@@ -194,7 +198,7 @@ async fn r104_r107_openrouter_embeddings_keep_a_base64_vector_verbatim() {
     assert_eq!(wire["encoding_format"], "base64");
 
     fixture
-        .assert_v21(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v22(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     assert_eq!(
         persisted_quantity(&fixture, &request_id, "INPUT", "UNCACHED", "STANDARD").await,
@@ -254,7 +258,7 @@ async fn r104_r107_openrouter_rerank_meters_declared_tokens_and_never_search_uni
     assert!(wire.get("overlap_tokens").is_none(), "{wire}");
 
     fixture
-        .assert_v21(&request_id, "RERANK", "SUCCESS", true)
+        .assert_v22(&request_id, "RERANK", "SUCCESS", true)
         .await;
     // `total_tokens` is the only declared token meter; `search_units` is the
     // platform's own billing unit and can never become a token quantity.
@@ -262,16 +266,17 @@ async fn r104_r107_openrouter_rerank_meters_declared_tokens_and_never_search_uni
         persisted_quantity(&fixture, &request_id, "INPUT", "UNCACHED", "STANDARD").await,
         Some(150)
     );
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .unwrap();
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let quantities = record.billing.usage.clone();
     assert!(
         quantities
             .iter()
-            .all(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(1)),
+            .all(|row| row.quantity.map(|n| n.get()) != Some(1)),
         "search_units must never be metered as a token: {quantities:?}"
     );
 
@@ -308,7 +313,7 @@ async fn r104_r107_openrouter_rerank_without_declared_tokens_stays_unknown() {
     assert_eq!(status, StatusCode::OK, "{body}");
 
     fixture
-        .assert_v21(&request_id, "RERANK", "SUCCESS", true)
+        .assert_v22(&request_id, "RERANK", "SUCCESS", true)
         .await;
     // A platform answer that declares only `search_units` keeps the token
     // quantity unknown instead of inventing a zero.
@@ -316,42 +321,51 @@ async fn r104_r107_openrouter_rerank_without_declared_tokens_stays_unknown() {
         persisted_quantity(&fixture, &request_id, "INPUT", "UNCACHED", "STANDARD").await,
         None
     );
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .unwrap();
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let quantities = record.billing.usage.clone();
     assert!(
         quantities
             .iter()
-            .all(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(0)),
+            .all(|row| row.quantity.map(|n| n.get()) != Some(0)),
         "a missing token count must never be recorded as zero: {quantities:?}"
+    );
+    assert!(
+        quantities.iter().any(
+            |q| q.measure == cyder_domain::usage::v2::UsageMeasure::Token
+                && q.direction == cyder_domain::usage::v2::UsageDirection::Input
+                && q.quantity.is_none()
+                && q.unknown_reason.is_some()
+        ),
+        "missing token quantity must have its actual unknown reason"
     );
     let tokens = fixture
         .app_state
-        .admin()
-        .auth
-        .bootstrap("unknown rerank statistics password")
+        .auth()
+        .bootstrap_admin("unknown rerank statistics password")
         .await
         .unwrap();
     let statistics = super::accounting::manager_usage(
         &fixture,
         &tokens.access_token,
-        record.received_at - 1,
+        record.summary.record.received_at - 1,
         chrono::Utc::now().timestamp_millis() + 1,
         "VALUATION",
         json!({}),
     )
     .await;
-    assert_eq!(statistics["current"]["totals"]["requests"]["total"], 1);
+    assert_eq!(statistics["current"]["totals"]["requests"]["total"], "1");
     assert_eq!(
         statistics["current"]["totals"]["tokens"]["uncached_input"]["known_sum"],
         "0"
     );
     assert_eq!(
         statistics["current"]["totals"]["tokens"]["uncached_input"]["unknown_samples"],
-        1
+        "1"
     );
 
     upstream.stop().await;
@@ -409,7 +423,7 @@ async fn r104_r107_openrouter_invalid_utility_inputs_dispatch_zero_times() {
         let (response, request_id) = fixture.post_json(path, body.clone()).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}: {body}");
         fixture
-            .assert_v21(&request_id, operation, "ERROR", false)
+            .assert_v22(&request_id, operation, "ERROR", false)
             .await;
     }
     assert!(
@@ -457,7 +471,7 @@ async fn r104_r107_openrouter_utility_requires_the_declared_model_operation() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "RERANK", "SUCCESS", true)
+        .assert_v22(&request_id, "RERANK", "SUCCESS", true)
         .await;
 
     upstream.stop().await;

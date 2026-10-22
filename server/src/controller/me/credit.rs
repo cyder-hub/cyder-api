@@ -63,3 +63,31 @@ pub(super) async fn transactions(
         Err(error) => self_account_error(error),
     }
 }
+
+pub(super) async fn cycles(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    query: Result<Query<TransactionsQuery>, QueryRejection>,
+) -> Response {
+    let subject = match self_subject(&state, &headers).await {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let query = match query {
+        Ok(Query(v)) => v,
+        Err(_) => return invalid_request(),
+    };
+    let service = state.self_account().clone();
+    match state
+        .metrics()
+        .read_personal(move || async move {
+            service
+                .credit_cycles(&subject, query.cursor.as_deref(), query.limit.unwrap_or(50))
+                .await
+        })
+        .await
+    {
+        Ok(v) => no_store(HttpResult::new(v).into_response()),
+        Err(e) => self_account_error(e),
+    }
+}

@@ -90,7 +90,7 @@ impl EventKey {
             ) | (
                 RuleKind::CostCompleteness,
                 EventScope::CostGap {
-                    category: CostGapKind::PendingProjection
+                    category: CostGapKind::PendingProjection | CostGapKind::MissingFx
                 }
             )
         )

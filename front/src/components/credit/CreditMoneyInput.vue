@@ -9,6 +9,8 @@ defineProps<{
   currency: AccountCurrency;
   required?: boolean;
   disabled?: boolean;
+  placeholder?: string;
+  help?: string;
 }>();
 
 const model = defineModel<string>({ required: true });
@@ -27,14 +29,17 @@ const model = defineModel<string>({ required: true });
         inputmode="decimal"
         autocomplete="off"
         :disabled="disabled"
+        :placeholder="placeholder"
+        :required="required"
+        :aria-describedby="`${id}-help`"
         class="pr-14 font-mono"
       />
       <span class="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs font-medium text-gray-400">
         {{ currency }}
       </span>
     </div>
-    <p class="text-xs leading-5 text-gray-500">
-      {{ $t("creditAccount.moneyHelp") }}
+    <p :id="`${id}-help`" class="text-xs leading-5 text-gray-500">
+      {{ help ?? $t("creditAccount.moneyHelp") }}
     </p>
   </div>
 </template>

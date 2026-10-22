@@ -1,9 +1,4 @@
-import type {
-  RequestCostLine,
-  RequestRecordDetail,
-  RequestUsageQuantity,
-} from "@/services/types";
-import { formatPicoAmount, formatPicoAmountString } from "./costPresentation.ts";
+import type { SavedOwnerBilling, SavedRequestCharge, SavedPriceAmounts, PricingStatus, SavedUsage, SavedImage, SavedPrice, SavedPricingIssue } from "@/services/types/recordBilling";
 
 export type RecordUsageLabelKey =
   | "requestCount"
@@ -18,58 +13,13 @@ export type RecordUsageLabelKey =
   | "outputImages"
   | "other";
 
-export interface RecordUsageCostRow {
-  key: string;
-  componentOrdinal: number;
-  labelKey: RecordUsageLabelKey;
-  /** Known quantity, or null when the evidence could not observe it. */
-  quantity: number | string | null;
-  /** Rate Card unit price for this selector, already formatted with currency. */
-  unitPrice: string | null;
-  /** Final amount charged for this line, already formatted with currency. */
-  amount: string | null;
-  /** Why an unknown quantity stayed unknown. */
-  unknownReason: string | null;
-}
-
-export interface RecordUsageCostView {
-  rows: RecordUsageCostRow[];
-  legacyUnvalued: boolean;
-}
-
 type UsageKeyTuple = {
   measure?: string | null;
   direction?: string | null;
   modality?: string | null;
   cache_kind?: string | null;
   purpose?: string | null;
-  observation_scope?: string | null;
 };
-
-type Translate = (key: string, params?: Record<string, unknown>) => string;
-
-function lineKey(componentOrdinal: number, tuple: UsageKeyTuple): string {
-  return [
-    componentOrdinal,
-    tuple.measure ?? "",
-    tuple.direction ?? "",
-    tuple.modality ?? "",
-    tuple.cache_kind ?? "",
-    tuple.purpose ?? "",
-    tuple.observation_scope ?? "",
-  ].join("|");
-}
-
-function costLineTuple(line: RequestCostLine): UsageKeyTuple {
-  return {
-    measure: line.measure,
-    direction: line.direction,
-    modality: line.modality,
-    cache_kind: line.cache_kind,
-    purpose: line.purpose,
-    observation_scope: line.observation_scope,
-  };
-}
 
 /** Short operator-facing name for one usage selector. */
 export function recordUsageLabelKey(
@@ -101,142 +51,52 @@ export function recordUsageLabelKey(
   return "other";
 }
 
-function perUnitText(
-  t: Translate,
-  line: RequestCostLine,
-  formatQuantity: (value: number | string) => string,
-): string {
-  if (line.selector_kind === "REQUEST_COUNT") {
-    return t("recordV2.usageName.requestCount");
-  }
-  if (line.measure === "TOKEN") {
-    return `${formatQuantity(line.pricing_quantity)} ${t("recordV2.tokensUnit")}`;
-  }
-  if (line.measure === "IMAGE") {
-    return `${formatQuantity(line.pricing_quantity)} ${t("recordV2.imagesUnit")}`;
-  }
-  return formatQuantity(line.pricing_quantity);
+export interface SavedUsageRow {
+  key: string;
+  labelKey: RecordUsageLabelKey;
+  quantity: string | null;
+  detail: boolean;
+  measure: "TOKEN" | "IMAGE" | "REQUEST_COUNT";
+  price: SavedPrice | null;
+  unknownReason: string | null;
+  image: SavedImage | null;
+  issues: SavedPricingIssue[];
 }
 
-/**
- * Joins the observed usage evidence with the priced Rate Card lines of a
- * request. Usage rows stay visible when a retained component was unvalued; priced
- * columns stay empty in that case.
- */
-export function buildRecordUsageCostView(
-  record: RequestRecordDetail,
-  t: Translate,
-  formatQuantity: (value: number | string) => string,
-): RecordUsageCostView {
-  const currencyByComponent = new Map(
-    record.cost_components.map((component) => [
-      component.component_ordinal,
-      component.source_currency_code,
-    ]),
-  );
-  const linesByKey = new Map<string, RequestCostLine>();
-  for (const line of record.cost_lines) {
-    linesByKey.set(lineKey(line.component_ordinal, costLineTuple(line)), line);
-  }
-
-  const rows: RecordUsageCostRow[] = [];
-  const usedLineKeys = new Set<string>();
-  const quantities = [...record.usage_quantities].sort(
-    (left, right) =>
-      left.component_ordinal - right.component_ordinal ||
-      left.quantity_ordinal - right.quantity_ordinal,
-  );
-  for (const quantity of quantities) {
-    if (quantity.availability === "NOT_APPLICABLE") continue;
-    if (quantity.availability === "KNOWN" && BigInt(quantity.quantity ?? 0) === 0n) {
-      continue;
-    }
-    const key = lineKey(quantity.component_ordinal, quantity);
-    const line = linesByKey.get(key) ?? null;
-    if (line) usedLineKeys.add(key);
-    rows.push(
-      buildRow(
-        {
-          key,
-          componentOrdinal: quantity.component_ordinal,
-          labelKey: recordUsageLabelKey(quantity),
-          quantity:
-            quantity.availability === "KNOWN" ? quantity.quantity : null,
-          unknownReason:
-            quantity.availability === "UNKNOWN"
-              ? (quantity.unknown_reason ?? t("recordV2.unknownQuantity"))
-              : null,
-        },
-        line,
-        currencyByComponent,
-        t,
-        formatQuantity,
-      ),
-    );
-  }
-
-  for (const line of record.cost_lines) {
-    const key = lineKey(line.component_ordinal, costLineTuple(line));
-    if (usedLineKeys.has(key) || BigInt(line.quantity) === 0n) continue;
-    rows.push(
-      buildRow(
-        {
-          key,
-          componentOrdinal: line.component_ordinal,
-          labelKey: recordUsageLabelKey({
-            ...costLineTuple(line),
-            selector_kind: line.selector_kind,
-          }),
-          quantity: line.quantity,
-          unknownReason: null,
-        },
-        line,
-        currencyByComponent,
-        t,
-        formatQuantity,
-      ),
-    );
-  }
-
-  const legacyUnvalued =
-    record.cost_components.length > 0 &&
-    record.cost_components.every(
-      (component) => component.rating_status === "FREE",
-    );
-  return { rows, legacyUnvalued };
+/** Usage and its saved price are one row. No selector join or current Catalog read. */
+export function savedUsageRows(owner: SavedOwnerBilling, requestCharge?: SavedRequestCharge | null): SavedUsageRow[] {
+  const rows: SavedUsageRow[] = (owner.usage ?? []).map((usage, index) => ({
+    key: `usage-${index}`, labelKey: recordUsageLabelKey(usage), quantity: usage.quantity ?? null,
+    detail: usage.accounting_role === "DETAIL", measure: usage.measure, price: usage.price ?? null,
+    unknownReason: usage.unknown_reason ?? null, image: null, issues: usage.issues ?? [],
+  }));
+  for (const image of owner.images ?? []) rows.push({
+    key: `image-${image.result_id}`, labelKey: "outputImages", quantity: "1", detail: false,
+    measure: "IMAGE", price: image.price ?? null, unknownReason: null, image, issues: image.issues ?? [],
+  });
+  if (requestCharge) rows.unshift({ key: "request", labelKey: "requestCount", quantity: "1", detail: false,
+    measure: "REQUEST_COUNT", price: requestCharge, unknownReason: null, image: null, issues: requestCharge.issues ?? [] });
+  return rows;
 }
 
-function buildRow(
-  base: {
-    key: string;
-    componentOrdinal: number;
-    labelKey: RecordUsageLabelKey;
-    quantity: number | string | null;
-    unknownReason: string | null;
-  },
-  line: RequestCostLine | null,
-  currencyByComponent: Map<number, string | null>,
-  t: Translate,
-  formatQuantity: (value: number | string) => string,
-): RecordUsageCostRow {
-  if (!line) return { ...base, unitPrice: null, amount: null };
-  const currency = currencyByComponent.get(line.component_ordinal) ?? null;
-  const price = formatPicoAmountString(line.unit_amount_picos_exact, currency)
-    ?? formatPicoAmount(line.unit_amount_picos, currency);
-  return {
-    ...base,
-    unitPrice: price
-      ? `${price} / ${perUnitText(t, line, formatQuantity)}`
-      : null,
-    amount: formatPicoAmountString(line.amount_picos_exact, currency)
-      ?? formatPicoAmount(line.amount_picos, currency),
-  };
+/** Sum saved line picos, then apply the saved factor once with the domain's half-up rounding. */
+export function savedOwnerSubtotals(owner: SavedOwnerBilling, status: PricingStatus, requestCharge?: SavedRequestCharge | null): SavedPriceAmounts {
+  const unknown = { subtotal_before_picos: null, subtotal_after_picos: null };
+  if (status === "UNRATED" || status === "RATING_FAILED") return unknown;
+  const factor = owner.adjustment_factor_ppm ?? 1_000_000;
+  if (!Number.isSafeInteger(factor) || factor < 0 || factor > 10_000_000) return unknown;
+  let sum = 0n;
+  for (const row of savedUsageRows(owner, requestCharge)) {
+    if (row.price === null) continue;
+    if (!/^(0|[1-9]\d*)$/.test(row.price.amount_picos)) return unknown;
+    sum += BigInt(row.price.amount_picos);
+  }
+  if (status === "NOT_BILLABLE" && sum !== 0n) return unknown;
+  const after = (sum * BigInt(factor) + 500_000n) / 1_000_000n;
+  if (after > 9_223_372_036_854_775_807n) return unknown;
+  return { subtotal_before_picos: sum.toString(), subtotal_after_picos: after.toString() };
 }
 
-export function usageQuantitiesNeedingAttention(
-  record: RequestRecordDetail,
-): RequestUsageQuantity[] {
-  return record.usage_quantities.filter(
-    (quantity) => quantity.availability === "UNKNOWN",
-  );
+export function usageQuantitiesNeedingAttention(owner: SavedOwnerBilling): SavedUsage[] {
+  return (owner.usage ?? []).filter(usage => usage.quantity === undefined);
 }

@@ -5,22 +5,18 @@ export type CreditReplenishmentMode = "FIXED_GRANT" | "TOP_UP_TO";
 export type CreditReplenishmentInterval = "DAILY" | "WEEKLY" | "MONTHLY";
 
 export interface CreditReplenishmentPlan {
-  id: number;
+  user_id: number;
+  current_version_id: number;
   revision: number;
   enabled: boolean;
-  version_id: number;
-  version_no: number;
-  schema_version: number;
   mode: CreditReplenishmentMode;
   interval: CreditReplenishmentInterval;
   timezone: string;
-  grant_amount_micros: number | null;
-  cap_amount_micros: number | null;
-  target_amount_micros: number | null;
-  amount_sub_micro_nonzero: boolean;
-  cap_sub_micro_nonzero: boolean;
-  effective_from: number;
+  amount_picos: string;
+  cap_amount_picos: string | null;
+  last_processed_cycle_key: string | null;
   next_scheduled_at: number | null;
+  version_created_at: number;
   created_at: number;
   updated_at: number;
 }

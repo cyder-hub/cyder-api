@@ -35,6 +35,7 @@ pub mod api_key;
 #[cfg(test)]
 pub mod auth;
 pub mod cost_fact;
+#[cfg(test)]
 pub mod credit_account;
 pub mod event;
 pub mod fx_rate;
@@ -135,7 +136,10 @@ impl AdminServices {
         credit_runtime: Arc<CreditRuntimeService>,
     ) -> Self {
         let database = catalog.database();
-        let user_governance = Arc::new(UserGovernanceService::new_memory(Arc::clone(&database)));
+        let user_governance = Arc::new(
+            UserGovernanceService::new_memory(Arc::clone(&database))
+                .with_timezone(timezone.timezone()),
+        );
         Self::new_with_runtimes(
             catalog,
             secret_encryption,
@@ -189,7 +193,6 @@ impl AdminServices {
             fx_rate: Arc::new(FxRateAdminService::new(
                 Arc::clone(&mutation_runner),
                 fx_rate,
-                timezone,
             )),
             #[cfg(test)]
             credit_account: Arc::new(CreditAccountAdminService::new(

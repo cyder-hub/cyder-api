@@ -50,8 +50,8 @@ export interface StatisticsRangeFieldError {
 
 export interface StatisticsKnownQuantity {
   known_sum: string;
-  known_samples: number;
-  unknown_samples: number;
+  known_samples: string;
+  unknown_samples: string;
 }
 
 export interface StatisticsTokenTotals {
@@ -64,7 +64,7 @@ export interface StatisticsTokenTotals {
   cache_ratio: {
     read_tokens: string;
     total_input_tokens: string;
-    valid_components: number;
+    valid_samples: string;
   };
 }
 

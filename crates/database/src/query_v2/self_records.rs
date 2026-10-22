@@ -3,6 +3,7 @@
 //! not part of historical visibility.
 
 use super::*;
+#[path = "self_records/quantities.rs"]
 mod quantities;
 
 #[derive(Clone, Debug, Default)]

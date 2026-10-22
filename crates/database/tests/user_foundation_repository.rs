@@ -10,7 +10,7 @@ use baseline::accounting::snapshot::rows;
 use cyder_database::{
     StoredSecretEnvelope, TestDatabase,
     api_key::{ApiKeyIssuance, ApiKeyRepository},
-    credit_account::CreditAccountRepository,
+    credit_account::v2::WalletRepositoryV2 as Wallets,
     user::{
         CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository,
         UserRepositoryError, UserSearch, UserWalletAdjustmentInput, UserWalletRepository,
@@ -71,7 +71,10 @@ async fn assert_user_wallet_adjustments(database: &TestDatabase) {
         .await
         .unwrap();
     assert!(result.created);
-    assert_eq!(result.receipt.resulting_available_amount_picos, 10_000_000);
+    assert_eq!(
+        result.receipt.resulting_available_amount_picos(),
+        10_000_000
+    );
     assert!(
         !UserWalletRepository::adjust(database, add.clone())
             .await
@@ -113,7 +116,10 @@ async fn assert_user_wallet_adjustments(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(deduct.receipt.resulting_available_amount_picos, -2_000_000);
+    assert_eq!(
+        deduct.receipt.resulting_available_amount_picos(),
+        -2_000_000
+    );
     let set = UserWalletRepository::adjust(
         database,
         UserWalletAdjustmentInput {
@@ -127,7 +133,7 @@ async fn assert_user_wallet_adjustments(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(set.receipt.resulting_available_amount_picos, 0);
+    assert_eq!(set.receipt.resulting_available_amount_picos(), 0);
     let no_delta = UserWalletRepository::adjust(
         database,
         UserWalletAdjustmentInput {
@@ -141,12 +147,13 @@ async fn assert_user_wallet_adjustments(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(no_delta.receipt.applied_delta_picos, 0);
+    assert_eq!(no_delta.applied_delta_picos, 0);
     assert_eq!(
         UserRepository::get(database, first.user.id())
             .await
             .unwrap()
-            .balance_revision,
+            .wallet
+            .revision(),
         4
     );
     assert_eq!(
@@ -168,14 +175,15 @@ async fn assert_user_wallet_adjustments(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_user_wallet_adjustment_is_idempotent_and_owned() {
-    let database = TestDatabase::new_sqlite_default("user_foundation_wallet_adjust.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user_foundation_wallet_adjust.sqlite").await;
     assert_user_wallet_adjustments(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_user_wallet_adjustments_serialize_concurrent_writers() {
     let database =
-        TestDatabase::new_sqlite_default("user_foundation_wallet_concurrent.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("user_foundation_wallet_concurrent.sqlite").await;
     assert!(transition::apply(&database, false).unwrap());
     upgrade_current(&database).await;
     let created_at = 1_700_000_000_000;
@@ -213,17 +221,22 @@ async fn sqlite_user_wallet_adjustments_serialize_concurrent_writers() {
     let wallet = UserRepository::get(&database, user.user.id())
         .await
         .unwrap();
-    assert_eq!(wallet.available_amount_picos, 40_000_000);
-    assert_eq!(wallet.balance_revision, 40);
+    assert_eq!(wallet.wallet.amounts().available(), 40_000_000);
+    assert_eq!(wallet.wallet.revision(), 40);
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_user_wallet_adjustment_is_idempotent_and_owned() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_user_wallet_adjustments(&database).await;
 }
 
@@ -241,11 +254,11 @@ async fn assert_create_and_update(database: &TestDatabase) {
     let created = UserRepository::create_with_account(database.runtime().as_ref(), input.clone())
         .await
         .unwrap();
-    assert_eq!(created.available_amount_picos, 7_000_000);
-    assert_eq!(created.balance_revision, 1);
-    assert_eq!(created.account_revision, 0);
+    assert_eq!(created.wallet.amounts().available(), 7_000_000);
+    assert_eq!(created.wallet.revision(), 1);
+    assert_eq!(created.user.revision(), 0);
     assert_eq!(created.user.state().username, "operator_1");
-    assert_ne!(created.user.state().id, created.account_id);
+    assert_eq!(created.user.id(), created.wallet.user_id());
     assert_eq!(
         UserRepository::get(database.runtime().as_ref(), created.user.state().id)
             .await
@@ -339,13 +352,14 @@ async fn assert_create_and_update(database: &TestDatabase) {
         UserRepository::get(database.runtime().as_ref(), id)
             .await
             .unwrap()
-            .account_id,
-        created.account_id
+            .wallet
+            .user_id(),
+        created.wallet.user_id()
     );
     assert_eq!(
         rows(
             database,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_account WHERE status='OPEN'"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_account"
         ),
         ["1"]
     );
@@ -389,8 +403,6 @@ async fn assert_create_and_update(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(first.account_id, created.account_id);
-    assert_eq!(second.account_id, created.account_id);
     assert_eq!(first.user_id, id);
     assert_eq!(second.user_id, id);
     assert_eq!(
@@ -501,8 +513,8 @@ async fn assert_create_and_update(database: &TestDatabase) {
             .await
             .unwrap()
             .unwrap()
-            .account_id,
-        created.account_id
+            .user_id,
+        created.user.id()
     );
     assert_eq!(
         UserRepository::search(
@@ -521,7 +533,7 @@ async fn assert_create_and_update(database: &TestDatabase) {
     );
     let wallet_before = rows(
         database,
-        "SELECT CAST(available_amount_picos AS TEXT) AS value FROM credit_balance_projection",
+        "SELECT CAST(available_amount_picos AS TEXT) AS value FROM credit_account",
     );
     UserKeyRepository::revoke(database.runtime().as_ref(), first.id, 0, 1_700_000_000_005)
         .await
@@ -562,17 +574,15 @@ async fn assert_create_and_update(database: &TestDatabase) {
     assert_eq!(
         rows(
             database,
-            "SELECT CAST(available_amount_picos AS TEXT) AS value FROM credit_balance_projection"
+            "SELECT CAST(available_amount_picos AS TEXT) AS value FROM credit_account"
         ),
         wallet_before
     );
-    assert_eq!(
-        UserRepository::get(database.runtime().as_ref(), id)
-            .await
-            .unwrap()
-            .account_status,
-        cyder_domain::enums::CreditAccountStatus::Open
-    );
+    let still_owned = UserRepository::get(database.runtime().as_ref(), id)
+        .await
+        .unwrap();
+    assert_eq!(still_owned.wallet.user_id(), id);
+    assert_eq!(still_owned.wallet.currency(), AccountCurrency::Usd);
     let race = CreateUserInput {
         username: "race".to_owned(),
         nickname: "Race winner".to_owned(),
@@ -620,16 +630,22 @@ async fn assert_create_and_update(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_user_and_account_are_atomic_and_cas_update_preserves_account() {
-    let database = TestDatabase::new_sqlite_default("user_foundation_repository.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user_foundation_repository.sqlite").await;
     assert_create_and_update(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_user_and_account_are_atomic_and_cas_update_preserves_account() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_create_and_update(&database).await;
 }
 
@@ -644,9 +660,97 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
         "SELECT CAST(COUNT(*) AS TEXT) AS value FROM manager_credential",
     );
     assert!(transition::apply(database, false).unwrap());
-    upgrade_current(database).await;
+    database.execute_batch("UPDATE manager_credential SET password_verifier='$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture',credential_epoch='00000000-0000-4000-8000-000000000001'").await.unwrap();
+    // First retain the real frozen Source16 ->17 ->28 identity/credential
+    // checks. Its opaque historical Provider JSON predates phase2 validation.
+    drop(cyder_database::startup::StartupDatabaseConnection::establish_phase1_with_currency_for_test(database.database_url(),std::time::Duration::from_secs(5),database.runtime().id_generator(),AccountCurrency::Usd).unwrap());
+    let retained = UserKeyRepository::get_by_hash(database, &"b".repeat(64))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((retained.id, retained.username.as_str()), (90, "chen"));
+    assert_eq!(
+        rows(
+            database,
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM provider_credential"
+        ),
+        provider_credentials_before
+    );
+    assert_eq!(
+        rows(
+            database,
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM users WHERE password_verifier IS NOT NULL"
+        ),
+        manager_credentials_before
+    );
+    database.runtime().close_and_drain().await;
+    // A separate valid populated Source28 crosses the actual Current29 boundary;
+    // no Current consumer is pinned to28 and no Provider validator is bypassed.
+    let native_database = match database.backend() {
+        cyder_database::runtime::DatabaseBackendKind::Sqlite => {
+            TestDatabase::new_sqlite_phase1_for_test(
+                "native-retained-key.sqlite",
+                1_700_000_000_000,
+            )
+            .await
+        }
+        cyder_database::runtime::DatabaseBackendKind::Postgres => {
+            cyder_database::test_support::phase2_source28_postgres::validate_url(
+                database.database_url(),
+            )
+            .unwrap();
+            TestDatabase::reset_dedicated_postgres17_schema(
+                database.database_url(),
+                cyder_database::test_support::phase2_source28_postgres::DATABASE,
+                "postgres",
+            );
+            let source = TestDatabase::new_postgres_source16(database.database_url()).await;
+            drop(cyder_database::startup::StartupDatabaseConnection::establish_phase1_with_currency_for_test(source.database_url(),std::time::Duration::from_secs(5),source.runtime().id_generator(),AccountCurrency::Usd).unwrap());
+            source
+        }
+    };
+    let database = &native_database;
+    let source = UserRepository::create_source28_with_account(
+        database,
+        CreateUserInput {
+            username: "chen".into(),
+            nickname: "Retained User".into(),
+            currency: AccountCurrency::Usd,
+            opening_balance: ManagerAmountMicros::try_new(3).unwrap(),
+            created_at: 1_700_000_000_000,
+        },
+    )
+    .await
+    .unwrap();
+    assert_ne!(source.account_id, source.user.id());
+    database.execute_batch(format!("UPDATE users SET password_verifier='$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00',credential_revision=1 WHERE id={}",source.user.id())).await.unwrap();
+    let secret = "cyder-native-retained-secret-1111";
+    UserKeyRepository::issue(
+        database,
+        CreateUserKeyInput {
+            user_id: source.user.id(),
+            name: "retained".into(),
+            description: None,
+            is_enabled: true,
+            expires_at: None,
+            created_at: 1_700_000_000_000,
+        },
+        &ApiKeyIssuance::new(90, secret, None),
+    )
+    .await
+    .unwrap();
+    let provider_credentials_before = rows(
+        database,
+        "SELECT CAST(COUNT(*) AS TEXT) AS value FROM provider_credential",
+    );
+    let manager_credentials_before = rows(
+        database,
+        "SELECT CAST(COUNT(*) AS TEXT) AS value FROM users WHERE password_verifier IS NOT NULL",
+    );
+    database.upgrade_to_current_boundary_for_test().unwrap();
     transition::install_current_key_policy_for_test(database, 100).await;
-    let old_hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let old_hash_storage = hash_api_key(secret);
+    let old_hash = old_hash_storage.as_str();
     let old_key = ApiKeyRepository::get_by_hash(database.runtime().as_ref(), old_hash)
         .await
         .unwrap()
@@ -658,7 +762,14 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
         .unwrap();
     assert_eq!(mapped.id, 90);
     assert_eq!(mapped.username, "chen");
-    assert_eq!(mapped.account_id, 91);
+    assert_eq!(
+        UserRepository::get(database, mapped.user_id)
+            .await
+            .unwrap()
+            .wallet
+            .user_id(),
+        mapped.user_id
+    );
     assert!(mapped.user_enabled);
     let child_secret = "cyder-child-credential-9999";
     let issuance = ApiKeyIssuance::new(
@@ -680,7 +791,7 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    assert_eq!(child.account_id, mapped.account_id);
+    assert_eq!(child.user_id, mapped.user_id);
     let listed =
         UserKeyRepository::list_for_user(database.runtime().as_ref(), mapped.user_id, 10, 0)
             .await
@@ -744,21 +855,26 @@ async fn assert_legacy_key_auth(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_migrated_key_verifier_still_resolves_with_its_user_account() {
-    let database = TestDatabase::new_sqlite_default("user_foundation_old_auth.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user_foundation_old_auth.sqlite").await;
     assert_legacy_key_auth(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_migrated_key_verifier_still_resolves_with_its_user_account() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_legacy_key_auth(&database).await;
 }
 
 async fn assert_user_projection_audit_and_rebuild(database: &TestDatabase) {
-    baseline::seed(database).await;
     assert!(transition::apply(database, false).unwrap());
     upgrade_current(database).await;
     let user = UserRepository::create_with_account(
@@ -773,22 +889,20 @@ async fn assert_user_projection_audit_and_rebuild(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    let by_account =
-        UserRepository::get_by_account_id(database.runtime().as_ref(), user.account_id)
-            .await
-            .unwrap()
-            .unwrap();
-    assert_eq!(by_account.user.id(), user.user.id());
+    assert_eq!(
+        UserRepository::get(database, user.user.id()).await.unwrap(),
+        user
+    );
     assert!(
-        UserRepository::list_account_snapshots_after(
-            database.runtime().as_ref(),
-            Some(user.account_id - 1),
+        cyder_database::user::v2::UserRepositoryV2::list_after(
+            database,
+            Some(user.user.id() - 1),
             10
         )
         .await
         .unwrap()
         .iter()
-        .any(|account| account.account_id == user.account_id)
+        .any(|row| row.user.id() == user.user.id())
     );
     UserWalletRepository::adjust(
         database.runtime().as_ref(),
@@ -803,54 +917,44 @@ async fn assert_user_projection_audit_and_rebuild(database: &TestDatabase) {
     )
     .await
     .unwrap();
-    let before = CreditAccountRepository::audit_user_projection(
-        database.runtime().as_ref(),
-        user.account_id,
-    )
-    .await
-    .unwrap();
-    assert!(before.consistent);
-    assert_eq!(before.expected.available_amount_picos, 10_000_000);
-    database.execute_batch(format!(
-        "UPDATE credit_balance_projection SET available_amount_picos=available_amount_picos+1 WHERE credit_account_id={}",
-        user.account_id,
-    )).await.unwrap();
-    let tampered = CreditAccountRepository::audit_user_projection(
-        database.runtime().as_ref(),
-        user.account_id,
-    )
-    .await
-    .unwrap();
-    assert!(!tampered.consistent);
-    let repair = CreditAccountRepository::rebuild_user_projection(
-        database.runtime().as_ref(),
-        user.account_id,
-    )
-    .await
-    .unwrap();
-    assert!(!repair.consistent);
-    let after = CreditAccountRepository::audit_user_projection(
-        database.runtime().as_ref(),
-        user.account_id,
-    )
-    .await
-    .unwrap();
-    assert!(after.consistent);
-    assert_eq!(after.stored.available_amount_picos, 10_000_000);
+    let now = 1_700_000_000_002;
+    let before = Wallets::audit(database, user.user.id(), now).await.unwrap();
+    assert!(!before.changed);
+    assert_eq!(before.authoritative.amounts().available(), 10_000_000);
+    database.execute_batch(format!("UPDATE credit_account SET available_amount_picos=available_amount_picos+1 WHERE user_id={}",user.user.id())).await.unwrap();
+    let tampered = Wallets::audit(database, user.user.id(), now).await.unwrap();
+    assert!(tampered.changed);
+    let repair = Wallets::rebuild(database, user.user.id(), now)
+        .await
+        .unwrap();
+    assert!(repair.changed);
+    assert_eq!(
+        repair.authoritative.revision(),
+        repair.stored.revision() + 1
+    );
+    let after = Wallets::audit(database, user.user.id(), now).await.unwrap();
+    assert!(!after.changed);
+    assert_eq!(after.stored.amounts().available(), 10_000_000);
     database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn sqlite_user_projection_audit_and_rebuild_preserve_ledger() {
-    let database = TestDatabase::new_sqlite_default("user_projection_rebuild.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user_projection_rebuild.sqlite").await;
     assert_user_projection_audit_and_rebuild(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_foundation_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_user_projection_audit_and_rebuild_preserve_ledger() {
-    let url = baseline::accounting::dedicated_postgres_url(baseline::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, baseline::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_user_projection_audit_and_rebuild(&database).await;
 }

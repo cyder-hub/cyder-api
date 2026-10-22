@@ -47,7 +47,8 @@ fn fixed() -> CreditReplenishmentPlanPayload {
 
 #[tokio::test]
 async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-plan-repository.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r76-credit-plan-repository.sqlite").await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),
@@ -69,83 +70,145 @@ async fn sqlite_plan_replace_disable_and_revision_contract_is_versioned() {
     database.refresh_statistics_schema_boundary();
     let now = chrono::Utc::now().timestamp_millis();
 
-    let first = CreditReplenishmentRepository::replace(
-        database.runtime().as_ref(),
-        account_id,
-        0,
-        fixed(),
-        chrono_tz::Asia::Shanghai,
-        now,
+    use crate::credit_replenishment::v2::{
+        PlanRepositoryErrorV2, PlanRepositoryV2 as Plans, PlanSaveV2, PlanToggleV2,
+    };
+    use cyder_domain::credit::v2::{CreditErrorV2, CreditPlanInputV2};
+    let user_id = crate::api_key::ApiKeyRepository::get_by_id(&database, created.detail.id)
+        .await
+        .unwrap()
+        .user_id;
+    assert_ne!(
+        user_id, account_id,
+        "the migrated plan must resolve real User ownership"
+    );
+    let rules = CreditPlanInputV2 {
+        mode: CreditReplenishmentMode::FixedGrant,
+        interval: CreditReplenishmentInterval::Daily,
+        grant_amount_micros: Some(10),
+        cap_amount_micros: Some(30),
+        target_amount_micros: None,
+    }
+    .validate(chrono_tz::Asia::Shanghai)
+    .unwrap();
+    let first = Plans::save(
+        &database,
+        PlanSaveV2 {
+            user_id,
+            expected_revision: None,
+            initial_enabled: Some(true),
+            rules: rules.clone(),
+            now,
+        },
     )
     .await
     .unwrap();
-    assert_eq!(first.revision, 1);
-    assert_eq!(first.latest_version.version_no, 1);
-    assert_eq!(first.latest_version.schema_version, 1);
-    assert!(first.enabled);
+    assert_eq!(first.snapshot.plan.revision(), 0);
+    assert_eq!(first.snapshot.version.user_id(), user_id);
+    assert!(first.snapshot.plan.enabled());
+    assert_eq!(first.granted_amount_picos, 10_000_000);
     assert!(matches!(
-        CreditReplenishmentRepository::replace(
-            database.runtime().as_ref(),
-            account_id,
-            0,
-            fixed(),
-            chrono_tz::Asia::Shanghai,
-            now + 1,
+        Plans::save(
+            &database,
+            PlanSaveV2 {
+                user_id,
+                expected_revision: Some(1),
+                initial_enabled: None,
+                rules,
+                now: now + 1
+            }
         )
         .await,
-        Err(CreditReplenishmentRepositoryError::RevisionConflict {
-            expected: 0,
-            actual: 1
-        })
+        Err(PlanRepositoryErrorV2::Domain(CreditErrorV2::Conflict))
     ));
-
-    let disabled =
-        CreditReplenishmentRepository::disable(database.runtime().as_ref(), account_id, 1, now + 2)
-            .await
-            .unwrap();
-    assert_eq!(disabled.revision, 2);
-    assert!(!disabled.enabled);
-    assert_eq!(disabled.latest_version.version_no, 1);
-
-    let top_up = CreditReplenishmentPlanPayload {
+    let disabled = Plans::set_enabled(
+        &database,
+        PlanToggleV2 {
+            user_id,
+            expected_revision: 0,
+            enabled: false,
+            server_timezone: chrono_tz::Asia::Shanghai,
+            now: now + 2,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled.snapshot.plan.revision(), 1);
+    assert!(!disabled.snapshot.plan.enabled());
+    assert_eq!(disabled.snapshot.version, first.snapshot.version);
+    let top_up = CreditPlanInputV2 {
         mode: CreditReplenishmentMode::TopUpTo,
         interval: CreditReplenishmentInterval::Monthly,
         grant_amount_micros: None,
         cap_amount_micros: None,
         target_amount_micros: Some(50),
-    };
-    let reenabled = CreditReplenishmentRepository::replace(
-        database.runtime().as_ref(),
-        account_id,
-        2,
-        top_up,
-        chrono_tz::UTC,
-        now + 3,
+    }
+    .validate(chrono_tz::Asia::Shanghai)
+    .unwrap();
+    let edited = Plans::save(
+        &database,
+        PlanSaveV2 {
+            user_id,
+            expected_revision: Some(1),
+            initial_enabled: None,
+            rules: top_up,
+            now: now + 3,
+        },
     )
     .await
     .unwrap();
-    assert_eq!(reenabled.revision, 3);
-    assert_eq!(reenabled.latest_version.version_no, 2);
-    assert!(reenabled.enabled);
-
-    CreditReplenishmentRepository::disable(database.runtime().as_ref(), account_id, 3, now + 4)
-        .await
-        .unwrap();
-    let closed_plan =
-        CreditReplenishmentRepository::load_by_account(database.runtime().as_ref(), account_id)
-            .await
-            .unwrap()
-            .unwrap();
-    assert_eq!(closed_plan.revision, 4);
-    assert!(!closed_plan.enabled);
-    assert_eq!(closed_plan.next_scheduled_at, None);
+    assert_eq!(edited.snapshot.plan.revision(), 2);
+    assert!(
+        !edited.snapshot.plan.enabled(),
+        "saving preserves an independently disabled switch"
+    );
+    assert_ne!(edited.snapshot.version.id(), first.snapshot.version.id());
+    assert!(edited.cycle.is_none());
+    let enabled = Plans::set_enabled(
+        &database,
+        PlanToggleV2 {
+            user_id,
+            expected_revision: 2,
+            enabled: true,
+            server_timezone: chrono_tz::Asia::Shanghai,
+            now: now + 4,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(enabled.snapshot.plan.revision(), 3);
+    assert!(enabled.snapshot.plan.enabled());
+    assert_eq!(enabled.snapshot.version, edited.snapshot.version);
+    assert!(
+        enabled.cycle.is_none(),
+        "interval editing already skipped the new current period"
+    );
+    let disabled = Plans::set_enabled(
+        &database,
+        PlanToggleV2 {
+            user_id,
+            expected_revision: 3,
+            enabled: false,
+            server_timezone: chrono_tz::Asia::Shanghai,
+            now: now + 5,
+        },
+    )
+    .await
+    .unwrap();
+    let read = Plans::get(&database, user_id).await.unwrap().unwrap();
+    assert_eq!(read, disabled.snapshot);
+    assert_eq!(read.plan.revision(), 4);
+    assert!(!read.plan.enabled());
+    assert_eq!(read.plan.next_scheduled_at(), None);
+    database.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
 async fn sqlite_source_account_close_disables_its_retained_plan() {
     // Account closing belongs to the frozen pre-User source schema. Current
     // User-owned plan disable is covered above without calling that old API.
-    let database = TestDatabase::new_sqlite_default("source-credit-plan-close.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("source-credit-plan-close.sqlite").await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),
@@ -181,7 +244,8 @@ async fn sqlite_source_account_close_disables_its_retained_plan() {
 
 #[tokio::test]
 async fn sqlite_five_missed_cycles_are_atomic_capped_and_zero_grants_keep_receipts() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-plan-catch-up.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r76-credit-plan-catch-up.sqlite").await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),
@@ -258,7 +322,7 @@ async fn sqlite_five_missed_cycles_are_atomic_capped_and_zero_grants_keep_receip
 
 #[tokio::test]
 async fn sqlite_top_up_repairs_negative_balance_without_deducting_above_target() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-plan-top-up.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("r76-credit-plan-top-up.sqlite").await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),
@@ -338,7 +402,8 @@ async fn sqlite_top_up_repairs_negative_balance_without_deducting_above_target()
 
 #[tokio::test]
 async fn sqlite_cycle_failpoint_rolls_back_and_two_workers_form_one_due_receipt() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-plan-concurrent.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r76-credit-plan-concurrent.sqlite").await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),
@@ -409,7 +474,8 @@ async fn sqlite_cycle_failpoint_rolls_back_and_two_workers_form_one_due_receipt(
 
 #[tokio::test]
 async fn sqlite_timezone_change_waits_for_old_missed_cycles_then_versions_future_boundary() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-plan-timezone.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r76-credit-plan-timezone.sqlite").await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),
@@ -481,7 +547,8 @@ async fn sqlite_timezone_change_waits_for_old_missed_cycles_then_versions_future
 
 #[tokio::test]
 async fn sqlite_plan_update_preserves_due_old_version_and_applies_new_terms_only_in_future() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-plan-update-boundary.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("r76-credit-plan-update-boundary.sqlite").await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),
@@ -567,7 +634,7 @@ async fn sqlite_plan_update_preserves_due_old_version_and_applies_new_terms_only
 
 #[tokio::test]
 async fn sqlite_due_plan_scan_uses_full_keyset_when_timestamps_match() {
-    let database = TestDatabase::new_sqlite_default("r76-credit-plan-keyset.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("r76-credit-plan-keyset.sqlite").await;
     let created_at = Utc
         .with_ymd_and_hms(2030, 8, 20, 12, 0, 0)
         .unwrap()
@@ -630,7 +697,7 @@ async fn postgres17_replenishment_cycle_matches_sqlite_atomic_contract() {
     let database_url = std::env::var("CYDER_TEST_POSTGRES_URL")
         .expect("CYDER_TEST_POSTGRES_URL must target the dedicated PostgreSQL 17 test database");
     TestDatabase::reset_dedicated_postgres17_schema(&database_url, "cyder_schema_test", "postgres");
-    let database = TestDatabase::new_postgres(&database_url).await;
+    let database = TestDatabase::new_postgres_source16(&database_url).await;
     let created = crate::api_key::ApiKeyRepository::create_test_aggregate(
         database.runtime().as_ref(),
         &key_payload(),

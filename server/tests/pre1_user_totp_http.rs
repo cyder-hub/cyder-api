@@ -154,12 +154,11 @@ async fn production_three_roles_totp_enroll_replace_login_recover_disable() {
             .await
             .unwrap(),
     );
-    let fx = cyder_database::fx_rate::FxRateRepository::load_source_state(&database)
-        .await
-        .unwrap();
-    cyder_database::fx_rate::FxRateRepository::configure_automatic_source(
+    use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Fx;
+    let fx = Fx::control(&database).await.unwrap();
+    Fx::toggle(
         &database,
-        fx.revision,
+        fx.pair(),
         false,
         chrono::Utc::now().timestamp_millis(),
     )

@@ -79,12 +79,6 @@ impl UserRuntimeStore for FailOnceStore {
 
 pub(super) async fn publication_and_load_failures_preserve_state(inner: Arc<dyn UserRuntimeStore>) {
     let database = TestDatabase::new_sqlite_default("user_governance_service.sqlite").await;
-    database
-        .apply_phase1_sqlite_for_test(
-            1_744_000_000_000,
-            cyder_database::Phase1MigrationFailure::None,
-        )
-        .unwrap();
     let now = 1_744_000_000_000;
     let created = UserRepository::create_with_account(
         database.runtime().as_ref(),
@@ -214,12 +208,6 @@ async fn committed_user_policy_publish_failure_fences_admission_until_reconciled
 #[tokio::test]
 async fn policy_update_fence_orders_existing_lease_and_new_limit() {
     let database = TestDatabase::new_sqlite_default("user_governance_order.sqlite").await;
-    database
-        .apply_phase1_sqlite_for_test(
-            1_744_000_000_000,
-            cyder_database::Phase1MigrationFailure::None,
-        )
-        .unwrap();
     let now = 1_744_000_000_000;
     let created = UserRepository::create_with_account(
         database.runtime().as_ref(),
@@ -284,12 +272,6 @@ async fn policy_update_fence_orders_existing_lease_and_new_limit() {
 #[tokio::test]
 async fn lease_guard_covers_long_stream_and_releases_on_finish_or_cancellation() {
     let database = TestDatabase::new_sqlite_default("user_governance_stream_guard.sqlite").await;
-    database
-        .apply_phase1_sqlite_for_test(
-            1_744_000_000_000,
-            cyder_database::Phase1MigrationFailure::None,
-        )
-        .unwrap();
     let now = 1_744_000_000_000;
     let created = UserRepository::create_with_account(
         database.runtime().as_ref(),

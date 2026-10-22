@@ -24,13 +24,35 @@ pub mod api_key;
 #[cfg(any(test, feature = "test-support"))]
 pub mod api_key_acl_rule;
 pub mod catalog_v2;
+#[cfg(any(test, feature = "test-support"))]
 pub mod cost_v7;
+#[cfg(any(test, feature = "test-support"))]
 pub mod credit;
+#[path = "credit_account/current.rs"]
 pub mod credit_account;
+#[path = "credit_replenishment/current.rs"]
 pub mod credit_replenishment;
+pub mod current_rows;
 pub mod error;
+#[cfg(any(test, feature = "test-support"))]
 pub mod fx;
+#[path = "fx_rate/current.rs"]
 pub mod fx_rate;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "credit_account/mod.rs"]
+mod historical_credit_account;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "credit_replenishment/mod.rs"]
+mod historical_credit_replenishment;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "fx_rate/mod.rs"]
+mod historical_fx_rate;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "query_v2.rs"]
+mod historical_query_v2;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "request_artifact.rs"]
+mod historical_request_artifact;
 #[cfg(any(test, feature = "test-support"))]
 pub mod legacy_schedule_check;
 pub mod logical_public_name;
@@ -41,7 +63,9 @@ pub mod operation_audit;
 pub mod operations;
 pub mod pricing_schedule;
 pub mod provider;
+#[path = "query_v2/current.rs"]
 pub mod query_v2;
+#[path = "request_artifact/current.rs"]
 pub mod request_artifact;
 pub mod request_patch;
 pub mod runtime;
@@ -49,12 +73,17 @@ pub mod sensitive_content;
 pub mod startup;
 pub mod statistics;
 pub mod system_setting;
+#[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v17;
+#[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v18;
+#[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v19;
 #[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v20;
+#[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v21;
+pub mod terminal_v22;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod transform_diagnostics;
@@ -317,3 +346,8 @@ pub mod source27_query_v2;
 #[rustfmt::skip]
 #[path = "test_support/source27/statistics/mod.rs"]
 pub mod source27_statistics;
+
+/// Frozen Source28 statistics for historical fixtures only; Current uses V22.
+#[cfg(any(test, feature = "test-support"))]
+#[path = "test_support/source28/statistics/mod.rs"]
+pub mod source28_statistics;

@@ -39,8 +39,10 @@ export const clearUserTotp = (id: number, expected: ExpectedUserSecurityRevision
 export const adjustUserWallet = (id: number, payload: UserWalletAdjustmentPayload): Promise<UserWalletAdjustment> =>
   request.post(`${userPath(id)}/wallet/adjustments`, payload);
 export const getUserPlan = (id: number, signal?: AbortSignal): Promise<UserPlan | null> => request.get(`${userPath(id)}/plan`, { signal });
-export const replaceUserPlan = (id: number, expectedRevision: number, plan: UserPlanPayload): Promise<UserPlan> =>
-  request.put(`${userPath(id)}/plan`, { expected_revision: expectedRevision, plan });
+export const replaceUserPlan = (id: number, expectedRevision: number | null, plan: UserPlanPayload, initialEnabled = false): Promise<UserPlan> =>
+  request.put(`${userPath(id)}/plan`, { expected_revision: expectedRevision, ...(expectedRevision === null ? { initial_enabled: initialEnabled } : {}), plan });
+export const enableUserPlan = (id: number, expectedRevision: number): Promise<UserPlan> =>
+  request.post(`${userPath(id)}/plan/enable`, { expected_revision: expectedRevision });
 export const disableUserPlan = (id: number, expectedRevision: number): Promise<UserPlan> =>
   request.post(`${userPath(id)}/plan/disable`, { expected_revision: expectedRevision });
 export const listUserKeys = (id: number, limit: number, offset: number, signal?: AbortSignal): Promise<UserKeyPage> =>

@@ -4,8 +4,8 @@ use cyder_database::statistics::{
     facts::FactPersonalUsage as StatisticsSelfUsageSnapshot,
 };
 use cyder_domain::statistics::{
-    KnownQuantity,
-    self_statistics::{SelfStatisticsGroup, SelfStatisticsTotals},
+    KnownQuantity, self_statistics::SelfStatisticsGroup,
+    v22::PersonalTotalsV22 as SelfStatisticsTotals,
 };
 
 #[derive(Debug, Serialize)]
@@ -25,26 +25,26 @@ pub(crate) struct SelfStatisticsUsage {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct RequestCounts {
-    pub total: u64,
-    pub success: u64,
-    pub failed: u64,
-    pub error: u64,
-    pub cancelled: u64,
+    pub total: String,
+    pub success: String,
+    pub failed: String,
+    pub error: String,
+    pub cancelled: String,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TokenValue {
     pub known_sum: String,
-    pub known_samples: u64,
-    pub unknown_samples: u64,
+    pub known_samples: String,
+    pub unknown_samples: String,
 }
 
 impl From<KnownQuantity> for TokenValue {
     fn from(value: KnownQuantity) -> Self {
         Self {
             known_sum: value.known_sum.to_string(),
-            known_samples: value.known_samples,
-            unknown_samples: value.unknown_samples,
+            known_samples: value.known_samples.to_string(),
+            unknown_samples: value.unknown_samples.to_string(),
         }
     }
 }
@@ -53,16 +53,19 @@ impl From<KnownQuantity> for TokenValue {
 pub(crate) struct CacheRatio {
     pub read_tokens: String,
     pub total_input_tokens: String,
-    pub valid_components: u64,
+    pub valid_samples: String,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Tokens {
+    pub known_token_lower_bound: TokenValue,
     pub input: TokenValue,
     pub uncached_input: TokenValue,
     pub cache_write_input: TokenValue,
     pub cache_read_input: TokenValue,
     pub output: TokenValue,
+    pub input_images: TokenValue,
+    pub output_images: TokenValue,
     pub cache_ratio: CacheRatio,
 }
 
@@ -73,10 +76,44 @@ pub(crate) struct Wallet {
     pub known_debit: String,
     pub complete_debit_picos: Option<String>,
     pub state: &'static str,
-    pub known_requests: u64,
-    pub unknown_requests: u64,
-    pub pending_requests: u64,
-    pub partial_requests: u64,
+    pub known_requests: String,
+    pub unknown_requests: String,
+    pub partial_requests: String,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct OutputRate {
+    pub output_tokens: String,
+    pub interval_ms: String,
+    pub valid_samples: String,
+    pub missing_samples: String,
+    pub not_applicable_samples: String,
+    pub tokens_per_second: Option<Ratio>,
+}
+#[derive(Debug, Serialize)]
+pub(crate) struct Ratio {
+    pub numerator: String,
+    pub denominator: String,
+}
+impl OutputRate {
+    fn from_domain(
+        value: cyder_domain::statistics::quality::QualityOutputRate,
+    ) -> Result<Self, SelfAccountError> {
+        Ok(Self {
+            output_tokens: value.output_tokens.to_string(),
+            interval_ms: value.interval_ms.to_string(),
+            valid_samples: value.valid_samples.to_string(),
+            missing_samples: value.missing_samples.to_string(),
+            not_applicable_samples: value.not_applicable_samples.to_string(),
+            tokens_per_second: value
+                .tokens_per_second()
+                .map_err(|_| SelfAccountError::Unavailable)?
+                .map(|r| Ratio {
+                    numerator: r.numerator.to_string(),
+                    denominator: r.denominator.to_string(),
+                }),
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -84,6 +121,8 @@ pub(crate) struct Totals {
     pub requests: RequestCounts,
     pub tokens: Tokens,
     pub wallet: Wallet,
+    pub generation_output_rate: OutputRate,
+    pub end_to_end_output_rate: OutputRate,
 }
 
 impl Totals {
@@ -110,31 +149,28 @@ impl Totals {
         } else {
             "KNOWN"
         };
-        let mut input = value.tokens.uncached_input;
-        input
-            .merge(value.tokens.cache_write_input)
-            .map_err(|_| SelfAccountError::Unavailable)?;
-        input
-            .merge(value.tokens.cache_read_input)
-            .map_err(|_| SelfAccountError::Unavailable)?;
+        let input = value.usage.input_tokens;
         Ok(Self {
             requests: RequestCounts {
-                total,
-                success: value.requests.success_count,
-                failed,
-                error: value.requests.error_count,
-                cancelled: value.requests.cancelled_count,
+                total: total.to_string(),
+                success: value.requests.success_count.to_string(),
+                failed: failed.to_string(),
+                error: value.requests.error_count.to_string(),
+                cancelled: value.requests.cancelled_count.to_string(),
             },
             tokens: Tokens {
+                known_token_lower_bound: value.usage.known_token_lower_bound.into(),
                 input: input.into(),
                 uncached_input: value.tokens.uncached_input.into(),
                 cache_write_input: value.tokens.cache_write_input.into(),
                 cache_read_input: value.tokens.cache_read_input.into(),
-                output: value.tokens.output.into(),
+                output: value.usage.output_tokens.into(),
+                input_images: value.usage.input_images.into(),
+                output_images: value.usage.output_images.into(),
                 cache_ratio: CacheRatio {
-                    read_tokens: value.tokens.cache_ratio.read_tokens.to_string(),
-                    total_input_tokens: value.tokens.cache_ratio.total_input_tokens.to_string(),
-                    valid_components: value.tokens.cache_ratio.valid_components,
+                    read_tokens: value.usage.cache_ratio.read_tokens.to_string(),
+                    total_input_tokens: value.usage.cache_ratio.total_input_tokens.to_string(),
+                    valid_samples: value.usage.cache_ratio.valid_components.to_string(),
                 },
             },
             wallet: Wallet {
@@ -146,11 +182,12 @@ impl Totals {
                     .complete_debit_picos()
                     .map(|picos| picos.to_string()),
                 state,
-                known_requests: value.wallet.known_requests,
-                unknown_requests: value.wallet.unknown_requests,
-                pending_requests: value.wallet.pending_requests,
-                partial_requests: value.wallet.partial_requests,
+                known_requests: value.wallet.known_requests.to_string(),
+                unknown_requests: value.wallet.unknown_requests.to_string(),
+                partial_requests: value.wallet.partial_requests.to_string(),
             },
+            generation_output_rate: OutputRate::from_domain(value.output_rates.generation)?,
+            end_to_end_output_rate: OutputRate::from_domain(value.output_rates.end_to_end)?,
         })
     }
 }
@@ -347,8 +384,8 @@ mod tests {
         assert_eq!(zero["wallet"]["state"], "KNOWN");
         assert_eq!(zero["wallet"]["complete_debit_picos"], "0");
         total.wallet.known_debit_picos = 12_000_000_000_000_000_006;
-        total.tokens.uncached_input.known_sum = 12_000_000_000_000_000_002;
-        total.tokens.uncached_input.known_samples = 1;
+        total.usage.input_tokens.known_sum = 12_000_000_000_000_000_002;
+        total.usage.input_tokens.known_samples = 1;
         let wide = serde_json::to_value(Totals::from_domain(total).unwrap()).unwrap();
         assert_eq!(wide["tokens"]["input"]["known_sum"], "12000000000000000002");
         assert_eq!(wide["wallet"]["known_debit_picos"], "12000000000000000006");

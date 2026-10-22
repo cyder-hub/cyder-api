@@ -7,6 +7,7 @@ import { usePricingQuantityText } from "@/pages/rate-card/composables/pricingQua
 import type { SelfPriceItem, SelfScenePrice } from "@/services/types/selfModels";
 import type { ImageSpecKey } from "@/services/types/rateCards";
 import { formatNumberValue } from "@/utils/number";
+import { formatIntegerString, formatPicoAmountString } from "@/utils/exactAmounts";
 
 const props = defineProps<{ scene: SelfScenePrice }>();
 const { t } = useAppI18n();
@@ -16,7 +17,7 @@ const currency = computed(() => props.scene.currency ?? "");
 
 function bandTitle(index: number): string {
   if (index === 0) return t("rateCardEditPage.editor.base");
-  return `${t("rateCardEditPage.editor.tier", { number: index })} · ${t("rateCardV2.bandFrom", { value: formatNumberValue(props.scene.bands[index]!.min_basis_quantity) })}`;
+  return `${t("rateCardEditPage.editor.tier", { number: index })} · ${t("rateCardV2.bandFrom", { value: formatIntegerString(props.scene.bands[index]!.min_basis_quantity) })}`;
 }
 
 function itemAt(bandIndex: number, itemIndex: number): SelfPriceItem | undefined {
@@ -34,9 +35,8 @@ function meterLabel(item: SelfPriceItem): string {
 
 function perQuantity(item: SelfPriceItem): string {
   const id = meterId(item);
-  return id
-    ? quantityText(id, item.pricing_quantity)
-    : t("selfModels.perUnit", { quantity: formatNumberValue(item.pricing_quantity) });
+  const quantity = item.unit === "MILLION_TOKENS" ? 1_000_000 : 1;
+  return id ? quantityText(id) : t("selfModels.perUnit", { quantity: formatNumberValue(quantity) });
 }
 
 function triggerLabel(item: SelfPriceItem): string | null {
@@ -48,7 +48,7 @@ function triggerLabel(item: SelfPriceItem): string | null {
 
 function unitAmount(item: SelfPriceItem | undefined): string {
   if (!item) return t("common.notAvailable");
-  if (item.flat_amount !== null) return `${item.flat_amount} ${currency.value}`;
+  if (item.flat_amount_picos !== null) return formatPicoAmountString(item.flat_amount_picos, currency.value) ?? t("common.notAvailable");
   return t("rateCardV2.specRowCount", { count: item.spec_rows.length });
 }
 
@@ -62,13 +62,13 @@ function specLabel(spec: ImageSpecKey): string {
 }
 
 function specAmount(bandIndex: number, itemIndex: number, specIndex: number): string {
-  const amount = itemAt(bandIndex, itemIndex)?.spec_rows[specIndex]?.amount;
-  return amount === undefined ? t("common.notAvailable") : `${amount} ${currency.value}`;
+  const amount = itemAt(bandIndex, itemIndex)?.spec_rows[specIndex]?.amount_picos;
+  return amount === undefined ? t("common.notAvailable") : formatPicoAmountString(amount, currency.value) ?? t("common.notAvailable");
 }
 
 function unmatchedAmount(bandIndex: number, itemIndex: number): string {
-  const amount = itemAt(bandIndex, itemIndex)?.unmatched_spec_default_amount;
-  return amount === null || amount === undefined ? t("selfModels.unmatchedUnpriced") : `${amount} ${currency.value}`;
+  const amount = itemAt(bandIndex, itemIndex)?.unmatched_spec_default_amount_picos;
+  return amount === null || amount === undefined ? t("selfModels.unmatchedUnpriced") : formatPicoAmountString(amount, currency.value) ?? t("common.notAvailable");
 }
 
 function dimensionText(item: SelfPriceItem): string | null {

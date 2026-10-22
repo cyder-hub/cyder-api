@@ -118,7 +118,8 @@ async fn assert_baseline(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_retained_accounting_graph_preserves_money_and_evidence() {
-    let database = TestDatabase::new_sqlite_default("home-usage-accounting-baseline.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("home-usage-accounting-baseline.sqlite").await;
     assert_baseline(&database).await;
 }
 
@@ -127,6 +128,6 @@ async fn sqlite_retained_accounting_graph_preserves_money_and_evidence() {
 async fn postgres17_retained_accounting_graph_preserves_money_and_evidence() {
     let url = fixture::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_baseline(&database).await;
 }

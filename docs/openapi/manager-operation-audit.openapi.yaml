@@ -450,6 +450,7 @@
         - "KEY_POLICY_UPDATE"
         - "USER_WALLET_ADJUST"
         - "USER_PLAN_REPLACE"
+        - "USER_PLAN_ENABLE"
         - "USER_PLAN_DISABLE"
         - "ARTIFACT_READ"
         - "DIAGNOSTIC_EXECUTE"
@@ -815,7 +816,6 @@
       "required":
         - "kind"
         - "user_id"
-        - "id"
       "properties":
         "kind":
           "type": "string"
@@ -834,7 +834,6 @@
       "required":
         - "kind"
         - "user_id"
-        - "id"
       "properties":
         "kind":
           "type": "string"

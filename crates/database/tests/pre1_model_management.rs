@@ -4,7 +4,8 @@ mod fixture;
 #[tokio::test]
 async fn sqlite_own_wallet_pricing_uses_frozen_evidence_and_user_ownership() {
     let database =
-        cyder_database::TestDatabase::new_sqlite_default("pre1-model-management.sqlite").await;
+        cyder_database::TestDatabase::new_sqlite_source16_default("pre1-model-management.sqlite")
+            .await;
     fixture::wallet_matrix(&database).await;
     database.runtime().close_and_drain().await;
 }

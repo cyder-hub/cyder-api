@@ -19,12 +19,14 @@ use cyder_domain::{
 use previous::rows;
 use std::time::Duration;
 
-const PG_DB: &str = "cyder_pre1_user_roles_test";
+const PG_DB: &str = cyder_database::test_support::phase2_source28_postgres::DATABASE;
 const NOW: i64 = 1_800_000_000;
 const VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
 
 fn pg_url() -> String {
-    previous::previous::foundation::accounting::dedicated_postgres_url(PG_DB)
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    url
 }
 fn start(db: &TestDatabase) -> Result<StartupDatabaseConnection, String> {
     StartupDatabaseConnection::establish_with_id_generator_and_currency(
@@ -71,7 +73,14 @@ INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_prefix,key_last4,c
 }
 
 async fn install(db: &TestDatabase, steps: usize) {
-    previous::install(db, steps.min(19)).await;
+    install_inner(db, steps, false).await
+}
+async fn install_inner(db: &TestDatabase, steps: usize, valid_provider: bool) {
+    if valid_provider {
+        previous::install_current_upgrade_source(db, steps.min(19)).await;
+    } else {
+        previous::install(db, steps.min(19)).await;
+    }
     if steps == 20 {
         let sql = match db.backend() {
             DatabaseBackendKind::Sqlite => {
@@ -86,7 +95,7 @@ async fn install(db: &TestDatabase, steps: usize) {
     assert_eq!(previous::markers(db).len(), steps);
 }
 async fn current(db: &TestDatabase) {
-    install(db, 20).await;
+    install_inner(db, 20, true).await;
     drop(start(db).unwrap());
 }
 async fn create_user(db: &TestDatabase, name: &str) -> i64 {
@@ -694,20 +703,23 @@ async fn races(db: &TestDatabase) {
 #[tokio::test]
 async fn sqlite_supported_origins_upgrade_preserves_history() {
     for steps in 16..=20 {
-        let db = TestDatabase::new_sqlite_default(&format!("role-origin-{steps}.sqlite")).await;
+        let db =
+            TestDatabase::new_sqlite_source16_default(&format!("role-origin-{steps}.sqlite")).await;
         upgrade(&db, steps).await;
         db.runtime().close_and_drain().await;
     }
-    let db = TestDatabase::new_sqlite_default("role-empty.sqlite").await;
+    let db = TestDatabase::new_sqlite_source16_default("role-empty.sqlite").await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 28);
+    assert_eq!(previous::markers(&db).len(), 29);
     db.runtime().close_and_drain().await;
 }
 macro_rules! sqlite_case {
     ($name:ident,$body:ident) => {
         #[tokio::test]
         async fn $name() {
-            let db = TestDatabase::new_sqlite_default(concat!(stringify!($name), ".sqlite")).await;
+            let db =
+                TestDatabase::new_sqlite_source16_default(concat!(stringify!($name), ".sqlite"))
+                    .await;
             $body(&db).await;
             db.runtime().close_and_drain().await;
         }
@@ -724,29 +736,29 @@ sqlite_case!(
 );
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_user_roles_test"]
+#[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
 async fn postgres17_supported_origins_upgrade_preserves_history() {
     let url = pg_url();
     for steps in 16..=20 {
         TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DB, "postgres");
-        let db = TestDatabase::new_postgres(&url).await;
+        let db = TestDatabase::new_postgres_source16(&url).await;
         upgrade(&db, steps).await;
         db.runtime().close_and_drain().await;
     }
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DB, "postgres");
-    let db = TestDatabase::new_postgres(&url).await;
+    let db = TestDatabase::new_postgres_source16(&url).await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 28);
+    assert_eq!(previous::markers(&db).len(), 29);
     db.runtime().close_and_drain().await;
 }
 macro_rules! postgres_case {
     ($name:ident,$body:ident) => {
         #[tokio::test]
-        #[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_user_roles_test"]
+        #[ignore = "requires guarded dedicated phase2 PostgreSQL17"]
         async fn $name() {
             let url = pg_url();
             TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DB, "postgres");
-            let db = TestDatabase::new_postgres(&url).await;
+            let db = TestDatabase::new_postgres_source16(&url).await;
             $body(&db).await;
             db.runtime().close_and_drain().await;
         }

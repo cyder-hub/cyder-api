@@ -98,7 +98,7 @@ busy/timeout feedback. The dedicated `/app/account/statistics` page defaults to 
 models. Its display grouping switches the two returned pages locally, independently
 of the model filter type. Historical model/Key/operation filters remain active
 across grouping and SQL paging. Exact labels use integer arithmetic; chart
-coordinates alone use floating point, with gaps for unknown or rebuilding data.
+coordinates alone use floating point, with gaps for unknown data.
 “View matching records” carries the exact returned range and all active filters
 to `/app/account/records`, including historical revoked Keys. Mobile views use
 stacked group summaries and a bounded chart. Account changes cancel reads and
@@ -136,6 +136,12 @@ to its first page starts a fresh series; appended pages retain their cutoff and
 order. Wallet and history refresh explicitly with loading and duplicate-submit protection. Historical page results are not cached; only current rows, cutoff and needed cursors remain. Account verification suppresses initial reads; scope changes reject late data and clear wallet/cursors. Request links open the matching record drawer and remain
 subject to the record API's User ownership check.
 
+The independent `GET /api/me/credit-account/cycles` page reads saved executed
+cycle versions, timezone boundaries, pre-posting balance and actual ledger
+amounts with its own cursor. It does not infer past grants from the current
+balance. A blank fixed-grant cap is unlimited. Saving a plan does not enable it;
+User and plan enable flags are separate. See [upgrade behavior](database-refactor-phase2-upgrade.md).
+
 Home copies four base URLs: aggregate `/ai`, `/ai/openai`, `/ai/anthropic`,
 and `/ai/gemini`. It uses configured `manager_auth.browser_origin` when valid,
 otherwise the current browser origin. Unversioned routes are recommended;
@@ -146,14 +152,15 @@ My records reads retained requests by current User identity, even when the
 Key is revoked or a current model is deleted or no longer authorized. Its
 filters and detail are historical evidence, not a current access decision.
 A missing record and another User's record both return 404. Token and wallet
-evidence retain explicit unknown states. Detail returns only frozen
-wallet-participating `wallet_pricing_components`, with original-currency lines,
-adjustment subtotals and recorded settlement/FX evidence. Internal valuation and
-cost-only lines are absent. Lines explain pricing, not per-line debit allocations;
-converted component amounts are not separate ledger transactions. Only
-`summary.consumption` represents the actual wallet debit. Missing or inconsistent
-evidence remains partial/unknown, with known values retained. Current Catalog,
-price, FX or Key changes never rewrite this historical explanation.
+evidence retain explicit unknown states. V22 detail returns saved `billing`
+usage, request charge and permitted primary/tool pricing, rather than the old
+`wallet_pricing_components` array. Non-wallet prices and internal cost are hidden.
+Saved price items/adjustments explain the request's wallet charge; converted
+owner amounts are not separate ledger transactions. `summary.consumption`
+shows the request's actual debit, including known zero independently of
+settlement completeness. Unknown usage/price remains explicit; inconsistent
+required ledger evidence fails closed. Current Catalog, price, FX or Key changes
+never rewrite the historical explanation.
 
 The model directory classifies only authorized main-call scenes. A free label means
 **no wallet debit for the main call**; image tools follow their own configuration
@@ -359,8 +366,8 @@ Raw messages, arbitrary action URLs, upstream bodies, routes, other Users and
 internal adjustment notes are excluded. See the
 [self error contracts](openapi/self-account.openapi.yaml).
 
-## Phase-one identity and price behavior
+## Current identity, pricing and upgrade behavior
 
-Personal Key lists use `key_mask` and the Key Root revision. Historical records display that request's saved Credential mask alongside the current Key name; rotation, renaming and revocation cannot substitute a newer Credential. Personal responses contain no upstream mask. Model/pricing reads carry `access_state_id`, an opaque process-local equality token. A missing effective V4 price remains Unknown even if the main accounting policy does not debit the wallet; it does not become a known zero-price label.
+Personal Key lists use `key_mask` and the Key Root revision. Historical records display that request's saved Credential mask alongside the current Key name; rotation, renaming and revocation cannot substitute a newer Credential. Personal responses contain no upstream mask. Model/pricing reads carry `access_state_id`, an opaque process-local equality token. A missing effective V5 price remains Unknown even if the main accounting policy does not debit the wallet; it does not become a known zero-price label.
 
-Step 28 clears only the approved old request/financial history, zeros balances and disables existing plans; new records and debits are not reset on restart. Details and recovery requirements are in the [phase-one upgrade guide](database-refactor-phase1-upgrade.md). An absent sensitive-content summary cannot prove whether protection was enabled, checked or executed.
+Step 29 clears its approved old request/financial history, zeros balances, disables retained plans and revokes every old browser session. Passwords/TOTP and Source28 model modes/card bindings remain. New V22 records, debits and sessions are not reset on ordinary restart. No effective USD/CNY fact blocks model dispatch until FX is initialized. Details and matched program/UI/DB/object/Secret recovery limits are in the [phase-two upgrade guide](database-refactor-phase2-upgrade.md); [phase one](database-refactor-phase1-upgrade.md) describes only its historical boundary. An absent sensitive-content summary cannot prove whether protection was enabled, checked or executed.

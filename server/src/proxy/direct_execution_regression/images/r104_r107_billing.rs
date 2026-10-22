@@ -2,16 +2,16 @@
 //! rating, Credit settlement and Artifact closure for the new operations.
 //!
 //! Every case enters through a public protocol surface, uses the real Router
-//! with a loopback mock upstream, and then reads the persisted V19 cost,
-//! usage, settlement and Artifact facts. Platform `cost`/`cost_details` stay
+//! with a loopback mock upstream, and then reads the persisted V22 unified price,
+//! usage, actual debit and Artifact facts. Platform `cost`/`cost_details` stay
 //! visible in the delivered body and never change an internal amount.
 
 use super::*;
 use cyder_database::credit_account::CreditAccountRepository;
-use cyder_database::request_artifact::RequestArtifactV4Repository;
+use cyder_database::request_artifact::v22::RequestArtifactRepositoryV22;
 use cyder_database::statistics::StatisticsRepository;
 use cyder_domain::cost::rate_card::v2::{
-    ImageSpecDimensionsV2, ImageSpecKeyV2, ImageSpecPriceRowV2, UnitPriceV2,
+    ImageSpecDimensionsV2, ImageSpecKeyV2, ImageSpecPriceRowV2,
 };
 use cyder_domain::request_evidence::{ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4};
 
@@ -67,29 +67,25 @@ async fn meter_scenes(
     for (scene, items) in scenes {
         let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 1_000;
         latest_effective_from = latest_effective_from.max(effective_from);
-        let card = fixture
-            .app_state
-            .admin()
-            .rate_card
-            .create_v4(CreateRateCardV4Input {
+        let card = fixture.app_state.admin().rate_card.create_v5(CreateRateCardV5Input {
                 name: format!("R10.4/R10.7 {scene:?} {}", fixture.physical_model_id),
                 description: Some("R10.4/R10.7 metered evidence regression".to_owned()),
                 scene: *scene,
                 currency_code: "USD".to_owned(),
                 effective_from,
                 schedule_id: None,
-                pricing: PricingPayloadV4 {
-                    standard: Some(PriceProfileV4 {
-                        tier_mode: TierModeV4::None,
-                        base: PriceBandV2 {
+                pricing: PricingPayloadV5 {
+                    standard: Some(PriceProfileV5 {
+                        tier_mode: TierModeV5::None,
+                        base: PriceBandV5 {
                             min_basis_quantity: 0,
                             items: items
                                 .iter()
-                                .map(|(key, amount_picos)| PriceItemV2 {
+                                .map(|(key, amount_picos)| PriceItemV5 {
                                     selector: PriceSelectorV2::Usage { key: *key },
-                                    unit_price: UnitPriceV2::Flat {
-                                        amount_picos: *amount_picos,
-                                        pricing_quantity: 1,
+                                    unit_price: UnitPriceV5::Flat {
+                                        amount_picos: amount_picos.checked_mul(cyder_domain::cost::rate_card::v5::fixed_pricing_quantity(PriceSelectorV2::Usage {key:*key})).expect("fixed-unit synthetic price"),
+
                                     },
                                     charge_trigger: None,
                                 })
@@ -155,19 +151,32 @@ fn token_partition(
 async fn persisted_record(
     fixture: &ImageRouterFixture,
     request_id: &str,
-) -> cyder_database::query_v2::RequestSummaryV2 {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        fixture.app_state.flush_request_records().await;
-        match QueryV2Repository::get_request(fixture.database(), request_id.to_owned()).await {
-            Ok(record) => return record,
-            Err(error) if Instant::now() < deadline => {
-                let _ = error;
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            Err(error) => panic!("request {request_id} was not persisted: {error:?}"),
-        }
-    }
+) -> cyder_database::query_v2::v22::RequestDetailV22 {
+    fixture.committed_terminal(request_id).await;
+    cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.to_owned(),
+    )
+    .await
+    .unwrap()
+}
+
+fn primary_issues(
+    record: &cyder_database::query_v2::v22::RequestDetailV22,
+) -> Vec<&cyder_domain::request_evidence::v22::PricingIssueV22> {
+    record
+        .billing
+        .issues
+        .iter()
+        .chain(record.billing.usage.iter().flat_map(|q| q.issues.iter()))
+        .chain(
+            record
+                .billing
+                .images
+                .iter()
+                .flat_map(|image| image.issues.iter()),
+        )
+        .collect()
 }
 
 /// The platform's aggregate input-token total (`prompt_tokens`).
@@ -196,35 +205,44 @@ fn image_output_tokens() -> UsageQuantityKey {
 
 async fn settled_amount(fixture: &ImageRouterFixture, request_id: &str, operation: &str) -> i64 {
     fixture
-        .assert_v21(request_id, operation, "SUCCESS", true)
+        .assert_v22(request_id, operation, "SUCCESS", true)
         .await;
     let request = persisted_record(fixture, request_id).await;
-    let issues = QueryV2Repository::load_cost_issues(fixture.database(), request.record_id)
-        .await
-        .unwrap();
+    let issues = primary_issues(&request);
     assert!(
         issues.is_empty(),
         "a settled request must carry no rating issue: {issues:?}"
     );
     assert_eq!(
-        request.settlement_status.as_deref(),
-        Some("SETTLED"),
-        "request={request:?}"
-    );
-    let components = QueryV2Repository::load_cost_components(fixture.database(), request.record_id)
-        .await
-        .unwrap();
-    // One primary component per operation; a chat image never invents a second
-    // billing component.
-    assert_eq!(components.len(), 1, "{components:?}");
-    assert_eq!(components[0].component_ordinal, 1);
-    assert_eq!(components[0].rating_status, "RATED");
-    assert_eq!(components[0].model_id, fixture.physical_model_id);
-    assert!(
-        request.cost.known_source_amount_picos.is_some(),
+        request.summary.data.wallet_settlement_status, "SETTLED",
         "{request:?}"
     );
-    request.cost.known_source_amount_picos.unwrap()
+    assert!(
+        request.billing.tool.is_none(),
+        "one primary owner per ordinary operation"
+    );
+    assert_eq!(
+        request.summary.record.model_id,
+        Some(fixture.physical_model_id)
+    );
+    assert_eq!(request.summary.data.pricing_status, "RATED");
+    let amount = request
+        .summary
+        .data
+        .pricing_amount_picos
+        .expect("known rated amount");
+    assert_eq!(request.summary.data.wallet_amount_picos, amount);
+    assert_eq!(
+        request
+            .pricing_amounts()
+            .unwrap()
+            .0
+            .subtotal_after_picos
+            .unwrap()
+            .get(),
+        amount
+    );
+    amount
 }
 
 /// The persisted text of a typed enum, exactly as the writer stores it.
@@ -241,18 +259,19 @@ async fn quantity_of(
     key: UsageQuantityKey,
 ) -> Option<i64> {
     let record = persisted_record(fixture, request_id).await;
-    QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap()
+    record
+        .billing
+        .usage
+        .clone()
         .into_iter()
         .find(|row| {
-            row.component_ordinal == 1
-                && row.measure == enum_text(&key.measure)
-                && row.direction == enum_text(&key.direction)
-                && row.cache_kind == enum_text(&key.cache)
-                && row.purpose == enum_text(&key.purpose)
+            record.billing.tool.is_none()
+                && row.measure == key.measure
+                && row.direction == key.direction
+                && row.cache_kind == key.cache
+                && row.purpose == key.purpose
         })
-        .and_then(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
+        .and_then(|row| row.quantity.map(|n| n.get()))
 }
 
 #[tokio::test]
@@ -413,10 +432,7 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
     // The contained reasoning detail is never charged a second time: the two
     // chargeable output facts are the 64 standard tokens and the image count.
     let chat_record = persisted_record(&fixture, &chat_id).await;
-    let chat_issues =
-        QueryV2Repository::load_cost_issues(fixture.database(), chat_record.record_id)
-            .await
-            .unwrap();
+    let chat_issues = primary_issues(&chat_record);
     assert!(chat_issues.is_empty(), "{chat_issues:?}");
 
     // 2. Embeddings meter the declared prompt/total tokens once.
@@ -461,17 +477,21 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         20
     );
     let generation_record = persisted_record(&fixture, &generation_id).await;
-    let results =
-        QueryV2Repository::load_image_results(fixture.database(), generation_record.record_id)
-            .await
-            .unwrap();
+    let results = generation_record.billing.images.clone();
     assert_eq!(results.len(), 4);
     assert!(results.iter().all(|result| {
-        result.result_class == "FINAL"
-            && result.resolution_namespace.as_deref() == Some("openrouter")
-            && result.resolution_value.as_deref() == Some("1K")
-            && result.width.is_none()
-            && result.height.is_none()
+        result.result_class == cyder_domain::usage::v2::ImageResultClass::Final
+            && generation_record.summary.display.channel_type.as_deref() == Some("OPENROUTER")
+            && result
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.resolution.as_ref())
+                .is_some_and(|label| label.value == "1K")
+            && result
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.dimensions.as_ref())
+                .is_none()
     }));
 
     // 5. An edit with a data URL and a URL-only reference stays on its own
@@ -518,21 +538,20 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         .unwrap();
     let expected_total = 1_384 + 48 + 600 + 20 + 2_400;
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos - expected_total
+        after.amounts().available(),
+        before.amounts().available() - expected_total
     );
     assert_eq!(
-        after.projection.consumed_amount_picos,
-        before.projection.consumed_amount_picos + expected_total
+        after.amounts().consumed(),
+        before.amounts().consumed() + expected_total
     );
-    assert_eq!(after.projection.unknown_exposure_count, 0);
+    assert_eq!(after.amounts().unknown_exposure_count(), 0);
 
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
         .app_state
-        .admin()
-        .auth
-        .bootstrap("openrouter accounting statistics password")
+        .auth()
+        .bootstrap_admin("openrouter accounting statistics password")
         .await
         .unwrap();
     let access = &tokens.access_token;
@@ -545,7 +564,7 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         json!({}),
     )
     .await;
-    assert_eq!(all["current"]["totals"]["requests"]["total"], 5);
+    assert_eq!(all["current"]["totals"]["requests"]["total"], "5");
     assert_eq!(
         super::accounting::statistics_money(&all)["known_usd_picos"],
         expected_total.to_string()
@@ -567,7 +586,7 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         )
         .await;
         assert_eq!(
-            page["current"]["totals"]["requests"]["total"], 1,
+            page["current"]["totals"]["requests"]["total"], "1",
             "{operation}"
         );
         assert_eq!(
@@ -610,45 +629,38 @@ async fn meter_spec_table(fixture: &ImageRouterFixture, amount_picos: i64) {
         .app_state
         .admin()
         .rate_card
-        .create_v4(CreateRateCardV4Input {
+        .create_v5(CreateRateCardV5Input {
             name: format!("R10.4/R10.7 spec table {}", fixture.physical_model_id),
             description: Some("R10.4/R10.7 image spec billing regression".to_owned()),
             scene: BillingScene::ImageGeneration,
             currency_code: "USD".to_owned(),
             effective_from,
             schedule_id: None,
-            pricing: PricingPayloadV4 {
-                standard: Some(PriceProfileV4 {
-                    tier_mode: TierModeV4::None,
-                    base: PriceBandV2 {
+            pricing: PricingPayloadV5 {
+                standard: Some(PriceProfileV5 {
+                    tier_mode: TierModeV5::None,
+                    base: PriceBandV5 {
                         min_basis_quantity: 0,
                         items: vec![
-                            PriceItemV2 {
+                            PriceItemV5 {
                                 selector: PriceSelectorV2::Usage {
                                     key: aggregate_input_total(),
                                 },
-                                unit_price: UnitPriceV2::Flat {
-                                    amount_picos: 0,
-                                    pricing_quantity: 1,
-                                },
+                                unit_price: UnitPriceV5::Flat { amount_picos: 0 },
                                 charge_trigger: None,
                             },
-                            PriceItemV2 {
+                            PriceItemV5 {
                                 selector: PriceSelectorV2::Usage {
                                     key: image_output_tokens(),
                                 },
-                                unit_price: UnitPriceV2::Flat {
-                                    amount_picos: 0,
-                                    pricing_quantity: 1,
-                                },
+                                unit_price: UnitPriceV5::Flat { amount_picos: 0 },
                                 charge_trigger: None,
                             },
-                            PriceItemV2 {
+                            PriceItemV5 {
                                 selector: PriceSelectorV2::Usage {
                                     key: IMAGE_OUTPUT_FINAL,
                                 },
-                                unit_price: UnitPriceV2::SpecTable {
-                                    pricing_quantity: 1,
+                                unit_price: UnitPriceV5::SpecTable {
                                     dimensions: ImageSpecDimensionsV2 {
                                         pixel_size: true,
                                         resolution_tier: false,
@@ -758,25 +770,36 @@ async fn r104_r107_openrouter_svg_settles_flat_without_a_pixel_specification() {
         7
     );
     let record = persisted_record(&fixture, &request_id).await;
-    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let results = record.billing.images.clone();
     assert_eq!(results.len(), 1);
     // The declared tier is kept as the gateway-observed spec; the SVG viewBox
     // is never converted into guessed pixels.
     assert_eq!(
-        results[0].resolution_namespace.as_deref(),
-        Some("openrouter")
+        record.summary.display.channel_type.as_deref(),
+        Some("OPENROUTER")
     );
-    assert_eq!(results[0].resolution_value.as_deref(), Some("1K"));
-    assert!(results[0].width.is_none() && results[0].height.is_none());
+    assert_eq!(
+        results[0]
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.resolution.as_ref())
+            .map(|label| label.value.as_str()),
+        Some("1K")
+    );
+    assert!(
+        results[0]
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.dimensions.as_ref())
+            .is_none()
+    );
     let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos - 7
+        after.amounts().available(),
+        before.amounts().available() - 7
     );
 
     upstream.stop().await;
@@ -816,27 +839,22 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
         "an unpriceable image request must never reach the platform"
     );
     fixture
-        .assert_v21(&refused_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v22(&refused_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let refused = persisted_record(&fixture, &refused_id).await;
-    let refused_costs =
-        QueryV2Repository::load_cost_components(fixture.database(), refused.record_id)
-            .await
-            .unwrap();
-    assert!(
-        refused_costs
-            .iter()
-            .all(|component| component.source_amount_picos.is_none()),
-        "a request that never dispatched must not be charged: {refused_costs:?}"
-    );
+    assert!(refused.billing.usage.is_empty());
+    assert!(refused.billing.request_charge.is_none());
+    assert_eq!(refused.summary.data.pricing_amount_picos, Some(0));
+    assert_eq!(refused.summary.data.wallet_amount_picos, 0);
+    assert_eq!(refused.summary.data.pricing_status, "NOT_BILLABLE");
     let after_refusal =
         super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
             .await
             .unwrap()
             .unwrap();
     assert_eq!(
-        after_refusal.projection.available_amount_picos,
-        before.projection.available_amount_picos
+        after_refusal.amounts().available(),
+        before.amounts().available()
     );
 
     // 2. A declared pixel size passes admission, but the platform answer never
@@ -859,53 +877,52 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
     assert_eq!(body["data"].as_array().unwrap().len(), 4);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     // The declared token usage is priced, so the component is only partially
     // rated: the image price itself has no trusted specification.
     assert_eq!(
-        request.settlement_status.as_deref(),
+        Some(request.summary.data.wallet_settlement_status.as_str()),
         Some("PARTIALLY_SETTLED")
     );
-    let issues = QueryV2Repository::load_cost_issues(fixture.database(), request.record_id)
-        .await
-        .unwrap();
+    let issues = primary_issues(&request);
     assert!(
-        issues
-            .iter()
-            .any(|issue| issue.code == "UNKNOWN_SPEC" && issue.component_ordinal == 1),
+        issues.iter().any(|issue| issue.code
+            == cyder_domain::request_evidence::v22::PricingIssueCodeV22::UnknownSpec),
         "a spec-table price without a trusted specification must stay unknown: {issues:?}"
     );
-    let components = QueryV2Repository::load_cost_components(fixture.database(), request.record_id)
-        .await
-        .unwrap();
-    assert_eq!(components.len(), 1);
-    assert_eq!(components[0].rating_status, "PARTIALLY_RATED");
-    // Only the zero-priced token selectors contributed; the four images were
-    // never charged from the request-declared size.
-    assert_eq!(components[0].source_amount_picos, Some(0));
-    assert_eq!(components[0].usd_amount_picos, Some(0));
+    assert!(request.billing.tool.is_none());
+    assert_eq!(request.summary.data.pricing_status, "PARTIALLY_RATED");
+    // Only explicitly zero-priced tokens contributed; images remain unpriced.
+    assert_eq!(request.summary.data.pricing_amount_picos, Some(0));
+    assert_eq!(request.summary.data.pricing_usd_amount_picos, Some(0));
+    assert!(
+        request
+            .billing
+            .images
+            .iter()
+            .all(|image| image.price.is_none())
+    );
     // The undetermined amount is recorded as unknown exposure instead of a
     // fabricated zero.
     let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(after.amounts().available(), before.amounts().available());
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos
-    );
-    assert_eq!(
-        after.projection.unknown_exposure_count,
-        before.projection.unknown_exposure_count + 1
+        after.amounts().unknown_exposure_count(),
+        before.amounts().unknown_exposure_count() + 1
     );
     // The delivered image facts are kept even though the amount is unknown.
-    let results = QueryV2Repository::load_image_results(fixture.database(), request.record_id)
-        .await
-        .unwrap();
+    let results = request.billing.images.clone();
     assert_eq!(results.len(), 4);
-    assert!(results.iter().all(|result| result.result_class == "FINAL"));
+    assert!(
+        results
+            .iter()
+            .all(|result| result.result_class == cyder_domain::usage::v2::ImageResultClass::Final)
+    );
 
     upstream.stop().await;
     fixture.close().await;
@@ -973,54 +990,55 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
     // The one dispatch really happened and produced real platform consumption.
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
-    assert!(request.error_code.is_some(), "{request:?}");
+    assert!(request.summary.record.error_code.is_some(), "{request:?}");
     // The platform's usage cannot be trusted from an answer the gateway refused
     // to deliver, so it stays explicitly unknown instead of becoming zero.
-    let quantities =
-        QueryV2Repository::load_usage_quantities(fixture.database(), request.record_id)
-            .await
-            .unwrap();
+    let quantities = request.billing.usage.clone();
     assert!(
         quantities.iter().any(|row| {
-            row.availability == "UNKNOWN" && row.unknown_reason.as_deref() == Some("NOT_OBSERVED")
+            row.quantity.is_none()
+                && row.unknown_reason
+                    == Some(cyder_domain::usage::v2::UsageUnknownReason::TerminalNotObserved)
         }),
         "{quantities:?}"
     );
-    let issues = QueryV2Repository::load_cost_issues(fixture.database(), request.record_id)
-        .await
-        .unwrap();
     assert!(
-        issues.iter().any(|issue| issue.code == "MISSING_USAGE"),
-        "{issues:?}"
+        request.summary.data.primary_pricing_issue_flags & 2 != 0,
+        "missing quantity pricing impact remains explicit"
     );
     // The platform's own `cost` of 0.5 never becomes an internal amount.
-    assert_ne!(request.cost.known_source_amount_picos, Some(500));
-    assert_ne!(request.cost.known_source_amount_picos, Some(5));
+    assert_ne!(request.summary.data.pricing_amount_picos, Some(500));
+    assert_ne!(request.summary.data.pricing_amount_picos, Some(5));
     // No image was delivered, so no per-image fact is invented either.
-    assert!(
-        QueryV2Repository::load_image_results(fixture.database(), request.record_id)
-            .await
-            .unwrap()
-            .is_empty()
+    assert!(request.billing.images.clone().is_empty());
+    // A real zero-image input contributes a known zero while terminal quantities remain unknown.
+    assert!(request.billing.rate_card_version_id.is_some());
+    assert_eq!(
+        request.summary.data.wallet_settlement_status,
+        "PARTIALLY_SETTLED"
     );
-    // No priced line is known. V6 preserves unknown instead of the old zero
-    // subtotal, so V3 records an unsettled request with unknown exposure.
-    assert_eq!(request.settlement_status.as_deref(), Some("UNSETTLED"));
-    assert_eq!(request.cost.known_source_amount_picos, None);
+    assert_eq!(request.summary.data.pricing_status, "PARTIALLY_RATED");
+    assert_eq!(request.summary.data.pricing_amount_picos, Some(0));
+    assert!(
+        request
+            .billing
+            .usage
+            .iter()
+            .any(|q| q.quantity.map(|n| n.get()) == Some(0)
+                && q.source == Some(cyder_domain::usage::v2::UsageQuantitySource::GatewayObserved)),
+        "known zero retains the actual measured quantity; no zero unit price is synthesized"
+    );
     let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(after.amounts().available(), before.amounts().available());
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos
-    );
-    assert_eq!(
-        after.projection.unknown_exposure_count,
-        before.projection.unknown_exposure_count + 1
+        after.amounts().unknown_exposure_count(),
+        before.amounts().unknown_exposure_count() + 1
     );
     // The raw platform body stays readable for the operator even though it was
     // refused downstream.
@@ -1077,17 +1095,17 @@ async fn r104_r107_openrouter_artifact_capture_failure_does_not_change_the_respo
         20
     );
     let context =
-        RequestArtifactV4Repository::get_record_context(fixture.app_state.database(), &request_id)
+        RequestArtifactRepositoryV22::get_record_context(fixture.app_state.database(), &request_id)
             .await
             .unwrap();
     assert_eq!(context.artifacts.len(), 4);
     for artifact in context.artifacts {
         assert_eq!(
-            artifact.initial_manifest.capture_outcome(),
+            artifact.metadata.capture_outcome(),
             ArtifactCaptureOutcomeV4::Failed
         );
         assert_eq!(
-            artifact.initial_manifest.failure_code(),
+            artifact.metadata.failure_code,
             Some(ArtifactFailureCodeV4::WriterUnavailable)
         );
     }
@@ -1123,7 +1141,7 @@ async fn r104_r107_openrouter_original_bytes_and_url_only_references_stay_verbat
     // A URL-only reference is forwarded as the caller's own URL: the gateway
     // never downloads it and never rewrites it into bytes.
     router
-        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);

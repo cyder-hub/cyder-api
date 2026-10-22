@@ -1,8 +1,8 @@
 use super::*;
 use crate::proxy::cancellation::{DispatchPermissionTestHook, ProxyCancellationContext};
 use cyder_database::{
-    catalog_v2::rate_card_json::RateCardJsonRepository, credit_account::CreditAccountRepository,
-    pricing_schedule::PricingScheduleRepository, terminal_v21::TerminalStoreV21,
+    catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as RateCardJsonRepository,
+    credit_account::CreditAccountRepository, pricing_schedule::PricingScheduleRepository,
 };
 use cyder_domain::cost::{
     pricing_schedule::v2::{
@@ -14,24 +14,21 @@ use cyder_domain::cost::{
     },
     rate_card::{
         ChargeTrigger, CurrencyCode,
-        v4::{
-            RateCardAggregateV4, RateCardRootV4, RateCardVersionV4, ScheduledPricingV4,
-            ValidatedPricingPayloadV4,
+        v5::{
+            RateCardAggregateV5, RateCardRootV5, RateCardVersionV5, ScheduledPricingV5,
+            ValidatedPricingPayloadV5,
         },
     },
 };
 
-pub(super) fn profile(amount_picos: i64) -> PriceProfileV4 {
-    PriceProfileV4 {
-        tier_mode: TierModeV4::None,
-        base: PriceBandV2 {
+pub(super) fn profile(amount_picos: i64) -> PriceProfileV5 {
+    PriceProfileV5 {
+        tier_mode: TierModeV5::None,
+        base: PriceBandV5 {
             min_basis_quantity: 0,
-            items: vec![PriceItemV2 {
+            items: vec![PriceItemV5 {
                 selector: PriceSelectorV2::RequestCount,
-                unit_price: UnitPriceV2::Flat {
-                    amount_picos,
-                    pricing_quantity: 1,
-                },
+                unit_price: UnitPriceV5::Flat { amount_picos },
                 charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
             }],
         },
@@ -100,12 +97,12 @@ pub(super) async fn install_periodic_card(fixture: &ImageRouterFixture) -> (i64,
     )
     .await
     .unwrap();
-    let pricing = ValidatedPricingPayloadV4::try_new(
+    let pricing = ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
         Some(schedule_id),
-        PricingPayloadV4 {
+        PricingPayloadV5 {
             standard: None,
-            scheduled: Some(ScheduledPricingV4 {
+            scheduled: Some(ScheduledPricingV5 {
                 default_profile: profile(20),
                 alternate_profile: profile(30),
             }),
@@ -114,8 +111,8 @@ pub(super) async fn install_periodic_card(fixture: &ImageRouterFixture) -> (i64,
     .unwrap();
     RateCardJsonRepository::insert_with_initial_version(
         runtime,
-        RateCardAggregateV4 {
-            root: RateCardRootV4 {
+        RateCardAggregateV5 {
+            root: RateCardRootV5 {
                 id: card_id,
                 name_key: "route periodic card".into(),
                 name: "Route periodic card".into(),
@@ -127,11 +124,11 @@ pub(super) async fn install_periodic_card(fixture: &ImageRouterFixture) -> (i64,
                 created_at: 1,
                 updated_at: 1,
             },
-            versions: vec![RateCardVersionV4 {
+            versions: vec![RateCardVersionV5 {
                 id: card_version_id,
                 rate_card_id: card_id,
                 effective_from: 20,
-                pricing_schema_version: 4,
+                pricing_schema_version: 5,
                 schedule_id: Some(schedule_id),
                 pricing_payload: pricing.canonical().into(),
                 payload_hash: pricing.digest(),
@@ -291,24 +288,43 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         (&inflight_id, old_version_id, 30, true, true),
     ] {
         fixture
-            .assert_v21(request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v22(request_id, "CONVERSATION", "SUCCESS", true)
             .await;
-        let request = QueryV2Repository::get_request(fixture.database(), request_id.to_string())
-            .await
-            .unwrap();
-        let components =
-            QueryV2Repository::load_cost_components(fixture.database(), request.record_id)
-                .await
-                .unwrap();
-        assert_eq!(components[0].source_amount_picos, Some(amount));
-        assert_eq!(components[0].wallet_debit_enabled, debited);
-        let selected = components[0].schedule.as_ref().unwrap();
-        assert_eq!(selected.version_id, version_id);
+        let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+            fixture.database(),
+            request_id.to_string(),
+        )
+        .await
+        .unwrap();
+        assert!(saved.billing.tool.is_none());
+        assert_eq!(saved.summary.data.pricing_amount_picos, Some(amount));
+        assert_eq!(
+            saved
+                .pricing_amounts()
+                .unwrap()
+                .0
+                .subtotal_after_picos
+                .unwrap()
+                .get(),
+            amount
+        );
+        assert_eq!(
+            saved
+                .history
+                .primary
+                .as_ref()
+                .unwrap()
+                .accounting_mode
+                .requires_wallet(),
+            debited
+        );
+        let selected = saved.billing.schedule.as_ref().unwrap();
+        assert_eq!(selected.schedule_version_id.get(), version_id);
         assert_eq!(selected.matched, matched);
-        let graph = TerminalStoreV21::load_summary(fixture.database(), request_id.to_string())
-            .await
-            .unwrap();
-        assert_eq!(graph.debit_count, i64::from(debited));
+        assert_eq!(
+            super::accounting::native_debits(&fixture, request_id).await,
+            if debited { vec![-amount] } else { vec![] }
+        );
     }
     assert_eq!(upstream.requests().await.len(), 2);
     let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
@@ -316,13 +332,10 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos - 30
+        after.amounts().available(),
+        before.amounts().available() - 30
     );
-    assert_eq!(
-        after.projection.consumed_amount_picos,
-        before.projection.consumed_amount_picos + 30
-    );
+    assert_eq!(after.amounts().consumed(), before.amounts().consumed() + 30);
     fixture.close().await;
     upstream.stop().await;
 }

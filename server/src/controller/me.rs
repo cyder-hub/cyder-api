@@ -123,6 +123,7 @@ pub(crate) fn create_me_router(state: Arc<AppState>) -> StateRouter {
         .route("/me/statistics/context", get(statistics::context))
         .route("/me/credit-account", get(credit::summary))
         .route("/me/credit-account/transactions", get(credit::transactions))
+        .route("/me/credit-account/cycles", get(credit::cycles))
         .route("/me/password", post(change_password))
         .route("/me/keys", get(keys::list).post(keys::issue))
         .route("/me/keys/{key_id}/rotate", post(keys::rotate))
@@ -242,6 +243,7 @@ mod contract_tests {
         }
         for (path, schema) in [
             ("/api/me/credit-account", "SelfCreditSummary"),
+            ("/api/me/credit-account/cycles", "SelfCreditCycles"),
             (
                 "/api/me/credit-account/transactions",
                 "SelfCreditTransactions",
@@ -272,6 +274,16 @@ mod contract_tests {
                 assert!(document["components"]["schemas"][schema]["properties"][denied].is_null());
             }
         }
+        for (schema, fields) in [
+            ("SelfCreditSummary", vec!["balance"]),
+            ("SelfCreditPlan", vec!["amount", "cap_amount"]),
+            ("SelfCreditTransaction", vec!["amount"]),
+        ] {
+            for field in fields {
+                assert!(document["components"]["schemas"][schema]["properties"][field].is_null());
+            }
+        }
+        assert_eq!(document["components"]["schemas"]["SelfCreditCycleEntry"]["properties"]["balance_before_picos"]["type"].as_str(),Some("string"));
         assert_eq!(document["components"]["schemas"]["SelfCreditTransaction"]["properties"]["kind"]["enum"].as_sequence().unwrap().len(), 6);
         assert_eq!(document["components"]["schemas"]["SelfCreditTransactions"]["properties"]["items"]["maxItems"].as_u64(), Some(100));
         assert!(document["paths"]["/api/me/password"]["post"].is_mapping());
@@ -384,10 +396,15 @@ mod contract_tests {
                 );
             }
         }
-        assert_eq!(
-            schemas["RecordSummary"]["properties"]["error"]["oneOf"][1]["$ref"].as_str(),
-            Some("#/components/schemas/SelfRecordError")
-        );
+        let branches: Vec<serde_json::Value> = serde_yaml::from_value(
+            schemas["RecordSummary"]["properties"]["error"]["anyOf"].clone(),
+        )
+        .unwrap();
+        assert_eq!(branches.len(), 2);
+        assert!(branches.contains(&serde_json::json!({"type": "null"})));
+        assert!(branches.contains(&serde_json::json!({
+            "$ref": "#/components/schemas/SelfRecordError"
+        })));
     }
 }
 

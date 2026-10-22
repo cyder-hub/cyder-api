@@ -17,13 +17,19 @@ async fn write_step17_browser_source() {
         env::var("CYDER_USER_LOGIN_BROWSER_SOURCE_PATH")
             .expect("the browser smoke must provide its private SQLite output path"),
     );
+    assert!(output.is_absolute() && output.starts_with(env::temp_dir()));
+    assert!(output.ancestors().any(|p| {
+        p.file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("cyder-user-login-routing-"))
+    }));
     assert!(
         !output.exists(),
         "fixture must not overwrite an existing database"
     );
-    let database = TestDatabase::new_sqlite_default("user-login-browser-source.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-login-browser-source.sqlite").await;
     let legacy_totp = env::var_os("CYDER_USER_LOGIN_BROWSER_TOTP").is_some();
-    fixture::install(
+    fixture::install_current_upgrade_source(
         &database,
         fixture::Case {
             with_users: true,
@@ -45,6 +51,17 @@ async fn write_step17_browser_source() {
         .execute_batch("UPDATE provider_credential SET deleted_at=1700000000002,is_enabled=0,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL,updated_at=1700000000002 WHERE deleted_at IS NULL;")
         .await
         .unwrap();
+    let fx = cyder_database::fx_rate::FxRateRepository::load_source_state(&database)
+        .await
+        .unwrap();
+    cyder_database::fx_rate::FxRateRepository::configure_automatic_source(
+        &database,
+        fx.revision,
+        false,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
     let salt = SaltString::encode_b64(b"cyder-browser-v1").unwrap();
     let params = Params::new(65_536, 3, 4, Some(32)).unwrap();
     let verifier = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)

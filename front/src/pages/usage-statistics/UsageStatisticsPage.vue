@@ -50,41 +50,40 @@ const enumFilters = [
 ] as const;
 function setFilter<K extends keyof StatisticsFilters>(key:K,value:string) {query.setFilters({[key]:value==="ALL" ? undefined : value});}
 const integer = (value: string | number) => formatIntegerString(String(value), locale.value) ?? t("homeStats.noValidData");
-const average = (sum: string, count: number) => {
+const average = (sum: string, count: string) => {
   const value = formatAverageMs(sum, count);
   return value === null ? t("homeStats.noValidData") : `${value} ms`;
 };
 const cards = computed<MetricCard[]>(() => {
   const page = data.value;
   if (!page) return [];
-  const tokenParts = [page.current.totals.tokens.uncached_input, page.current.totals.tokens.cache_write_input, page.current.totals.tokens.cache_read_input, page.current.totals.tokens.output];
-  const tokenUnknown = tokenParts.some((part) => part.unknown_samples > 0);
-  const tokenTotal = tokenValueState(page.current.totals.tokens.total_known_lower_bound, tokenParts);
-  const tokenText = (known: string, quantities: typeof tokenParts) => {
-    const state = tokenValueState(known, quantities);
-    return state.known === null ? t("homeStats.noValidData")
-      : `${integer(state.known)}${state.partial ? ` · ${t("homeStats.partial")}` : ""}`;
+  const usage = page.current.totals.usage;
+  const available = page.view === 'REQUEST' || page.include_usage_details;
+  const tokenTotal = tokenValueState(usage.known_token_lower_bound.known_sum, [usage.known_token_lower_bound]);
+  const tokenText = (quantity: typeof usage.input_tokens) => {
+    const state = tokenValueState(quantity.known_sum, [quantity]);
+    return !available || state.known === null ? t("homeStats.noValidData") : `${integer(state.known)}${state.partial ? ` · ${t("homeStats.partial")}` : ""}`;
   };
   return [
     { key: "requests", title: t(page.view==='COMPONENT'?'operationsStatistics.involvedRequests':'usageStatistics.cards.requests'), primary: integer(page.current.totals.requests.total), details: [
       [t("homeStats.success"), integer(page.current.totals.requests.success)],
       [t("operationsStatistics.errors"), integer(page.current.totals.requests.error)],
       [t("operationsStatistics.cancelled"), integer(page.current.totals.requests.cancelled)],
-      [t("operationsStatistics.components"), integer(page.current.totals.component_count)],
+      [t("statisticsV22.owners"), integer(page.current.totals.owner_count)],
     ] },
     { key: "tokens", title: t("usageStatistics.cards.tokens"),
-      primary: tokenTotal.known === null ? t("homeStats.noValidData") : integer(tokenTotal.known),
-      note: tokenUnknown ? t("homeStats.partial") : undefined,
+      primary: !available || tokenTotal.known === null ? t("homeStats.noValidData") : integer(tokenTotal.known),
+      note: tokenTotal.partial ? t("homeStats.partial") : undefined,
       details: [
-      [t("homeStats.totalInput"), tokenText(page.current.totals.tokens.input_known_lower_bound, tokenParts.slice(0, 3))],
-      [t("homeStats.output"), tokenText(page.current.totals.tokens.output.known_sum, [page.current.totals.tokens.output])],
-      [t("homeStats.cacheRead"), tokenText(page.current.totals.tokens.cache_read_input.known_sum, [page.current.totals.tokens.cache_read_input])],
-      [t("homeStats.cacheWrite"), tokenText(page.current.totals.tokens.cache_write_input.known_sum, [page.current.totals.tokens.cache_write_input])],
+      [t("homeStats.totalInput"), tokenText(usage.input_tokens)],
+      [t("homeStats.output"), tokenText(usage.output_tokens)],
+      [t("homeStats.cacheRead"), tokenText(usage.cache_read_input_tokens)],
+      ...(page.include_usage_details ? [[t("homeStats.uncachedInput"), tokenText(page.current.totals.tokens.uncached_input)], [t("homeStats.cacheWrite"), tokenText(page.current.totals.tokens.cache_write_input)]] : []),
     ] },
-    { key: "latency", title: t("usageStatistics.cards.latency"), primary: average(page.current.totals.quality.total_duration.sum_ms, page.current.totals.quality.total_duration.valid_samples), details: [
+    ...(page.view === "REQUEST" ? [{ key: "latency", title: t("usageStatistics.cards.latency"), primary: average(page.current.totals.quality.total_duration.sum_ms, page.current.totals.quality.total_duration.valid_samples), details: [
       [t("homeStats.averageTtft"), average(page.current.totals.quality.ttft.sum_ms, page.current.totals.quality.ttft.valid_samples)],
       [t("homeStats.validSamples"), integer(page.current.totals.quality.ttft.valid_samples)],
-    ] },
+    ] }] : []),
   ];
 });
 const statusText = computed(() => data.value?.current.query_complete ? t("homeStats.factQueryComplete") : "");
@@ -104,7 +103,7 @@ function rangeLabel(page: StatisticsPage): string {
         :field-errors="query.state.value.fieldErrors"
         @preset="query.setPreset" @draft="query.setCustomDraft" @apply="query.applyCustom"
       />
-      <OperationsStatisticsControls :view="query.state.value.applied.view" :grouping="query.state.value.applied.grouping" :metric="query.state.value.applied.metric" @view="query.setView" @grouping="query.setGrouping" @metric="query.setMetric" />
+      <OperationsStatisticsControls :view="query.state.value.applied.view" :grouping="query.state.value.applied.grouping" :metric="query.state.value.applied.metric" :usage-details="query.state.value.applied.includeUsageDetails" @usage-details="query.setUsageDetails" @view="query.setView" @grouping="query.setGrouping" @metric="query.setMetric" />
       <FieldGroup class="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <OperationsHistoryFilter v-for="identity in identities" :key="identity.kind" :kind="identity.kind" :selected="filters[identity.key]" :page="data" :scope-key="historyScopeKey" :disabled="query.state.value.refreshing" @select="value=>query.setFilters({[identity.key]:value})" />
       </FieldGroup>

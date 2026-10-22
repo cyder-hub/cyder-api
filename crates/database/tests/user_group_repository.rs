@@ -46,7 +46,7 @@ fn draft(name: &str, rules: Vec<GroupModelRule>) -> GroupDraft {
 }
 
 async fn install(database: &TestDatabase) {
-    fixture::install(database, fixture::Case::retained()).await;
+    fixture::install_current_upgrade_source(database, fixture::Case::retained()).await;
     assert!(
         database
             .apply_candidate_user_login(AccountCurrency::Usd, NOW, CandidateFailure::None)
@@ -468,46 +468,63 @@ async fn assert_bootstrap_admin_is_default_member(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_group_repository_cas_default_membership_and_rollback() {
-    let database = TestDatabase::new_sqlite_default("user-group-repository.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("user-group-repository.sqlite").await;
     assert_group_commands(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_user_creation_and_default_switch_have_one_commit_order() {
-    let database = TestDatabase::new_sqlite_default("user-group-default-race.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-group-default-race.sqlite").await;
     assert_create_default_race(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_bootstrap_admin_inherits_default_group_atomically() {
-    let database = TestDatabase::new_sqlite_default("user-group-admin-bootstrap.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-group-admin-bootstrap.sqlite").await;
     assert_bootstrap_admin_is_default_member(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_group_repository_cas_default_membership_and_rollback() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_group_commands(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_user_creation_and_default_switch_have_one_commit_order() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_create_default_race(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_bootstrap_admin_inherits_default_group_atomically() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_bootstrap_admin_is_default_member(&database).await;
 }
 
@@ -611,14 +628,19 @@ async fn assert_member_options_are_narrow_paginated_and_read_only(database: &Tes
 }
 #[tokio::test]
 async fn sqlite_group_member_options_are_narrow_paginated_and_read_only() {
-    let database = TestDatabase::new_sqlite_default("group-selector.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("group-selector.sqlite").await;
     assert_member_options_are_narrow_paginated_and_read_only(&database).await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated PostgreSQL 17 cyder_user_console_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_group_member_options_are_narrow_paginated_and_read_only() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_console_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_console_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_member_options_are_narrow_paginated_and_read_only(&database).await;
 }

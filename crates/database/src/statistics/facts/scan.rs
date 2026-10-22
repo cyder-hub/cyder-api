@@ -15,7 +15,7 @@ use diesel::{
 };
 use diesel_async::{AsyncConnection, RunQueryDsl};
 
-/// At most 32 requests, 256 components and 8192 quantity rows per page.
+/// At most 32 native requests and their optional tool rows per page.
 /// No result survives the callback or this transaction for reuse.
 pub const FACT_REQUEST_PAGE_SIZE: usize = 32;
 
@@ -28,6 +28,7 @@ pub struct FactReadPlan {
     lifetime: bool,
     lifetime_end: Option<i64>,
     owner: Option<i64>,
+    with_usage: bool,
     #[cfg(any(test, feature = "test-support"))]
     test_page_size: Option<usize>,
     #[cfg(any(test, feature = "test-support"))]
@@ -46,6 +47,7 @@ impl FactReadPlan {
             lifetime: false,
             lifetime_end: None,
             owner: None,
+            with_usage: false,
             #[cfg(any(test, feature = "test-support"))]
             test_page_size: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -64,6 +66,7 @@ impl FactReadPlan {
             lifetime: true,
             lifetime_end: None,
             owner: None,
+            with_usage: false,
             #[cfg(any(test, feature = "test-support"))]
             test_page_size: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -82,6 +85,10 @@ impl FactReadPlan {
         let mut plan = Self::lifetime(selection)?;
         plan.lifetime_end = Some(end);
         Ok(plan)
+    }
+    pub fn with_usage(mut self) -> Self {
+        self.with_usage = true;
+        self
     }
     pub fn for_user(mut self, user_id: i64) -> Result<Self, PersistenceError> {
         if user_id <= 0
@@ -152,23 +159,50 @@ impl FactReadPlan {
             if groups.len() > 100 || self.group.is_some() {
                 return Err(invalid("selected groups"));
             }
-            let components = SourceSelection::new(self.selection)?.component;
+            let owners = SourceSelection::new(self.selection)?;
             let mut predicates = Vec::new();
             let mut physical = Vec::new();
             let mut logical = Vec::new();
             for group in groups {
-                match (self.selection.grouping,*group) {
-                    (OperationsGrouping::Physical,OperationsGroup::Physical(id)) if id>0 =>physical.push(id.to_string()),
-                    (OperationsGrouping::Logical,OperationsGroup::Logical(id)) if id>0 =>logical.push(id.to_string()),
-                    (_,OperationsGroup::Unknown)=>predicates.push(if self.selection.view==OperationsView::Request {
-                        format!("NOT EXISTS (SELECT 1 FROM request_execution_component p WHERE p.request_record_id=r.record_id AND p.component_role='PRIMARY' AND p.model_id IS NOT NULL){}",if self.selection.grouping==OperationsGrouping::Logical {" AND r.logical_model_id IS NULL"} else {""})
-                    } else {format!("{}EXISTS (SELECT 1 FROM request_execution_component e WHERE {components} AND e.model_id IS NULL)", if self.selection.grouping==OperationsGrouping::Logical {"r.logical_model_id IS NULL AND "} else {""})}),
-                    (OperationsGrouping::Logical,OperationsGroup::PhysicalDirect)=>predicates.push(format!("r.logical_model_id IS NULL AND EXISTS (SELECT 1 FROM request_execution_component e WHERE {components} AND e.model_id IS NOT NULL)")),
-                    _=>return Err(invalid("selected group identity")),
+                match (self.selection.grouping, *group) {
+                    (OperationsGrouping::Physical, OperationsGroup::Physical(id)) if id > 0 => {
+                        physical.push(id.to_string())
+                    }
+                    (OperationsGrouping::Logical, OperationsGroup::Logical(id)) if id > 0 => {
+                        logical.push(id.to_string())
+                    }
+                    (_, OperationsGroup::Unknown) => {
+                        predicates.push(if self.selection.view == OperationsView::Request {
+                            format!(
+                                "r.model_id IS NULL{}",
+                                if self.selection.grouping == OperationsGrouping::Logical {
+                                    " AND r.logical_model_id IS NULL"
+                                } else {
+                                    ""
+                                }
+                            )
+                        } else {
+                            "1=0".into()
+                        })
+                    }
+                    (OperationsGrouping::Logical, OperationsGroup::PhysicalDirect) => predicates
+                        .push(format!(
+                            "r.logical_model_id IS NULL AND (({}) OR ({}))",
+                            owners.primary, owners.tool
+                        )),
+                    _ => return Err(invalid("selected group identity")),
                 }
             }
             if !physical.is_empty() {
-                predicates.push(format!("EXISTS (SELECT 1 FROM request_execution_component e WHERE {components} AND e.model_id IN ({}))",physical.join(",")));
+                let ids = physical.join(",");
+                predicates.push(if self.selection.view == OperationsView::Request {
+                    format!("r.model_id IN ({ids})")
+                } else {
+                    format!(
+                        "((({}) AND r.model_id IN ({ids})) OR (({}) AND tmv.model_id IN ({ids})))",
+                        owners.primary, owners.tool
+                    )
+                });
             }
             if !logical.is_empty() {
                 predicates.push(format!("r.logical_model_id IN ({})", logical.join(",")));
@@ -414,20 +448,7 @@ where
     i64: diesel::serialize::ToSql<BigInt, C::Backend>,
     String: diesel::serialize::ToSql<Text, C::Backend>,
     Id: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::HeaderRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::batch::BatchComponent:
-        diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::batch::BatchQuantity:
-        diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::batch::BatchIssue:
-        diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::batch::BatchUsd:
-        diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::batch::BatchAppend:
-        diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::batch::BatchWallet:
-        diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    source::batch::BatchAllocation:
+    super::native::NativeRowV22:
         diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     A: Send,
     F: FnMut(&mut A, FactSnapshot) -> Result<(), PersistenceError> + Send,
@@ -458,6 +479,7 @@ where
         let sources = source::load_batch(
             conn,
             &ids.into_iter().map(|r| r.record_id).collect::<Vec<_>>(),
+            plan.with_usage,
         )
         .await?;
         QueryReadScope::check_current(database)?;

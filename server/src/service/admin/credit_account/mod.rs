@@ -417,7 +417,13 @@ impl CreditAccountAdminService {
         expected_revision: i64,
     ) -> Result<CreditAccountDetailView, CreditAccountAdminError> {
         let database = self.mutation_runner.database();
-        let mutation = match self.credit_runtime.begin_account_mutation(account_id).await {
+        let legacy = CreditAccountRepository::load(&database, account_id)
+            .await?
+            .ok_or(CreditAccountRepositoryError::AccountNotFound(account_id))?;
+        let key =
+            cyder_database::api_key::ApiKeyRepository::get_by_id(&database, legacy.api_key_id)
+                .await?;
+        let mutation = match self.credit_runtime.begin_wallet_mutation(key.user_id).await {
             Ok(mutation) => mutation,
             Err(CreditRuntimeMutationError::InFlight(count)) => {
                 return Err(CreditAccountAdminError::CurrencyChangeInFlight(count));
@@ -439,7 +445,7 @@ impl CreditAccountAdminService {
                 return Err(error.into());
             }
         };
-        let publish_result = self.credit_runtime.publish_snapshot(&account).await;
+        let publish_result = self.publish_fixture_wallet(&account).await;
         mutation.release().await;
         publish_result?;
         self.publish_mutation(
@@ -578,8 +584,21 @@ impl CreditAccountAdminService {
             .await;
     }
 
+    async fn publish_fixture_wallet(
+        &self,
+        account: &CreditAccountSnapshot,
+    ) -> Result<crate::service::runtime::credit::CreditRuntimeReplaceOutcome, CreditRuntimeStoreError>
+    {
+        let key = cyder_database::api_key::ApiKeyRepository::get_by_id(
+            &self.mutation_runner.database(),
+            account.api_key_id,
+        )
+        .await
+        .map_err(|error| CreditRuntimeStoreError::Unavailable(error.to_string()))?;
+        self.credit_runtime.publish_user(key.user_id).await
+    }
     async fn publish_runtime(&self, account: &CreditAccountSnapshot) {
-        if let Err(_error) = self.credit_runtime.publish_snapshot(account).await {
+        if let Err(_error) = self.publish_fixture_wallet(account).await {
             crate::warn_event!(
                 "credit_runtime.post_commit_publish_failed",
                 source = "manager_credit_account",

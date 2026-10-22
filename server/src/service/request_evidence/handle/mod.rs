@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::ArtifactKindV4;
+use cyder_domain::request_evidence::{ArtifactKindV4, v22::CapturedUrlV22};
 use cyder_domain::user::UserIdentity;
 use std::{
     collections::BTreeMap,
@@ -29,9 +29,9 @@ use super::{
     PatchEvaluatedDetailV2, PatchLayerDetailV2, PatchRuleAppliedDetailV2,
     PatchRuleOverriddenDetailV2, ProviderSnapshot, RequestCompletionNotifier,
     RequestCompletionPersistence, RequestCompletionReceipt, RequestCompletionReceiver,
-    RequestCompletionSubscriptionError, RequestRecord, RequestRecordId, RequestRecordInput,
+    RequestCompletionSubscriptionError, RequestRecordId, RequestRecordInput,
     RequestRecordValidationError, RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot,
-    TargetSnapshot, TerminalOutcome, TransformSegmentV3, UpstreamSnapshot, UrlSnapshot,
+    TargetSnapshot, TerminalOutcome, TransformSegmentV3, UpstreamSnapshot,
     project_transform_segment,
 };
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
@@ -90,7 +90,7 @@ pub(crate) struct RequestEvidenceStart {
     pub(crate) downstream_protocol: DownstreamProtocol,
     pub(crate) stream_mode: RequestStreamMode,
     pub(crate) downstream_method: String,
-    pub(crate) downstream_request_url: Option<UrlSnapshot>,
+    pub(crate) downstream_request_url: Option<CapturedUrlV22>,
     pub(crate) received_at: i64,
     pub(crate) received_instant: Instant,
 }
@@ -131,7 +131,7 @@ struct RequestEvidenceDraft {
     downstream_protocol: DownstreamProtocol,
     stream_mode: RequestStreamMode,
     downstream_method: String,
-    downstream_request_url: Option<UrlSnapshot>,
+    downstream_request_url: Option<CapturedUrlV22>,
     received_at: i64,
     received_instant: Instant,
     requested_model_name: Option<String>,
@@ -140,6 +140,8 @@ struct RequestEvidenceDraft {
     logical_model: Option<LogicalModelSnapshot>,
     target: Option<TargetSnapshot>,
     upstream: Option<UpstreamSnapshot>,
+    upstream_request_url: Option<CapturedUrlV22>,
+    patch: Option<cyder_domain::request_evidence::v22::PatchV22>,
     upstream_outcome: UpstreamOutcome,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<u16>,
@@ -149,6 +151,7 @@ struct RequestEvidenceDraft {
     native_usage_components: BTreeMap<u16, cyder_domain::usage::v2::UsageComponentObservation>,
     usage_finality: WireFinality,
     dispatch_pricing: Option<super::dispatch_pricing::FrozenEvidencePricing>,
+    #[cfg(test)]
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
     diagnostics: DiagnosticCollectorV5,
@@ -310,6 +313,8 @@ impl RequestEvidenceHandle {
                     logical_model: None,
                     target: None,
                     upstream: None,
+                    upstream_request_url: None,
+                    patch: None,
                     upstream_outcome: UpstreamOutcome::NotDispatched,
                     actual_response_mode: ActualResponseMode::NotFormed,
                     downstream_http_status: None,
@@ -319,6 +324,7 @@ impl RequestEvidenceHandle {
                     native_usage_components: BTreeMap::new(),
                     usage_finality: WireFinality::NonFinal,
                     dispatch_pricing: None,
+                    #[cfg(test)]
                     billing_profiles: Vec::new(),
                     diagnostic_context: None,
                     diagnostics,
@@ -605,15 +611,18 @@ impl RequestEvidenceHandle {
     pub(crate) fn record_upstream_request(
         &self,
         method: Option<String>,
-        request_url: Option<UrlSnapshot>,
+        request_url: Option<CapturedUrlV22>,
     ) -> bool {
         self.mutate(|draft| {
             if draft.upstream.is_some() {
                 return false;
             }
+            draft.upstream_request_url = request_url.clone();
             draft.upstream = Some(UpstreamSnapshot {
                 method,
-                request_url,
+                request_url: request_url
+                    .as_ref()
+                    .and_then(|url| super::normalize_url(url.as_str())),
                 http_status: None,
             });
             true
@@ -684,7 +693,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn begin_dispatch_evidence(
         &self,
         pricing: impl Into<super::dispatch_pricing::FrozenEvidencePricing>,
-        billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
+        #[cfg(test)] billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
         profile: WireUsageProfile,
         input_image_count: i64,
         credit_lease: Option<CreditRuntimeLease>,
@@ -714,7 +723,7 @@ impl RequestEvidenceHandle {
             || draft.usage_observation.is_some()
             || expected_profile != Some(profile)
             || (credit_lease.is_some() && lease_slot.is_some())
-            || pricing.credit().is_some() != credit_lease.is_some()
+            || pricing.requires_credit_lease() != credit_lease.is_some()
         {
             return Ok(false);
         }
@@ -725,7 +734,10 @@ impl RequestEvidenceHandle {
             WireEvidenceSource::DerivedExact,
         )?;
         draft.dispatch_pricing = Some(pricing);
-        draft.billing_profiles = billing_profiles;
+        #[cfg(test)]
+        {
+            draft.billing_profiles = billing_profiles;
+        }
         draft.usage_observation = Some(observation);
         draft.usage_finality = WireFinality::NonFinal;
         draft.upstream_outcome = UpstreamOutcome::Indeterminate;
@@ -737,7 +749,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn freeze_dispatch_pricing(
         &self,
         pricing: impl Into<super::dispatch_pricing::FrozenEvidencePricing>,
-        billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
+        #[cfg(test)] billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     ) -> bool {
         let pricing = pricing.into();
         self.mutate(|draft| {
@@ -745,7 +757,10 @@ impl RequestEvidenceHandle {
                 return false;
             }
             draft.dispatch_pricing = Some(pricing);
-            draft.billing_profiles = billing_profiles;
+            #[cfg(test)]
+            {
+                draft.billing_profiles = billing_profiles;
+            }
             true
         })
     }
@@ -930,6 +945,47 @@ impl RequestEvidenceHandle {
         draft
             .diagnostics
             .try_record(stage, occurred_after_ms, detail)
+    }
+
+    pub(crate) fn record_patch_evaluation_v22(
+        &self,
+        patch: cyder_domain::request_evidence::v22::PatchV22,
+    ) -> bool {
+        self.mutate(|draft| match &draft.patch {
+            Some(existing) => existing == &patch,
+            None => {
+                draft.patch = Some(patch);
+                true
+            }
+        })
+    }
+
+    pub(crate) fn record_patch_application_v22(
+        &self,
+        result: cyder_domain::request_evidence::v22::PatchApplicationResultV22,
+        failed_rule: Option<cyder_domain::request_evidence::v22::PatchRuleReferenceV22>,
+    ) -> bool {
+        use cyder_domain::request_evidence::v22::PatchApplicationResultV22::*;
+        self.mutate(|draft| {
+            let Some(patch) = draft.patch.as_mut() else {
+                return false;
+            };
+            let Some(plan) = patch.planned_rules.as_ref() else {
+                return false;
+            };
+            if patch.evaluation_issue.is_some()
+                || failed_rule.is_some_and(|r| !plan.contains(&r))
+                || failed_rule.is_some() && result != Failed
+                || plan.is_empty() != (result == NotNeeded)
+                || !matches!(result, Applied | Failed | NotNeeded)
+                || !matches!(patch.result, NotApplied | NotNeeded)
+            {
+                return false;
+            }
+            patch.result = result;
+            patch.failed_rule = failed_rule;
+            true
+        })
     }
 
     pub(crate) fn record_patch_diagnostics<L, C, A, O>(
@@ -1240,7 +1296,10 @@ impl RequestEvidenceHandle {
             downstream_protocol: draft.downstream_protocol,
             stream_mode: draft.stream_mode,
             downstream_method: draft.downstream_method,
-            downstream_request_url: draft.downstream_request_url,
+            downstream_request_url: draft
+                .downstream_request_url
+                .as_ref()
+                .and_then(|url| super::normalize_url(url.as_str())),
             requested_model_name: draft.requested_model_name,
             base_requested_model_name: draft.base_requested_model_name,
             resolved_patch_suffix: draft.resolved_patch_suffix,
@@ -1260,8 +1319,7 @@ impl RequestEvidenceHandle {
             timing,
         };
 
-        let record = RequestRecord::try_new(input)
-            .map_err(|error| self.invalid_snapshot(&request_id, error))?;
+        let record = input;
         let wire_usage_observation = match draft.usage_observation {
             Some(mut observation) => {
                 for field in WireField::ALL {
@@ -1313,17 +1371,45 @@ impl RequestEvidenceHandle {
             }
             None => None,
         };
-        let usage_fact = match draft.dispatch_pricing.as_ref() {
-            Some(pricing) => super::project_request_usage_v2(
-                wire_usage_observation.as_ref(),
-                draft.usage_finality,
-                &pricing.identities(),
-                draft.native_usage_components.into_values().collect(),
-                record.facts().outcome.status == RequestRecordStatus::Success,
-                record.facts().actual_response_mode != ActualResponseMode::NotFormed,
-            )
-            .map_err(|error| self.invalid_usage_projection(&request_id, error))?,
+        #[cfg(test)]
+        let native_capture = source_api_key_version_id.is_none();
+        #[cfg(not(test))]
+        let native_capture = true;
+        let dispatched = record.timing.upstream_request_sent_after_ms.is_some();
+        let usage_fact = match draft.dispatch_pricing.as_ref().filter(|_| dispatched) {
+            Some(pricing) => {
+                let project = if native_capture {
+                    super::project_request_usage_fact_v22
+                } else {
+                    super::project_request_usage_v2
+                };
+                project(
+                    wire_usage_observation.as_ref(),
+                    draft.usage_finality,
+                    &pricing.identities(),
+                    draft.native_usage_components.into_values().collect(),
+                    record.outcome.status == RequestRecordStatus::Success,
+                    record.actual_response_mode != ActualResponseMode::NotFormed,
+                )
+                .map_err(|error| self.invalid_usage_projection(&request_id, error))?
+            }
             None => cyder_domain::usage::v2::RequestUsageFact::not_applicable(),
+        };
+        let native = if native_capture {
+            Some(super::terminal_v22::NativeCaptureV22 {
+                downstream_url: draft.downstream_request_url,
+                upstream_url: draft.upstream_request_url,
+                patch: draft.patch,
+                producer_profile: usage_fact
+                    .components()
+                    .first()
+                    .map(|c| c.producer_profile()),
+                usage: cyder_domain::usage::v22::normalize_request_usage_v22(&usage_fact).map_err(
+                    |_| self.invalid_usage_projection(&request_id, "invalid native usage"),
+                )?,
+            })
+        } else {
+            None
         };
         let diagnostic_events = diagnostics.into_events();
         let artifact_captures = std::mem::take(
@@ -1340,11 +1426,14 @@ impl RequestEvidenceHandle {
             #[cfg(test)]
             source_api_key_version_id,
             user_identity: draft.user_identity,
+            #[cfg(test)]
             usage_fact,
+            native,
             diagnostic_events,
             artifact_captures,
             credit_lease,
             dispatch_pricing: draft.dispatch_pricing,
+            #[cfg(test)]
             billing_profiles: draft.billing_profiles,
             diagnostic_context: draft.diagnostic_context,
             sensitive_content_summary,

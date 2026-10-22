@@ -19,6 +19,7 @@ mod lifecycle;
 pub(crate) mod measurement;
 pub mod observation;
 pub mod query_read;
+pub(crate) mod statement;
 #[cfg(any(test, feature = "test-support"))]
 pub use measurement::{DatabaseMeasurement, DatabaseMeasurementSnapshot};
 

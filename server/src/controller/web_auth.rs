@@ -1096,7 +1096,7 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_web_auth_bootstrap_login_me_and_logout_use_user_identity() {
-        let database = TestDatabase::new_sqlite_default("web-auth-http.sqlite").await;
+        let database = TestDatabase::new_sqlite_source16_default("web-auth-http.sqlite").await;
         assert_web_auth_bootstrap_login_me_and_logout_use_user_identity(database).await;
     }
 
@@ -1163,7 +1163,7 @@ mod tests {
             fixture::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         assert_web_auth_bootstrap_login_me_and_logout_use_user_identity(database).await;
     }
 }

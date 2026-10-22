@@ -25,7 +25,7 @@ paths:
   /api/admin/fx-rates/status:
     get:
       operationId: getFxRateStatus
-      description: Returns source state, latest immutable fact identity, and health projected at server time. Staleness never invalidates facts.
+      description: Returns a consistent setting revision/current fact pair and process-only refresh status. A restart has no refresh success; retained effective facts remain valid.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxRateStatusSuccess" }
@@ -35,7 +35,7 @@ paths:
   /api/admin/fx-rates/current:
     get:
       operationId: getCurrentFxRates
-      description: Returns the four server-selected USD display pairs. Each pair independently excludes future effective or unobserved facts, prefers the newest valid orientation, and includes at most five facts from that same orientation.
+      description: Returns one committed USD/CNY fact effective at server time and its exact inverse ratio. It creates no reverse fact and excludes future effective facts.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxCurrentRatesSuccess" }
@@ -45,10 +45,10 @@ paths:
   /api/admin/fx-rates/facts:
     get:
       operationId: listFxRateFacts
-      description: Lists immutable facts by the descending (observed_at,id) keyset. Both cursor fields are required together and must identify a persisted fact.
+      description: Lists immutable facts by the descending (effective_at,id) keyset. Both cursor fields are required together and must identify a persisted fact.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1523, 1526]
       parameters:
-        - name: cursor_observed_at
+        - name: cursor_effective_at
           in: query
           schema: { $ref: "#/components/schemas/UtcMillis" }
         - name: cursor_id
@@ -83,7 +83,7 @@ paths:
   /api/admin/fx-rates/manual:
     post:
       operationId: recordManualFxRate
-      description: Appends one direct and one inverse manual fact. A byte-identical replay returns the original observation; differing content for the same operation id conflicts.
+      description: Accepts only a fixed USD to CNY rate and a required expected revision/fact pair. An already complete target returns unchanged before CAS; another change requires both expected values to match. It appends at most one immutable fact and disables automatic refresh in the same audited transaction. No client operation id or currency selector is accepted.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1526]
       requestBody:
         required: true
@@ -100,8 +100,8 @@ paths:
   /api/admin/fx-rates/automatic-source:
     put:
       operationId: configureAutomaticFxSource
-      description: Enables or disables the closed ECB source with optimistic revision matching. Enabling owns one immediate single-flight refresh. Configuration COMMITTED and its runtime synchronization precede a separate durable FX_REFRESH STARTED barrier. If that barrier is unavailable, no refresh is dispatched and the saved configuration is returned as code 1527; do not replay it.
-      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1525, 1526, 1527]
+      description: Changes the shared automatic flag using the complete expected setting revision/fact pair. Only a real flag change advances its revision; an unchanged complete target returns without fetching. Enabling owns one immediate single-flight refresh. Configuration COMMITTED and its runtime synchronization precede a separate durable FX_REFRESH STARTED barrier. If that barrier is unavailable, no refresh is dispatched and the saved configuration is returned as code 1527; do not replay it.
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1526, 1527]
       requestBody:
         required: true
         content:
@@ -111,7 +111,7 @@ paths:
         code: 1527
         symbol: FX_SOURCE_COMMITTED_FOLLOWUP_FAILED
         committed: true
-        resource: {type: FX_SOURCE, revision: non-negative saved source revision}
+        resource: {type: FX_SOURCE, revision: non-negative saved setting revision, current_fact_id: saved current fact identity or null}
         consumer: read current status; do not replay configuration automatically
       responses:
         "200": { $ref: "#/components/responses/FxRefreshSuccess" }
@@ -119,12 +119,12 @@ paths:
         "401": { $ref: "#/components/responses/ManagerError" }
         "409": { $ref: "#/components/responses/ManagerError" }
         "500": { $ref: "#/components/responses/ManagerError" }
-        "503": { $ref: "#/components/responses/ManagerError" }
+        "503": { $ref: "#/components/responses/FxConfigurationError" }
   /api/admin/fx-rates/refresh:
     post:
       operationId: refreshFxRates
       description: Attempts one immediate refresh after durable STARTED operation admission. Disabled sources return DISABLED without network access; an existing refresh returns a stable conflict. Known execution outcomes are appended; interruption or uncertain persistence stays UNKNOWN. Audit settlement never repeats the refresh.
-      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1524, 1525, 1526]
+      x-cyder-error-codes: [1100, 1410, 1411, 1414, 1525, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxRefreshSuccess" }
         "401": { $ref: "#/components/responses/ManagerError" }
@@ -143,7 +143,7 @@ components:
       schema: { type: string, const: no-store }
   responses:
     FxCurrentRatesSuccess:
-      description: Current USD display pairs and bounded valid history.
+      description: One effective forward fact and its exact inverse ratio.
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
       content:
@@ -195,7 +195,7 @@ components:
                 properties:
                   data: { $ref: "#/components/schemas/FxRateFact" }
     ManualFxRateSuccess:
-      description: Manual observation receipt
+      description: Single-fact manual change receipt
       headers:
         Cache-Control: { $ref: "#/components/headers/NoStore" }
       content:
@@ -227,197 +227,132 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+    FxConfigurationError:
+      description: Configuration failure or saved configuration with an unavailable refresh followup.
+      headers:
+        Cache-Control: { $ref: "#/components/headers/NoStore" }
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - { $ref: "#/components/schemas/ErrorEnvelope" }
+              - { $ref: "#/components/schemas/CommittedFxSourceError" }
   schemas:
     SuccessEnvelope:
-      type: object
-      required: [code, data]
+      type: "object"
+      required: ["code", "data"]
       properties:
-        code: { type: integer, const: 0 }
+        code: {"type": "integer", "const": 0}
         data: {}
     ErrorEnvelope:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [code, msg]
+      required: ["code", "msg"]
       properties:
-        code: { type: integer }
-        msg: { type: string }
+        code: {"type": "integer"}
+        msg: {"type": "string"}
     UtcMillis:
-      type: integer
-      format: int64
+      type: "integer"
+      format: "int64"
       minimum: 0
-    FxRateProvider:
-      type: string
-      enum: [ECB]
     FxSourceHealth:
-      type: string
-      enum: [MISSING, HEALTHY, STALE, FETCH_FAILED, MANUAL_OVERRIDE, DISABLED]
-    FxObservationKind:
-      type: string
-      enum: [AUTOMATIC, MANUAL]
-    FxRateDerivation:
-      type: string
-      enum: [DIRECT, INVERSE, CROSS]
-    FxSourceState:
-      type: object
-      additionalProperties: false
-      required: [automatic_enabled, revision, last_attempt_at, last_success_at, last_error_code, updated_at]
-      properties:
-        automatic_enabled: { type: boolean }
-        revision: { type: integer, format: int64, minimum: 0 }
-        last_attempt_at:
-          oneOf:
-            - $ref: "#/components/schemas/UtcMillis"
-            - type: "null"
-        last_success_at:
-          oneOf:
-            - $ref: "#/components/schemas/UtcMillis"
-            - type: "null"
-        last_error_code:
-          type: [string, "null"]
-        updated_at: { $ref: "#/components/schemas/UtcMillis" }
+      type: "string"
+      enum: ["MISSING", "NOT_REFRESHED", "HEALTHY", "STALE", "FETCH_FAILED", "MANUAL_OVERRIDE", "DISABLED"]
     FxRateStatus:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [health, stale_after_ms, stale_age_ms, latest_fact_id, latest_observation_id, latest_source, source_state]
+      required: ["health", "automatic_enabled", "revision", "current_fact_id", "updated_at", "last_attempt_at", "last_success_at", "last_error_code", "stale_after_ms", "stale_age_ms"]
       properties:
-        health: { $ref: "#/components/schemas/FxSourceHealth" }
-        stale_after_ms: { type: integer, format: int64, const: 604800000 }
-        stale_age_ms: { type: [integer, "null"], format: int64, minimum: 0 }
-        latest_fact_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        latest_observation_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        latest_source: { type: [string, "null"], enum: [ecb, manual, null] }
-        source_state: { $ref: "#/components/schemas/FxSourceState" }
+        health: {"$ref": "#/components/schemas/FxSourceHealth"}
+        automatic_enabled: {"type": "boolean"}
+        revision: {"type": "integer", "format": "int64", "minimum": 0}
+        current_fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        updated_at: {"$ref": "#/components/schemas/UtcMillis"}
+        last_attempt_at: {"anyOf": [{"$ref": "#/components/schemas/UtcMillis"}, {"type": "null"}]}
+        last_success_at: {"anyOf": [{"$ref": "#/components/schemas/UtcMillis"}, {"type": "null"}]}
+        last_error_code: {"type": ["string", "null"], "enum": ["PROVIDER_REGISTRY_INVALID", "PROVIDER_UNAVAILABLE", "FETCH_TIMEOUT", "FETCH_TRANSPORT", "FETCH_REDIRECT", "FETCH_HTTP_STATUS", "FETCH_CONTENT_TYPE", "FETCH_CONTENT_ENCODING", "FETCH_BODY_TOO_LARGE", "FETCH_BODY", "PARSE_CSV", "PARSE_LIMIT", "PARSE_RATE", "PARSE_TARGET_MISSING", "NORMALIZE_FACT", "PERSISTENCE", null]}
+        stale_after_ms: {"type": "integer", "format": "int64", "minimum": 0}
+        stale_age_ms: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 0}, {"type": "null"}]}
     FxRateFact:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [id, observation_id, observation_kind, source, base_currency, quote_currency, rate_numerator, rate_denominator, derivation, parent_fact_ids, provider_date, published_at, observed_at, effective_at, manual_reason]
+      required: ["id", "base_currency", "quote_currency", "rate_numerator", "rate_denominator", "source", "provider_date", "manual_reason", "effective_at"]
       properties:
-        id: { type: integer, format: int64, minimum: 1 }
-        observation_id: { type: integer, format: int64, minimum: 1 }
-        observation_kind: { $ref: "#/components/schemas/FxObservationKind" }
-        source: { type: string, enum: [ecb, manual] }
-        base_currency: { type: string, pattern: "^[A-Z]{3}$" }
-        quote_currency: { type: string, pattern: "^[A-Z]{3}$" }
-        rate_numerator: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
-        rate_denominator: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
-        derivation: { $ref: "#/components/schemas/FxRateDerivation" }
-        parent_fact_ids:
-          type: array
-          maxItems: 2
-          items: { type: integer, format: int64, minimum: 1 }
-        provider_date: { type: [string, "null"], format: date }
-        published_at:
-          oneOf:
-            - $ref: "#/components/schemas/UtcMillis"
-            - type: "null"
-        observed_at: { $ref: "#/components/schemas/UtcMillis" }
-        effective_at: { $ref: "#/components/schemas/UtcMillis" }
-        manual_reason: { type: [string, "null"], minLength: 1, maxLength: 500 }
+        id: {"type": "integer", "format": "int64", "minimum": 1}
+        base_currency: {"type": "string", "const": "USD"}
+        quote_currency: {"type": "string", "const": "CNY"}
+        rate_numerator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        rate_denominator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        source: {"type": "string", "enum": ["ECB", "MANUAL"]}
+        provider_date: {"type": ["string", "null"], "format": "date"}
+        manual_reason: {"type": ["string", "null"], "maxLength": 500}
+        effective_at: {"$ref": "#/components/schemas/UtcMillis"}
     FxRateFactPage:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [items, next_cursor_observed_at, next_cursor_id]
+      required: ["items", "next_cursor_effective_at", "next_cursor_id"]
       properties:
-        items:
-          type: array
-          maxItems: 200
-          items: { $ref: "#/components/schemas/FxRateFact" }
-        next_cursor_observed_at: { type: [integer, "null"], format: int64, minimum: 0 }
-        next_cursor_id: { type: [integer, "null"], format: int64, minimum: 1 }
-    FxCurrentPairStatus:
-      type: string
-      enum: [AVAILABLE, MISSING]
-    FxCurrentRatePoint:
-      type: object
+        items: {"type": "array", "maxItems": 200, "items": {"$ref": "#/components/schemas/FxRateFact"}}
+        next_cursor_effective_at: {"anyOf": [{"$ref": "#/components/schemas/UtcMillis"}, {"type": "null"}]}
+        next_cursor_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+    FxExactRatio:
+      type: "object"
       additionalProperties: false
-      required: [fact_id, observation_id, source, observation_kind, source_base_currency, source_quote_currency, rate_numerator, rate_denominator, inverted, derivation, parent_fact_ids, provider_date, published_at, observed_at, effective_at, manual_reason]
+      required: ["rate_numerator", "rate_denominator"]
       properties:
-        fact_id: { type: integer, format: int64, minimum: 1 }
-        observation_id: { type: integer, format: int64, minimum: 1 }
-        source: { type: string, enum: [ecb, manual] }
-        observation_kind: { $ref: "#/components/schemas/FxObservationKind" }
-        source_base_currency: { type: string, pattern: "^[A-Z]{3}$" }
-        source_quote_currency: { type: string, pattern: "^[A-Z]{3}$" }
-        rate_numerator: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
-        rate_denominator: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
-        inverted: { type: boolean }
-        derivation: { $ref: "#/components/schemas/FxRateDerivation" }
-        parent_fact_ids:
-          type: array
-          maxItems: 2
-          items: { type: integer, format: int64, minimum: 1 }
-        provider_date: { type: [string, "null"], format: date }
-        published_at:
-          oneOf:
-            - $ref: "#/components/schemas/UtcMillis"
-            - type: "null"
-        observed_at: { $ref: "#/components/schemas/UtcMillis" }
-        effective_at: { $ref: "#/components/schemas/UtcMillis" }
-        manual_reason: { type: [string, "null"], minLength: 1, maxLength: 500 }
-    FxCurrentPair:
-      type: object
-      additionalProperties: false
-      required: [base_currency, quote_currency, status, current, history]
-      properties:
-        base_currency: { type: string, const: USD }
-        quote_currency: { type: string, pattern: "^[A-Z]{3}$" }
-        status: { $ref: "#/components/schemas/FxCurrentPairStatus" }
-        current:
-          oneOf:
-            - $ref: "#/components/schemas/FxCurrentRatePoint"
-            - type: "null"
-        history:
-          type: array
-          maxItems: 5
-          items: { $ref: "#/components/schemas/FxCurrentRatePoint" }
+        rate_numerator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        rate_denominator: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
     FxCurrentRates:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [as_of, pairs]
+      required: ["as_of", "current", "inverse"]
       properties:
-        as_of: { $ref: "#/components/schemas/UtcMillis" }
-        pairs:
-          type: array
-          minItems: 4
-          maxItems: 4
-          items: { $ref: "#/components/schemas/FxCurrentPair" }
+        as_of: {"$ref": "#/components/schemas/UtcMillis"}
+        current: {"anyOf": [{"$ref": "#/components/schemas/FxRateFact"}, {"type": "null"}]}
+        inverse: {"anyOf": [{"$ref": "#/components/schemas/FxExactRatio"}, {"type": "null"}]}
     ManualFxRateRequest:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [operation_id, base_currency, quote_currency, rate_picos, reason]
+      required: ["expected_revision", "expected_fact_id", "rate_picos"]
       properties:
-        operation_id: { type: string, format: uuid, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
-        base_currency: { type: string }
-        quote_currency: { type: string }
-        rate_picos: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
-        reason: { type: string, minLength: 1, maxLength: 500 }
+        expected_revision: {"type": "integer", "format": "int64", "minimum": 0}
+        expected_fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        rate_picos: {"type": "string", "pattern": "^[1-9][0-9]{0,18}$", "description": "Exact positive i64 decimal string; at most 9223372036854775807."}
+        reason: {"type": ["string", "null"], "maxLength": 500, "description": "Optional; trimmed blank becomes null; NUL is rejected."}
     AutomaticFxSourceRequest:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [expected_revision, enabled]
+      required: ["expected_revision", "expected_fact_id", "enabled"]
       properties:
-        expected_revision: { type: integer, format: int64, minimum: 0 }
-        enabled: { type: boolean }
+        expected_revision: {"type": "integer", "format": "int64", "minimum": 0}
+        expected_fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        enabled: {"type": "boolean"}
     ManualFxRateResult:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [created, observation_id, facts, status]
+      required: ["created", "changed", "fact", "status"]
       properties:
-        created: { type: boolean }
-        observation_id: { type: integer, format: int64, minimum: 1 }
-        facts:
-          type: array
-          minItems: 2
-          maxItems: 2
-          items: { $ref: "#/components/schemas/FxRateFact" }
-        status: { $ref: "#/components/schemas/FxRateStatus" }
+        created: {"type": "boolean"}
+        changed: {"type": "boolean"}
+        fact: {"$ref": "#/components/schemas/FxRateFact"}
+        status: {"$ref": "#/components/schemas/FxRateStatus"}
     FxRefreshResult:
-      type: object
+      type: "object"
       additionalProperties: false
-      required: [outcome, created, observation_id, error_code, status]
+      required: ["outcome", "created", "fact_id", "error_code", "status"]
       properties:
-        outcome: { type: string, enum: [DISABLED, SUCCEEDED, FAILED] }
-        created: { type: [boolean, "null"] }
-        observation_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        error_code: { type: [string, "null"] }
-        status: { $ref: "#/components/schemas/FxRateStatus" }
+        outcome: {"type": "string", "enum": ["UNCHANGED", "DISABLED", "DISCARDED", "SUCCEEDED", "FAILED"]}
+        created: {"type": ["boolean", "null"]}
+        fact_id: {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}
+        error_code: {"type": ["string", "null"], "enum": ["PROVIDER_REGISTRY_INVALID", "PROVIDER_UNAVAILABLE", "FETCH_TIMEOUT", "FETCH_TRANSPORT", "FETCH_REDIRECT", "FETCH_HTTP_STATUS", "FETCH_CONTENT_TYPE", "FETCH_CONTENT_ENCODING", "FETCH_BODY_TOO_LARGE", "FETCH_BODY", "PARSE_CSV", "PARSE_LIMIT", "PARSE_RATE", "PARSE_TARGET_MISSING", "NORMALIZE_FACT", "PERSISTENCE", null]}
+        status: {"$ref": "#/components/schemas/FxRateStatus"}
+    CommittedFxSourceError:
+      type: "object"
+      additionalProperties: false
+      required: ["code", "symbol", "msg", "committed", "resource"]
+      properties:
+        code: {"type": "integer", "const": 1527}
+        symbol: {"type": "string", "const": "FX_SOURCE_COMMITTED_FOLLOWUP_FAILED"}
+        msg: {"type": "string"}
+        committed: {"type": "boolean", "const": true}
+        resource: {"type": "object", "additionalProperties": false, "required": ["type", "revision", "current_fact_id"], "properties": {"type": {"type": "string", "const": "FX_SOURCE"}, "revision": {"type": "integer", "format": "int64", "minimum": 0}, "current_fact_id": {"anyOf": [{"type": "integer", "format": "int64", "minimum": 1}, {"type": "null"}]}}}

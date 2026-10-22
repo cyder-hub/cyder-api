@@ -141,13 +141,13 @@ async fn user_foundation_model_and_provider_disables_after_admission_preserve_fr
     let (response, request_id) = pending.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let after = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
         .unwrap();
     assert_eq!(
-        before.available_amount_picos - after.available_amount_picos,
+        before.wallet.amounts().available() - after.wallet.amounts().available(),
         7
     );
     assert_eq!(dispatches.load(Ordering::SeqCst), 1);
@@ -265,7 +265,7 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
     let (first, first_id) = image_request(&fixture, &fixture.downstream_key, "first key").await;
     assert_eq!(consume(first).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&first_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&first_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (denied, _) = image_request(&fixture, &same_user_key.api_key, "shared rpm").await;
     assert!(denied.status().is_client_error());
@@ -290,12 +290,12 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
     let (second, second_id) = image_request(&fixture, &same_user_key.api_key, "second key").await;
     assert_eq!(consume(second).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&second_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&second_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (third, third_id) = image_request(&fixture, &other_key.api_key, "other user").await;
     assert_eq!(consume(third).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&third_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&third_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let original_after = UserRepository::get(fixture.database(), original.id)
@@ -305,11 +305,11 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
         .await
         .unwrap();
     assert_eq!(
-        original_before.available_amount_picos - original_after.available_amount_picos,
+        original_before.wallet.amounts().available() - original_after.wallet.amounts().available(),
         14
     );
     assert_eq!(
-        other_before.available_amount_picos - other_after.available_amount_picos,
+        other_before.wallet.amounts().available() - other_after.wallet.amounts().available(),
         7
     );
     let requests = [
@@ -318,14 +318,8 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
         (&third_id, other.id),
     ];
     for (request_id, expected_user) in requests {
-        let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-            .await
-            .unwrap();
-        let attribution =
-            UserRepository::request_attributions(fixture.database(), &[record.record_id])
-                .await
-                .unwrap();
-        assert_eq!(attribution[0].user_id, expected_user);
+        let record = fixture.request_summary(request_id).await;
+        assert_eq!(record.record.user_id, expected_user);
     }
     let end_ms = chrono::Utc::now().timestamp_millis() + 1;
     for (user_id, expected) in [(original.id, 14), (other.id, 7)] {
@@ -435,10 +429,10 @@ async fn user_foundation_disable_after_dispatch_rejects_new_key_without_rewritin
     drop(stream);
     drop(same_user_stream);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     fixture
-        .assert_v21(&second_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v22(&second_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -512,18 +506,18 @@ async fn user_foundation_inflight_debit_survives_wallet_reduction_and_fences_the
         )
         .await
         .unwrap();
-    assert_eq!(adjusted.wallet.available_amount_micros, 0);
+    assert_eq!(adjusted.wallet.available_amount_picos, "0");
     release.notify_one();
     let (response, request_id) = pending.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let account = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
         .unwrap();
-    assert_eq!(account.available_amount_picos, -7);
-    assert_eq!(account.consumed_amount_picos, 7);
+    assert_eq!(account.wallet.amounts().available(), -7);
+    assert_eq!(account.wallet.amounts().consumed(), 7);
     let (denied, _) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -580,21 +574,21 @@ async fn user_foundation_inflight_debit_survives_wallet_reduction_and_fences_the
     let granted = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
         .unwrap();
-    assert_eq!(granted.available_amount_picos, 1_000_001_000_000);
+    assert_eq!(granted.wallet.amounts().available(), 1_000_001_000_000);
     release.notify_one();
     let (response, request_id) = pending_grant.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let after_grant_and_debit = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
         .unwrap();
     assert_eq!(
-        after_grant_and_debit.available_amount_picos,
+        after_grant_and_debit.wallet.amounts().available(),
         1_000_001_000_000 - 7
     );
-    assert_eq!(after_grant_and_debit.consumed_amount_picos, 14);
+    assert_eq!(after_grant_and_debit.wallet.amounts().consumed(), 14);
     assert_eq!(dispatches.load(Ordering::SeqCst), 2);
     let fixture = Arc::try_unwrap(fixture).unwrap_or_else(|_| panic!("fixture is still shared"));
     fixture.close().await;

@@ -29,7 +29,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let expected_dispatches = if channel == ChannelType::Xai {
             let unsupported = fixture
@@ -70,7 +70,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             let (status, body) = consume(response).await;
             assert_eq!(status, StatusCode::OK, "{name}: {body}");
             fixture
-                .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             assert_eq!(
                 upstream.requests().await[1].headers["x-r102-image-suffix"],
@@ -90,7 +90,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, request_id) = fixture
             .post_json(
@@ -100,7 +100,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         assert_eq!(upstream.requests().await.len(), expected_dispatches);
         upstream.stop().await;
@@ -155,7 +155,7 @@ async fn r105_r109_xai_chat_suffix_uses_applicable_conversation_contract() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(
@@ -228,7 +228,7 @@ async fn r105_r109_governance_disabled_expired_and_user_rpm_dispatch_zero_when_d
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, _) = fixture
             .post_json(
@@ -269,7 +269,7 @@ async fn r105_r109_governance_zero_credit_and_duplicate_manager_receipt() {
     )
     .await
     .unwrap();
-    assert_eq!(account.id, key.account_id);
+    assert_eq!(account.user_id(), key.user_id);
     let operation_id = uuid::Uuid::new_v4().to_string();
     let adjustment = || crate::service::admin::user::AdjustUserWalletRequest {
         operation_id: operation_id.clone(),
@@ -294,10 +294,7 @@ async fn r105_r109_governance_zero_credit_and_duplicate_manager_receipt() {
         .unwrap();
     assert!(!replay.created);
     assert_eq!(first.operation_id, replay.operation_id);
-    assert_eq!(
-        first.wallet.balance_revision,
-        replay.wallet.balance_revision
-    );
+    assert_eq!(first.wallet.revision, replay.wallet.revision);
     let (response, _) = fixture
         .post_json(
             "/openai/v1/images/generations",
@@ -339,7 +336,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, _) = fixture
         .post_json(
@@ -392,7 +389,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
     assert_eq!(upstream.requests().await.len(), 1);
     drop(first_response);
     fixture
-        .assert_v21(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v22(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -513,7 +510,7 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(

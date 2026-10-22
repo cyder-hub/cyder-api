@@ -248,6 +248,12 @@ pub fn project_operations_request(
     selection: OperationsSelection,
 ) -> Result<OperationsRequestContribution, OperationsError> {
     selection.validate()?;
+    // Historical component projections have no saved wallet USD allocation.
+    if selection.view == OperationsView::Component
+        && selection.money_metric == OperationsMoneyMetric::WalletDebit
+    {
+        return Err(OperationsError::ComponentWalletDebit);
+    }
     if !selection.filters.matches_request(request) {
         return Ok(OperationsRequestContribution {
             total: totals(request, &[], selection.view, false)?,

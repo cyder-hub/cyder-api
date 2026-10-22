@@ -73,12 +73,10 @@ fn spawn_fx_rate(lifecycle: &AppLifecycle, app_state: &AppState) {
         .expect("FX Rate refresh must be registered before worker startup");
     let worker_reporter = reporter.clone();
     let service = Arc::clone(app_state.fx_rate());
-    let timezone = app_state.cost_analysis_timezone();
     let cancellation = lifecycle.registry.cancellation();
     let handle = reporter.spawn(async move {
         crate::service::fx_rate::worker::run_supervised_fx_rate_worker(
             service,
-            timezone,
             cancellation,
             worker_reporter,
         )

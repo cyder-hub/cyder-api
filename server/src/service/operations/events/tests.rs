@@ -272,7 +272,7 @@ async fn sqlite_merges_incidents_and_rebuilds_recovery_hold_after_restart() {
     event_lifecycle(database("events_lifecycle").await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 notifications database"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres_merges_incidents_and_rebuilds_recovery_hold_after_restart() {
     event_lifecycle(postgres_database().await).await;
 }
@@ -380,7 +380,7 @@ async fn sqlite_commands_enforce_role_silence_limit_and_concurrent_cas() {
     commands(database("events_commands").await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 notifications database"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres_commands_enforce_role_silence_limit_and_concurrent_cas() {
     commands(postgres_database().await).await;
 }
@@ -520,7 +520,7 @@ async fn sqlite_recovery_during_silence_cancels_old_fault_without_replaying_pair
     silenced_recovery(database("events_silenced_recovery").await).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 notifications database"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres_recovery_during_silence_cancels_old_fault_without_replaying_pair() {
     silenced_recovery(postgres_database().await).await;
 }
@@ -663,7 +663,6 @@ async fn real_app_state_composes_events_and_evaluation_without_new_worker() {
     for category in [
         CostGapKind::MissingPrice,
         CostGapKind::UnknownUsage,
-        CostGapKind::MissingFx,
         CostGapKind::PendingSettlement,
     ] {
         let snapshot = OperationsEvidenceRepository::cost_snapshot_with_budget(

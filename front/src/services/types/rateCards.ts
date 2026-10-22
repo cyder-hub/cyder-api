@@ -46,17 +46,16 @@ export interface ImageSpecKey {
 
 export interface ImageSpecPriceRow {
   spec: ImageSpecKey;
-  amount_picos: number;
+  amount_picos: string;
 }
 
 export type UnitPrice =
-  | { mode: "FLAT"; amount_picos: number; pricing_quantity: number }
+  | { mode: "FLAT"; amount_picos: string }
   | {
       mode: "SPEC_TABLE";
-      pricing_quantity: number;
       dimensions: ImageSpecDimensions;
       rows: ImageSpecPriceRow[];
-      unmatched_spec_default_price: number | null;
+      unmatched_spec_default_price: string | null;
     };
 
 export type ChargeTrigger = "UPSTREAM_SUCCESS" | "UPSTREAM_DISPATCHED";
@@ -68,7 +67,7 @@ export interface PriceItem {
 }
 
 export interface PriceBand {
-  min_basis_quantity: number;
+  min_basis_quantity: string;
   items: PriceItem[];
 }
 
@@ -78,17 +77,17 @@ export interface PriceProfile {
   tiers: PriceBand[];
 }
 
-export interface PriceProfileV4 { tier_mode: "NONE" | "INPUT_TOTAL_TOKENS"; base: PriceBand; tiers: PriceBand[]; }
-export interface PricingPayloadV4 {
-  standard: PriceProfileV4 | null;
-  scheduled: { default_profile: PriceProfileV4; alternate_profile: PriceProfileV4 } | null;
+export interface PriceProfileV5 { tier_mode: "NONE" | "INPUT_TOTAL_TOKENS"; base: PriceBand; tiers: PriceBand[]; }
+export interface PricingPayloadV5 {
+  standard: PriceProfileV5 | null;
+  scheduled: { default_profile: PriceProfileV5; alternate_profile: PriceProfileV5 } | null;
 }
 export interface RateCardVersionDetail {
   id: number;
   effective_from: number;
-  pricing_schema_version: 4;
+  pricing_schema_version: 5;
   schedule_id: number | null;
-  pricing: PricingPayloadV4;
+  pricing: PricingPayloadV5;
   payload_hash: string;
   cancelled_at: number | null;
   cancellation_reason: string | null;
@@ -116,22 +115,22 @@ export interface RateCardListQuery {
 }
 
 export interface CreateRateCardPayload {
-  pricing_schema_version: 4;
+  pricing_schema_version: 5;
   name: string;
   description: string | null;
   scene: BillingScene;
   currency_code: string;
   effective_from: number;
   schedule_id: number | null;
-  pricing: PricingPayloadV4;
+  pricing: PricingPayloadV5;
 }
 
 export interface CreateRateCardVersionPayload {
-  pricing_schema_version: 4;
+  pricing_schema_version: 5;
   expected_revision: number;
   effective_from: number;
   schedule_id: number | null;
-  pricing: PricingPayloadV4;
+  pricing: PricingPayloadV5;
 }
 
 export interface CancelRateCardVersionPayload {

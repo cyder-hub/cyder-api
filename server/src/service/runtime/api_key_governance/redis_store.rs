@@ -993,7 +993,8 @@ mod tests {
         };
         let prefix = format!("runtime:test:{}:", Uuid::new_v4());
         let test_db_context =
-            TestDatabase::new_sqlite_default("redis-api-key-concurrency-contract.sqlite").await;
+            TestDatabase::new_sqlite_facts_only27("redis-api-key-concurrency-contract.sqlite")
+                .await;
         let database = test_db_context.runtime();
         let service_a = ApiKeyGovernanceService::new(
             Arc::clone(&database),
@@ -1045,7 +1046,7 @@ mod tests {
         let prefix = format!("runtime:test:{}:", Uuid::new_v4());
         let clock = Arc::new(FixedApiKeyGovernanceClock::new(1_785_760_499_999));
         let test_db_context =
-            TestDatabase::new_sqlite_default("redis-api-key-rpm-contract.sqlite").await;
+            TestDatabase::new_sqlite_facts_only27("redis-api-key-rpm-contract.sqlite").await;
         let database = test_db_context.runtime();
         let service_a = ApiKeyGovernanceService::new_with_clock(
             Arc::clone(&database),
@@ -1090,7 +1091,7 @@ mod tests {
         };
         let prefix = format!("runtime:test:{}:", Uuid::new_v4());
         let test_db_context =
-            TestDatabase::new_sqlite_default("redis-api-key-completion-contract.sqlite").await;
+            TestDatabase::new_sqlite_facts_only27("redis-api-key-completion-contract.sqlite").await;
         let database = test_db_context.runtime();
         let store_a = Arc::new(redis_store(pool.clone(), &prefix));
         let service_a = ApiKeyGovernanceService::new(Arc::clone(&database), store_a.clone());

@@ -26,7 +26,7 @@ mod tests {
         assert!(rendered.contains("| OPENROUTER | `openrouter_json_generation_and_edit` | `native_chat_image_output`"));
         assert!(rendered.contains("| OPENCODE_ZEN | `rejected` | `not_inferred`"));
         assert!(rendered.contains("r104r107-rerank-unknown"));
-        assert!(rendered.contains("current R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, and periodic pricing executable contract"));
+        assert!(rendered.contains("current R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, periodic pricing, and database phase 2 executable contract"));
         assert!(!rendered.contains("Evidence V16"));
         assert!(!rendered.contains("ModelKind"));
     }

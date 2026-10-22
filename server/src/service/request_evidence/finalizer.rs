@@ -20,15 +20,18 @@ use super::{
 
 pub(crate) struct FrozenRequestEvidence {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) request_record: RequestRecord,
+    pub(crate) request_record: super::RequestRecordInput,
+    pub(crate) native: Option<super::terminal_v22::NativeCaptureV22>,
     #[cfg(test)]
     pub(crate) source_api_key_version_id: Option<i64>,
     pub(crate) user_identity: Option<cyder_domain::user::UserIdentity>,
+    #[cfg(test)]
     pub(crate) usage_fact: cyder_domain::usage::v2::RequestUsageFact,
     pub(crate) diagnostic_events: Vec<DiagnosticEventV5>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
     pub(crate) credit_lease: Option<CreditRuntimeLease>,
     pub(crate) dispatch_pricing: Option<super::dispatch_pricing::FrozenEvidencePricing>,
+    #[cfg(test)]
     pub(crate) billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
     pub(crate) diagnostic_context:
         Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
@@ -52,11 +55,14 @@ impl FrozenRequestEvidence {
             #[cfg(test)]
             source_api_key_version_id,
             user_identity,
+            #[cfg(test)]
             usage_fact,
+            native,
             diagnostic_events,
             artifact_captures,
             credit_lease,
             dispatch_pricing,
+            #[cfg(test)]
             billing_profiles,
             diagnostic_context,
             sensitive_content_summary,
@@ -75,13 +81,14 @@ impl FrozenRequestEvidence {
 
         let sequence = writer.allocate_submission_sequence();
         let record_id = writer.allocate_record_id();
-        let prepared = (|| -> Result<super::writer::TerminalRequestInput, &'static str> {
+        let prepared = (|| -> Result<super::writer::TerminalRequestInput, super::terminal_v22::NativeTerminalErrorV22> {
             #[cfg(test)]
             if let Some(source_version) = source_api_key_version_id {
                 let input = build_terminal_input_v19(
                     record_id,
                     source_version,
-                    request_record,
+                    RequestRecord::try_new(request_record)
+                        .map_err(|_| "invalid historical request facts")?,
                     usage_fact,
                     dispatch_pricing,
                     billing_profiles,
@@ -103,39 +110,49 @@ impl FrozenRequestEvidence {
                 };
             }
             let identity = user_identity.ok_or("authenticated User identity missing")?;
-            let input = build_terminal_input_v21(
+            let input = super::terminal_v22::build_terminal_input_v22(
                 record_id,
+                chrono::Utc::now().timestamp_millis(),
                 identity,
                 request_record,
-                usage_fact,
+                native.ok_or("native capture is missing")?,
                 dispatch_pricing,
-                billing_profiles,
                 artifact_initial_manifests,
                 diagnostic_context,
                 sensitive_content_summary,
             )?;
             if let Some(completion) = completion.as_mut() {
-                completion.set_envelope_v21(&input.envelope);
+                completion.set_terminal_v22(&input.terminal());
             }
-            process_metrics.record_terminal_graph_v21(&input.envelope, &diagnostic_events);
+            process_metrics.record_terminal_v22(&input.terminal(), &diagnostic_events);
+            #[cfg(test)]
+            writer.capture_native_input_for_test(&input);
             Ok(input.into())
         })();
         let input = match prepared {
             Ok(input) => input,
-            Err(reason) => {
+            Err(error) => {
+                let category = error.category();
+                let reason = error.to_string();
                 #[cfg(test)]
-                eprintln!("test V21 envelope rejected: {reason}");
+                eprintln!("test terminal input rejected: {reason}");
                 crate::error_event!(
                     "persistence.request_record_freeze_failed",
-                    field = "v21_envelope",
+                    field = "terminal_input",
                     reason = reason
                 );
                 writer.complete_freeze_gap(
                     sequence,
                     &request_id,
                     EvidenceGapReason::FreezeInvalid,
-                    EvidenceErrorCategory::Validation,
+                    category,
                 );
+                if let Some(completion) = completion.take() {
+                    completion.complete(RequestCompletionPersistence::Failed {
+                        reason: EvidenceGapReason::FreezeInvalid,
+                        error_category: Some(category),
+                    });
+                }
                 return RequestEvidenceFinish::InvalidSnapshot;
             }
         };
@@ -202,6 +219,7 @@ fn build_terminal_input_v20(
     })
 }
 
+#[cfg(test)]
 fn build_terminal_input_v21(
     record_id: i64,
     user_identity: cyder_domain::user::UserIdentity,

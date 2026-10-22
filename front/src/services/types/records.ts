@@ -1,8 +1,4 @@
-import type { ChannelApiId, ChannelType, GenerationApiPolicy } from "./providers";
-import type {
-  ApiRequestContractId,
-  RequestPatchApplicability,
-} from "./requestPatch";
+import type { ChannelApiId, ChannelType } from "./providers";
 
 export type DownstreamProtocol = "OPENAI" | "RESPONSES" | "ANTHROPIC" | "GEMINI";
 export type UpstreamProtocol = DownstreamProtocol;
@@ -13,6 +9,8 @@ export type RequestOperation =
   | "EMBEDDING"
   | "RERANK"
   | "COUNT_TOKENS";
+export const REQUEST_ERROR_CODES = ["authentication_error", "api_key_disabled_error", "api_key_expired_error", "invalid_request_error", "permission_error", "request_body_too_large_error", "unsupported_capability_error", "request_patch_conflict_error", "rate_limit_error", "concurrency_limit_error", "quota_exhausted_error", "credit_balance_exhausted", "service_unavailable", "configuration_restart_required", "client_cancelled_error", "gateway_shutdown_error", "server_error", "protocol_transform_error", "provider_configuration_error", "downstream_send_error", "upstream_invalid_request_error", "upstream_authentication_error", "upstream_rate_limit_error", "upstream_payload_too_large_error", "upstream_timeout_error", "upstream_service_error", "upstream_unexpected_status_error", "upstream_connect_error", "upstream_request_error", "upstream_response_error", "image_capacity_unavailable", "SENSITIVE_CONTENT_BLOCKED", "SENSITIVE_CONTENT_RULE_CONFLICT", "SENSITIVE_CONTENT_REPLACEMENT_COLLISION", "SENSITIVE_CONTENT_LIMIT_EXCEEDED", "SENSITIVE_CONTENT_POLICY_UNAVAILABLE", "SENSITIVE_CONTENT_BUSY", "SENSITIVE_CONTENT_PROCESSING_FAILED"] as const;
+export type RequestErrorCode = typeof REQUEST_ERROR_CODES[number];
 export type RequestRecordStatus = "SUCCESS" | "ERROR" | "CANCELLED";
 export type ActualResponseMode =
   | "NOT_FORMED"
@@ -40,119 +38,93 @@ export interface ChannelApiIdentity {
   api_id: ChannelApiId;
 }
 
-interface FrozenChannelApiIdentity {
-  provider_id: number;
-  provider_version_id: number;
-  model_id: number;
-  model_version_id: number;
-  api: ChannelApiIdentity;
-  request_contract: ApiRequestContractId;
-  rules_version: number;
-}
-
-type ChannelApiSelectionReason =
-  | "ONLY_LEGAL_API"
-  | "LOWEST_LOSS"
-  | "PROTOCOL_MATCH"
-  | "CHANNEL_DEFAULT";
-type CurrentGenerationSelectionReason =
-  | "PROTOCOL_MATCH"
-  | "INSTANCE_DEFAULT"
-  | "REMAINING_LOWEST_LOSS"
-  | "REMAINING_PRIORITY";
-interface FrozenGenerationApiPolicy {
-  schema_version: 1;
-  provider_id: number;
-  provider_version_id: number;
-  channel_type: ChannelType;
-  rules_version: 2;
-  policy: GenerationApiPolicy;
-}
-interface GenerationCandidateEvidence {
-  api_id: ChannelApiId;
-  disposition:
-    | { eligibility: "ELIGIBLE"; loss: "LOSSLESS" | "CONTROLLED_MINOR" }
-    | { eligibility: "EXCLUDED"; reason: string };
-}
-interface FrozenGenerationPlanningFailure {
-  policy: FrozenGenerationApiPolicy;
-  model_id: number;
-  model_version_id: number;
-  downstream_protocol: DownstreamProtocol;
-  candidates: GenerationCandidateEvidence[];
-}
-interface FrozenGenerationSelection extends FrozenGenerationPlanningFailure {
-  selected_api: ChannelApiId;
-  selection_reason: CurrentGenerationSelectionReason;
-}
-
-export interface RequestCostSummary {
-  rating_status: string | null;
-  component_count: number;
-  unknown_component_count: number;
-  single_source_currency: string | null;
-  known_source_amount_picos: number | null;
-  known_source_amount_picos_exact: string | null;
-  usd_amount_picos: number | null;
-  usd_amount_picos_exact: string | null;
-}
-
-export interface RequestDiagnosticOrigin {
-  source: "ADMIN_DIAGNOSTIC";
-  entry_kind: string;
-  case_id: string;
-  template_version: number;
-  step_ordinal: number;
-  channel_type: ChannelType;
-  api_id: ChannelApiId;
-}
+export type { RequestBilling, RequestTerminalDetail, SavedUsage, SavedImage, SavedImageSpec, SavedPrice, SavedOwnerBilling, SavedToolBilling, SavedPriceAmounts, SavedPricingIssue, PricingStatus, WalletSettlementStatus } from "./recordBilling";
+import type { RequestBilling, RequestTerminalDetail, SavedPriceAmounts, PricingStatus, WalletSettlementStatus } from "./recordBilling";
+export type RequestMoneyMetric = "VALUATION" | "COST" | "WALLET_DEBIT";
 
 export interface RequestRecordListItem {
-  record_id: number;
+  record_id: string;
   request_id: string;
-  api_key_id: number;
-  api_key_name: string;
-  api_key_credential_id: number;
-  api_key_mask: string;
-  provider_name: string | null;
-  provider_credential_id: number | null;
-  provider_credential_mask: string | null;
-  user_id: number;
-  user_name: string;
+  client_request_id: string | null;
+  user_id: string;
+  api_key_id: string;
+  api_key_credential_id: string;
+  logical_model_id: string | null;
+  logical_model_version_id: string | null;
+  model_id: string | null;
+  model_version_id: string | null;
+  provider_id: string | null;
+  provider_version_id: string | null;
+  provider_credential_id: string | null;
+  api_id: ChannelApiId | null;
+  requested_model_name: string | null;
+  resolved_patch_suffix: string | null;
+  upstream_reported_model: string | null;
   operation: RequestOperation;
+  downstream_protocol: DownstreamProtocol;
   status: RequestRecordStatus;
-  terminal_stage: string;
   visibility: ResponseVisibility;
-  error_code: string | null;
-  requested_model_name: string;
-  /**
-   * Historical public name of the Logical Model the caller addressed, when the
-   * request was resolved through one.
-   */
-  logical_model_name: string | null;
-  /** Public name of the physical model that actually served the request. */
-  physical_model_name: string | null;
-  /** Upstream model name sent to the Provider; null until execution. */
-  upstream_model_name: string | null;
+  error_code: RequestErrorCode | null;
+  upstream_outcome: "NOT_DISPATCHED" | "SUCCEEDED" | "FAILED" | "INDETERMINATE";
+  actual_response_mode: ActualResponseMode;
+  upstream_http_status: number | null;
   received_at: number;
+  persisted_at: number;
   total_duration_ms: number;
+  record_format_version: 22;
+  upstream_request_sent_after_ms: number | null;
   first_response_body_after_ms: number | null;
   first_token_after_ms: number | null;
-  request_count: number;
-  usage_completeness: string | null;
-  usage_finality: string | null;
+  usage_status: "FINAL_COMPLETE" | "FINAL_PARTIAL" | "NON_FINAL" | null;
+  known_token_lower_bound: string | null;
   known_input_tokens: string | null;
   known_cache_read_input_tokens: string | null;
   known_output_tokens: string | null;
   known_input_images: string | null;
   known_output_images: string | null;
-  known_token_lower_bound: number | null;
-  unknown_usage_count: number;
-  settlement_status: string | null;
-  diagnostic: RequestDiagnosticOrigin | null;
-  cost: RequestCostSummary;
+  primary_output_tokens: string | null;
+  pricing_currency_code: string | null;
+  wallet_currency_code: string | null;
+  pricing_amount_picos: string | null;
+  cost_amount_picos: string | null;
+  wallet_amount_picos: string;
+  pricing_usd_amount_picos: string | null;
+  cost_usd_amount_picos: string | null;
+  wallet_usd_amount_picos: string | null;
+  pricing_status: PricingStatus;
+  cost_status: PricingStatus;
+  wallet_settlement_status: WalletSettlementStatus;
+  has_pricing_adjustment: boolean;
+  primary_pricing_issue_flags: number;
+  tool_model_version_id: string | null;
+  tool_pricing_usd_amount_picos: string | null;
+  tool_cost_usd_amount_picos: string | null;
+  tool_wallet_usd_amount_picos: string | null;
+  primary_pricing_status: PricingStatus | null;
+  tool_pricing_status: PricingStatus | null;
+  primary_cost_status: PricingStatus | null;
+  tool_cost_status: PricingStatus | null;
+  primary_wallet_settlement_status: WalletSettlementStatus | null;
+  tool_wallet_settlement_status: WalletSettlementStatus | null;
+  tool_pricing_issue_flags: number | null;
+  user_name: string;
+  api_key_name: string;
+  api_key_mask: string;
+  provider_name: string | null;
+  provider_credential_mask: string | null;
+  physical_model_name: string | null;
+  upstream_model_name: string | null;
+  logical_model_name: string | null;
+  channel_type: ChannelType | null;
+  tool_model_id: string | null;
+  tool_model_name: string | null;
+  tool_upstream_model_name: string | null;
+  request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
+  diagnostic_entry_kind: string | null;
+  diagnostic_case_id: string | null;
+  diagnostic_template_version: number | null;
+  diagnostic_step_ordinal: number | null;
 }
-
 export interface RequestRecordListPage {
   items: RequestRecordListItem[];
   next_cursor: string | null;
@@ -161,145 +133,20 @@ export interface RequestRecordListPage {
   total: number | null;
   snapshot_at: number | null;
 }
-
 export interface RequestRecordDetail extends RequestRecordListItem {
+  detail: RequestTerminalDetail;
+  billing: RequestBilling;
+  pricing: SavedPriceAmounts;
+  tool_pricing: SavedPriceAmounts | null;
   sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummaryV1 | null;
-  usage_quantities: RequestUsageQuantity[];
-  image_results: RequestImageResult[];
-  cost_components: RequestCostComponent[];
-  cost_lines: RequestCostLine[];
-  credit_settlement: RequestCreditSettlement | null;
-  wallet_debit: RequestWalletDebit | null;
-  valuation_usd?: RequestUsdProjection | null;
-  wallet_usd?: RequestUsdProjection | null;
-  diagnostics: RequestDiagnostic[];
 }
-
-export interface RequestUsageQuantity {
-  component_ordinal: number;
-  quantity_ordinal: number;
-  measure: string;
-  direction: string;
-  modality: string;
-  cache_kind: string;
-  purpose: string;
-  observation_scope: string;
-  accounting_role: string;
-  availability: string;
-  quantity: string | null;
-  source: string | null;
-  unknown_reason: string | null;
-}
-
-export interface RequestImageResult {
-  component_ordinal: number;
-  result_ordinal: number;
-  result_id: string;
-  result_class: string;
-  source: string;
-  projected: boolean;
-  width: number | null;
-  width_source: string | null;
-  height: number | null;
-  height_source: string | null;
-  resolution_namespace: string | null;
-  resolution_value: string | null;
-  resolution_source: string | null;
-  quality_namespace: string | null;
-  quality_value: string | null;
-  quality_source: string | null;
-}
-
-/**
- * One priced selector line of a rated component: the observed quantity, the
- * Rate Card unit price it was quoted against, and the resulting amount.
- */
-export interface RequestCostLine {
-  component_ordinal: number;
-  line_ordinal: number;
-  selector_kind: "REQUEST_COUNT" | "USAGE";
-  measure: string | null;
-  direction: string | null;
-  modality: string | null;
-  cache_kind: string | null;
-  purpose: string | null;
-  observation_scope: string | null;
-  quantity: string;
-  pricing_quantity: string;
-  unit_amount_picos: number;
-  unit_amount_picos_exact: string;
-  amount_picos: number;
-  amount_picos_exact: string;
-  unit_price_source: string;
-  image_result_id: string | null;
-}
-
-export interface RequestCostComponent {
-  component_ordinal: number;
-  component_role: string;
-  provider_id: number;
-  model_id: number;
-  rating_status: string;
-  source_currency_code: string | null;
-  source_amount_picos: number | null;
-  valuation_amount_picos: string | null;
-  valuation_applicable?: boolean;
-  usd_amount_picos: number | null;
-  wallet_debit_enabled: boolean;
-  cost_attribution: "INCLUDED" | "EXCLUDED" | "UNCLASSIFIED";
-  rate_card_id: number | null;
-  rate_card_version_id: number | null;
-  rate_card_schema_version: number | null;
-  rate_card_effective_from: number | null;
-  price_profile: string | null;
-  schedule: { schedule_id: number; version_id: number; digest: string; matched: boolean } | null;
-}
-
-export interface RequestWalletDebit {
-  account_currency_code: string;
-  amount_picos: string;
-  components: { component_ordinal: number; amount_picos: string }[];
-  breakdown_complete: boolean;
-}
-
-export interface RequestUsdProjection {
-  amount_kind: "VALUATION" | "WALLET_DEBIT";
-  schema_version: number;
-  source_coverage: "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
-  usd_amount_picos: string | null;
-  components: {
-    component_ordinal: number;
-    source_currency_code: string | null;
-    source_amount_picos: string | null;
-    usd_amount_picos: string | null;
-    missing_reason: string | null;
-  }[];
-}
-
-export interface RequestCreditSettlementComponent {
-  component_ordinal: number;
-  source_currency_code: string | null;
-  source_amount_picos: number | null;
-  account_currency_code: string | null;
-  converted_amount_picos: number | null;
-  issue_code: string | null;
-}
-
-export interface RequestCreditSettlement {
-  status: string;
-  credit_account_id: number | null;
-  account_currency_code: string | null;
-  converted_amount_picos: number | null;
-  unknown_exposure_added: boolean;
-  failure_reason: string | null;
-  components: RequestCreditSettlementComponent[];
-}
-
-export interface RequestDiagnostic {
-  ordinal: number;
-  code: string;
-  component_ordinal: number | null;
-  detail: string | null;
+export interface RequestDiagnosticFacts {
+  record_format_version: 22;
+  request_id: string;
+  status: RequestRecordStatus;
+  error_code: RequestErrorCode | null;
+  detail: RequestTerminalDetail;
+  billing: RequestBilling;
 }
 
 export type RequestEvidenceLifecycle = "OPEN" | "DRAINING" | "CLOSED" | "FAILED";
@@ -321,7 +168,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 21;
+  evidence_schema_version: 22;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -419,11 +266,10 @@ export interface RequestArtifactMetadata {
   object_state: RequestArtifactObjectState;
   captured_at: number;
   object_state_updated_at: number;
-  last_verified_at: number | null;
 }
 
 export interface RequestArtifactList {
-  artifact_schema_version: 4;
+  record_format_version: 22;
   request_id: string;
   actual_response_mode: ActualResponseMode;
   downstream_http_status: number | null;
@@ -441,215 +287,6 @@ export interface RequestArtifactContentResponse {
   body: ArrayBuffer;
   status: number;
   headers: RequestArtifactContentHeaders;
-}
-
-export type DiagnosticScope =
-  | "CHANNEL_API"
-  | "API_KEY_ACL"
-  | "API_KEY_GOVERNANCE"
-  | "PROVIDER_KEY"
-  | "REQUEST_PATCH"
-  | "TRANSFORM"
-  | "EVIDENCE"
-  | "USAGE"
-  | "BILLING";
-
-export type DiagnosticEventKind =
-  | "CHANNEL_API_SELECTED"
-  | "CHANNEL_API_PLANNING_FAILED"
-  | "ACL_ALLOWED"
-  | "ACL_DENIED"
-  | "GOVERNANCE_ADMITTED"
-  | "GOVERNANCE_REJECTED"
-  | "GOVERNANCE_FAILED"
-  | "PROVIDER_KEY_SELECTED"
-  | "PROVIDER_KEY_SELECTION_FAILED"
-  | "PATCH_EVALUATED"
-  | "PATCH_LAYER"
-  | "PATCH_RULE_APPLIED"
-  | "PATCH_RULE_OVERRIDDEN"
-  | "PATCH_CONFLICT"
-  | "TRANSFORM_SEGMENT_SUMMARIZED"
-  | "TRANSFORM_ISSUE_GROUPED"
-  | "USAGE_OBSERVATION_DEGRADED"
-  | "BILLING_DECISION"
-  | "COLLECTION_TRUNCATED";
-
-export interface RequestDiagnosticEventCommon {
-  sequence: number;
-  scope: DiagnosticScope;
-  stage: ExecutionStage;
-  event_schema_version: 4 | 5;
-  occurred_after_ms: number;
-  summary: string;
-  summary_truncated: boolean;
-  summary_original_bytes: number;
-}
-
-export type RequestDiagnosticEventOf<
-  Kind extends DiagnosticEventKind,
-  Detail,
-> = RequestDiagnosticEventCommon & {
-  kind: Kind;
-  detail: Detail;
-};
-
-export type ChannelApiPlanningFailure =
-  | "INSTANCE_UNAVAILABLE"
-  | "UNSUPPORTED_OPERATION"
-  | "NO_LEGAL_API"
-  | "AMBIGUOUS_API"
-  | "UNSUPPORTED_REQUEST_CONTRACT"
-  | "INVALID_PATCH"
-  | "UNSUPPORTED_CONTROL_FIELD"
-  | "CRITICAL_SEMANTIC_MISMATCH";
-
-export interface ChannelApiSelectedDiagnosticDetail {
-  generation_selection?: FrozenGenerationSelection | null;
-  identity: FrozenChannelApiIdentity;
-  downstream_protocol: DownstreamProtocol;
-  reason: ChannelApiSelectionReason | CurrentGenerationSelectionReason;
-  total_count: number;
-  eligible_count: number;
-  protocol_match_count: number;
-}
-
-export interface ChannelApiPlanningFailedDiagnosticDetail {
-  generation_planning_failure?: FrozenGenerationPlanningFailure | null;
-  provider_id: number;
-  channel_type: ChannelType;
-  operation: RequestOperation;
-  downstream_protocol: DownstreamProtocol;
-  failure: ChannelApiPlanningFailure;
-  total_count: number;
-  eligible_count: number;
-  protocol_match_count: number;
-}
-
-export interface AclDecisionDiagnosticDetail {
-  origin: "RULE" | "DEFAULT";
-  effect: "ALLOW" | "DENY";
-  rule_id: number | null;
-  rule_scope: "PROVIDER" | "MODEL" | null;
-}
-
-export type GovernanceDimension =
-  | "RPM"
-  | "CONCURRENCY"
-  | "DAILY_REQUESTS"
-  | "DAILY_TOKENS"
-  | "MONTHLY_TOKENS";
-
-export interface GovernanceRejectedDiagnosticDetail {
-  dimension: GovernanceDimension;
-  limit: number;
-  observed: number;
-  retry_after_ms: number | null;
-}
-
-export interface GovernanceFailedDiagnosticDetail {
-  failure: "RUNTIME_STATE_UNAVAILABLE";
-}
-
-export type ProviderKeySelectionStrategy = "QUEUE" | "RANDOM";
-
-export interface ProviderKeySelectedDiagnosticDetail {
-  strategy: ProviderKeySelectionStrategy;
-  eligible_count: number;
-  provider_key_id: number;
-}
-
-export interface ProviderKeySelectionFailedDiagnosticDetail {
-  strategy: ProviderKeySelectionStrategy;
-  eligible_count: number;
-  failure: "NO_ENABLED_KEY" | "RUNTIME_STATE_UNAVAILABLE";
-}
-
-export type PatchVariantOrigin =
-  | "PROVIDER_BASE"
-  | "MODEL_BASE"
-  | "PROVIDER_SUFFIX"
-  | "MODEL_SUFFIX";
-export type PatchLayerStatus =
-  | "EFFECTIVE"
-  | "OVERRIDDEN"
-  | "CONFLICTED"
-  | "MASKED"
-  | "DORMANT";
-export type PatchPlacement = "HEADER" | "QUERY" | "BODY";
-export type PatchAction = "SET" | "REMOVE";
-
-export interface PatchEvaluatedDiagnosticDetail {
-  provider_id: number;
-  request_contract: ApiRequestContractId;
-  applicability: RequestPatchApplicability;
-  model_id: number | null;
-  suffix: string | null;
-  suffix_truncated: boolean | null;
-  suffix_original_bytes: number | null;
-  executable: boolean;
-  relevant_layer_count: number;
-  applied_count: number;
-  overridden_count: number;
-  conflict_count: number;
-  failure: "CONFLICT" | "INVALID_CONFIGURATION" | null;
-}
-
-export interface PatchLayerDiagnosticDetail {
-  applicability: RequestPatchApplicability;
-  variant_id: number;
-  version_id: number;
-  origin: PatchVariantOrigin;
-  status: PatchLayerStatus;
-  rule_count: number;
-  enabled: boolean;
-  tombstone: boolean;
-}
-
-export interface PatchRuleDiagnosticDetailCommon {
-  variant_id: number;
-  version_id: number;
-  rule_ordinal: number;
-  origin: PatchVariantOrigin;
-  placement: PatchPlacement;
-  target: string;
-  target_truncated: boolean;
-  target_original_bytes: number;
-  action: PatchAction;
-}
-
-export interface PatchRuleAppliedDiagnosticDetail
-  extends PatchRuleDiagnosticDetailCommon {
-  application_order: number;
-}
-
-export interface PatchRuleOverriddenDiagnosticDetail
-  extends PatchRuleDiagnosticDetailCommon {
-  effective_variant_id: number;
-  effective_version_id: number;
-  effective_rule_ordinal: number;
-}
-
-export interface PatchConflictDiagnosticDetail {
-  lower_variant_id: number;
-  lower_version_id: number;
-  lower_rule_ordinal: number;
-  lower_origin: PatchVariantOrigin;
-  higher_variant_id: number;
-  higher_version_id: number;
-  higher_rule_ordinal: number;
-  higher_origin: PatchVariantOrigin;
-  placement: "BODY";
-  lower_target: string;
-  lower_target_truncated: boolean;
-  lower_target_original_bytes: number;
-  higher_target: string;
-  higher_target_truncated: boolean;
-  higher_target_original_bytes: number;
-  target_relation:
-    | "EQUAL"
-    | "LOWER_ANCESTOR_OF_HIGHER"
-    | "LOWER_DESCENDANT_OF_HIGHER";
 }
 
 export const TRANSFORM_SEGMENTS = [
@@ -842,175 +479,11 @@ export interface TransformProviderApiDiagnosticsSignal {
   highest_attention_request_count: number;
 }
 
-export interface TransformSegmentSummaryDiagnosticDetail {
-  segment: TransformSegment;
-  total_fact_count: number;
-  internal_retained_count: number;
-  internal_dropped_count: number;
-  issue_group_retained_count: number;
-  omitted_fatal_issue_fact_count: number;
-  omitted_reject_issue_fact_count: number;
-  omitted_major_loss_issue_fact_count: number;
-  omitted_observation_degraded_issue_fact_count: number;
-  omitted_minor_loss_issue_fact_count: number;
-  passthrough_count: number;
-  lossless_count: number;
-  controlled_loss_minor_count: number;
-  controlled_loss_major_count: number;
-  explicit_reject_count: number;
-  fatal_error_count: number;
-  observation_degraded_count: number;
-  highest_outcome: TransformOutcome;
-}
-
-export interface TransformIssueDiagnosticDetail {
-  segment: TransformSegment;
-  phase: TransformPhase;
-  semantic_unit: TransformSemanticUnit;
-  outcome: TransformIssueOutcome;
-  action: TransformAction;
-  reason_code: TransformReasonCode;
-  occurrence_count: number;
-  first_internal_sequence: number;
-  failure_origin: TransformFailureOrigin | null;
-}
-
-export interface CollectionTruncatedDiagnosticDetail {
-  limit: 128;
-  observed: number;
-  recorded: number;
-  omitted: number;
-  omitted_applied: number;
-  omitted_overridden: number;
-  omitted_conflict: number;
-}
-
-export type UsageIssueReason =
-  | "EXPECTED_FIELD_MISSING"
-  | "MALFORMED_VALUE"
-  | "ARITHMETIC_OVERFLOW"
-  | "COMPONENT_CONFLICT"
-  | "SNAPSHOT_REGRESSION"
-  | "TERMINAL_USAGE_NOT_OBSERVED";
-
-export type UsageField =
-  | "token.uncached_input"
-  | "token.cache_write"
-  | "token.cache_read"
-  | "token.output"
-  | "request.count"
-  | "image.input_count"
-  | "image.output_count"
-  | "reasoning_output_tokens"
-  | "image_input_tokens"
-  | "image_output_tokens";
-
-export interface UsageObservationDegradedDiagnosticDetail {
-  reason: UsageIssueReason;
-  affected_fields: UsageField[];
-}
-
-export type BillingDiagnosticReason =
-  | "MODEL_FREE"
-  | "RATE_CARD_NOT_READY"
-  | "FX_RATE_MISSING"
-  | "FX_PAIR_MISSING"
-  | "CREDIT_BALANCE_EXHAUSTED"
-  | "CREDIT_STATE_UNAVAILABLE"
-  | "SETTLEMENT_UNKNOWN";
-
-export interface BillingDecisionDiagnosticDetail {
-  reason: BillingDiagnosticReason;
-}
-
-export type EmptyDiagnosticDetail = { readonly [Key in never]: never };
-
-export type RequestDiagnosticEvent =
-  | RequestDiagnosticEventOf<"CHANNEL_API_SELECTED", ChannelApiSelectedDiagnosticDetail>
-  | RequestDiagnosticEventOf<
-      "CHANNEL_API_PLANNING_FAILED",
-      ChannelApiPlanningFailedDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<"ACL_ALLOWED", AclDecisionDiagnosticDetail>
-  | RequestDiagnosticEventOf<"ACL_DENIED", AclDecisionDiagnosticDetail>
-  | RequestDiagnosticEventOf<"GOVERNANCE_ADMITTED", EmptyDiagnosticDetail>
-  | RequestDiagnosticEventOf<
-      "GOVERNANCE_REJECTED",
-      GovernanceRejectedDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "GOVERNANCE_FAILED",
-      GovernanceFailedDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "PROVIDER_KEY_SELECTED",
-      ProviderKeySelectedDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "PROVIDER_KEY_SELECTION_FAILED",
-      ProviderKeySelectionFailedDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<"PATCH_EVALUATED", PatchEvaluatedDiagnosticDetail>
-  | RequestDiagnosticEventOf<"PATCH_LAYER", PatchLayerDiagnosticDetail>
-  | RequestDiagnosticEventOf<
-      "PATCH_RULE_APPLIED",
-      PatchRuleAppliedDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "PATCH_RULE_OVERRIDDEN",
-      PatchRuleOverriddenDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<"PATCH_CONFLICT", PatchConflictDiagnosticDetail>
-  | RequestDiagnosticEventOf<
-      "TRANSFORM_SEGMENT_SUMMARIZED",
-      TransformSegmentSummaryDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "TRANSFORM_ISSUE_GROUPED",
-      TransformIssueDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "USAGE_OBSERVATION_DEGRADED",
-      UsageObservationDegradedDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "BILLING_DECISION",
-      BillingDecisionDiagnosticDetail
-    >
-  | RequestDiagnosticEventOf<
-      "COLLECTION_TRUNCATED",
-      CollectionTruncatedDiagnosticDetail
-    >;
-
-export interface TransformSegmentContext {
-  segment: "REQUEST";
-  status: TransformSegmentStatus;
-}
-
-export type TransformResponseSegmentContext =
-  | {
-      segment: null;
-      status: "NOT_REACHED";
-    }
-  | {
-      segment: "NON_STREAM_RESPONSE" | "STREAM_RESPONSE";
-      status: TransformSegmentStatus;
-    };
-
-export interface TransformContext {
-  downstream_protocol: DownstreamProtocol;
-  upstream_protocol: UpstreamProtocol | null;
-  request_segment: TransformSegmentContext;
-  response_segment: TransformResponseSegmentContext;
-}
-
-export interface RequestDiagnosticTimeline {
-  diagnostics_schema_version: 17;
-  request_id: string;
-  events: RequestDiagnostic[];
-}
-
 export interface RequestRecordListParams {
+  money_metric?: RequestMoneyMetric;
+  amount_picos_min?: string;
+  amount_picos_max?: string;
+  has_pricing_adjustment?: boolean;
   view?: import("./operationsStatistics").OperationsView;
   grouping?: import("./operationsStatistics").OperationsGrouping;
   group_kind?: import("./operationsStatistics").OperationsGroupKind;
@@ -1036,20 +509,13 @@ export interface RequestRecordListParams {
   status?: RequestRecordStatus;
   downstream_protocol?: DownstreamProtocol;
   visibility?: ResponseVisibility;
-  error_code?: string;
+  error_code?: RequestErrorCode;
   received_at_from?: number;
   received_at_to?: number;
   total_duration_ms_min?: number;
   total_duration_ms_max?: number;
   known_token_lower_bound_min?: string;
   known_token_lower_bound_max?: string;
-  transform_outcome?: TransformDiagnosticOutcome;
-  transform_segment?: TransformSegment;
-  transform_issue_outcome?: TransformIssueOutcome;
-  transform_action?: TransformAction;
-  transform_reason_code?: TransformReasonCode;
-  transform_failure_origin?: TransformFailureOrigin;
-  transform_failure_origin_is_null?: boolean;
   cursor?: string;
   limit?: number;
   page?: number;

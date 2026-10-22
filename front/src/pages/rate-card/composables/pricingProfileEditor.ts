@@ -13,6 +13,7 @@ import {
   formatPicoAmount,
   parsePicoAmount,
   parseSafeInteger,
+  parseI64Quantity,
   RateCardNumberError,
 } from "./rateCardNumbers.ts";
 
@@ -210,7 +211,6 @@ export interface EditableSpecRow {
 export interface EditablePriceItem {
   selectorId: string;
   mode: UnitPriceMode;
-  pricingQuantity: string;
   chargeTrigger: ChargeTrigger | null;
   flatPrimaryAmount: string;
   flatAlternateAmount: string;
@@ -282,7 +282,6 @@ export function createPriceItem(selectorIdValue: string): EditablePriceItem {
   return {
     selectorId: selectorIdValue,
     mode: "FLAT",
-    pricingQuantity: selectorIdValue.startsWith("token_") ? "1000000" : "1",
     chargeTrigger: selectorIdValue === "request" ? "UPSTREAM_SUCCESS" : null,
     flatPrimaryAmount: "",
     flatAlternateAmount: "",
@@ -454,17 +453,11 @@ function buildUnitPrice(
   path: string,
   issues: PricingEditorIssue[],
 ): UnitPrice {
-  let pricingQuantity = 1;
-  try {
-    pricingQuantity = parseSafeInteger(item.pricingQuantity, { min: 1 });
-  } catch (error) {
-    pushIssue(issues, `${path}.pricing_quantity`, "invalid_quantity", error);
-  }
   if (item.mode === "FLAT") {
     const raw = alternate ? item.flatAlternateAmount : item.flatPrimaryAmount;
-    let amount = 0;
+    let amount = "0";
     try {
-      if (alternate && !scheduled) amount = 0;
+      if (alternate && !scheduled) amount = "0";
       else amount = parsePicoAmount(raw);
     } catch (error) {
       pushIssue(issues, `${path}.amount`, "invalid_amount", error);
@@ -472,7 +465,6 @@ function buildUnitPrice(
     return {
       mode: "FLAT",
       amount_picos: amount,
-      pricing_quantity: pricingQuantity,
     };
   }
   const option = selectorOption(item.selectorId);
@@ -544,7 +536,7 @@ function buildUnitPrice(
         "Specification rows must be unique",
       );
     rowKeys.add(signature);
-    let amount = 0;
+    let amount = "0";
     try {
       amount = parsePicoAmount(
         alternate ? row.alternateAmount : row.primaryAmount,
@@ -557,7 +549,7 @@ function buildUnitPrice(
       amount_picos: amount,
     };
   });
-  let defaultPrice: number | null = null;
+  let defaultPrice: string | null = null;
   if (item.specDefaultEnabled) {
     try {
       defaultPrice = parsePicoAmount(
@@ -576,7 +568,6 @@ function buildUnitPrice(
   }
   return {
     mode: "SPEC_TABLE",
-    pricing_quantity: pricingQuantity,
     dimensions: { ...item.specDimensions },
     rows,
     unmatched_spec_default_price: defaultPrice,
@@ -592,10 +583,11 @@ function buildBand(
   isBase: boolean,
   issues: PricingEditorIssue[],
 ): PriceBand {
-  let threshold = 0;
+  let threshold = "0";
   try {
-    threshold = parseSafeInteger(band.threshold, { min: isBase ? 0 : 1 });
-    if (isBase && threshold !== 0)
+    threshold = parseI64Quantity(band.threshold);
+    if (!isBase && threshold === "0") throw new Error("Tier threshold must be positive");
+    if (isBase && threshold !== "0")
       throw new Error("Base threshold must be zero");
   } catch (error) {
     pushIssue(issues, `${path}.min_basis_quantity`, "invalid_threshold", error);
@@ -688,22 +680,21 @@ export function buildProfile(
       issues,
     ),
   );
-  let previous = 0;
+  let previous = 0n;
   for (const [index, tier] of tiers.entries()) {
-    if (tier.min_basis_quantity <= previous)
+    if (BigInt(tier.min_basis_quantity) <= previous)
       pushIssue(
         issues,
         `tiers[${index}].min_basis_quantity`,
         "tier_order",
         "Tier thresholds must strictly increase",
       );
-    previous = tier.min_basis_quantity;
+    previous = BigInt(tier.min_basis_quantity);
     const shape = (band: PriceBand) =>
       JSON.stringify(
         band.items.map((item) => ({
           selector: item.selector,
           mode: item.unit_price.mode,
-          quantity: item.unit_price.pricing_quantity,
           dimensions:
             item.unit_price.mode === "SPEC_TABLE"
               ? item.unit_price.dimensions
@@ -767,7 +758,6 @@ function editableItem(
   const id = selectorId(primary.selector);
   const value = createPriceItem(id);
   value.mode = primary.unit_price.mode;
-  value.pricingQuantity = String(primary.unit_price.pricing_quantity);
   value.chargeTrigger = primary.charge_trigger;
   if (primary.unit_price.mode === "FLAT") {
     value.flatPrimaryAmount = formatPicoAmount(primary.unit_price.amount_picos);

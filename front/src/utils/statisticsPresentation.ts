@@ -2,7 +2,6 @@ import type {
   StatisticsMoneySummary,
   StatisticsPage,
   StatisticsKnownQuantity,
-  StatisticsTokenTotals,
 } from "@/services/types/statistics";
 import { formatPicoAmountString, picosToChartNumber } from "./exactAmounts.ts";
 
@@ -12,10 +11,10 @@ export function tokenValueState(
   knownLowerBound: string,
   quantities: StatisticsKnownQuantity[],
 ): { known: string | null; partial: boolean } {
-  const hasKnown = quantities.some((quantity) => quantity.known_samples > 0);
-  const unknown = quantities.some((quantity) => quantity.unknown_samples > 0);
+  const hasKnown = quantities.some((quantity) => BigInt(quantity.known_samples) > 0n);
+  const unknown = quantities.some((quantity) => BigInt(quantity.unknown_samples) > 0n);
   return {
-    known: unknown && !hasKnown ? null : knownLowerBound,
+    known: hasKnown ? knownLowerBound : null,
     partial: unknown && hasKnown,
   };
 }
@@ -24,44 +23,33 @@ export function moneyDisplayState(
   money: StatisticsMoneySummary,
 ): StatisticsDisplayState {
   if (money.complete) return "COMPLETE";
-  return money.known_usd_components ? "PARTIAL" : "UNKNOWN";
+  return BigInt(money.known_usd_components) > 0n ? "PARTIAL" : "UNKNOWN";
 }
 
 export function quantityChartValue(quantity: {
   known_sum: string;
-  known_samples: number;
-  unknown_samples: number;
+  known_samples: string;
+  unknown_samples: string;
 }): number | null {
-  if (quantity.known_samples === 0 && quantity.unknown_samples > 0) return null;
+  if (BigInt(quantity.known_samples) === 0n) return null;
   const numeric = Number(quantity.known_sum);
   return Number.isFinite(numeric) ? numeric : null;
 }
 
 export function tokenTrendSeries(trend: StatisticsPage["current"]["trend"]): {
-  uncached: (number | null)[];
-  cacheWrite: (number | null)[];
-  cacheRead: (number | null)[];
-  output: (number | null)[];
+  input: (number | null)[]; cacheRead: (number | null)[]; output: (number | null)[];
 } {
-  const get = (key: keyof Pick<StatisticsTokenTotals, "uncached_input" | "cache_write_input" | "cache_read_input" | "output">) =>
-    trend.map((point) => quantityChartValue(point.totals.tokens[key]));
-  return {
-    uncached: get("uncached_input"),
-    cacheWrite: get("cache_write_input"),
-    cacheRead: get("cache_read_input"),
-    output: get("output"),
-  };
+  const get = (key: "input_tokens" | "cache_read_input_tokens" | "output_tokens") => trend.map(point => quantityChartValue(point.totals.usage[key]));
+  return { input: get("input_tokens"), cacheRead: get("cache_read_input_tokens"), output: get("output_tokens") };
 }
 
 export function requestTrendSeries(trend: StatisticsPage["current"]["trend"]): {
-  total: number[];
-  success: number[];
-  failure: number[];
+  total: number[]; success: number[]; failure: number[];
 } {
   return {
-    total: trend.map((point) => point.totals.requests.total),
-    success: trend.map((point) => point.totals.requests.success),
-    failure: trend.map((point) => point.totals.requests.error+point.totals.requests.cancelled),
+    total: trend.map(point => Number(point.totals.requests.total)),
+    success: trend.map(point => Number(point.totals.requests.success)),
+    failure: trend.map(point => Number(BigInt(point.totals.requests.error) + BigInt(point.totals.requests.cancelled))),
   };
 }
 
@@ -72,8 +60,8 @@ export function moneyTrendSeries(trend: StatisticsPage["current"]["trend"], metr
 export function ttftTrendSeries(trend: StatisticsPage["current"]["trend"]): (number | null)[] {
   return trend.map((point) => {
     const timing = point.totals.quality.ttft;
-    if (timing.valid_samples === 0) return null;
-    const value = Number(timing.sum_ms) / timing.valid_samples;
+    if (BigInt(timing.valid_samples) === 0n) return null;
+    const value = Number(timing.sum_ms) / Number(timing.valid_samples);
     return Number.isFinite(value) ? value : null;
   });
 }
@@ -82,8 +70,8 @@ export function exactMoneyTooltip(money: StatisticsMoneySummary): string | null 
   return formatPicoAmountString(money.known_usd_picos, "USD");
 }
 
-export function formatAverageMs(sum: string, count: number, fractionalDigits = 1): string | null {
-  if (!/^\d+$/.test(sum) || !Number.isSafeInteger(count) || count <= 0) return null;
+export function formatAverageMs(sum: string, count: string | number, fractionalDigits = 1): string | null {
+  if (!/^\d+$/.test(sum) || !/^\d+$/.test(String(count)) || BigInt(count) <= 0n) return null;
   if (!Number.isInteger(fractionalDigits) || fractionalDigits < 0 || fractionalDigits > 3) return null;
   const scale = 10n ** BigInt(fractionalDigits);
   const denominator = BigInt(count);
@@ -97,7 +85,6 @@ export function formatAverageMs(sum: string, count: number, fractionalDigits = 1
 export function selectedMoney(totals:StatisticsPage["current"]["totals"],metric:StatisticsPage["metric"]):StatisticsMoneySummary {
   if(metric==="VALUATION") return totals.valuation;
   if(metric==="COST") return totals.cost;
-  if(totals.wallet_usd===null) throw new Error("Wallet debit is available only in REQUEST view");
   return totals.wallet_usd;
 }
 export function modelRowIdentity(row:StatisticsPage["models"]["items"][number]):string {

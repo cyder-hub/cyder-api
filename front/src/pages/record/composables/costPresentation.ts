@@ -1,4 +1,4 @@
-import type { RequestCostComponent, RequestEvidenceRuntime, RequestRecordDetail, RequestUsdProjection } from "@/services/types";
+import type { RequestEvidenceRuntime, RequestRecordDetail } from "@/services/types";
 import { formatPicoAmountString } from "../../../utils/exactAmounts.ts";
 
 export { formatPicoAmountString } from "../../../utils/exactAmounts.ts";
@@ -26,127 +26,36 @@ export function formatPicoAmount(
   return currency ? `${currency} ${decimal}` : decimal;
 }
 
-export interface RequestMoneyCoverage {
-  amounts: { currency: string; amount: string }[];
-  unknownComponents: number;
-  applicableComponents: number;
-}
+export type RecordMoneyMetric = "VALUATION" | "COST" | "WALLET_DEBIT";
 
-function summarizeComponents(
-  components: RequestCostComponent[],
-  include: (component: RequestCostComponent) => boolean,
-): RequestMoneyCoverage {
-  const totals = new Map<string, bigint>();
-  let unknownComponents = 0;
-  let applicableComponents = 0;
-  for (const component of components) {
-    if (!include(component)) continue;
-    applicableComponents += 1;
-    const amount = component.valuation_amount_picos;
-    const currency = component.source_currency_code;
-    if (amount == null || !currency || !/^-?\d+$/.test(amount)) {
-      unknownComponents += 1;
-      continue;
-    }
-    totals.set(currency, (totals.get(currency) ?? 0n) + BigInt(amount));
-    if (component.rating_status !== "RATED") unknownComponents += 1;
-  }
+export function requestMoney(record: import("@/services/types").RequestRecordListItem, metric: RecordMoneyMetric) {
+  const wallet = metric === "WALLET_DEBIT";
+  const currency = wallet ? record.wallet_currency_code : record.pricing_currency_code;
+  const picos = wallet ? record.wallet_amount_picos : metric === "COST" ? record.cost_amount_picos : record.pricing_amount_picos;
+  const usd = wallet ? record.wallet_usd_amount_picos : metric === "COST" ? record.cost_usd_amount_picos : record.pricing_usd_amount_picos;
+  const status = wallet ? record.wallet_settlement_status : metric === "COST" ? record.cost_status : record.pricing_status;
   return {
-    amounts: [...totals].sort(([a], [b]) => a.localeCompare(b)).map(([currency, picos]) => ({
-      currency,
-      amount: formatPicoAmountString(picos.toString(), currency)!,
-    })),
-    unknownComponents,
-    applicableComponents,
-  };
-}
-
-function summarizeUsd(
-  projection: RequestUsdProjection | null | undefined,
-  include: (ordinal: number) => boolean,
-  allowEmptyZero = false,
-): { amount: string | null; unknownComponents: number } {
-  if (!projection) return { amount: null, unknownComponents: 0 };
-  const rows = projection.components.filter((component) => include(component.component_ordinal));
-  if (!rows.length) {
-    return { amount: allowEmptyZero && projection.usd_amount_picos === "0" ? formatPicoAmountString("0", "USD") : null, unknownComponents: 0 };
-  }
-  let subtotal = 0n;
-  let known = 0;
-  let unknownComponents = 0;
-  for (const row of rows) {
-    if (row.usd_amount_picos == null || !/^-?\d+$/.test(row.usd_amount_picos)) {
-      unknownComponents += 1;
-    } else {
-      subtotal += BigInt(row.usd_amount_picos);
-      known += 1;
-    }
-  }
-  return {
-    amount: known ? formatPicoAmountString(subtotal.toString(), "USD") : null,
-    unknownComponents,
+    currency, picos, usdPicos: usd, status,
+    amount: currency ? formatPicoAmountString(picos, currency) : null,
+    usd: formatPicoAmountString(usd, "USD"),
+    complete: wallet ? status === "SETTLED" || status === "NOT_REQUIRED" : status === "RATED" || status === "NOT_BILLABLE",
+    participating: wallet ? status !== "NOT_REQUIRED" : status !== "NOT_BILLABLE",
   };
 }
 
 export function requestFinancialPresentation(record: RequestRecordDetail) {
-  const valuation = summarizeComponents(record.cost_components, () => true);
-  const cost = summarizeComponents(
-    record.cost_components,
-    (component) => component.cost_attribution === "INCLUDED",
-  );
-  const debit = record.wallet_debit;
-  const included = new Set(record.cost_components
-    .filter((component) => component.cost_attribution === "INCLUDED")
-    .map((component) => component.component_ordinal));
-  const valued = new Set(record.cost_components
-    .filter((component) => component.valuation_applicable !== false)
-    .map((component) => component.component_ordinal));
-  const valuationUsd = summarizeUsd(record.valuation_usd, (ordinal) => valued.has(ordinal));
-  const costUsd = included.size
-    ? summarizeUsd(record.valuation_usd, (ordinal) => included.has(ordinal) && valued.has(ordinal))
-    : { amount: null, unknownComponents: 0 };
-  const walletUsd = summarizeUsd(record.wallet_usd, () => true, true);
-  const zeroSettlement = !debit && record.credit_settlement?.status === "SETTLED"
-    && record.credit_settlement.converted_amount_picos === 0
-    && !!record.credit_settlement.account_currency_code;
-  const allocations = debit?.breakdown_complete
-    ? new Map(debit.components.map((component) => [component.component_ordinal, component.amount_picos]))
-    : zeroSettlement
-      ? new Map(record.credit_settlement!.components
-          .filter((component) => component.converted_amount_picos === 0)
-          .map((component) => [component.component_ordinal, "0"]))
-      : new Map<number, string>();
-  return {
-    valuation,
-    cost,
-    valuationUsd,
-    costUsd,
-    walletUsd,
-    unclassifiedComponents: record.cost_components.filter(
-      (component) => component.cost_attribution === "UNCLASSIFIED",
-    ).length,
-    walletDebit: debit
-      ? formatPicoAmountString(debit.amount_picos, debit.account_currency_code)
-      : zeroSettlement
-        ? formatPicoAmountString("0", record.credit_settlement!.account_currency_code)
-        : null,
-    walletDebitBreakdownComplete: debit?.breakdown_complete ?? false,
-    components: record.cost_components.map((component) => ({
-      ordinal: component.component_ordinal,
-      valuation: formatPicoAmountString(
-        component.valuation_amount_picos,
-        component.source_currency_code,
-      ),
-      costAttribution: component.cost_attribution,
-      walletDebitEnabled: component.wallet_debit_enabled,
-      walletDebit: debit || zeroSettlement
-        ? formatPicoAmountString(
-            allocations.get(component.component_ordinal),
-            debit?.account_currency_code ?? record.credit_settlement?.account_currency_code,
-          )
-        : null,
-    })),
-  };
+  return { valuation: requestMoney(record, "VALUATION"), cost: requestMoney(record, "COST"), wallet: requestMoney(record, "WALLET_DEBIT") };
+}
+
+export function requestUsdShares(record: RequestRecordDetail, metric: RecordMoneyMetric) {
+  const total = requestMoney(record, metric).usdPicos;
+  const tool = metric === "VALUATION" ? record.tool_pricing_usd_amount_picos : metric === "COST" ? record.tool_cost_usd_amount_picos : record.tool_wallet_usd_amount_picos;
+  const status = metric === "VALUATION" ? record.primary_pricing_status ?? record.pricing_status : record.primary_cost_status ?? record.cost_status;
+  if (record.tool_model_version_id === null) return { primary: total, tool: null };
+  const primaryKnown = metric === "WALLET_DEBIT" || status === "RATED" || status === "PARTIALLY_RATED" || status === "NOT_BILLABLE";
+  if (!primaryKnown || total === null || tool === null) return { primary: null, tool };
+  const primary = BigInt(total) - BigInt(tool);
+  return { primary: primary < 0n ? null : primary.toString(), tool };
 }
 
 export function formatCostInteger(value: number | null | undefined): string | null {

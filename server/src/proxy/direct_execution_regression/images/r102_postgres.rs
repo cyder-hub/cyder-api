@@ -1,6 +1,6 @@
 use super::*;
 
-use cyder_database::credit_account::CreditAccountRepository;
+use cyder_database::query_v2::v22::RequestQueryRepositoryV22;
 
 fn registered_versions(database: &TestDatabase) -> Vec<String> {
     use diesel::{Connection, PgConnection, QueryableByName, RunQueryDsl, sql_types::Text};
@@ -21,7 +21,7 @@ fn registered_versions(database: &TestDatabase) -> Vec<String> {
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test; run sequentially"]
-async fn postgres17_phase1_metered_image_dispatch_persists_one_v21_graph_and_one_debit() {
+async fn postgres17_current29_metered_image_dispatch_persists_one_v22_graph_and_one_debit() {
     let database_url = std::env::var("CYDER_TEST_POSTGRES_URL").expect(
         "CYDER_TEST_POSTGRES_URL must point to the dedicated loopback PostgreSQL 17 database",
     );
@@ -74,55 +74,60 @@ async fn postgres17_phase1_metered_image_dispatch_persists_one_v21_graph_and_one
     if status != StatusCode::OK {
         fixture.app_state.flush_request_records().await;
         let request =
-            QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
+            RequestQueryRepositoryV22::get_detail(fixture.app_state.database(), request_id.clone())
                 .await
                 .expect("failed PostgreSQL request evidence");
-        let diagnostics =
-            QueryV2Repository::load_diagnostics(fixture.app_state.database(), request.record_id)
-                .await
-                .expect("failed PostgreSQL diagnostics");
-        panic!(
-            "unexpected PostgreSQL response {status}: {body}; request={request:?}; diagnostics={diagnostics:?}"
-        );
+        panic!("unexpected PostgreSQL response {status}: {body}; request={request:?}");
     }
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
-    let request = QueryV2Repository::get_request(fixture.app_state.database(), request_id.clone())
-        .await
-        .expect("persisted PostgreSQL request");
-    assert_eq!(request.settlement_status.as_deref(), Some("SETTLED"));
-    let costs =
-        QueryV2Repository::load_cost_components(fixture.app_state.database(), request.record_id)
+    let request =
+        RequestQueryRepositoryV22::get_detail(fixture.app_state.database(), request_id.clone())
             .await
-            .expect("PostgreSQL cost components");
-    assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].rating_status, "RATED");
-    assert_eq!(costs[0].source_currency_code.as_deref(), Some("USD"));
-    assert_eq!(costs[0].source_amount_picos, Some(7));
+            .expect("persisted PostgreSQL request");
+    let data = &request.summary.data;
+    assert_eq!(data.record_format_version, 22);
+    assert_eq!(data.wallet_settlement_status, "SETTLED");
+    assert_eq!(data.pricing_status, "RATED");
+    assert_eq!(data.cost_status, "RATED");
+    assert_eq!(data.pricing_currency_code.as_deref(), Some("USD"));
+    assert_eq!(data.pricing_amount_picos, Some(7));
+    assert_eq!(data.cost_amount_picos, Some(7));
+    assert_eq!(data.wallet_amount_picos, 7);
+    assert!(request.billing.tool.is_none());
+    assert_eq!(request.billing.images.len(), 1);
+    assert_eq!(request.billing.usage.len(), 1);
+    assert_eq!(request.billing.usage[0].measure, UsageMeasure::Image);
+    assert_eq!(request.billing.usage[0].quantity.unwrap().get(), 1);
+    assert_eq!(
+        request.billing.usage[0]
+            .price
+            .as_ref()
+            .unwrap()
+            .amount_picos
+            .get(),
+        7
+    );
 
     let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
         .await
         .expect("credit account after dispatch")
         .expect("key still owns a credit account");
     assert_eq!(
-        after.projection.available_amount_picos,
-        before.projection.available_amount_picos - 7
+        after.amounts().available(),
+        before.amounts().available() - 7
     );
-    assert_eq!(
-        after.projection.consumed_amount_picos,
-        before.projection.consumed_amount_picos + 7
-    );
-    assert_eq!(after.projection.unknown_exposure_count, 0);
+    assert_eq!(after.amounts().consumed(), before.amounts().consumed() + 7);
+    assert_eq!(after.amounts().unknown_exposure_count(), 0);
 
     let versions = registered_versions(&fixture.database);
     let tokens = fixture
         .app_state
-        .admin()
-        .auth
-        .bootstrap("PostgreSQL statistics adjunct password")
+        .auth()
+        .bootstrap_admin("PostgreSQL statistics adjunct password")
         .await
         .unwrap();
     let end_ms = chrono::Utc::now().timestamp_millis();
@@ -136,7 +141,7 @@ async fn postgres17_phase1_metered_image_dispatch_persists_one_v21_graph_and_one
             json!({}),
         )
         .await;
-        assert_eq!(page["current"]["totals"]["requests"]["total"], 1);
+        assert_eq!(page["current"]["totals"]["requests"]["total"], "1");
         assert_eq!(
             super::accounting::statistics_money(&page)["known_usd_picos"],
             "7"
@@ -149,12 +154,12 @@ async fn postgres17_phase1_metered_image_dispatch_persists_one_v21_graph_and_one
             .unwrap()
             .unwrap();
     assert_eq!(
-        after_statistics.projection.available_amount_picos,
-        after.projection.available_amount_picos
+        after_statistics.amounts().available(),
+        after.amounts().available()
     );
     assert_eq!(
-        after_statistics.projection.consumed_amount_picos,
-        after.projection.consumed_amount_picos
+        after_statistics.amounts().consumed(),
+        after.amounts().consumed()
     );
 
     upstream.stop().await;

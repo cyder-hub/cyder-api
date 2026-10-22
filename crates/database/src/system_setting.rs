@@ -135,3 +135,42 @@ impl SystemSettingRepository {
         })).await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyder_domain::system_setting::SystemSettingValue;
+
+    #[test]
+    fn fx_boolean_uses_existing_five_column_setting_decoder() {
+        for (json, expected) in [("true", true), ("false", false)] {
+            let decoded = SettingRow {
+                value_json: json.into(),
+                schema_version: 1,
+                revision: 0,
+                updated_at: 100,
+            }
+            .decode(SystemSettingKey::FxAutomaticEnabled)
+            .unwrap();
+            assert_eq!(
+                decoded.value(),
+                SystemSettingValue::FxAutomaticEnabled(expected)
+            );
+            assert_eq!(decoded.revision(), 0);
+        }
+        for json in ["1", "null", "\"true\"", "{}"] {
+            assert!(matches!(
+                SettingRow {
+                    value_json: json.into(),
+                    schema_version: 1,
+                    revision: 0,
+                    updated_at: 100,
+                }
+                .decode(SystemSettingKey::FxAutomaticEnabled),
+                Err(SystemSettingRepositoryError::Inconsistent(
+                    "fx.automatic_enabled"
+                ))
+            ));
+        }
+    }
+}

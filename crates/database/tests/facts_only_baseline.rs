@@ -297,7 +297,7 @@ async fn capture(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_finite_facts_catalog_and_money_baseline() {
-    capture(&TestDatabase::new_sqlite_default("facts-baseline.sqlite").await).await;
+    capture(&TestDatabase::new_sqlite_source16_default("facts-baseline.sqlite").await).await;
 }
 
 #[tokio::test]
@@ -305,5 +305,5 @@ async fn sqlite_finite_facts_catalog_and_money_baseline() {
 async fn postgres17_finite_facts_catalog_and_money_baseline() {
     let url = fixture::baseline::accounting::dedicated_postgres_url(PG_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DATABASE, "postgres");
-    capture(&TestDatabase::new_postgres(&url).await).await;
+    capture(&TestDatabase::new_postgres_source16(&url).await).await;
 }

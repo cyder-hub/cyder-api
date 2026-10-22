@@ -7,6 +7,7 @@ import type {
   FxRefreshResult,
   ManualFxRatePayload,
   ManualFxRateResult,
+  FxStatePair,
 } from "./types";
 
 export function getCurrentFxRates(signal?: AbortSignal): Promise<FxCurrentRates> {
@@ -18,13 +19,13 @@ export function getFxRateStatus(): Promise<FxRateStatus> {
 }
 
 export function getFxRateFacts(
-  cursor: { observedAt: number; id: number } | null = null,
+  cursor: { effectiveAt: number; id: number } | null = null,
   limit = 50,
 ): Promise<FxRateFactPage> {
   return request.get("/api/admin/fx-rates/facts", {
     params: {
       ...(cursor
-        ? { cursor_observed_at: cursor.observedAt, cursor_id: cursor.id }
+        ? { cursor_effective_at: cursor.effectiveAt, cursor_id: cursor.id }
         : {}),
       limit,
     },
@@ -42,11 +43,11 @@ export function recordManualFxRate(
 }
 
 export function configureAutomaticFxSource(
-  expectedRevision: number,
+  expected: FxStatePair,
   enabled: boolean,
 ): Promise<FxRefreshResult> {
   return request.put("/api/admin/fx-rates/automatic-source", {
-    expected_revision: expectedRevision,
+    ...expected,
     enabled,
   });
 }

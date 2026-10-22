@@ -102,16 +102,22 @@ async fn cancellation_contract(plan: bool) {
         .unwrap(),
     );
     let now = chrono::Utc::now().timestamp_millis();
-    let created = cyder_database::user_auth::UserAuthRepository::create_user(&runtime,
+    let (uid, publication_user) = if plan {
+        db.execute_batch(format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(101,'plan-owned','Plan',TRUE,0,{now},{now},'user',NULL,'00000000-0000-4000-8000-000000000001',0); INSERT INTO user_admission_policy VALUES(101,NULL,NULL,0,{now},{now}); INSERT INTO credit_account VALUES(101,'USD',0,0,0,0,{now});")).await.unwrap();
+        (101, 101)
+    } else {
+        let created = cyder_database::user_auth::UserAuthRepository::create_user(&runtime,
         cyder_database::user_auth::CreateAuthenticatedUserInput {
             username: "financial_owned_user".into(), nickname: "Owner".into(), currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
             password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
             credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: now,
         }).await.unwrap();
-    let user = UserRepository::get(&runtime, created.user_id)
-        .await
-        .unwrap();
+        let user = UserRepository::get(&runtime, created.user_id)
+            .await
+            .unwrap();
+        (user.user.id(), user.wallet.user_id())
+    };
     let publication = Arc::new(PublicationBarrier {
         inner: MemoryCreditRuntimeStore::default(),
         entered: Notify::new(),
@@ -145,20 +151,22 @@ async fn cancellation_contract(plan: bool) {
         chrono_tz::UTC,
         Arc::new(OperationAuditService::new(Arc::clone(&runtime))),
     );
-    let uid = user.user.id();
     let response = tokio::spawn(async move {
         if plan {
             service
-                .replace_plan_audited(
+                .save_plan_audited(
                     actor,
                     uid,
-                    0,
-                    CreditReplenishmentPlanPayload {
-                        mode: CreditReplenishmentMode::TopUpTo,
-                        interval: CreditReplenishmentInterval::Daily,
-                        grant_amount_micros: None,
-                        cap_amount_micros: None,
-                        target_amount_micros: Some(10),
+                    super::SaveUserPlanRequestV2 {
+                        expected_revision: None,
+                        initial_enabled: Some(true),
+                        plan: cyder_domain::credit::v2::CreditPlanInputV2 {
+                            mode: CreditReplenishmentMode::TopUpTo,
+                            interval: CreditReplenishmentInterval::Daily,
+                            grant_amount_micros: None,
+                            cap_amount_micros: None,
+                            target_amount_micros: Some(10),
+                        },
                     },
                 )
                 .await
@@ -216,15 +224,16 @@ async fn cancellation_contract(plan: bool) {
     .await
     .unwrap();
     assert_eq!(
-        UserRepository::get(&runtime, uid)
+        cyder_database::credit_account::v2::WalletRepositoryV2::get(&runtime, uid)
             .await
             .unwrap()
-            .available_amount_picos,
+            .amounts()
+            .available(),
         10_000_000
     );
     assert!(
         publication
-            .snapshot(user.account_id, chrono::Utc::now().timestamp_millis())
+            .snapshot(publication_user, chrono::Utc::now().timestamp_millis())
             .await
             .unwrap()
             .is_some()

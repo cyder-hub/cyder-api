@@ -60,7 +60,7 @@ pub(super) async fn contract(
     create["approval_ticket"] = json!(approval(router, admin, ADMIN_PASSWORD, "user_create").await);
     let created = call(router, admin, Method::POST, "/api/admin/user", create).await;
     let uid = created["user"]["id"].as_i64().unwrap();
-    let account = created["user"]["wallet"]["account_id"].as_i64().unwrap();
+    assert!(created["user"]["wallet"].get("account_id").is_none());
     let root = format!("/api/admin/user/{uid}");
     let key_path = format!("{root}/keys");
     let key_body = json!({"name":"private-key-name","description":"private-key-description","is_enabled":true,"expires_at":null});
@@ -309,7 +309,7 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(committed["created"], true);
-    assert_eq!(committed["applied_delta_micros"], 10);
+    assert_eq!(committed["applied_delta_picos"], "10000000");
     let before_replay = provider::records(url).len();
     let replay = call(
         router,
@@ -325,26 +325,26 @@ pub(super) async fn contract(
     zero["operation_id"] = json!(uuid::Uuid::new_v4().to_string());
     zero["operation"] = json!("SET_TO");
     assert_eq!(
-        call(router, admin, Method::POST, &wallet_path, zero).await["applied_delta_micros"],
-        0
+        call(router, admin, Method::POST, &wallet_path, zero).await["applied_delta_picos"],
+        "0"
     );
     assert_eq!(
         count(
             url,
             "credit_transaction",
-            &format!("credit_account_id={account} AND manager_operation_id IS NOT NULL")
+            &format!("user_id={uid} AND adjustment_operation_id IS NOT NULL")
         ),
         1
     );
     let plan_path = format!("{root}/plan");
-    let plan_body = json!({"expected_revision":0,"plan":{"mode":"TOP_UP_TO","interval":"DAILY","grant_amount_micros":null,"target_amount_micros":100,"cap_amount_micros":null}});
+    let plan_body = json!({"expected_revision":null,"initial_enabled":true,"plan":{"mode":"TOP_UP_TO","interval":"DAILY","grant_amount_micros":null,"target_amount_micros":100,"cap_amount_micros":null}});
     let plan = call(router, admin, Method::PUT, &plan_path, plan_body).await;
     assert_eq!(plan["enabled"], true);
     assert_eq!(
         count(
             url,
             "credit_transaction",
-            &format!("credit_account_id={account} AND replenishment_cycle_id IS NOT NULL")
+            &format!("user_id={uid} AND replenishment_cycle_id IS NOT NULL")
         ),
         1
     );
@@ -368,7 +368,7 @@ pub(super) async fn contract(
     execute(
         url,
         &format!(
-            "CREATE TRIGGER wallet_saved_fault AFTER INSERT ON credit_adjustment_receipt WHEN NEW.credit_account_id={account} BEGIN DELETE FROM user_admission_policy WHERE user_id={uid}; END;"
+            "CREATE TRIGGER wallet_saved_fault AFTER INSERT ON credit_adjustment_receipt WHEN NEW.user_id={uid} BEGIN DELETE FROM user_admission_policy WHERE user_id={uid}; END;"
         ),
     );
     let mut saved_adjustment = adjustment;
@@ -387,7 +387,7 @@ pub(super) async fn contract(
     assert_eq!(saved["code"], 1548);
     assert_eq!(saved["committed"], true);
     assert_eq!(saved["resource"]["user_id"], uid);
-    assert_eq!(saved["resource"]["id"], account);
+    assert!(saved["resource"].get("id").is_none());
     execute(url, "DROP TRIGGER wallet_saved_fault;");
     execute(url, &restore_policy);
     let committed = provider::records(url)

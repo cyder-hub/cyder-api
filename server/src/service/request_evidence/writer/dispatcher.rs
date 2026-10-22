@@ -77,13 +77,15 @@ impl BufferedSubmission {
             outcome,
             attempt_count,
             error_category,
+            false,
         );
         self.completed = true;
     }
 
-    pub(super) fn complete_inserted(
+    pub(super) fn complete_committed(
         mut self,
         attempt_count: u32,
+        already_persisted: bool,
     ) -> (
         SubmissionSequence,
         Arc<WriterShared>,
@@ -96,9 +98,14 @@ impl BufferedSubmission {
             self.phase,
             self.sequence,
             &self.request_id,
-            EvidenceSubmissionOutcome::Inserted,
+            if already_persisted {
+                EvidenceSubmissionOutcome::AlreadyPersisted
+            } else {
+                EvidenceSubmissionOutcome::Inserted
+            },
             attempt_count,
             None,
+            true,
         );
         self.completed = true;
         (sequence, shared, completion)
@@ -120,6 +127,7 @@ impl Drop for BufferedSubmission {
                 EvidenceSubmissionOutcome::Gap(EvidenceGapReason::WorkerPanicked),
                 0,
                 Some(EvidenceErrorCategory::Invariant),
+                false,
             );
         }
     }

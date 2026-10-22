@@ -303,7 +303,7 @@ async fn channels(db: TestDatabase) {
     close(&sender, &db).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 notifications database"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_real_channels_persist_independent_results() {
     channels(postgres_database().await).await;
 }
@@ -470,7 +470,7 @@ async fn restart(db: TestDatabase) {
     close(&restarted, &db).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 notifications database"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_expired_lease_restart_uses_finite_retry() {
     restart(postgres_database().await).await;
 }

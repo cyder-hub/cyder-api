@@ -29,8 +29,11 @@ use {
 };
 
 mod apply;
+mod capture_v22;
 
-pub(crate) use apply::{apply_request_patches, apply_request_patches_with_context};
+pub(crate) use apply::{
+    apply_request_patches, apply_request_patches_with_context, apply_request_patches_with_observer,
+};
 
 fn patch_error(message: impl Into<String>) -> ProxyError {
     ProxyError::gateway(
@@ -170,6 +173,10 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
     trace: &RuntimeRequestPatchTrace,
     evidence: &RequestEvidenceHandle,
 ) -> Result<bool, DiagnosticValidationError> {
+    let patch = capture_v22::capture(trace)?;
+    if !evidence.record_patch_evaluation_v22(patch) {
+        return Ok(false);
+    }
     let relevant_layer_count = trace
         .layers
         .iter()

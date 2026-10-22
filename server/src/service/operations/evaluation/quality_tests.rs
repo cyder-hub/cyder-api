@@ -1,27 +1,46 @@
 use super::*;
 #[path = "../../../../../crates/database/tests/fixtures/operations_statistics/mod.rs"]
 mod fixture;
-use cyder_database::{TestDatabase, terminal_v20::TerminalStoreV20};
+use cyder_database::{
+    TestDatabase,
+    terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
+    test_support::phase2_terminal as native,
+};
+use cyder_domain::cost::accounting::AccountingMode;
 use cyder_domain::{
     enums::ActualResponseMode,
     statistics::quality::{QualityHistogram, QualityPercentile},
 };
-use fixture::baseline::accounting::snapshot::{finance, rows};
+use fixture::baseline::accounting::snapshot::rows;
 
+async fn persist_quality(db: &TestDatabase, id: i64, duration: i64) {
+    let input = native::input(id, AccountingMode::CostOnly, None);
+    let mut graph = input.terminal().input().clone();
+    graph.artifacts.clear();
+    graph.record.total_duration_ms = duration;
+    graph.record.persisted_at = 100 + duration;
+    let value = native::rated_input(graph, input.usage().clone(), input.pricing().cloned());
+    TerminalStoreV22::persist(
+        db,
+        TerminalRequestInputV22::new(
+            value.terminal().clone(),
+            value.usage().clone(),
+            value.pricing().cloned().map(Box::new),
+            None,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+}
+fn native_finance(db: &TestDatabase) -> Vec<Vec<String>> {
+    ["SELECT CAST(request_record_id AS TEXT)||':'||COALESCE(CAST(cost_amount_picos AS TEXT),'UNKNOWN')||':'||billing_json AS value FROM request_record_data ORDER BY request_record_id",
+    "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id"].iter().map(|sql|rows(db,sql)).collect()
+}
 async fn raw_quality(db: &TestDatabase) {
-    let (_, sources) = fixture::install_21(db).await;
-    fixture::start(db).unwrap();
-    db.refresh_statistics_schema_boundary();
-    db.execute_batch("INSERT INTO model_billing_profile_version(id,profile_id,model_id,version_no,billing_mode,rate_card_id,created_at) VALUES(8002,30,10,2,'WALLET_AND_COST',100,2),(8003,40,20,2,'WALLET_AND_COST',600,2);").await.unwrap();
-    let mixed = sources.iter().find(|s| s.record_id == 1003).unwrap();
-    let scheduled = sources.iter().find(|s| s.record_id == 1004).unwrap();
+    native::seed(db, AccountingMode::CostOnly, false).await;
     for id in 4800..4824 {
-        let mut graph = fixture::transition::v19::mixed_input(db, mixed, scheduled, id).await;
-        graph.actual_response_mode = ActualResponseMode::NonStreaming.as_str().into();
-        graph.total_duration_ms = 61_000 + (id - 4800) * 100;
-        TerminalStoreV20::persist(db, fixture::native(graph, db))
-            .await
-            .unwrap();
+        persist_quality(db, id, 61_000 + (id - 4800) * 100).await;
     }
     // Current startup physically removes the derived state; only raw facts remain.
     let graph = fixture::login::source_graph(db);
@@ -33,7 +52,7 @@ async fn raw_quality(db: &TestDatabase) {
     ] {
         assert!(!graph.contains_key(table), "retired table remains: {table}");
     }
-    let before = finance(db);
+    let before = native_finance(db);
     let received = rows(
         db,
         "SELECT CAST(received_at AS TEXT) AS value FROM request_record WHERE record_id=4800",
@@ -44,7 +63,7 @@ async fn raw_quality(db: &TestDatabase) {
     let terminals = OperationsEvidenceRepository::received_terminals_with_budget(
         &db.runtime(),
         OperationsTerminalQuery {
-            start_ms: end - 300_000,
+            start_ms: end.saturating_sub(300_000).max(0),
             end_ms: end,
             after: None,
             limit: 500,
@@ -68,7 +87,7 @@ async fn raw_quality(db: &TestDatabase) {
     let scoped = OperationsEvidenceRepository::received_terminals_for_scope_with_budget(
         &db.runtime(),
         OperationsTerminalQuery {
-            start_ms: end - 300_000,
+            start_ms: end.saturating_sub(300_000).max(0),
             end_ms: end,
             after: None,
             limit: 500,
@@ -135,7 +154,7 @@ async fn raw_quality(db: &TestDatabase) {
     assert_eq!(result.evidence.affected_count, histogram.snapshot().count);
     assert!(result.evidence.sample_requests.len() <= 3);
     assert!(quantile.lower_ms > 1000);
-    assert_eq!(finance(db), before);
+    assert_eq!(native_finance(db), before);
     let mut changed = FactQualityJob::new(config, end).unwrap();
     assert!(
         !changed
@@ -143,12 +162,7 @@ async fn raw_quality(db: &TestDatabase) {
             .await
             .unwrap()
     );
-    let mut graph = fixture::transition::v19::mixed_input(db, mixed, scheduled, 4824).await;
-    graph.actual_response_mode = ActualResponseMode::NonStreaming.as_str().into();
-    graph.total_duration_ms = 62_000;
-    TerminalStoreV20::persist(db, fixture::native(graph, db))
-        .await
-        .unwrap();
+    persist_quality(db, 4824, 62_000).await;
     assert!(
         changed
             .advance(&db.runtime(), OperationsReadBudget::default())
@@ -170,8 +184,12 @@ async fn sqlite_quality_from_native_facts_keeps_scope_receipt_histogram_cancel_a
 #[ignore = "named loopback PostgreSQL 17 cyder_facts_notification_quality_test"]
 async fn postgres17_quality_from_native_facts_keeps_scope_receipt_histogram_cancel_and_generation()
 {
-    const NAME: &str = "cyder_facts_notification_quality_test";
-    let url = fixture::baseline::accounting::dedicated_postgres_url(NAME);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, NAME, "postgres");
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
+        "postgres",
+    );
     raw_quality(&TestDatabase::new_postgres(&url).await).await;
 }

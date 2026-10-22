@@ -18,7 +18,7 @@ use axum::{
 };
 use cyder_database::{
     TestDatabase,
-    query_v2::{QueryV2Repository, RequestCursorV2, RequestReadBoundaryV2},
+    query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22},
 };
 use cyder_domain::{
     channel::{
@@ -134,21 +134,16 @@ async fn openrouter_state(name: &str) -> Arc<crate::service::app_state::AppState
 
 async fn persisted_request_count(app_state: &crate::service::app_state::AppState) -> usize {
     app_state.flush_request_records().await;
-    QueryV2Repository::list_requests(
+    let page = RequestQueryRepositoryV22::list_numbered(
         app_state.database(),
-        RequestReadBoundaryV2 {
-            cutoff: RequestCursorV2 {
-                received_at: i64::MAX,
-                record_id: i64::MAX,
-            },
-            after: None,
-        },
+        RequestFiltersV22::default(),
+        i64::MAX,
+        1,
         100,
     )
     .await
-    .expect("request evidence list")
-    .items
-    .len()
+    .expect("native request evidence list");
+    usize::try_from(page.total).expect("bounded fixture count")
 }
 
 #[tokio::test]

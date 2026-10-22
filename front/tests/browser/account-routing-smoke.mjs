@@ -63,13 +63,22 @@ const server = createServer(async (request, response) => {
         "set-cookie": "cyder_test=admin; Path=/api/auth; HttpOnly; SameSite=Strict",
       });
     }
+    if (pathname === "/api/auth/reauth") {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const username = /Bearer access-(admin|alice)/.exec(request.headers.authorization ?? "")?.[1];
+      apiCalls.at(-1).scope = body.scope;
+      if (username !== "alice" || body.scope !== "change_password" || body.method !== "password" || body.password !== "test-password") return json(response, 403, null);
+      return json(response, 200, { approval_ticket: "self-alice-change-password", expires_in: 300 });
+    }
     if (pathname === "/api/me/password") {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString());
       const username = /Bearer access-(admin|alice)/.exec(request.headers.authorization ?? "")?.[1];
       apiCalls.at(-1).hasApproval = Object.hasOwn(body, "approval_ticket");
-      if (!username) return json(response, 401, null);
+      if (!username || body.approval_ticket !== "self-alice-change-password") return json(response, 401, null);
       return json(response, 200, { access_token: `access-${username}-changed`, subject: subjects[username] });
     }
     if (pathname === "/api/auth/totp/status") {
@@ -77,7 +86,7 @@ const server = createServer(async (request, response) => {
       return json(response, 200, { enabled: username === "admin" });
     }
     if (pathname === "/api/me/overview") return json(response, 200, {
-      balance: "0", currency: "USD", rate_limit_rpm: null, max_concurrent_requests: null,
+      balance_picos: "0", currency: "USD", rate_limit_rpm: null, max_concurrent_requests: null,
       key_count: 0, max_keys_per_user: 5, visible_provider_count: 0, visible_model_count: 0,
       browser_origin: null,
     });
@@ -95,16 +104,19 @@ const server = createServer(async (request, response) => {
       items: [
         { provider_id: 1, provider_key: "example", provider_name: "Example", model_id: 11, model_name: "Free model", direct_name: "example/free", direct_names: ["example/free"], logical_names: [], billing: "FREE", scenes: [{ scene: "CONVERSATION", status: "FREE" }] },
         { provider_id: 1, provider_key: "example", provider_name: "Example", model_id: 12, model_name: "Paid model", direct_name: "example/paid", direct_names: ["example/paid"], logical_names: [], billing: "PAID", scenes: [{ scene: "CONVERSATION", status: "METERED" }, { scene: "IMAGE_GENERATION", status: "METERED" }] },
-      ], total: 2, limit: 20, offset: 0, providers: [{ id: 1, key: "example", name: "Example" }], access_revision: 1,
+      ], total: 2, limit: 20, offset: 0, providers: [{ id: 1, key: "example", name: "Example" }], access_state_id: "synthetic-account-access-1",
     });
     if (pathname === "/api/me/models/12/prices") {
-      const item = (selector, flatAmount, spec = null) => ({ selector, charge_trigger: selector.kind === "REQUEST_COUNT" ? "UPSTREAM_SUCCESS" : null, pricing_quantity: selector.kind === "USAGE" && selector.key.measure === "TOKEN" ? 1_000_000 : 1, unit: "PRICED_QUANTITY", flat_amount: flatAmount, spec_dimensions: spec, spec_rows: spec ? [{ spec: { width: 1024, height: 1024, resolution_tier: null, quality: { namespace: "example", value: "HD" } }, amount: "0.5" }] : [], unmatched_spec_default_amount: null });
+      const item = (selector, flatAmount, spec = null) => ({ selector, charge_trigger: selector.kind === "REQUEST_COUNT" ? "UPSTREAM_SUCCESS" : null, unit: selector.kind === "USAGE" && selector.key.measure === "TOKEN" ? "MILLION_TOKENS" : "ITEM", flat_amount_picos: flatAmount, spec_dimensions: spec, spec_rows: spec ? [{ spec: { width: 1024, height: 1024, resolution_tier: null, quality: { namespace: "example", value: "HD" } }, amount_picos: "500000000000" }] : [], unmatched_spec_default_amount_picos: null });
       const quoted = { currency: "USD", rate_card_version_id: 1, rate_card_effective_from: 0, schedule_version_id: null, selected_profile: "STANDARD", adjustment_factor_ppm: null, valid_until: null };
-      return json(response, 200, { model_id: 12, quoted_at: Date.now(), access_revision: 1, scenes: [
-        { ...quoted, scene: "CONVERSATION", status: "METERED", tier_basis: null, bands: [{ min_basis_quantity: 0, items: [item({ kind: "REQUEST_COUNT" }, "0.1"), item({ kind: "USAGE", key: { scope: "COMPONENT", purpose: "STANDARD", cache: "UNCACHED", modality: "TEXT", direction: "INPUT", measure: "TOKEN" } }, "0.2")] }] },
-        { ...quoted, scene: "IMAGE_GENERATION", status: "METERED", tier_basis: null, bands: [{ min_basis_quantity: 0, items: [item({ kind: "USAGE", key: { scope: "COMPONENT", purpose: "FINAL_IMAGE", cache: "NOT_APPLICABLE", modality: "IMAGE", direction: "OUTPUT", measure: "IMAGE" } }, null, { pixel_size: true, resolution_tier: false, quality: true })] }] },
+      return json(response, 200, { model_id: 12, quoted_at: Date.now(), access_state_id: "synthetic-account-access-1", scenes: [
+        { ...quoted, scene: "CONVERSATION", status: "METERED", tier_basis: null, bands: [{ min_basis_quantity: "0", items: [item({ kind: "REQUEST_COUNT" }, "100000000000"), item({ kind: "USAGE", key: { scope: "COMPONENT", purpose: "STANDARD", cache: "UNCACHED", modality: "TEXT", direction: "INPUT", measure: "TOKEN" } }, "200000000000")] }] },
+        { ...quoted, scene: "IMAGE_GENERATION", status: "METERED", tier_basis: null, bands: [{ min_basis_quantity: "0", items: [item({ kind: "USAGE", key: { scope: "COMPONENT", purpose: "FINAL_IMAGE", cache: "NOT_APPLICABLE", modality: "IMAGE", direction: "OUTPUT", measure: "IMAGE" } }, null, { pixel_size: true, resolution_tier: false, quality: true })] }] },
       ] });
     }
+    if (pathname.startsWith("/api/admin/") && (pathname.endsWith("/list") || pathname === "/api/admin/provider/channel-definitions")) return json(response, 200, []);
+    if (["/api/admin/user", "/api/admin/user-groups"].includes(pathname)) return json(response, 200, { items: [], total: 0, limit: 25, offset: 0 });
+    if (pathname === "/api/admin/user-groups/default") return json(response, 200, { revision: 0, group_id: null });
     if (pathname.startsWith("/api/admin/")) return json(response, 200, {});
     return json(response, 404, null);
   }
@@ -198,7 +210,10 @@ try {
     throw new Error(`Timeout: ${label}; URL: ${await evaluate("location.href")}; body: ${await evaluate("document.body?.innerText.slice(0, 700)")}; sheet: ${await evaluate("document.querySelector('[data-slot=sheet-content]')?.outerHTML.slice(0, 700)")}; toggle: ${await evaluate("document.querySelector('button[aria-label=\"Toggle Sidebar\"]')?.outerHTML.slice(0, 300)")}`);
   };
   const navigate = async (path) => cdp.send("Page.navigate", { url: `http://127.0.0.1:${appPort}${path}` });
-  const selectTab = async (index) => evaluate(`document.querySelectorAll('[role=tab]')[${index}].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))`);
+  const selectTab = async (index) => {
+    await waitFor(`Boolean(document.querySelectorAll('[role=tab]')[${index}])`, `navigation tab ${index} rendered`);
+    await evaluate(`document.querySelectorAll('[role=tab]')[${index}].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))`);
+  };
   const login = async (username) => {
     await waitFor("Boolean(document.querySelector('input[autocomplete=username]'))", "login form");
     assert.equal(await evaluate(`(() => {
@@ -222,11 +237,12 @@ try {
   assert.equal(apiCalls.some((call) => call.path.startsWith("/api/admin/")), false, "personal page must not call management APIs");
   await navigate("/app/account/models");
   await waitFor("document.querySelectorAll('[data-self-models] article').length === 2", "personal model cards");
-  assert.equal(await evaluate("[...document.querySelectorAll('[data-self-models] article')][0].textContent.includes('Price details')"), false, "free model has no price entry");
+  assert.equal(await evaluate("[...document.querySelectorAll('[data-self-models] article')][0].textContent.includes('Price details')"), true, "free model retains the main-call and independent tool price explanation");
   assert.equal(await evaluate("[...document.querySelectorAll('[data-self-models] article')][1].textContent.includes('Price details')"), true, "paid model keeps price entry");
   await evaluate("[...document.querySelectorAll('[data-self-models] article')][1].querySelector('button[aria-expanded]').click()");
   await waitFor("document.querySelectorAll('[data-self-price-matrix]').length === 2", "readable self price matrices");
-  assert.equal(await evaluate("(() => { const text = document.querySelector('[data-slot=popover-content]').innerText; return text.includes('Uncached input text tokens') && text.includes('Final output images') && text.includes('1024×1024') && text.includes('0.2 USD') && !text.includes('measure:') && !text.includes('kind:'); })()"), true, "prices use labels and exact amounts instead of raw selector objects");
+  const priceText = await evaluate("document.querySelector('[data-slot=popover-content]').innerText");
+  assert.ok(priceText.includes("Uncached input text tokens") && priceText.includes("Final output images") && priceText.includes("1024×1024") && priceText.includes("USD 0.2") && !priceText.includes("measure:") && !priceText.includes("kind:"), `prices use labels and exact amounts: ${priceText}`);
   await navigate("/app/account/profile");
   await waitFor("location.pathname === '/app/account/profile' && document.body.innerText.includes('Alice')", "ordinary profile");
   await evaluate("[...document.querySelectorAll('button')].find((node) => node.textContent.trim() === 'Change password').click()");
@@ -241,7 +257,8 @@ try {
   await delay(50);
   await evaluate("[...document.querySelectorAll('[role=dialog] button')].find((node) => node.textContent.trim() === 'Change password').click()");
   for (let attempt = 0; attempt < 100 && !apiCalls.some((call) => call.path === "/api/me/password"); attempt += 1) await delay(100);
-  assert.equal(apiCalls.find((call) => call.path === "/api/me/password")?.hasApproval, false, "ordinary password change must not use an administrator ticket");
+  assert.equal(apiCalls.find((call) => call.path === "/api/auth/reauth")?.scope, "change_password", "ordinary password change uses its own personal scope");
+  assert.equal(apiCalls.find((call) => call.path === "/api/me/password")?.hasApproval, true, "ordinary password change includes its own verified personal ticket");
   await waitFor("!document.querySelector('[role=dialog]')", "self-password dialog closes");
   await navigate("/app/admin/dashboard");
   await waitFor("location.pathname === '/app/forbidden' && document.body.innerText.includes('403')", "ordinary management denial");

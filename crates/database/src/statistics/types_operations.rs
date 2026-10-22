@@ -43,6 +43,7 @@ pub struct StatisticsOperationsQuery {
     pub plan: OperationsComparisonPlan,
     pub page: StatisticsOperationsPage,
     pub order: StatisticsOperationsOrder,
+    pub include_usage_details: bool,
 }
 
 impl StatisticsOperationsQuery {

@@ -1,3 +1,4 @@
+use cyder_database::user::Source28UserRepository;
 use cyder_database::{
     TestDatabase,
     user_admission_policy::{
@@ -116,7 +117,7 @@ async fn policy_validation_and_overflow(db: TestDatabase) {
 async fn account_snapshot_requires_persisted_policy(db: TestDatabase) {
     use cyder_database::user::{CreateUserInput, UserRepository, UserRepositoryError};
     use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
-    let created = UserRepository::create_with_account(
+    let created = UserRepository::create_source28_with_account(
         &db.runtime(),
         CreateUserInput {
             username: "account_policy".into(),
@@ -128,7 +129,7 @@ async fn account_snapshot_requires_persisted_policy(db: TestDatabase) {
     )
     .await
     .unwrap();
-    let stored = UserRepository::get(&db.runtime(), created.user.id())
+    let stored = UserRepository::get_retiring_source28(&db.runtime(), created.user.id())
         .await
         .unwrap();
     assert_eq!(stored, created);
@@ -144,7 +145,7 @@ async fn account_snapshot_requires_persisted_policy(db: TestDatabase) {
     .await
     .unwrap();
     assert!(matches!(
-        UserRepository::get(&db.runtime(), created.user.id()).await,
+        UserRepository::get_retiring_source28(&db.runtime(), created.user.id()).await,
         Err(UserRepositoryError::Inconsistent)
     ));
     db.runtime().close_and_drain().await;
@@ -164,7 +165,7 @@ async fn coordinated_updates_and_creation_rollback(db: TestDatabase) {
         created_at: NOW,
     };
     let runtime = db.runtime();
-    let initial = UserRepository::create_with_account(&runtime, create("coordinated"))
+    let initial = UserRepository::create_source28_with_account(&runtime, create("coordinated"))
         .await
         .unwrap();
     let user = initial.user.id();
@@ -175,27 +176,46 @@ async fn coordinated_updates_and_creation_rollback(db: TestDatabase) {
         max_concurrent_requests: None,
         expected_policy_revision,
     };
-    let limits_changed =
-        UserRepository::update(&runtime, user, 0, NOW + 1, draft("coordinated", 1, Some(2)))
-            .await
-            .unwrap();
+    let limits_changed = Source28UserRepository::update(
+        &runtime,
+        user,
+        0,
+        NOW + 1,
+        draft("coordinated", 1, Some(2)),
+    )
+    .await
+    .unwrap();
     assert_eq!(limits_changed.user, initial.user);
     assert!(limits_changed.changed);
     assert_eq!(limits_changed.admission_policy.revision(), 2);
     let (one, two) = tokio::join!(
-        UserRepository::update(&runtime, user, 0, NOW + 2, draft("One", 2, Some(5))),
-        UserRepository::update(&runtime, user, 0, NOW + 2, draft("Two", 2, Some(10))),
+        Source28UserRepository::update(&runtime, user, 0, NOW + 2, draft("One", 2, Some(5))),
+        Source28UserRepository::update(&runtime, user, 0, NOW + 2, draft("Two", 2, Some(10))),
     );
     assert_eq!(usize::from(one.is_ok()) + usize::from(two.is_ok()), 1);
-    let current = UserRepository::get(&runtime, user).await.unwrap();
+    let current = UserRepository::get_retiring_source28(&runtime, user)
+        .await
+        .unwrap();
     assert_eq!(current.user.revision(), 1);
     assert_eq!(current.admission_policy.revision(), 3);
     assert!(matches!(
-        UserRepository::update(&runtime, user, 1, NOW + 3, draft("Must roll back", 2, None)).await,
+        Source28UserRepository::update(
+            &runtime,
+            user,
+            1,
+            NOW + 3,
+            draft("Must roll back", 2, None)
+        )
+        .await,
         Err(UserRepositoryError::Admission(Error::RevisionConflict))
     ));
-    assert_eq!(UserRepository::get(&runtime, user).await.unwrap(), current);
-    let noop = UserRepository::update(
+    assert_eq!(
+        UserRepository::get_retiring_source28(&runtime, user)
+            .await
+            .unwrap(),
+        current
+    );
+    let noop = Source28UserRepository::update(
         &runtime,
         user,
         1,
@@ -210,7 +230,7 @@ async fn coordinated_updates_and_creation_rollback(db: TestDatabase) {
     .unwrap();
     assert!(!noop.changed);
     assert_eq!(noop.admission_policy, current.admission_policy);
-    let disabled = UserRepository::update(
+    let disabled = Source28UserRepository::update(
         &runtime,
         user,
         1,
@@ -230,7 +250,7 @@ async fn coordinated_updates_and_creation_rollback(db: TestDatabase) {
     assert_eq!(disabled.user.revision(), 2);
     assert_eq!(disabled.admission_policy, current.admission_policy);
     assert_eq!(
-        UserRepository::get(&runtime, user)
+        UserRepository::get_retiring_source28(&runtime, user)
             .await
             .unwrap()
             .available_amount_picos,
@@ -248,7 +268,7 @@ async fn coordinated_updates_and_creation_rollback(db: TestDatabase) {
     };
     db.execute_batch(abort).await.unwrap();
     assert!(
-        UserRepository::create_with_account(&runtime, create("rollback_policy"))
+        UserRepository::create_source28_with_account(&runtime, create("rollback_policy"))
             .await
             .is_err()
     );

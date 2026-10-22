@@ -224,9 +224,16 @@
     "copied": "Copied.",
     "copyFailed": "Could not copy. Select and copy the secret manually.",
     "secretAcknowledge": "I have saved the secret",
-    "childSaved": "Command saved for resource {id}. Read back current state before a new command.",
-    "childSavedReadFailed": "Command saved for resource {id}, but current state could not be read. Check again before a new command.",
-    "savedKeySecretUnavailable": "The Key was saved, but its one-time secret was not received. Read its current state, then explicitly rotate it if you need a new secret."
+    "childSaved": "Command saved. Read back current state before a new command.",
+    "childSavedReadFailed": "Command saved, but current state could not be read. Check again before a new command.",
+    "savedKeySecretUnavailable": "The Key was saved, but its one-time secret was not received. Read its current state, then explicitly rotate it if you need a new secret.",
+    "enablePlan": "Enable plan",
+    "planEnabled": "Plan enabled.",
+    "planUserDisabled": "This User is disabled, so the plan is not scheduled. Re-enabling handles only the unprocessed current period.",
+    "planEnableHelp": "Enabling processes the unhandled current period only when the User is also enabled. Past periods are not replayed.",
+    "planSaveHelp": "Saving updates the rule and preserves the switch. A new plan is saved disabled and can then be enabled separately.",
+    "adjustmentDelta": "Actual adjustment delta",
+    "adjustmentHistoricalResult": "Historical balance after this adjustment"
   },
   "rateCardV3": {
     "scheduleTitle": "Shared pricing schedule",
@@ -928,7 +935,7 @@
     "title": "FX Rates",
     "description": "Operate the immutable exchange-rate facts used by METERED settlement and inspect the server-owned source health.",
     "current": {
-      "title": "Current USD rates",
+      "title": "Current USD/CNY rate",
       "description": "Server-selected USD pairs use only facts valid at the current time. Select a value to inspect its exact ratio and immutable fact.",
       "asOf": "Selected at {time}",
       "available": "Available",
@@ -937,12 +944,9 @@
       "clickForExact": "Select for exact ratio and fact",
       "exactRate": "Exact {pair} ratio {ratio}",
       "exactRatio": "Exact normalized ratio",
-      "observedAt": "Observed",
       "effectiveAt": "Effective",
       "source": "Source",
-      "derivation": "Derivation",
       "viewFact": "Open fact #{id}",
-      "history": "Recent valid facts ({count})",
       "loadFailed": "Current FX rates are unavailable. Retry to load the server-selected values."
     },
     "status": {
@@ -951,17 +955,22 @@
       "loadFailed": "Failed to load FX source status: {error}",
       "mode": "Mode",
       "provider": "Provider",
-      "lastSuccess": "Last success",
+      "lastSuccess": "Last success in this process",
       "age": "Server-reported age",
       "providerDate": "Provider date",
       "fetchedAt": "Fetched at",
       "activeFact": "Active fact",
-      "lastError": "Last fetch result"
+      "lastError": "Last fetch result",
+      "lastAttempt": "Last attempt in this process"
     },
     "health": {
       "MISSING": {
         "label": "Missing",
-        "description": "No immutable FX fact is available. METERED requests that need conversion are blocked."
+        "description": "No valid USD/CNY fact is available. Model dispatch is blocked."
+      },
+      "NOT_REFRESHED": {
+        "label": "Not refreshed in this process",
+        "description": "Persistent rates survive restarts. Refresh status describes this process only."
       },
       "HEALTHY": {
         "label": "Healthy",
@@ -977,7 +986,7 @@
       },
       "MANUAL_OVERRIDE": {
         "label": "Manual override",
-        "description": "A manual observation is active. Review its evidence and restore automatic refresh when appropriate."
+        "description": "The current rate comes from a manual fact."
       },
       "DISABLED": {
         "label": "Automatic disabled",
@@ -989,98 +998,51 @@
       "automatic": "Automatic",
       "disabled": "Automatic disabled"
     },
-    "age": {
-      "minutes": "{count} min",
-      "hours": "{count} hr",
-      "days": "{count} days"
-    },
     "manual": {
       "action": "Record manual rate",
       "title": "Record manual FX rate",
-      "description": "Append direct and inverse immutable facts. This is an operator evidence command, not an edit to history.",
-      "base": "Base currency",
-      "quote": "Quote currency",
-      "rate": "Rate",
-      "rateHelp": "Enter how many {quote} equal 1 {base}, with up to 12 decimal places.",
-      "reason": "Evidence reason",
-      "operationId": "Idempotency operation ID",
+      "description": "Save a USD/CNY fact and disable automatic updates. Historical facts remain unchanged.",
+      "rate": "CNY per 1 USD",
+      "rateHelp": "Enter CNY per 1 USD, with up to 12 decimal places.",
+      "reason": "Reason (optional, up to 500 characters)",
       "submit": "Record facts",
-      "success": "The manual FX observation was recorded.",
-      "replayed": "The server confirmed the previously recorded manual observation."
+      "success": "Manual rate saved.",
+      "replayed": "The requested rate is already saved.",
+      "reviewCurrent": "Accept current state and keep draft"
     },
     "validation": {
-      "CURRENCY_REQUIRED": "Enter both currency codes.",
-      "CURRENCY_INVALID": "Currency codes must contain exactly three ASCII letters.",
-      "PAIR_SAME": "Base and quote currencies must be different.",
       "RATE_REQUIRED": "Enter a rate.",
       "RATE_INVALID": "Use a plain positive decimal without signs, separators, or exponents.",
       "RATE_TOO_PRECISE": "The rate may contain at most 12 decimal places.",
       "RATE_TOO_LARGE": "The scaled rate exceeds the supported positive integer range.",
       "RATE_POSITIVE": "The rate must be greater than zero.",
-      "REASON_REQUIRED": "Enter an evidence reason.",
-      "REASON_TOO_LONG": "The evidence reason must be 500 characters or fewer."
+      "REASON_TOO_LONG": "The evidence reason must be 500 characters or fewer.",
+      "STATE_REQUIRED": "Load valid FX state first."
     },
     "automatic": {
       "title": "Automatic source",
-      "description": "ECB is the only registered adapter. Its endpoint and normalization rules are fixed by the server; no arbitrary URL is accepted.",
+      "description": "Fetch USD/CNY from ECB. Enabling refreshes immediately and retains the saved rate if fetching fails.",
       "enable": "Enable ECB",
       "disable": "Disable ECB",
       "refresh": "Refresh now",
       "revision": "Current source revision: {revision}",
       "refreshSuccess": "The ECB refresh completed and the server state was reloaded.",
       "refreshFailed": "The ECB refresh completed with a safe failure: {error}",
-      "disabledSuccess": "The automatic FX source is disabled."
-    },
-    "backfill": {
-      "title": "Historical USD cost backfill",
-      "description": "Create missing USD facts for historical request costs using the frozen historical FX rules. One server-owned run is tracked here and can be checked again after closing this view.",
-      "start": "Run historical backfill",
-      "runAgain": "Run again",
-      "tracking": "Tracking run",
-      "loading": "Loading backfill status...",
-      "updated": "Updated {time}",
-      "finished": "Finished {time}",
-      "scanned": "Scanned",
-      "succeeded": "Created",
-      "skipped": "Skipped",
-      "failed": "Failed",
-      "failureCode": "Safe failure code: {code}",
-      "status": {
-        "RUNNING": "Running",
-        "COMPLETED": "Completed",
-        "INTERRUPTED": "Interrupted",
-        "FAILED": "Failed"
-      },
-      "errors": {
-        "alreadyRunning": "A historical backfill is already running. The current run status is shown below.",
-        "noWork": "There are no historical USD gaps to fill.",
-        "shuttingDown": "The gateway is shutting down. Try again after it is ready.",
-        "unknown": "The historical backfill could not start. Current facts were not changed."
-      }
+      "disabledSuccess": "The automatic FX source is disabled.",
+      "discarded": "State changed; the outdated refresh result was discarded. Review current state.",
+      "unchanged": "Automatic update settings already match the request."
     },
     "facts": {
       "title": "Immutable FX facts",
-      "description": "Descending keyset history from manual and ECB observations. Facts are read-only.",
+      "description": "Read-only manual and ECB facts, ordered by effective time.",
       "empty": "No FX facts have been recorded.",
       "loadFailed": "Failed to load FX facts: {error}",
       "loadMore": "Load older facts",
       "pair": "Pair / fact",
-      "source": "Source / kind",
+      "source": "Source",
       "ratio": "Normalized ratio",
-      "derivation": "Derivation",
-      "observed": "Observation times",
       "reason": "Evidence",
-      "providerDate": "Provider date",
-      "publishedAt": "Published at",
-      "fetchedAt": "Fetched at",
-      "publishedShort": "Published",
-      "fetchedShort": "Fetched",
-      "parents": "Parent facts: {ids}"
-    },
-    "derivation": {
-      "DIRECT": "Direct",
-      "INVERSE": "Inverse",
-      "CROSS": "Cross rate"
+      "providerDate": "Provider date"
     },
     "providerErrors": {
       "PROVIDER_REGISTRY_INVALID": "The registered provider configuration is unavailable.",
@@ -1097,16 +1059,27 @@
       "PARSE_LIMIT": "The provider dataset exceeded the normalization limit.",
       "PARSE_RATE": "The provider dataset contained an invalid rate.",
       "PARSE_TARGET_MISSING": "The provider dataset omitted a required target currency.",
-      "NORMALIZE_OBSERVATION": "The provider observation could not be normalized.",
-      "UNKNOWN": "The automatic provider failed with a safe internal category."
+      "UNKNOWN": "The automatic provider failed with a safe internal category.",
+      "NORMALIZE_FACT": "The provider rate could not be normalized.",
+      "PERSISTENCE": "The rate could not be persisted. The previous valid fact is retained."
     },
     "errors": {
       "sourceSavedFollowupFailed": "Source settings saved. The follow-up failed; inspect the current status before retrying.",
       "validation": "The FX command was rejected. Review the entered values.",
-      "conflictReloaded": "The FX source changed or this operation ID conflicted. Current server state was reloaded; review and submit a new intent.",
+      "conflictReloaded": "FX state changed and was reloaded. Review the current value and explicitly confirm before submitting again. The draft was not replayed.",
       "refreshInProgress": "An FX refresh is already in progress. Current status was reloaded.",
       "unavailable": "The FX operation is temporarily unavailable. Current facts remain unchanged.",
       "unknown": "The FX operation failed without changing the displayed facts."
+    },
+    "availability": {
+      "initialize": "Initialize USD/CNY with an automatic fetch or manual rate before dispatching model requests.",
+      "retainedAfterFailure": "The last refresh failed. The retained valid rate remains usable for model requests.",
+      "notRefreshed": "This process has not refreshed yet. The saved valid rate remains usable.",
+      "ready": "A valid rate is available for model requests."
+    },
+    "sources": {
+      "ECB": "European Central Bank (ECB)",
+      "MANUAL": "Manual"
     }
   },
   "costPage": {
@@ -1619,7 +1592,7 @@
       "title": "Cost Analysis"
     },
     "fx": {
-      "lastObserved": "Last observed"
+      "currentEffective": "Current rate effective time"
     },
     "portable": {
       "title": "Export and import",
@@ -1699,7 +1672,11 @@
       "showFilters": "Show filters",
       "hideFilters": "Hide filters",
       "summaryActive": "{count} filters active.",
-      "summaryAll": "All request records, no filters applied."
+      "summaryAll": "All request records, no filters applied.",
+      "moneyMetricLabel": "Money basis",
+      "adjustmentLabel": "Pricing Adjustment applied",
+      "amountMinLabel": "Minimum original amount",
+      "amountMaxLabel": "Maximum original amount"
     },
     "table": {
       "model": "Model",
@@ -2437,7 +2414,12 @@
         "generate_content": "Generate Content",
         "count_tokens": "Count Tokens",
         "openai_embeddings": "OpenAI Embeddings",
-        "rerank": "Rerank"
+        "rerank": "Rerank",
+        "ADMISSION": "Admission",
+        "PARSE": "Parse",
+        "PRE_DISPATCH": "Before dispatch",
+        "UPSTREAM": "Upstream",
+        "DOWNSTREAM_DELIVERY": "Downstream delivery"
       },
       "lifecycle": {
         "title": "Lifecycle",
@@ -3805,7 +3787,9 @@
       },
       "grantAmount": "Grant amount",
       "capAmount": "Balance cap",
-      "targetAmount": "Target balance"
+      "targetAmount": "Target balance",
+      "noCap": "Unlimited",
+      "capHelp": "Leave blank for no cap. It may be below the grant; the posted amount uses the balance at execution."
     }
   },
   "accessControlPage": {
@@ -4796,7 +4780,8 @@
     "timingMetric": {
       "ttft": "TTFT {value}",
       "tps": "TPS {value}",
-      "total": "Total {value}"
+      "total": "Total {value}",
+      "approximateTps": "≈{value} tokens/s"
     },
     "pageCount": "{count} requests on this page",
     "previous": "Previous",
@@ -5416,7 +5401,7 @@
     "empty": "No records in this period",
     "loadFailed": "Could not load statistics. Please retry.",
     "optionsFailed": "Could not load historical options. Please retry.",
-    "building": "History is being rebuilt. Known results are lower bounds; the complete trend is unavailable.",
+    "building": "The fact query did not complete. Retry the read.",
     "lagging": "Recent facts are still being aggregated; known results may update.",
     "evidenceHelp": "Only your historical requests are counted. Tokens use whole-request totals; wallet amounts show actual debits. ≥ marks a known lower bound. Unknown values appear as gaps. Both groupings share the same totals and trend.",
     "presets": {
@@ -5518,6 +5503,23 @@
       "MANUAL_DEDUCT": "Manual deduction",
       "MANUAL_SET": "Balance-setting difference",
       "COST_DEBIT": "Request debit"
+    },
+    "cycles": {
+      "title": "Replenishment cycles",
+      "failed": "Could not load cycles. Please retry.",
+      "empty": "No posted replenishment cycles. Zero grants do not create cycle records.",
+      "executedAt": "Executed at",
+      "balanceBefore": "Balance before execution",
+      "ruleVersion": "Rule version",
+      "bounds": "Period bounds",
+      "reason": "Execution reason",
+      "period": "Local period",
+      "amount": "Posted amount",
+      "reasons": {
+        "SCHEDULED": "Scheduled",
+        "PLAN_ENABLED": "Plan enabled",
+        "USER_ENABLED": "User re-enabled"
+      }
     }
   },
   "selfConnection": {
@@ -5890,8 +5892,8 @@
       "LOGICAL": "Logical model"
     },
     "requestScope": "Each request is counted once. Usage and money include all its components.",
-    "componentScope": "Only matching execution components are aggregated. Provider and physical model must match the same component.",
-    "walletScope": "Wallet debits belong to whole requests. Select valuation or upstream cost before viewing components.",
+    "componentScope": "Aggregate matching primary or tool contributions. Provider and physical model must match the same owner. Only primaries count requests; tools add no calls.",
+    "walletScope": "Actual wallet debits come from posted charges; owner view shows saved primary/tool USD shares without independent tool charges.",
     "moneyDefinitions": {
       "VALUATION": "User valuation: usage valued at the applicable price, independent of posted wallet debits.",
       "COST": "Upstream cost: immutable cost facts, independent of the user charge.",
@@ -5949,9 +5951,7 @@
     "overflow": "Histogram overflow; lower bound only",
     "samples": "Valid {valid} · Missing {missing} · Inapplicable {na}",
     "quantileDefinition": "P95/P99 are approximate bucket ranges from a versioned histogram. Low samples and overflow are labeled separately.",
-    "outputRate": "Gateway-observed output rate",
-    "outputRateDefinition": "Successful streaming conversation primaries only: total complete text output tokens divided by total valid first-token-to-terminal intervals. Tools, non-streaming responses, and missing samples are not inferred.",
-    "cacheDefinition": "Cache-read tokens divided by total input tokens in valid components; this is a token ratio, not a request hit rate.",
+    "cacheDefinition": "Σ cache-read tokens / Σ input tokens from the same eligible requests, including failures, cancellations and known zero. Percentages are never summed or averaged.",
     "originalCurrencies": "Original amounts by currency",
     "affectedRequests": "Distinct requests with gaps",
     "affectedComponents": "Distinct components with gaps",
@@ -5962,11 +5962,7 @@
     "gapKinds": {
       "unpriced": "Unpriced",
       "unknown_usage": "Unknown usage",
-      "missing_fx": "Missing FX",
-      "pending_settlement": "Pending settlement",
-      "uncertain_settlement": "Uncertain settlement",
-      "pending_projection": "Pending projection",
-      "unclassified_policy": "Unclassified policy"
+      "uncertain_settlement": "Incompletely settled"
     },
     "order": "Shared order",
     "sharedModelPage": "All three charts share this model page and order. Whole-period totals are aggregated independently of the page.",
@@ -6054,7 +6050,7 @@
     "comparisonTab": "Comparison",
     "qualityTab": "Quality",
     "moneyTab": "Money coverage",
-    "involvedRequests": "Involved requests",
+    "involvedRequests": "Primary requests",
     "components": "Execution components",
     "errors": "Errors",
     "cancelled": "Cancelled"
@@ -6382,6 +6378,120 @@
       "ACCESS": "The administrator session is no longer authorized.",
       "UNAVAILABLE": "Logs are temporarily unavailable. Try again.",
       "INVALID_FILE": "The download was incomplete or invalid. Try again."
+    }
+  },
+  "recordV22": {
+    "retiredFilters": "This link uses retired filters. Reset the filters to run a new query.",
+    "money": {
+      "valuation": "Valuation",
+      "cost": "Cost",
+      "wallet": "Actual wallet debit"
+    },
+    "metrics": {
+      "VALUATION": "Valuation",
+      "COST": "Cost",
+      "WALLET_DEBIT": "Actual wallet debit"
+    },
+    "status": {
+      "RATED": "Rated",
+      "PARTIALLY_RATED": "Partially rated",
+      "UNRATED": "Unrated",
+      "RATING_FAILED": "Rating failed",
+      "NOT_BILLABLE": "Not applicable",
+      "NOT_REQUIRED": "Settlement not required",
+      "SETTLED": "Settled",
+      "PARTIALLY_SETTLED": "Partially settled",
+      "UNSETTLED": "Unsettled"
+    },
+    "owners": {
+      "primary": "Primary model",
+      "tool": "Image tool"
+    },
+    "issues": {
+      "COMPONENT_MISMATCH": "Owner evidence mismatch",
+      "MISSING_BINDING": "Saved price binding unavailable",
+      "MISSING_PRICE": "Applicable price unavailable",
+      "UNKNOWN_SPEC": "Unknown image specification",
+      "UNMATCHED_SPEC": "No price for the image specification",
+      "TIER_BASIS_UNKNOWN": "Unknown tier basis",
+      "IMAGE_QUANTITY_CONFLICT": "Conflicting image quantities",
+      "USAGE_CONFLICT": "Conflicting usage evidence",
+      "OVERFLOW": "Amount or quantity overflow"
+    },
+    "imageClasses": {
+      "PREVIEW": "Preview image",
+      "FINAL": "Final image",
+      "THOUGHT": "Reasoning image"
+    },
+    "quantity": "Observed quantity",
+    "detailUsage": "Detail evidence",
+    "unknownReason": "Usage unavailable",
+    "unknownQuantity": "Unknown",
+    "noSavedPrice": "No saved price",
+    "unknownAmount": "Unknown amount",
+    "materialized": "Downstream image formed",
+    "notMaterialized": "Downstream image not formed",
+    "savedPriceEvidence": "Price evidence",
+    "rateVersion": "Rate Card version {id}",
+    "adjustment": "Pricing Adjustment {id}",
+    "scheduleVersion": "Calendar version {id}",
+    "inconsistentEvidence": "Saved prices and subtotals disagree. The amount cannot be explained.",
+    "savedOnly": "Subtotals use saved prices and factors. Partial totals include known contributions; a zero debit does not imply complete settlement.",
+    "upstreamReportedModel": "Upstream reported model",
+    "usageStatus": "Usage status",
+    "usageStatuses": {
+      "FINAL_COMPLETE": "Final complete",
+      "FINAL_PARTIAL": "Final partial",
+      "NON_FINAL": "Non-final observation"
+    },
+    "terminalStage": "Terminal stage",
+    "httpStatus": "Downstream HTTP status",
+    "upstreamMethod": "Upstream method",
+    "requestContract": "Request contract",
+    "downstreamUrl": "Downstream URL",
+    "upstreamUrl": "Actual upstream URL",
+    "patch": "Request Patch",
+    "plannedRules": "Planned rules: {count}",
+    "overrides": "Overrides: {count}",
+    "conflicts": "Conflicts: {count}",
+    "failedRule": "Failed rule: version {version} / ordinal {ordinal}",
+    "patchStatuses": {
+      "NOT_NEEDED": "Not needed",
+      "NOT_APPLIED": "Not applied",
+      "APPLIED": "Applied",
+      "FAILED": "Failed"
+    },
+    "patchIssues": {
+      "UNSUPPORTED_REQUEST_CONTRACT": "Unsupported request contract",
+      "DUPLICATE_SCOPE": "Duplicate scope",
+      "INVALID_RULES": "Invalid rules",
+      "CONFLICT": "Rule conflict"
+    },
+    "fxOverflow": "Conversion overflow: {use}",
+    "fxUses": {
+      "TOOL_TO_PRICING": "Tool valuation",
+      "PRIMARY_TO_WALLET": "Primary wallet",
+      "TOOL_TO_WALLET": "Tool wallet",
+      "PRICING_TO_USD": "Valuation to USD",
+      "WALLET_TO_USD": "Wallet to USD"
+    },
+    "invalidMoneyRange": "Enter a valid original-currency amount range, with up to 12 decimal places and a minimum no greater than the maximum.",
+    "priceIssues": "Price details"
+  },
+  "statisticsV22": {
+    "usageDetails": "Detailed usage",
+    "usageDetailsHelp": "Read saved usage to show primary and tool quantities by category. Money and request totals remain based on stored summaries.",
+    "owners": "Primary and tool contributions",
+    "affectedOwners": "Affected contributions",
+    "cacheSamples": "Valid cache samples: {count}",
+    "walletCoverage": "Known actual debits: {known}; unknown: {unknown}; incompletely settled: {partial}",
+    "rates": {
+      "generation_output_rate": "Generation TPS",
+      "end_to_end_output_rate": "End-to-end TPS"
+    },
+    "rateDefinitions": {
+      "generation_output_rate": "Successful streaming primaries with N > 1 and E > T: Σ(N−1) × 1000 / Σ(E−T).",
+      "end_to_end_output_rate": "All eligible successful primaries, including non-streaming: ΣN × 1000 / Σ(E−S). S is actual dispatch; tools do not add samples."
     }
   }
 }

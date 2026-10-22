@@ -53,7 +53,7 @@ pub(super) async fn verify(router: &Router, db: &str, admin: &str, manager: &str
             .unwrap()
             .iter()
             .map(|r| {
-                assert_eq!(r["api_key_id"], first.key_id);
+                assert_eq!(r["api_key_id"], first.key_id.to_string());
                 let frozen = rows
                     .iter()
                     .find(|x| x.request_id == r["request_id"].as_str().unwrap())

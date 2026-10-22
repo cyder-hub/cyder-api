@@ -51,7 +51,8 @@ async fn assert_baseline(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_committed_source_graph_is_frozen() {
-    let database = TestDatabase::new_sqlite_default("user-foundation-baseline.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-foundation-baseline.sqlite").await;
     assert_baseline(&database).await;
 }
 
@@ -95,7 +96,8 @@ async fn assert_preflight_risks(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_preflight_risks_include_deleted_roots() {
-    let database = TestDatabase::new_sqlite_default("user-foundation-name-risks.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("user-foundation-name-risks.sqlite").await;
     assert_preflight_risks(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -105,7 +107,7 @@ async fn sqlite_preflight_risks_include_deleted_roots() {
 async fn postgres17_committed_source_graph_is_frozen() {
     let url = fixture::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_baseline(&database).await;
 }
 
@@ -114,7 +116,7 @@ async fn postgres17_committed_source_graph_is_frozen() {
 async fn postgres17_preflight_risks_include_deleted_roots() {
     let url = fixture::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
     TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_preflight_risks(&database).await;
     database.runtime().close_and_drain().await;
 }

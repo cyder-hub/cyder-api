@@ -1,6 +1,5 @@
 //! Retained facts and pure per-request interpretation. No projection read or write.
-mod failure_sql;
-pub(in crate::statistics) mod money;
+mod native;
 mod record;
 pub use record::StatisticsOperationsRecordSelection;
 pub(crate) use record::{OperationsRecordScope, numbered_parameters};
@@ -20,14 +19,18 @@ pub use totals::*;
 pub(in crate::statistics) mod selection;
 pub(in crate::statistics) mod source;
 pub(crate) mod statement;
-pub(in crate::statistics) mod usage;
-pub(in crate::statistics) mod wallet_usd;
 use crate::error::PersistenceError;
-use cyder_domain::statistics::{
-    TokenTotals,
-    operations::*,
-    quality::{OperationsQualityTotals, QualityFailureClassification, QualityHistogramSnapshot},
-    self_statistics::SelfStatisticsLabel,
+use cyder_domain::{
+    request_evidence::v22::{UsageDimensionV22, UsageV22},
+    statistics::{
+        KnownQuantity, TokenTotals,
+        operations::*,
+        quality::{
+            OperationsQualityTotals, QualityFailureClassification, QualityHistogramSnapshot,
+        },
+        self_statistics::SelfStatisticsLabel,
+        v22::*,
+    },
 };
 pub use scan::*;
 use std::collections::BTreeMap;
@@ -42,9 +45,10 @@ pub struct FactRequestDelta {
 /// Usage and money types cannot contain ordinary request-count columns.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FactUsageDelta {
-    pub component_count: u64,
+    pub owner_count: u64,
     pub tokens: TokenTotals,
-    pub usage: OperationsUsageTotals,
+    pub usage: RequestUsageTotalsV22,
+    pub quantities: BTreeMap<UsageDimensionV22, KnownQuantity>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,7 +56,7 @@ pub struct FactMoneyDelta {
     pub valuation: OperationsMoneyTotals,
     pub cost: OperationsMoneyTotals,
     pub wallet: Option<OperationsWalletTotals>,
-    pub wallet_usd: Option<OperationsMoneyTotals>,
+    pub wallet_usd: OperationsMoneyTotals,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,23 +73,17 @@ pub struct FactContribution {
     pub groups: BTreeMap<OperationsGroup, FactCell>,
 }
 
-/// Frozen graph read on one connection. Monetary snapshots include immutable
-/// late USD appends; their fingerprint differs without changing source evidence.
+/// One immutable native request observed in the read transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactSnapshot {
-    pub request: OperationsRequest,
+    pub request: RequestStatisticsV22,
     pub quality: OperationsQualityTotals,
     pub failure: Option<QualityFailureClassification>,
-    pub source_fingerprint: Vec<u8>,
-    pub money_fingerprint: Vec<u8>,
     pub invalid_timing: bool,
-    pub wallet_usd: OperationsMoneyTotals,
-    pub usd_mask: u8,
-    pub wallet_applicable: bool,
     pub personal_wallet: cyder_domain::statistics::self_statistics::SelfStatisticsWalletObservation,
     pub usage_completeness: Option<cyder_domain::usage::v2::UsageFactCompleteness>,
     pub usage_finality: Option<cyder_domain::usage::v2::UsageFactFinality>,
-    pub(in crate::statistics) money_inputs: std::sync::Arc<source::MoneySnapshotInputs>,
+    pub usage_quantities: Vec<UsageV22>,
 }
 
 impl FactSnapshot {
@@ -93,11 +91,8 @@ impl FactSnapshot {
         &self,
         selection: OperationsSelection,
     ) -> Result<FactContribution, PersistenceError> {
-        let contribution =
-            project_operations_request(&self.request, selection).map_err(integrity)?;
+        let contribution = self.request.project(selection).map_err(integrity)?;
         let quality = |counts: OperationsRequestCounts| {
-            // COMPONENT participation is not independent tool timing. Whole-
-            // request quality is offered only by the REQUEST projection.
             if selection.view == OperationsView::Request
                 && counts != OperationsRequestCounts::default()
             {
@@ -106,43 +101,28 @@ impl FactSnapshot {
                 OperationsQualityTotals::default()
             }
         };
-        let cell = |mut totals: OperationsTotals, label| {
-            if !self.wallet_applicable && totals.requests != OperationsRequestCounts::default() {
-                if let Some(wallet) = &mut totals.wallet {
-                    *wallet = OperationsWalletTotals {
-                        excluded_requests: 1,
-                        ..OperationsWalletTotals::default()
-                    };
-                }
-            }
-            FactCell {
-                request: FactRequestDelta {
-                    counts: totals.requests,
-                    quality: quality(totals.requests),
-                    failure: (selection.view == OperationsView::Request
-                        && totals.requests != OperationsRequestCounts::default())
-                    .then_some(self.failure)
-                    .flatten(),
-                },
-                usage: FactUsageDelta {
-                    component_count: totals.component_count,
-                    tokens: totals.tokens,
-                    usage: totals.usage,
-                },
-                money: FactMoneyDelta {
-                    valuation: totals.valuation,
-                    cost: totals.cost,
-                    wallet: totals.wallet,
-                    wallet_usd: (selection.view == OperationsView::Request).then(|| {
-                        if totals.requests == OperationsRequestCounts::default() {
-                            OperationsMoneyTotals::default()
-                        } else {
-                            self.wallet_usd.clone()
-                        }
-                    }),
-                },
-                label,
-            }
+        let cell = |totals: StatisticsTotalsV22, label| FactCell {
+            request: FactRequestDelta {
+                counts: totals.requests,
+                quality: quality(totals.requests),
+                failure: (selection.view == OperationsView::Request
+                    && totals.requests != OperationsRequestCounts::default())
+                .then_some(self.failure)
+                .flatten(),
+            },
+            usage: FactUsageDelta {
+                owner_count: totals.owner_count,
+                tokens: totals.tokens,
+                usage: totals.usage,
+                quantities: totals.quantities,
+            },
+            money: FactMoneyDelta {
+                valuation: totals.valuation,
+                cost: totals.cost,
+                wallet: totals.wallet,
+                wallet_usd: totals.wallet_usd,
+            },
+            label,
         };
         Ok(FactContribution {
             total: cell(contribution.total, None),

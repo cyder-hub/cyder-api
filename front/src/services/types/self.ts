@@ -1,6 +1,6 @@
 /** Browser self-account contracts. Monetary quantities are decimal strings. */
 export interface SelfOverview {
-  balance: string;
+  balance_picos: string;
   currency: "USD" | "CNY";
   rate_limit_rpm: number | null;
   max_concurrent_requests: number | null;

@@ -86,6 +86,11 @@ pub enum OperationsMoneyExclusion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OperationsMoneyAmount {
+    /// A saved owner USD share has no independent original-currency subtotal.
+    RecordedUsd {
+        picos: Option<i64>,
+        status: crate::request_evidence::v22::PricingStatusV22,
+    },
     Known {
         currency: CurrencyCode,
         picos: i64,
@@ -105,6 +110,20 @@ pub struct OperationsMoneyObservation {
 impl OperationsMoneyObservation {
     pub fn validate(&self) -> Result<(), OperationsError> {
         match &self.amount {
+            OperationsMoneyAmount::RecordedUsd { picos, status } => {
+                use crate::request_evidence::v22::PricingStatusV22::*;
+                let valid = match status {
+                    Rated | PartiallyRated => picos.is_some_and(|p| p >= 0),
+                    NotBillable => *picos == Some(0),
+                    Unrated | RatingFailed => picos.is_none(),
+                };
+                if !valid || self.gaps.missing_fx || self.gaps.pending_projection {
+                    return Err(OperationsError::InvalidMoney);
+                }
+            }
+            OperationsMoneyAmount::Unknown if !self.gaps.any() => {
+                return Err(OperationsError::InvalidMoney);
+            }
             OperationsMoneyAmount::Known {
                 currency,
                 picos,
@@ -117,9 +136,6 @@ impl OperationsMoneyObservation {
                 {
                     return Err(OperationsError::InvalidMoney);
                 }
-            }
-            OperationsMoneyAmount::Unknown if !self.gaps.any() => {
-                return Err(OperationsError::InvalidMoney);
             }
             OperationsMoneyAmount::Excluded(_) if self.gaps.any() => {
                 return Err(OperationsError::InvalidMoney);
@@ -164,7 +180,8 @@ impl OperationsMoneyTotals {
             || counts.uncertain_settlement > 0
             || counts.pending_projection > 0
             || counts.unclassified_policy > 0;
-        if self.affected_requests != u64::from(existing)
+        if self.affected_requests > 1
+            || existing && self.affected_requests != 1
             || [
                 counts.unpriced,
                 counts.unknown_usage,
@@ -190,7 +207,7 @@ impl OperationsMoneyTotals {
         };
         union.union(gaps);
         self.request_gaps = OperationsGapCounts::observe(union);
-        self.affected_requests = u64::from(union.any());
+        self.affected_requests = u64::from(self.affected_requests != 0 || union.any());
         Ok(self)
     }
 
@@ -199,6 +216,7 @@ impl OperationsMoneyTotals {
     ) -> Result<Self, OperationsError> {
         let mut total = Self::default();
         let mut gaps = OperationsMoneyGaps::default();
+        let mut incomplete = false;
         for (index, observation) in observations.into_iter().enumerate() {
             if index >= crate::usage::v2::MAX_USAGE_COMPONENTS {
                 return Err(OperationsError::InvalidComponents);
@@ -208,8 +226,30 @@ impl OperationsMoneyTotals {
             total
                 .component_gaps
                 .merge(OperationsGapCounts::observe(observation.gaps))?;
-            total.affected_components += u64::from(observation.gaps.any());
+            let unknown = matches!(
+                observation.amount,
+                OperationsMoneyAmount::Unknown
+                    | OperationsMoneyAmount::RecordedUsd {
+                        status: crate::request_evidence::v22::PricingStatusV22::PartiallyRated
+                            | crate::request_evidence::v22::PricingStatusV22::Unrated
+                            | crate::request_evidence::v22::PricingStatusV22::RatingFailed,
+                        ..
+                    }
+            );
+            incomplete |= unknown;
+            total.affected_components += u64::from(observation.gaps.any() || unknown);
             match &observation.amount {
+                OperationsMoneyAmount::RecordedUsd { picos, .. } => {
+                    if let Some(picos) = picos {
+                        total.known_usd_picos = total
+                            .known_usd_picos
+                            .checked_add(i128::from(*picos))
+                            .ok_or(StatisticsArithmeticError::Overflow)?;
+                        total.known_usd_components += 1;
+                    } else {
+                        total.unknown_amount_components += 1;
+                    }
+                }
                 OperationsMoneyAmount::Known {
                     currency,
                     picos,
@@ -232,7 +272,7 @@ impl OperationsMoneyTotals {
                 OperationsMoneyAmount::Excluded(_) => total.excluded_components += 1,
             }
         }
-        total.affected_requests = u64::from(gaps.any());
+        total.affected_requests = u64::from(gaps.any() || incomplete);
         total.request_gaps = OperationsGapCounts::observe(gaps);
         Ok(total)
     }

@@ -1,30 +1,27 @@
-//! Candidate Manager owner for User, its wallet, and subordinate Keys.
-//! The route is attached with the coordinated Schema/runtime cutover.
+//! Manager commands for Current29 Users, wallets, plans and subordinate Keys.
 
 use std::sync::Arc;
 
 #[cfg(test)]
+use cyder_database::credit_replenishment::CreditReplenishmentRepositoryError;
+#[cfg(test)]
 use cyder_database::user::CreateUserInput;
+use cyder_database::user::v2::UserSnapshotV2;
 use cyder_database::{
     api_key::{ApiKeyIssuance, ApiKeyRepository, generate_api_key_secret},
-    credit_replenishment::{
-        CreditReplenishmentRepositoryError, user::UserCreditReplenishmentRepository,
-    },
     error::PersistenceError,
     runtime::DatabaseRuntime,
     user::{
-        CreateUserKeyInput, UpdateUserKeyInput, UserAccountSnapshot, UserKeyRepository,
-        UserKeySnapshot, UserRepository, UserRepositoryError, UserSearch,
-        UserWalletAdjustmentInput, UserWalletRepository,
+        CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository, UserKeySnapshot, UserRepository,
+        UserRepositoryError, UserSearch, UserWalletAdjustmentInput, UserWalletRepository,
     },
 };
 use cyder_domain::{
-    cost::{MoneyOutputError, picos_to_json_safe_micros},
-    credit::CreditReplenishmentPlanPayload,
+    cost::MoneyOutputError,
     credit::{
         AccountCurrency, CreditAdjustmentOperation, ManagerAmountMicros, parse_credit_operation_id,
     },
-    enums::{Action, CreditAccountStatus},
+    enums::Action,
     user::UserUpdateDraft,
 };
 use serde::{Deserialize, Serialize};
@@ -45,11 +42,14 @@ use crate::{
 
 use super::audit::{MutationCommandActor, PreparedMutationAudit};
 use super::await_cancellation_safe;
-use super::credit_account::{CreditReplenishmentPlanView, project_plan};
+#[cfg(test)]
+use cyder_domain::credit::CreditReplenishmentPlanPayload;
+mod plan;
 use crate::service::operation_audit::{OperationAuditService, VerifiedOperationActor};
 use cyder_domain::operation_audit::{
     AuditSummary, OperationKind, OperationLinks, OperationPhase, OperationResult, OperationTarget,
 };
+pub use plan::{SaveUserPlanRequestV2, UserPlanViewV2};
 
 #[derive(Clone, Copy, Debug)]
 pub enum UserSavedResource {
@@ -61,14 +61,16 @@ pub enum UserSavedResource {
 #[derive(Debug, Error)]
 pub enum UserAdminError {
     #[error(transparent)]
+    Plan(#[from] cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2),
+    #[error(transparent)]
     AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
     #[error("User {user_id} revision {revision} saved; read back current state")]
     SavedUser { user_id: i64, revision: i64 },
-    #[error("User {user_id} {resource:?} {id} revision {revision} saved; read back current state")]
+    #[error("User {user_id} {resource:?} revision {revision} saved; read back current state")]
     SavedCommand {
         user_id: i64,
         resource: UserSavedResource,
-        id: i64,
+        id: Option<i64>,
         revision: i64,
     },
     #[cfg(not(test))]
@@ -81,6 +83,7 @@ pub enum UserAdminError {
     Repository(#[from] UserRepositoryError),
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
+    #[cfg(test)]
     #[error(transparent)]
     Replenishment(#[from] CreditReplenishmentRepositoryError),
     #[error(transparent)]
@@ -116,7 +119,7 @@ impl From<UserKeyCommandError> for UserAdminError {
             } => Self::SavedCommand {
                 user_id,
                 resource: UserSavedResource::Key,
-                id: key_id,
+                id: Some(key_id),
                 revision,
             },
         }
@@ -173,25 +176,21 @@ pub struct UpdateUserKeyRequest {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct UserWalletView {
-    pub account_id: i64,
+    pub user_id: i64,
     pub currency_code: AccountCurrency,
-    pub status: CreditAccountStatus,
     pub revision: i64,
-    pub balance_revision: i64,
-    pub available_amount_micros: i64,
-    pub available_sub_micro_nonzero: bool,
-    pub consumed_amount_micros: i64,
-    pub consumed_sub_micro_nonzero: bool,
+    pub updated_at: i64,
+    pub available_amount_picos: String,
+    pub consumed_amount_picos: String,
     pub unknown_exposure_count: i64,
-    pub is_negative: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct UserWalletAdjustmentView {
     pub operation_id: String,
     pub created: bool,
-    pub applied_delta_micros: i64,
-    pub resulting_available_amount_micros: i64,
+    pub applied_delta_picos: String,
+    pub resulting_available_amount_picos: String,
     pub wallet: UserWalletView,
 }
 
@@ -214,20 +213,20 @@ pub struct UserView {
 }
 
 impl UserView {
-    fn from_snapshot(snapshot: UserAccountSnapshot) -> Result<Self, UserAdminError> {
+    fn from_snapshot(snapshot: UserSnapshotV2) -> Result<Self, UserAdminError> {
         let state = snapshot.user.state();
-        let available_amount_micros =
-            picos_to_json_safe_micros(i128::from(snapshot.available_amount_picos))?;
-        let consumed_amount_micros =
-            picos_to_json_safe_micros(i128::from(snapshot.consumed_amount_picos))?;
+        let wallet = snapshot.wallet;
+        if wallet.user_id() != state.id {
+            return Err(UserRepositoryError::Inconsistent.into());
+        }
         Ok(Self {
             id: state.id,
             username: state.username,
             nickname: state.nickname,
             is_enabled: state.is_enabled,
             role: state.role,
-            has_password: false,
-            credential_revision: 0,
+            has_password: snapshot.has_password,
+            credential_revision: snapshot.credential_revision,
             rate_limit_rpm: snapshot.admission_policy.governance().rate_limit_rpm(),
             max_concurrent_requests: snapshot
                 .admission_policy
@@ -238,19 +237,13 @@ impl UserView {
             created_at: state.created_at,
             updated_at: state.updated_at,
             wallet: UserWalletView {
-                account_id: snapshot.account_id,
-                currency_code: snapshot.currency,
-                status: snapshot.account_status,
-                revision: snapshot.account_revision,
-                balance_revision: snapshot.balance_revision,
-                available_amount_micros,
-                available_sub_micro_nonzero: snapshot.available_amount_picos != 0
-                    && available_amount_micros == 0,
-                consumed_amount_micros,
-                consumed_sub_micro_nonzero: snapshot.consumed_amount_picos != 0
-                    && consumed_amount_micros == 0,
-                unknown_exposure_count: snapshot.unknown_exposure_count,
-                is_negative: snapshot.available_amount_picos < 0,
+                user_id: wallet.user_id(),
+                currency_code: wallet.currency(),
+                revision: wallet.revision(),
+                updated_at: wallet.updated_at(),
+                available_amount_picos: wallet.amounts().available().to_string(),
+                consumed_amount_picos: wallet.amounts().consumed().to_string(),
+                unknown_exposure_count: wallet.amounts().unknown_exposure_count(),
             },
         })
     }
@@ -452,15 +445,15 @@ impl UserAdminService {
         )
     }
 
-    async fn publish_wallet(&self, account: &UserAccountSnapshot) -> Result<(), UserAdminError> {
+    async fn publish_wallet(&self, account: &UserSnapshotV2) -> Result<(), UserAdminError> {
         self.credit_runtime
-            .publish_user_snapshot(account)
+            .publish_wallet(&account.wallet)
             .await
             .map_err(|error| UserAdminError::CommittedButUnpublished {
                 user_id: account.user.id(),
                 cause: format!(
                     "User wallet {} runtime publication failed: {error}",
-                    account.account_id
+                    account.wallet.user_id()
                 ),
             })?;
         Ok(())
@@ -507,18 +500,7 @@ impl UserAdminService {
     }
 
     pub async fn get_user(&self, user_id: i64) -> Result<UserView, UserAdminError> {
-        let mut view =
-            UserView::from_snapshot(UserRepository::get(&self.database, user_id).await?)?;
-        #[cfg(not(test))]
-        {
-            let credential =
-                cyder_database::user_auth::UserAuthRepository::summary(&self.database, user_id)
-                    .await?;
-            view.role = credential.role;
-            view.has_password = credential.has_password;
-            view.credential_revision = credential.credential_revision;
-        }
-        Ok(view)
+        UserView::from_snapshot(UserRepository::get(&self.database, user_id).await?)
     }
 
     #[cfg(test)]
@@ -597,10 +579,7 @@ impl UserAdminService {
                 let root = self.operation_audit.prepare(
                     actor,
                     OperationKind::UserWalletAdjust,
-                    OperationTarget::UserWallet {
-                        user_id,
-                        id: before.account_id,
-                    },
+                    OperationTarget::UserWallet { user_id, id: None },
                     AuditSummary::Wallet {
                         operation_id,
                         operation: input.operation,
@@ -608,7 +587,7 @@ impl UserAdminService {
                             .to_picos()
                             .map_err(UserRepositoryError::from)?,
                         amount_picos: 0,
-                        currency: before.currency,
+                        currency: before.wallet.currency(),
                     },
                     None,
                     OperationLinks::default(),
@@ -632,8 +611,8 @@ impl UserAdminService {
         let saved = || UserAdminError::SavedCommand {
             user_id,
             resource: UserSavedResource::Wallet,
-            id: result.receipt.credit_account_id,
-            revision: result.receipt.balance_revision,
+            id: None,
+            revision: result.receipt.balance_revision(),
         };
         let synchronized = async {
             let account = UserRepository::get(&self.database, user_id).await?;
@@ -650,29 +629,15 @@ impl UserAdminService {
             .map_err(|_| saved())?
             .wallet;
         Ok(UserWalletAdjustmentView {
-            operation_id: result.receipt.operation_id.to_string(),
+            operation_id: result.receipt.input().operation_id().to_string(),
             created: result.created,
-            applied_delta_micros: picos_to_json_safe_micros(i128::from(
-                result.receipt.applied_delta_picos,
-            ))
-            .map_err(|_| saved())?,
-            resulting_available_amount_micros: picos_to_json_safe_micros(i128::from(
-                result.receipt.resulting_available_amount_picos,
-            ))
-            .map_err(|_| saved())?,
+            applied_delta_picos: result.applied_delta_picos.to_string(),
+            resulting_available_amount_picos: result
+                .receipt
+                .resulting_available_amount_picos()
+                .to_string(),
             wallet,
         })
-    }
-
-    pub async fn get_plan(
-        &self,
-        user_id: i64,
-    ) -> Result<Option<CreditReplenishmentPlanView>, UserAdminError> {
-        let user = UserRepository::get(&self.database, user_id).await?;
-        UserCreditReplenishmentRepository::load_by_account(&self.database, user.account_id)
-            .await?
-            .map(|plan| project_plan(&plan).map_err(UserAdminError::from))
-            .transpose()
     }
 
     #[cfg(test)]
@@ -681,245 +646,67 @@ impl UserAdminService {
         user_id: i64,
         expected_revision: i64,
         payload: CreditReplenishmentPlanPayload,
-    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
-        let service = self.clone();
-        await_cancellation_safe(async move {
-            service
-                .replace_plan_owned(
-                    MutationCommandActor::HistoricalFixture,
-                    user_id,
-                    expected_revision,
-                    payload,
-                )
-                .await
-        })
-        .await
-        .map_err(|_| UserAdminError::MutationTask)?
-    }
-
-    pub(crate) async fn replace_plan_audited(
-        &self,
-        actor: VerifiedOperationActor,
-        user_id: i64,
-        expected_revision: i64,
-        payload: CreditReplenishmentPlanPayload,
-    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
-        actor.mark_command_started();
-        let service = self.clone();
-        await_cancellation_safe(async move {
-            let result = service
-                .replace_plan_owned(
-                    MutationCommandActor::Verified(actor.clone()),
-                    user_id,
-                    expected_revision,
-                    payload,
-                )
-                .await;
-            if let Err(error) = &result {
-                if let Some(failure) = user_command_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserPlanReplace,
-                            Some(user_id),
-                            OperationPhase::Failed,
-                            failure,
-                        )
-                        .await;
-                }
-            }
-            result
-        })
-        .await
-        .map_err(|_| UserAdminError::MutationTask)?
-    }
-
-    async fn replace_plan_owned(
-        &self,
-        actor: MutationCommandActor,
-        user_id: i64,
-        expected_revision: i64,
-        payload: CreditReplenishmentPlanPayload,
-    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
-        let user = UserRepository::get(&self.database, user_id).await?;
-        let existing =
-            UserCreditReplenishmentRepository::load_by_account(&self.database, user.account_id)
-                .await?;
-        let plan_id = existing
-            .map(|plan| plan.id)
-            .unwrap_or_else(|| self.database.id_generator().generate_id());
-        let revision = expected_revision
-            .checked_add(1)
-            .ok_or(UserRepositoryError::RevisionConflict)?;
-        let audit = actor.prepare_with_service(
-            &self.operation_audit,
-            OperationKind::UserPlanReplace,
-            OperationTarget::UserPlan {
-                user_id,
-                id: plan_id,
-            },
-            AuditSummary::Plan { is_enabled: true },
-            Some(revision),
-            OperationLinks::default(),
-        )?;
-        let result = super::audit::audited_repository_write!(
-            audit,
-            UserCreditReplenishmentRepository,
-            replace,
-            replace_audited,
-            (
-                &self.database,
-                user.account_id,
-                expected_revision,
-                payload,
-                self.timezone,
-                chrono::Utc::now().timestamp_millis().max(0),
-            )
-        )?;
-        let synchronized = async {
-            let account = UserRepository::get(&self.database, user_id).await?;
-            self.publish_wallet(&account).await
+    ) -> Result<UserPlanViewV2, UserAdminError> {
+        use cyder_database::credit_replenishment::v2::{PlanRepositoryV2, PlanSaveV2};
+        let prior = PlanRepositoryV2::get(&self.database, user_id).await?;
+        let rules = cyder_domain::credit::v2::CreditPlanInputV2 {
+            mode: payload.mode,
+            interval: payload.interval,
+            grant_amount_micros: payload.grant_amount_micros,
+            cap_amount_micros: payload.cap_amount_micros,
+            target_amount_micros: payload.target_amount_micros,
         }
-        .await;
-        audit
-            .record_sync_with_service(&self.operation_audit, synchronized.is_ok())
-            .await;
-        let saved = || UserAdminError::SavedCommand {
-            user_id,
-            resource: UserSavedResource::Plan,
-            id: result.plan.id,
-            revision: result.plan.revision,
-        };
-        synchronized.map_err(|_| saved())?;
-        project_plan(&result.plan).map_err(|_| saved())
+        .validate(self.timezone)
+        .map_err(cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2::from)?;
+        let write = PlanRepositoryV2::save(
+            &self.database,
+            PlanSaveV2 {
+                user_id,
+                expected_revision: prior.as_ref().map(|_| expected_revision),
+                initial_enabled: prior.is_none().then_some(true),
+                rules,
+                now: chrono::Utc::now().timestamp_millis(),
+            },
+        )
+        .await?;
+        self.credit_runtime
+            .publish_wallet(&write.wallet)
+            .await
+            .map_err(|e| UserAdminError::CommittedButUnpublished {
+                user_id,
+                cause: e.to_string(),
+            })?;
+        Ok(write.snapshot.into())
     }
-
     #[cfg(test)]
     pub async fn disable_plan(
         &self,
         user_id: i64,
         expected_revision: i64,
-    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
-        let service = self.clone();
-        await_cancellation_safe(async move {
-            service
-                .disable_plan_owned(
-                    MutationCommandActor::HistoricalFixture,
-                    user_id,
-                    expected_revision,
-                )
-                .await
-        })
-        .await
-        .map_err(|_| UserAdminError::MutationTask)?
-    }
-
-    pub(crate) async fn disable_plan_audited(
-        &self,
-        actor: VerifiedOperationActor,
-        user_id: i64,
-        expected_revision: i64,
-    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
-        actor.mark_command_started();
-        let service = self.clone();
-        await_cancellation_safe(async move {
-            let result = service
-                .disable_plan_owned(
-                    MutationCommandActor::Verified(actor.clone()),
-                    user_id,
-                    expected_revision,
-                )
-                .await;
-            if let Err(error) = &result {
-                if let Some(failure) = user_command_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserPlanDisable,
-                            Some(user_id),
-                            OperationPhase::Failed,
-                            failure,
-                        )
-                        .await;
-                }
-            }
-            result
-        })
-        .await
-        .map_err(|_| UserAdminError::MutationTask)?
-    }
-
-    async fn disable_plan_owned(
-        &self,
-        actor: MutationCommandActor,
-        user_id: i64,
-        expected_revision: i64,
-    ) -> Result<CreditReplenishmentPlanView, UserAdminError> {
-        let user = UserRepository::get(&self.database, user_id).await?;
-        let existing =
-            UserCreditReplenishmentRepository::load_by_account(&self.database, user.account_id)
-                .await?
-                .ok_or(CreditReplenishmentRepositoryError::PlanNotFound(
-                    user.account_id,
-                ))?;
-        let revision = expected_revision
-            .checked_add(1)
-            .ok_or(UserRepositoryError::RevisionConflict)?;
-        let audit = actor.prepare_with_service(
-            &self.operation_audit,
-            OperationKind::UserPlanDisable,
-            OperationTarget::UserPlan {
+    ) -> Result<UserPlanViewV2, UserAdminError> {
+        use cyder_database::credit_replenishment::v2::{PlanRepositoryV2, PlanToggleV2};
+        let write = PlanRepositoryV2::set_enabled(
+            &self.database,
+            PlanToggleV2 {
                 user_id,
-                id: existing.id,
-            },
-            AuditSummary::Plan { is_enabled: false },
-            Some(revision),
-            OperationLinks::default(),
-        )?;
-        let plan = super::audit::audited_repository_write!(
-            audit,
-            UserCreditReplenishmentRepository,
-            disable,
-            disable_audited,
-            (
-                &self.database,
-                user.account_id,
                 expected_revision,
-                chrono::Utc::now().timestamp_millis().max(0),
-            )
-        )?;
-        // Disable has no runtime cache; its database schedule is authoritative.
-        audit
-            .record_sync_with_service(&self.operation_audit, true)
-            .await;
-        project_plan(&plan).map_err(|_| UserAdminError::SavedCommand {
-            user_id,
-            resource: UserSavedResource::Plan,
-            id: plan.id,
-            revision: plan.revision,
-        })
+                enabled: false,
+                server_timezone: self.timezone,
+                now: chrono::Utc::now().timestamp_millis(),
+            },
+        )
+        .await?;
+        Ok(write.snapshot.into())
     }
 
     pub async fn search_users(&self, search: UserSearch) -> Result<UserPage, UserAdminError> {
         let page = UserRepository::search(&self.database, search).await?;
-        let mut items = page
-            .users
-            .into_iter()
-            .map(UserView::from_snapshot)
-            .collect::<Result<Vec<_>, _>>()?;
-        #[cfg(not(test))]
-        for item in &mut items {
-            let credential =
-                cyder_database::user_auth::UserAuthRepository::summary(&self.database, item.id)
-                    .await?;
-            item.role = credential.role;
-            item.has_password = credential.has_password;
-            item.credential_revision = credential.credential_revision;
-        }
         Ok(UserPage {
-            items,
+            items: page
+                .users
+                .into_iter()
+                .map(UserView::from_snapshot)
+                .collect::<Result<_, _>>()?,
             total: page.total,
         })
     }
@@ -1677,8 +1464,8 @@ mod tests {
     #[tokio::test]
     async fn user_foundation_manager_owner_creates_users_and_shared_keys() {
         let database =
-            TestDatabase::new_sqlite_default("user-foundation-admin-service.sqlite").await;
-        baseline::seed(&database).await;
+            TestDatabase::new_sqlite_source16_default("user-foundation-admin-service.sqlite").await;
+        baseline::seed_current_upgrade_source(&database).await;
         assert!(transition::apply(&database, false).unwrap());
         transition::upgrade_current_for_key_tests(&database).await;
         transition::install_current_key_policy_for_test(&database, 100).await;
@@ -1712,7 +1499,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(created.wallet.available_amount_micros, 250);
+        assert_eq!(created.wallet.available_amount_picos, "250000000");
         assert_eq!(
             service.get_user(created.id).await.unwrap().username,
             created.username
@@ -1741,8 +1528,8 @@ mod tests {
             .unwrap();
         assert!(plan.enabled);
         assert_eq!(
-            service.get_plan(created.id).await.unwrap().unwrap().id,
-            plan.id
+            service.get_plan(created.id).await.unwrap().unwrap().user_id,
+            created.id
         );
         let operation = AdjustUserWalletRequest {
             operation_id: "018f4f52-b6a1-7b5d-b5a1-010203040699".into(),
@@ -1755,7 +1542,7 @@ mod tests {
             .await
             .unwrap();
         assert!(first_adjustment.created);
-        assert_eq!(first_adjustment.applied_delta_micros, 5);
+        assert_eq!(first_adjustment.applied_delta_picos, "5000000");
         assert!(
             !service
                 .adjust_wallet(created.id, operation.clone())
@@ -1775,7 +1562,7 @@ mod tests {
             .await
             .unwrap()
             .wallet
-            .available_amount_micros;
+            .available_amount_picos;
         let disabled = service
             .update_user(
                 created.id,
@@ -1806,7 +1593,7 @@ mod tests {
             .await
             .unwrap();
         assert!(enabled.is_enabled);
-        assert_eq!(enabled.wallet.available_amount_micros, balance_after_enable);
+        assert_eq!(enabled.wallet.available_amount_picos, balance_after_enable);
         let first = service
             .issue_key(
                 created.id,
@@ -1923,13 +1710,8 @@ mod tests {
             .unwrap();
         assert_eq!(service.list_keys(created.id, 10, 0).await.unwrap().total, 1);
         assert_eq!(
-            service
-                .get_user(created.id)
-                .await
-                .unwrap()
-                .wallet
-                .account_id,
-            created.wallet.account_id
+            service.get_user(created.id).await.unwrap().wallet.user_id,
+            created.id
         );
         database.runtime().close_and_drain().await;
     }
@@ -1937,8 +1719,9 @@ mod tests {
     #[tokio::test]
     async fn user_foundation_recoverable_key_reveal_tracks_current_credential() {
         let database =
-            TestDatabase::new_sqlite_default("user-foundation-recoverable-key.sqlite").await;
-        baseline::seed(&database).await;
+            TestDatabase::new_sqlite_source16_default("user-foundation-recoverable-key.sqlite")
+                .await;
+        baseline::seed_current_upgrade_source(&database).await;
         assert!(transition::apply(&database, false).unwrap());
         transition::upgrade_current_for_key_tests(&database).await;
         transition::install_current_key_policy_for_test(&database, 100).await;
@@ -2026,6 +1809,7 @@ mod audit_tests;
 fn user_repository_failure(error: &UserRepositoryError) -> Option<OperationResult> {
     use UserRepositoryError as R;
     match error {
+        R::Plan(error)=>plan::plan_failure(error),
         R::NotFound(_) => Some(OperationResult::NotFound),
         R::RevisionConflict
         | R::UsernameConflict
@@ -2052,11 +1836,13 @@ fn user_repository_failure(error: &UserRepositoryError) -> Option<OperationResul
 
 fn user_command_failure(error: &UserAdminError) -> Option<OperationResult> {
     match error {
+        UserAdminError::Plan(error) => plan::plan_failure(error),
         UserAdminError::Persistence(error) => super::audit::persistence_failure(error),
         UserAdminError::Repository(error)
         | UserAdminError::Policy(UserPolicyUpdateError::Repository(error)) => {
             user_repository_failure(error)
         }
+        #[cfg(test)]
         UserAdminError::Replenishment(error)
         | UserAdminError::Policy(UserPolicyUpdateError::Replenishment(error)) => match error {
             CreditReplenishmentRepositoryError::AccountNotFound(_)

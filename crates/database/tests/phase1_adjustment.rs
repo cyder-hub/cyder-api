@@ -1,3 +1,4 @@
+use cyder_database::catalog_v2::Source28AdjustmentRepository;
 #[path = "fixtures/database_refactor_phase1/mod.rs"]
 mod fixture;
 use cyder_database::{Phase1MigrationFailure, TestDatabase, runtime::DatabaseBackendKind};
@@ -54,7 +55,10 @@ async fn raw_overlap(db: TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_phase1_adjustment_raw_overlap() {
-    raw_overlap(TestDatabase::new_sqlite_default("phase1-adjustment-overlap.sqlite").await).await;
+    raw_overlap(
+        TestDatabase::new_sqlite_source16_default("phase1-adjustment-overlap.sqlite").await,
+    )
+    .await;
 }
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
@@ -66,7 +70,7 @@ async fn postgres17_phase1_adjustment_raw_overlap() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    raw_overlap(TestDatabase::new_postgres(&url).await).await;
+    raw_overlap(TestDatabase::new_postgres_source16(&url).await).await;
 }
 
 #[path = "fixtures/phase1_cost_v7.rs"]
@@ -77,8 +81,11 @@ macro_rules! paired {
     ($sq:ident,$pg:ident,$case:ident) => {
         #[tokio::test]
         async fn $sq() {
-            $case(TestDatabase::new_sqlite_default(concat!(stringify!($sq), ".sqlite")).await)
-                .await;
+            $case(
+                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sq), ".sqlite"))
+                    .await,
+            )
+            .await;
         }
         #[tokio::test]
         #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
@@ -90,7 +97,7 @@ macro_rules! paired {
                 "cyder_database_refactor_phase1_test",
                 "postgres",
             );
-            $case(TestDatabase::new_postgres(&url).await).await;
+            $case(TestDatabase::new_postgres_source16(&url).await).await;
         }
     };
 }
@@ -123,7 +130,7 @@ async fn lifecycle(db: TestDatabase) {
         ));
     }
     assert!(matches!(
-        Repo::delete_adjustment(&db, 24100, NOW + 100).await,
+        Source28AdjustmentRepository::delete_adjustment(&db, 24100, NOW + 100).await,
         Err(Error::InvalidBinding)
     ));
     for update in [
@@ -152,7 +159,7 @@ async fn lifecycle(db: TestDatabase) {
     ));
     // Even a clock rollback cannot erase a stopped historical configuration.
     assert!(matches!(
-        Repo::delete_adjustment(&db, 24100, NOW).await,
+        Source28AdjustmentRepository::delete_adjustment(&db, 24100, NOW).await,
         Err(Error::InvalidBinding)
     ));
     for update in ["stopped_at=NULL", "stopped_at=stopped_at+1"] {
@@ -167,7 +174,7 @@ async fn lifecycle(db: TestDatabase) {
     Repo::insert_adjustment(&db, adjustment(24102, NOW + 300, NOW + 400))
         .await
         .unwrap();
-    Repo::delete_adjustment(&db, 24102, NOW + 299)
+    Source28AdjustmentRepository::delete_adjustment(&db, 24102, NOW + 299)
         .await
         .unwrap();
     for (id, factor, start, end, stopped) in [
@@ -205,8 +212,8 @@ async fn lifecycle(db: TestDatabase) {
         .await
         .unwrap();
     let (a, b) = tokio::join!(
-        Repo::delete_adjustment(&db, 24121, NOW),
-        Repo::delete_adjustment(&db, 24121, NOW)
+        Source28AdjustmentRepository::delete_adjustment(&db, 24121, NOW),
+        Source28AdjustmentRepository::delete_adjustment(&db, 24121, NOW)
     );
     assert_eq!(
         [&a, &b].iter().filter(|r| r.is_ok()).count(),
@@ -289,7 +296,7 @@ async fn referenced_and_audit_rollback(db: TestDatabase) {
         vec!["1"]
     );
     assert!(matches!(
-        Repo::delete_adjustment(&db, 24200, cost_fixture::AT - 200).await,
+        Source28AdjustmentRepository::delete_adjustment(&db, 24200, cost_fixture::AT - 200).await,
         Err(Error::InvalidBinding)
     ));
     Repo::insert_adjustment(&db, adjustment(24201, NOW + 2000, NOW + 3000))
@@ -357,7 +364,7 @@ async fn referenced_and_audit_rollback(db: TestDatabase) {
         ),
         vec!["NULL"]
     );
-    let failure = Repo::delete_adjustment_audited(
+    let failure = Source28AdjustmentRepository::delete_adjustment_audited(
         &db,
         24201,
         NOW,

@@ -767,13 +767,15 @@ async fn cancellation_boundaries(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_security_commands_bound_scopes_invalidate_old_state_and_preserve_noop() {
-    let database = TestDatabase::new_sqlite_default("security-service-commands.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("security-service-commands.sqlite").await;
     commands(&database).await;
     database.runtime().close_and_drain().await;
 }
 #[tokio::test]
 async fn sqlite_security_delayed_completion_preserves_new_epoch_and_reports_commit_failure() {
-    let database = TestDatabase::new_sqlite_default("security-service-completion.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("security-service-completion.sqlite").await;
     epoch_completion(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -782,7 +784,7 @@ async fn sqlite_security_delayed_completion_preserves_new_epoch_and_reports_comm
 async fn postgres17_security_commands_bound_scopes_invalidate_old_state_and_preserve_noop() {
     let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     commands(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -791,7 +793,7 @@ async fn postgres17_security_commands_bound_scopes_invalidate_old_state_and_pres
 async fn postgres17_security_delayed_completion_preserves_new_epoch_and_reports_commit_failure() {
     let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
     TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     epoch_completion(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -801,7 +803,8 @@ macro_rules! security_case {
         #[tokio::test]
         async fn $sqlite() {
             let database =
-                TestDatabase::new_sqlite_default(concat!(stringify!($sqlite), ".sqlite")).await;
+                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sqlite), ".sqlite"))
+                    .await;
             $test(&database).await;
             database.runtime().close_and_drain().await;
         }
@@ -815,7 +818,7 @@ macro_rules! security_case {
                 "cyder_user_login_test",
                 "postgres",
             );
-            let database = TestDatabase::new_postgres(&url).await;
+            let database = TestDatabase::new_postgres_source16(&url).await;
             $test(&database).await;
             database.runtime().close_and_drain().await;
         }

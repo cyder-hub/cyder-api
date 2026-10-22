@@ -1,5 +1,5 @@
 use cyder_domain::cost::accounting::AccountingMode;
-use cyder_domain::cost::rate_card::v4::{PriceProfileV4, PricingPayloadV4, TierModeV4};
+use cyder_domain::cost::rate_card::v5::{PriceProfileV5, PricingPayloadV5, TierModeV5};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::SocketAddr,
@@ -14,17 +14,17 @@ use axum::{
     response::Response,
     routing::any,
 };
-use cyder_database::{
-    TestDatabase, api_key::UpdateApiKeyMetadataPayload, query_v2::QueryV2Repository,
-    user_group::GroupDraft,
-};
+use cyder_database::{TestDatabase, api_key::UpdateApiKeyMetadataPayload, user_group::GroupDraft};
 use cyder_domain::{
     channel::{
         ChannelApiId, ChannelConfig, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
         GenerationApiPolicy, KnownApiRootConfig, OpenRouterOptions, OpenrouterChannelConfig,
         VertexChannelConfig,
     },
-    cost::rate_card::v2::{PriceBandV2, PriceItemV2, PriceSelectorV2, UnitPriceV2},
+    cost::rate_card::{
+        v2::PriceSelectorV2,
+        v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
+    },
     credit::AccountCurrency,
     enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope},
     model::{
@@ -61,7 +61,7 @@ use crate::{
                 UpdateModelInput,
             },
             provider::BootstrapProviderCommand,
-            rate_card::CreateRateCardV4Input,
+            rate_card::CreateRateCardV5Input,
         },
         app_state::{AppState, create_test_app_state, create_test_app_state_with_artifact_workers},
         artifact::ArtifactReadEncoding,
@@ -383,48 +383,18 @@ pub(in crate::proxy) struct ImageRouterFixture {
 #[allow(dead_code)]
 mod user_transition;
 
-/// Projects the User wallet into the historical assertion shape used by the
-/// proxy regression fixtures. The lookup itself follows the current Key→User
-/// relation and never reads the retired account owner column.
+/// Reads the actual native User wallet behind the subordinate Key.
 async fn user_wallet_for_key(
     database: &cyder_database::runtime::DatabaseRuntime,
     key_id: i64,
 ) -> Result<
-    Option<cyder_database::credit_account::CreditAccountSnapshot>,
+    Option<cyder_domain::credit::v2::CreditWalletV2>,
     cyder_database::user::UserRepositoryError,
 > {
-    use cyder_database::{
-        credit_account::{CreditAccountSnapshot, CreditProjectionSnapshot},
-        user::{UserKeyRepository, UserRepository},
-    };
-    let key = UserKeyRepository::get_by_id(database, key_id).await?;
-    let Some(account) = UserRepository::get_by_account_id(database, key.account_id).await? else {
-        return Ok(None);
-    };
-    let unknown_exposure_count = u64::try_from(account.unknown_exposure_count).map_err(|_| {
-        cyder_database::user::UserRepositoryError::InvalidKey(
-            "negative wallet exposure count".into(),
-        )
-    })?;
-    Ok(Some(CreditAccountSnapshot {
-        id: account.account_id,
-        api_key_id: key_id,
-        currency: account.currency,
-        status: account.account_status,
-        revision: account.account_revision,
-        created_at: account.account_updated_at,
-        updated_at: account.account_updated_at,
-        closed_at: (account.account_status == cyder_domain::enums::CreditAccountStatus::Closed)
-            .then_some(account.account_updated_at),
-        projection: CreditProjectionSnapshot {
-            credit_account_id: account.account_id,
-            revision: account.balance_revision,
-            available_amount_picos: account.available_amount_picos,
-            consumed_amount_picos: account.consumed_amount_picos,
-            unknown_exposure_count,
-            updated_at: account.balance_updated_at,
-        },
-    }))
+    let key = cyder_database::user::UserKeyRepository::get_by_id(database, key_id).await?;
+    Ok(Some(
+        cyder_database::credit_account::v2::WalletRepositoryV2::get(database, key.user_id).await?,
+    ))
 }
 
 impl ImageRouterFixture {
@@ -750,6 +720,25 @@ impl ImageRouterFixture {
         database
             .upgrade_to_current_boundary_for_test()
             .expect("execution fixture should use the complete Current schema");
+        // A committed native fact initializes ordinary execution fixtures.
+        // Dedicated no-FX tests construct their own explicitly empty state.
+        let fx = cyder_database::fx_rate::v2::FxRateRepositoryV2::control(&database)
+            .await
+            .unwrap();
+        if fx.current().is_none() {
+            cyder_database::fx_rate::v2::FxRateRepositoryV2::manual(
+                &database,
+                fx.pair(),
+                cyder_domain::fx::v2::FxFactCandidateV2::manual(
+                    cyder_domain::fx::FxRatio::try_new(7, 1).unwrap(),
+                    None,
+                )
+                .unwrap(),
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+            .unwrap();
+        }
         let app_state = if let Some(worker_concurrency) = artifact_workers {
             create_test_app_state_with_artifact_workers(database.clone(), worker_concurrency).await
         } else {
@@ -1197,26 +1186,23 @@ impl ImageRouterFixture {
             .app_state
             .admin()
             .rate_card
-            .create_v4(CreateRateCardV4Input {
+            .create_v5(CreateRateCardV5Input {
                 name: format!("R10.2 image USD {}", self.physical_model_id),
                 description: Some("R10.2 PostgreSQL billed image acceptance".to_owned()),
                 scene: BillingScene::ImageGeneration,
                 currency_code: "USD".to_owned(),
                 effective_from,
                 schedule_id: None,
-                pricing: PricingPayloadV4 {
-                    standard: Some(PriceProfileV4 {
-                        tier_mode: TierModeV4::None,
-                        base: PriceBandV2 {
+                pricing: PricingPayloadV5 {
+                    standard: Some(PriceProfileV5 {
+                        tier_mode: TierModeV5::None,
+                        base: PriceBandV5 {
                             min_basis_quantity: 0,
-                            items: vec![PriceItemV2 {
+                            items: vec![PriceItemV5 {
                                 selector: PriceSelectorV2::Usage {
                                     key: IMAGE_OUTPUT_FINAL,
                                 },
-                                unit_price: UnitPriceV2::Flat {
-                                    amount_picos,
-                                    pricing_quantity: 1,
-                                },
+                                unit_price: UnitPriceV5::Flat { amount_picos },
                                 charge_trigger: None,
                             }],
                         },
@@ -1317,33 +1303,29 @@ impl ImageRouterFixture {
                 BillingScene::HostedImageTool => vec![*key, image_output_tokens],
                 BillingScene::CountTokens => vec![*key],
             };
-            let card = self
-                .app_state
-                .admin()
-                .rate_card
-                .create_v4(CreateRateCardV4Input {
+            let card = self.app_state.admin().rate_card.create_v5(CreateRateCardV5Input {
                     name: format!("R10.6/R10.8 {scene:?} {model_id}"),
                     description: Some("R10.6/R10.8 metered evidence regression".to_owned()),
                     scene: *scene,
                     currency_code: "USD".to_owned(),
                     effective_from,
                     schedule_id: None,
-                    pricing: PricingPayloadV4 {
-                        standard: Some(PriceProfileV4 {
-                            tier_mode: TierModeV4::None,
-                            base: PriceBandV2 {
+                    pricing: PricingPayloadV5 {
+                        standard: Some(PriceProfileV5 {
+                            tier_mode: TierModeV5::None,
+                            base: PriceBandV5 {
                                 min_basis_quantity: 0,
                                 items: keys
                                     .into_iter()
-                                    .map(|priced_key| PriceItemV2 {
+                                    .map(|priced_key| PriceItemV5 {
                                         selector: PriceSelectorV2::Usage { key: priced_key },
-                                        unit_price: UnitPriceV2::Flat {
+                                        unit_price: UnitPriceV5::Flat {
                                             amount_picos: if priced_key == *key {
-                                                *amount_picos
+                                                amount_picos.checked_mul(cyder_domain::cost::rate_card::v5::fixed_pricing_quantity(PriceSelectorV2::Usage {key:priced_key})).expect("fixed-unit synthetic price")
                                             } else {
                                                 0
                                             },
-                                            pricing_quantity: 1,
+
                                         },
                                         charge_trigger: None,
                                     })
@@ -1467,110 +1449,113 @@ impl ImageRouterFixture {
             .await
     }
 
-    pub(in crate::proxy) async fn assert_v21(
+    pub(in crate::proxy) async fn committed_terminal(
+        &self,
+        request_id: &str,
+    ) -> cyder_domain::request_evidence::v22::TerminalRecordV22 {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.app_state.flush_request_records().await;
+            match cyder_database::test_support::phase2_terminal_read::load_terminal(
+                self.app_state.database(),
+                request_id,
+            )
+            .await
+            {
+                Ok(terminal) => return terminal,
+                Err(cyder_database::terminal_v22::TerminalStoreV22Error::Database(
+                    diesel::result::Error::NotFound,
+                )) if Instant::now() < deadline
+                    && self.app_state.evidence_writer().snapshot().gap_total == 0 =>
+                {
+                    // A stream can close its response channel before its owned
+                    // finalizer starts. The committed row is the proof; this
+                    // bounded backoff only waits for that asynchronous handoff.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!(
+                    "native terminal {request_id} was not committed after flush: {error:?}; writer={:?}",
+                    self.app_state.evidence_writer().snapshot()
+                ),
+            }
+        }
+    }
+
+    pub(in crate::proxy) async fn assert_v22(
         &self,
         request_id: &str,
         operation: &str,
         status: &str,
         dispatched: bool,
     ) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let request = loop {
-            self.app_state.flush_request_records().await;
-            match QueryV2Repository::get_request(self.app_state.database(), request_id.to_owned())
-                .await
-            {
-                Ok(request) => break request,
-                Err(error) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    let _ = error;
-                }
-                Err(error) => panic!(
-                    "V21 request {request_id} was not persisted after flush: {error:?}; writer={:?}",
-                    self.app_state.evidence_writer().snapshot(),
-                ),
-            }
-        };
-        let graph = cyder_database::terminal_v21::TerminalStoreV21::load_summary(
-            self.app_state.database(),
-            request_id.to_owned(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(graph.evidence_schema_version, 21);
-        assert_eq!(graph.cost_schema_version, dispatched.then_some(7));
-        assert!(
-            graph
-                .settlement_schema_version
-                .is_none_or(|version| version == 3)
+        let terminal = self.committed_terminal(request_id).await;
+        let input = terminal.input();
+        assert_eq!(input.record.request_id.as_str(), request_id);
+        assert_eq!(input.record.record_id, input.data.request_record_id);
+        assert_eq!(input.data.record_format_version, 22);
+        assert_eq!(
+            serde_json::to_value(input.record.operation).unwrap(),
+            operation
         );
-        assert_eq!(request.operation, operation);
-        assert_eq!(request.status, status);
-        assert_eq!(request.request_count, 1);
-        let quantities =
-            QueryV2Repository::load_usage_quantities(self.app_state.database(), request.record_id)
-                .await
-                .unwrap();
-        let images =
-            QueryV2Repository::load_image_results(self.app_state.database(), request.record_id)
-                .await
-                .unwrap();
-        let costs =
-            QueryV2Repository::load_cost_components(self.app_state.database(), request.record_id)
-                .await
-                .unwrap();
+        assert_eq!(serde_json::to_value(input.record.status).unwrap(), status);
+        assert_eq!(
+            input.data.upstream_request_sent_after_ms.is_some(),
+            dispatched
+        );
         if dispatched {
-            assert!(
-                !quantities.is_empty(),
-                "dispatched image request must persist typed usage"
-            );
-            assert!(
-                !costs.is_empty(),
-                "dispatched image request must persist component cost"
-            );
+            assert!(input.data.usage_status.is_some());
+            assert!(input.data.billing_json.billing_profile_version_id.is_some());
+            assert!(input.data.billing_json.pricing_at.is_some());
+            assert!(input.data.detail_json.producer_profile.is_some());
+            assert!(input.data.detail_json.actual_upstream_url.is_some());
             if status == "SUCCESS" && matches!(operation, "IMAGE_GENERATION" | "IMAGE_EDIT") {
                 assert!(
-                    !images.is_empty(),
-                    "successful image request must persist image results"
+                    !input.data.billing_json.images.is_empty(),
+                    "successful image requests must retain observed image identities"
                 );
             }
         } else {
-            assert!(quantities.is_empty());
-            assert!(costs.is_empty());
+            assert!(input.data.usage_status.is_none());
+            assert!(input.data.billing_json.usage.is_empty());
+            assert!(input.data.billing_json.images.is_empty());
+            assert!(input.data.billing_json.tool.is_none());
+            assert!(input.tool.is_none());
+            assert_eq!(input.data.pricing_amount_picos.unwrap().get(), 0);
+            assert_eq!(input.data.wallet_amount_picos.get(), 0);
         }
     }
 
     pub(in crate::proxy) async fn request_diagnostics(
         &self,
         request_id: &str,
-    ) -> Vec<cyder_database::query_v2::RequestDiagnosticV2> {
-        self.app_state.flush_request_records().await;
-        let request =
-            QueryV2Repository::get_request(self.app_state.database(), request_id.to_owned())
-                .await
-                .unwrap();
-        QueryV2Repository::load_diagnostics(self.app_state.database(), request.record_id)
-            .await
-            .unwrap()
+    ) -> Vec<serde_json::Value> {
+        let terminal = self.committed_terminal(request_id).await;
+        vec![
+            serde_json::to_value(&terminal.input().data.detail_json).unwrap(),
+            serde_json::to_value(&terminal.input().data.billing_json).unwrap(),
+        ]
     }
 
     pub(in crate::proxy) async fn request_summary(
         &self,
         request_id: &str,
-    ) -> cyder_database::query_v2::RequestSummaryV2 {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            self.app_state.flush_request_records().await;
-            match QueryV2Repository::get_request(self.app_state.database(), request_id.to_owned())
-                .await
-            {
-                Ok(request) => return request,
-                Err(_) if Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Err(error) => panic!("request summary was not persisted: {error:?}"),
-            }
-        }
+    ) -> cyder_database::query_v2::v22::RequestSummaryV22 {
+        self.committed_terminal(request_id).await;
+        let mut page = cyder_database::query_v2::v22::RequestQueryRepositoryV22::list_numbered(
+            self.app_state.database(),
+            cyder_database::query_v2::v22::RequestFiltersV22 {
+                request_id: Some(request_id.to_owned()),
+                ..Default::default()
+            },
+            i64::MAX,
+            1,
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.total, 1, "one committed root per request UUID");
+        assert_eq!(page.items.len(), 1);
+        page.items.pop().unwrap()
     }
 
     pub(in crate::proxy) async fn close(self) {
@@ -1742,7 +1727,7 @@ async fn native_openai_generation_dispatches_once_and_persists_v17() {
     assert_eq!(wire["model"], "upstream-image-model");
     assert_eq!(wire["prompt"], "draw a gateway");
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1815,7 +1800,7 @@ async fn cliproxyapi_generation_preserves_owned_extensions_and_truthful_output_c
     assert_eq!(wire["opaque_text_extension"], "keep-native");
     assert_eq!(wire["response_format"], "url");
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1862,7 +1847,7 @@ async fn cliproxyapi_json_edit_forwards_external_and_data_urls_without_fetching(
         Some("data:image/png;base64,TUFTSw==")
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1913,7 +1898,7 @@ async fn cliproxyapi_multipart_edit_binds_images_mask_and_text_extension_once() 
         assert!(wire.contains(expected), "missing {expected} in {wire}");
     }
     fixture
-        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1956,7 +1941,7 @@ async fn cliproxyapi_image_stream_forwards_preview_and_completed_but_counts_one_
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1992,7 +1977,7 @@ async fn non_cli_image_channels_reject_candidate_extensions_before_dispatch() {
             "{channel:?} must reject before dispatch"
         );
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2040,7 +2025,7 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
             .starts_with("multipart/form-data; boundary=")
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     assert_eq!(
         read_artifact_identity(
@@ -2098,7 +2083,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/images/generations");
     generation
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     generation_upstream.stop().await;
     generation.close().await;
@@ -2132,7 +2117,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
         wire.pointer("/image/0").and_then(Value::as_str),
         Some("data:image/png;base64,UE5H")
     );
-    edit.assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+    edit.assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     edit_upstream.stop().await;
     edit.close().await;
@@ -2175,7 +2160,7 @@ async fn gemini_bridge_generation_maps_once_and_persists_v17() {
         Some("bridge this")
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2211,7 +2196,7 @@ async fn gemini_compatible_bridge_uses_the_same_single_dispatch_contract() {
         PROVIDER_SECRET
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2247,7 +2232,7 @@ async fn vertex_bridge_uses_cached_oauth_and_single_generate_content_dispatch() 
         "Bearer r102-vertex-token"
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2280,7 +2265,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let (response, denied_request_id) = fixture
@@ -2296,7 +2281,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
         "closed direct entry must make zero additional business calls"
     );
     fixture
-        .assert_v21(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v22(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2325,7 +2310,7 @@ async fn image_generation_suffix_applies_the_images_contract_before_one_dispatch
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["x-r102-image-suffix"], "applied");
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2362,7 +2347,7 @@ async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_v17() {
             "{channel:?} pre-dispatch rejection must make zero business calls"
         );
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2402,7 +2387,7 @@ async fn channels_without_independent_images_reject_without_fallback_or_dispatch
             "{channel:?} must not fall back to another API"
         );
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }

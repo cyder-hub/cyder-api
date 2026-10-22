@@ -70,7 +70,7 @@ test("request identity exposes logical, physical, and differing upstream models 
   );
 });
 
-test("request list model column drops the request id and keeps one non-zero usage line", async () => {
+test("request list model column drops the request id and preserves known zero usage", async () => {
   const [table, hint, types] = await Promise.all([
     read("src/pages/record/components/RecordTable.vue"),
     read("src/pages/record/components/RecordModelIdentityHint.vue"),
@@ -85,7 +85,8 @@ test("request list model column drops the request id and keeps one non-zero usag
   assert.match(hint, /recordPage\.table\.physicalModel/);
   assert.match(hint, /recordPage\.table\.upstreamModel/);
   assert.doesNotMatch(table, /usageState\(record\)/);
-  assert.match(table, /\.filter\(\(item\) => BigInt\(item\.value\) > 0n\)/);
+  assert.doesNotMatch(table, /\.filter\(\(item\) => BigInt\(item\.value\) > 0n\)/);
+  assert.match(table, /upstream_reported_model/);
   assert.match(hint, /@click\.stop/);
   assert.match(hint, /@keydown\.stop/);
 

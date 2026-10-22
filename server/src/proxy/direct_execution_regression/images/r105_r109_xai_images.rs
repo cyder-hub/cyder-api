@@ -29,33 +29,33 @@ async fn xai_native_image_response_preserves_output_token_partitions() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"][0]["b64_json"], PNG);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id)
-        .await
-        .unwrap();
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
-    let quantity = |modality: &str, purpose: &str, role: &str| {
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id,
+    )
+    .await
+    .unwrap();
+    let quantities = record.billing.usage.clone();
+    let quantity = |modality: &str, purpose: &str, role: Option<&str>| {
         quantities
             .iter()
             .find(|row| {
-                row.measure == "TOKEN"
-                    && row.direction == "OUTPUT"
-                    && row.modality == modality
-                    && row.purpose == purpose
-                    && row.accounting_role == role
+                serde_json::to_value(row.measure).unwrap() == "TOKEN"
+                    && serde_json::to_value(row.direction).unwrap() == "OUTPUT"
+                    && serde_json::to_value(row.modality).unwrap() == modality
+                    && serde_json::to_value(row.purpose).unwrap() == purpose
+                    && serde_json::to_value(row.accounting_role).unwrap()
+                        == serde_json::to_value(role).unwrap()
             })
-            .and_then(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
+            .and_then(|row| row.quantity.map(|n| n.get()))
     };
-    assert_eq!(quantity("IMAGE", "STANDARD", "CHARGEABLE"), Some(25));
-    assert_eq!(quantity("TEXT", "STANDARD", "CHARGEABLE"), Some(15));
-    assert_eq!(quantity("TEXT", "REASONING", "DETAIL"), Some(5));
-    assert_eq!(
-        quantity("ALL", "PROVIDER_TOTAL", "RECONCILIATION_TOTAL"),
-        Some(40)
-    );
+    assert_eq!(quantity("IMAGE", "STANDARD", Some("CHARGEABLE")), Some(25));
+    assert_eq!(quantity("TEXT", "STANDARD", Some("CHARGEABLE")), Some(15));
+    assert_eq!(quantity("TEXT", "REASONING", Some("DETAIL")), Some(5));
+    assert_eq!(quantity("ALL", "PROVIDER_TOTAL", None), Some(40));
+    assert_eq!(record.summary.data.known_output_tokens, Some(40));
     assert_eq!(upstream.requests().await.len(), 1);
     upstream.stop().await;
     fixture.close().await;
@@ -114,29 +114,43 @@ async fn r105_r109_xai_generation_uses_one_json_dispatch_and_actual_result_count
     assert_eq!(wire["response_format"], "b64_json");
     assert!(wire.get("size").is_none());
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id)
-        .await
-        .unwrap();
-    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id,
+    )
+    .await
+    .unwrap();
+    let results = record.billing.images.clone();
     assert_eq!(results.len(), 2);
-    assert!(
-        results
-            .iter()
-            .all(|result| result.width.is_none() && result.height.is_none())
-    );
+    assert!(results.iter().all(|result| {
+        result
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.dimensions.as_ref())
+            .is_none()
+    }));
     // Four-state valuation retains request facts even without wallet charging.
     // The requested tier remains declared, never confirmed output evidence.
-    assert_eq!(results[0].resolution_value.as_deref(), Some("2k"));
     assert_eq!(
-        results[0].resolution_source.as_deref(),
-        Some("REQUEST_DECLARED")
+        results[0]
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.resolution.as_ref())
+            .map(|label| label.value.as_str()),
+        Some("2k")
     );
-    assert_ne!(record.cost.known_source_amount_picos, Some(1250));
+    assert_eq!(
+        results[0]
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.resolution.as_ref())
+            .map(|label| label.source),
+        Some(cyder_domain::usage::v2::ImageSpecSource::RequestDeclared)
+    );
+    assert_ne!(record.summary.data.pricing_amount_picos, Some(1250));
     upstream.stop().await;
     fixture.close().await;
 }
@@ -160,7 +174,7 @@ async fn r105_r109_xai_edit_preserves_single_and_multiple_reference_order() {
     })).await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let (response, _) = fixture
         .post_json(
@@ -344,7 +358,7 @@ async fn r105_r109_xai_unusable_terminal_result_fails_after_one_dispatch() {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(upstream.requests().await.len(), 1);
         fixture
-            .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         upstream.stop().await;
         fixture.close().await;

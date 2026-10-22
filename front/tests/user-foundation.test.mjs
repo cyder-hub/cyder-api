@@ -106,3 +106,11 @@ test("saved User child receipts require their exact code, kind and safe owner id
   }
   assert.equal(committedUserChildReceipt(null), null);
 });
+
+
+test("saved wallet and plan receipts use User identity without inventing child IDs", () => {
+  for (const [code,type] of [[1548,"USER_WALLET"],[1549,"USER_PLAN"],[1550,"USER_KEY"]]) {
+    const error={response:{status:503,data:{code,symbol:`${type}_COMMITTED_RESULT_UNAVAILABLE`,committed:true,resource:{type,user_id:7,revision:3}}}};
+    assert.deepEqual(committedUserChildReceipt(error),type === "USER_KEY" ? null : {type,userId:7,revision:3});
+  }
+});

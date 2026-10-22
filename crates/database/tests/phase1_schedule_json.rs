@@ -539,7 +539,7 @@ async fn migration_preserves_match_and_hash(db: TestDatabase) {
 #[tokio::test]
 async fn sqlite_phase1_schedule_migration_matches() {
     migration_preserves_match_and_hash(
-        TestDatabase::new_sqlite_default("schedule-match-source.sqlite").await,
+        TestDatabase::new_sqlite_source16_default("schedule-match-source.sqlite").await,
     )
     .await;
 }
@@ -553,5 +553,5 @@ async fn postgres17_phase1_schedule_migration_matches() {
         "cyder_database_refactor_phase1_test",
         "postgres",
     );
-    migration_preserves_match_and_hash(TestDatabase::new_postgres(&url).await).await;
+    migration_preserves_match_and_hash(TestDatabase::new_postgres_source16(&url).await).await;
 }

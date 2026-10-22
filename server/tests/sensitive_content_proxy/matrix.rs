@@ -385,7 +385,7 @@ pub(super) async fn verify(
                 );
                 let mut connection = diesel::SqliteConnection::establish(db).unwrap();
                 for (direction, quantity) in [("INPUT", 3), ("OUTPUT", 2)] {
-                    let count=diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_usage_quantity WHERE request_record_id={} AND measure='TOKEN' AND direction='{direction}' AND availability='KNOWN' AND quantity={quantity} AND source IN ('PROVIDER_REPORTED','GATEWAY_OBSERVED')",record.record_id))
+                    let count=diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_record_data d,json_each(d.billing_json,'$.usage') u WHERE d.request_record_id={} AND json_extract(u.value,'$.measure')='TOKEN' AND json_extract(u.value,'$.direction')='{direction}' AND CAST(json_extract(u.value,'$.quantity') AS TEXT)='{quantity}' AND json_extract(u.value,'$.source') IN ('PROVIDER_REPORTED','GATEWAY_OBSERVED')",record.record_id))
                         .get_result::<CountRow>(&mut connection).unwrap().value;
                     assert!(count > 0, "{label}: raw upstream {direction} usage lost");
                 }

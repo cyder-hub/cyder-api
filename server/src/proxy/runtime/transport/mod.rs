@@ -50,12 +50,14 @@ use {
         app_state::AppState,
         billing_context::{
             BillingPreflightFailure, BillingPreflightFailureKind,
-            accounting::{AccountingDispatchTarget, resolve_current_accounting_context},
+            accounting::{
+                AccountingDispatchTarget, resolve_current_accounting_context,
+                resolve_current_accounting_context_with_fx,
+            },
         },
         request_evidence::RequestEvidenceHandle,
         upstream_response::normalize_content_type,
     },
-    cyder_domain::cost::picos_to_json_safe_micros,
     cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol},
     cyder_transform::wire_usage::WireUsageProfile,
 };
@@ -195,8 +197,6 @@ where
 fn billing_preflight_proxy_error(failure: &BillingPreflightFailure, now_ms: i64) -> ProxyError {
     if failure.kind == BillingPreflightFailureKind::CreditBalanceExhausted
         && let Some(snapshot) = failure.credit_snapshot.as_ref()
-        && let Ok(available_amount_micros) =
-            picos_to_json_safe_micros(i128::from(snapshot.facts.available_amount_picos))
     {
         let mut error = ProxyError::gateway(
             ProxyErrorCode::CreditBalanceExhausted,
@@ -207,7 +207,7 @@ fn billing_preflight_proxy_error(failure: &BillingPreflightFailure, now_ms: i64)
         )
         .with_credit_balance_detail(CreditBalanceResponseDetail::new(
             snapshot.facts.currency.as_str(),
-            available_amount_micros,
+            snapshot.facts.available_amount_picos,
             failure.next_replenishment_at,
         ));
         if let Some(next_replenishment_at) = failure.next_replenishment_at {
@@ -429,15 +429,6 @@ pub(in crate::proxy) async fn send_materialized_request(
             });
         }
     };
-    if billing_resolution
-        .snapshot()
-        .rating
-        .components()
-        .iter()
-        .all(|component| !component.accounting_mode().requires_wallet())
-    {
-        record_billing_diagnostic(&evidence, BillingDiagnosticReasonV1::ModelFree);
-    }
     let mut billing_boundary_reloads = 0_u8;
     let response = loop {
         remove_unsupported_observability_headers(&mut headers);
@@ -469,6 +460,7 @@ pub(in crate::proxy) async fn send_materialized_request(
                 let _dispatch_permission = cancellation
                     .acquire_dispatch_permission()
                     .map_err(DispatchStartError::Permission)?;
+                #[cfg(test)]
                 let billing_profiles = dispatch_pricing.rating.components().iter().map(|component| {
                     cyder_database::terminal_v17::BillingProfileSnapshotV17 {
                         component_id: component.identity.component_id,
@@ -479,6 +471,7 @@ pub(in crate::proxy) async fn send_materialized_request(
                 let evidence_started = evidence
                     .begin_dispatch_evidence(
                         dispatch_pricing,
+                        #[cfg(test)]
                         billing_profiles,
                         usage_profile,
                         input_image_count,
@@ -556,11 +549,12 @@ pub(in crate::proxy) async fn send_materialized_request(
                 billing_resolution = match resolve_accounting_context_before_dispatch(
                     &cancellation,
                     send_deadline,
-                    resolve_current_accounting_context(
+                    resolve_current_accounting_context_with_fx(
                         &app_state,
                         billing_target.clone(),
                         pricing_at,
                         billing_context_deadline,
+                        Some(billing_resolution.frozen_fx()),
                     ),
                 )
                 .await
@@ -748,10 +742,9 @@ mod tests {
         crate::proxy::{ProxyErrorCode, TimeoutPhase, cancellation::ProxyCancellationContext},
         crate::service::{
             billing_context::{BillingPreflightFailure, BillingPreflightFailureKind},
-            runtime::credit::{CreditRuntimeFacts, CreditRuntimeRevision, CreditRuntimeSnapshot},
+            runtime::credit::{CreditRuntimeFacts, CreditRuntimeSnapshot},
         },
         cyder_domain::credit::AccountCurrency,
-        cyder_domain::enums::CreditAccountStatus,
     };
 
     fn exhausted_failure(
@@ -762,14 +755,9 @@ mod tests {
             kind: BillingPreflightFailureKind::CreditBalanceExhausted,
             credit_snapshot: Some(CreditRuntimeSnapshot {
                 facts: CreditRuntimeFacts {
-                    account_id: 1,
                     user_id: 2,
                     currency: AccountCurrency::Usd,
-                    status: CreditAccountStatus::Open,
-                    revision: CreditRuntimeRevision {
-                        projection: 3,
-                        account: 4,
-                    },
+                    revision: 3,
                     available_amount_picos,
                     consumed_amount_picos: 0,
                     unknown_exposure_count: 0,
@@ -819,8 +807,8 @@ mod tests {
                 .response_hints()
                 .credit_balance()
                 .unwrap()
-                .available_amount_micros(),
-            -2
+                .available_amount_picos(),
+            -1_500_000
         );
         assert_eq!(
             known
@@ -850,8 +838,8 @@ mod tests {
             past.response_hints()
                 .credit_balance()
                 .unwrap()
-                .available_amount_micros(),
-            -1
+                .available_amount_picos(),
+            -500_000
         );
 
         let failures = [

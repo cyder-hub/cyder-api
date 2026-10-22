@@ -270,11 +270,11 @@ async fn r104_r107_all_104_declared_channel_conversation_cells_cross_the_real_ro
                 );
                 let summary = fixture.request_summary(&request_id).await;
                 assert_eq!(
-                    summary.status, "SUCCESS",
+                    summary.record.status, "SUCCESS",
                     "persisted status for {channel:?}/{api_id:?}/{protocol:?}/stream={stream}: {summary:?}"
                 );
                 fixture
-                    .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+                    .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
                     .await;
                 cells += 1;
             }
@@ -386,7 +386,7 @@ async fn r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_u
         assert_ne!(status, StatusCode::OK, "{body}");
         // The refused request is recorded without any upstream call.
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "ERROR", false)
+            .assert_v22(&request_id, "CONVERSATION", "ERROR", false)
             .await;
     }
     assert!(
@@ -420,7 +420,7 @@ async fn r104_r107_openrouter_policy_and_hosted_controls_are_refused_with_zero_u
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
@@ -461,7 +461,7 @@ async fn patched_default_failure_is_persisted_without_api_reselection_or_retry()
     assert_eq!(requests[0].path, "/v1/chat/completions");
     assert_eq!(requests[0].headers["x-cyder-matrix-patch"], "applied");
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -492,7 +492,7 @@ async fn postgres_new_channel_router_persists_one_v17_graph() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -549,7 +549,7 @@ async fn r104_r107_zen_single_entry_instances_never_dispatch_a_disabled_entry() 
                         "{enabled:?}/{protocol:?}/stream={stream} must use the enabled entry"
                     );
                     fixture
-                        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+                        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
                         .await;
                     served += 1;
                 } else {
@@ -592,7 +592,7 @@ async fn r104_r107_zen_upstream_entry_error_is_reported_once_without_reselection
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v22(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     assert_eq!(
         upstream.requests().await.len(),
@@ -632,7 +632,7 @@ async fn r104_r107_http_200_error_envelopes_persist_as_application_failures() {
         assert_eq!(body["error"]["code"], 429);
         assert_eq!(upstream.requests().await.len(), 1);
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "ERROR", true)
+            .assert_v22(&request_id, "CONVERSATION", "ERROR", true)
             .await;
         upstream.stop().await;
         fixture.close().await;
@@ -726,9 +726,9 @@ async fn r104_r107_zen_cost_frames_never_become_output_usage_or_failure() {
     );
     assert_eq!(upstream.requests().await.len(), 1);
     let summary = fixture.request_summary(&request_id).await;
-    assert_eq!(summary.status, "SUCCESS", "{summary:?}");
+    assert_eq!(summary.record.status, "SUCCESS", "{summary:?}");
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -736,8 +736,6 @@ async fn r104_r107_zen_cost_frames_never_become_output_usage_or_failure() {
 
 #[tokio::test]
 async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
-    use cyder_database::query_v2::QueryV2Repository;
-
     for (channel, api_id, content_type, body, expected) in [
         (
             ChannelType::Openrouter,
@@ -791,35 +789,30 @@ async fn r104_r107_openrouter_and_zen_persist_their_own_usage_ownership() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{channel:?}/{api_id:?}: {body}");
         fixture
-            .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
-        let record = QueryV2Repository::get_request(
+        let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
             fixture.database(),
             request_id.clone(),
         )
         .await
         .expect("the request is persisted");
-        let quantities = QueryV2Repository::load_usage_quantities(
-            fixture.database(),
-            record.record_id,
-        )
-        .await
-        .expect("usage quantities are readable");
+        let quantities = record.billing.usage.clone();
         for (measure, direction, cache_kind, purpose, quantity) in expected.iter().copied() {
             assert!(
-                quantities.iter().any(|row| row.measure == measure
-                    && row.direction == direction
-                    && row.cache_kind == cache_kind
-                    && row.purpose == purpose
-                    && row.quantity.as_deref().map(|v|v.parse::<i64>().unwrap()) == Some(quantity)),
+                quantities.iter().any(|row| serde_json::to_value(row.measure).unwrap() == measure
+                    && serde_json::to_value(row.direction).unwrap() == direction
+                    && serde_json::to_value(row.cache_kind).unwrap() == cache_kind
+                    && serde_json::to_value(row.purpose).unwrap() == purpose
+                    && row.quantity.map(|n|n.get()) == Some(quantity)),
                 "{channel:?}/{api_id:?} is missing {measure}/{direction}/{cache_kind}/{purpose}={quantity}: {quantities:?}"
             );
         }
         // The contained components are never added to the total a second time.
         let input_total: i64 = quantities
             .iter()
-            .filter(|row| row.measure == "TOKEN" && row.direction == "INPUT" && row.purpose == "STANDARD")
-            .filter_map(|row| row.quantity.as_deref().map(|v|v.parse::<i64>().unwrap()))
+            .filter(|row| serde_json::to_value(row.measure).unwrap() == "TOKEN" && serde_json::to_value(row.direction).unwrap() == "INPUT" && serde_json::to_value(row.purpose).unwrap() == "STANDARD")
+            .filter_map(|row| row.quantity.map(|n|n.get()))
             .sum();
         assert_eq!(
             input_total,
@@ -920,7 +913,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
     assert!(wire.get("input_references").is_none());
     assert!(wire.get("mask").is_none());
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     // A pixel size is authoritative and travels alone.
@@ -967,7 +960,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
         "https://images.example.invalid/source-photo.jpg"
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
 
     // Multipart edit: inline bytes become one data URL without any extra call.
@@ -1015,7 +1008,7 @@ async fn r104_r107_openrouter_images_materialize_to_one_json_route() {
         "data:image/png;base64,Zmlyc3QtYnl0ZXM="
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
 
     upstream.stop().await;
@@ -1045,7 +1038,6 @@ const OPENROUTER_IMAGES_FORMATS_JSON: &[u8] = br#"{
 #[tokio::test]
 async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_usage() {
     use crate::proxy::direct_execution_regression::images::image_capabilities;
-    use cyder_database::query_v2::QueryV2Repository;
 
     let upstream = MockUpstream::spawn_raw(
         "application/json",
@@ -1091,34 +1083,49 @@ async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_us
     assert_eq!(delivered["usage"]["cost"], 0.031);
 
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .unwrap();
-    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let results = record.billing.images.clone();
     assert_eq!(results.len(), 5);
-    assert!(results.iter().all(|result| result.result_class == "FINAL"));
+    assert!(
+        results
+            .iter()
+            .all(|result| serde_json::to_value(result.result_class).unwrap() == "FINAL")
+    );
     // The request declared `1K`; the delivered results keep that tier as the
     // gateway-observed spec instead of inventing pixels from the SVG markup.
     assert!(results.iter().all(|result| {
-        result.resolution_namespace.as_deref() == Some("openrouter")
-            && result.resolution_value.as_deref() == Some("1K")
-            && result.width.is_none()
-            && result.height.is_none()
+        record.summary.display.channel_type.as_deref() == Some("OPENROUTER")
+            && result
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.resolution.as_ref())
+                .is_some_and(|label| {
+                    label.value == "1K"
+                        && label.source == cyder_domain::usage::v2::ImageSpecSource::RequestDeclared
+                })
+            && result
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.dimensions.as_ref())
+                .is_none()
     }));
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let quantities = record.billing.usage.clone();
     let quantity = |direction: &str, cache: &str, purpose: &str| {
         quantities
             .iter()
             .filter(|row| {
-                row.direction == direction && row.cache_kind == cache && row.purpose == purpose
+                serde_json::to_value(row.direction).unwrap() == direction
+                    && serde_json::to_value(row.cache_kind).unwrap() == cache
+                    && serde_json::to_value(row.purpose).unwrap() == purpose
             })
-            .filter_map(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
+            .filter_map(|row| row.quantity.map(|n| n.get()))
             .next()
     };
     // cached_tokens is a real partition of prompt_tokens, never an extra charge.
@@ -1127,10 +1134,10 @@ async fn r104_r107_openrouter_images_deliver_every_real_format_with_their_own_us
     assert_eq!(quantity("OUTPUT", "NOT_APPLICABLE", "STANDARD"), Some(900));
     // The platform `cost` never becomes a token quantity.
     assert!(
-        quantities.iter().all(
-            |row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(31)
-                && row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) != Some(310)
-        ),
+        quantities
+            .iter()
+            .all(|row| row.quantity.map(|n| n.get()) != Some(31)
+                && row.quantity.map(|n| n.get()) != Some(310)),
         "{quantities:?}"
     );
 
@@ -1181,19 +1188,22 @@ async fn r104_r107_openrouter_images_undeliverable_output_keeps_execution_facts(
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     // The failure is a downstream-delivery fact, not a pre-dispatch refusal.
-    let record = cyder_database::query_v2::QueryV2Repository::get_request(
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
         fixture.database(),
         request_id.clone(),
     )
     .await
     .unwrap();
-    assert_eq!(record.status, "ERROR");
+    assert_eq!(record.summary.record.status, "ERROR");
     // A response-decode refusal after dispatch is an upstream-stage fact in the
     // current V17 mapping: the gateway never delivered a body downstream.
-    assert_eq!(record.terminal_stage, "UPSTREAM");
+    assert_eq!(
+        serde_json::to_value(record.detail.terminal_stage).unwrap(),
+        "UPSTREAM"
+    );
     // The raw upstream body stays captured for the operator even though the
     // gateway refused to relay it.
     let upstream_body = crate::proxy::direct_execution_regression::images::read_artifact_identity(
@@ -1293,24 +1303,19 @@ async fn r104_r107_openrouter_chat_native_image_output_crosses_the_real_router_o
         "https://images.example.invalid/generated-2.png"
     );
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     // One main component carries the image output; no hosted-tool component is
     // invented for a native chat image.
-    let record = cyder_database::query_v2::QueryV2Repository::get_request(
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
         fixture.database(),
         request_id.clone(),
     )
     .await
     .unwrap();
-    let quantities = cyder_database::query_v2::QueryV2Repository::load_usage_quantities(
-        fixture.database(),
-        record.record_id,
-    )
-    .await
-    .unwrap();
+    let quantities = record.billing.usage.clone();
     assert!(
-        !quantities.is_empty() && quantities.iter().all(|row| row.component_ordinal == 1),
+        !quantities.is_empty() && record.billing.tool.is_none(),
         "native chat images stay on the main component: {quantities:?}"
     );
     // The per-image fact is real delivered output, so it is recorded exactly
@@ -1318,28 +1323,27 @@ async fn r104_r107_openrouter_chat_native_image_output_crosses_the_real_router_o
     // gateway, and never as an independent Images operation.
     assert!(
         quantities.iter().any(|row| {
-            row.component_ordinal == 1
-                && row.measure == "IMAGE"
-                && row.direction == "OUTPUT"
-                && row.purpose == "FINAL_IMAGE"
-                && row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()) == Some(2)
+            record.billing.tool.is_none()
+                && serde_json::to_value(row.measure).unwrap() == "IMAGE"
+                && serde_json::to_value(row.direction).unwrap() == "OUTPUT"
+                && serde_json::to_value(row.purpose).unwrap() == "FINAL_IMAGE"
+                && row.quantity.map(|n| n.get()) == Some(2)
         }),
         "the two native chat images must be counted per image: {quantities:?}"
     );
-    let results = cyder_database::query_v2::QueryV2Repository::load_image_results(
-        fixture.database(),
-        record.record_id,
-    )
-    .await
-    .unwrap();
+    let results = record.billing.images.clone();
     assert_eq!(results.len(), 2, "{results:?}");
     assert!(
         results.iter().all(|result| {
-            result.component_ordinal == 1
-                && result.result_class == "FINAL"
-                && result.source == "GATEWAY_DECODED"
-                && result.projected
-                && result.result_id.starts_with("gateway.output:")
+            record.billing.tool.is_none()
+                && serde_json::to_value(result.result_class).unwrap() == "FINAL"
+                && serde_json::to_value(result.source).unwrap() == "GATEWAY_DECODED"
+                && result.downstream_materialized
+                && result.result_id.starts_with(&format!(
+                    "{}:{}",
+                    "gateway.output".len(),
+                    "gateway.output"
+                ))
         }),
         "{results:?}"
     );
@@ -1441,7 +1445,7 @@ async fn r104_r107_openrouter_chat_image_output_is_refused_before_dispatch_when_
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     fixture.close().await;
     upstream.stop().await;
@@ -1495,7 +1499,7 @@ async fn r104_r107_zen_publishes_conversation_only_and_refuses_independent_image
         "OpenCode Zen must not receive an image dispatch"
     );
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1504,7 +1508,6 @@ async fn r104_r107_zen_publishes_conversation_only_and_refuses_independent_image
 #[tokio::test]
 async fn r104_r107_openrouter_images_stream_delivers_formats_and_counts_each_fact_once() {
     use crate::proxy::direct_execution_regression::images::image_capabilities;
-    use cyder_database::query_v2::QueryV2Repository;
 
     let upstream = MockUpstream::spawn_raw(
         "text/event-stream",
@@ -1554,29 +1557,38 @@ async fn r104_r107_openrouter_images_stream_delivers_formats_and_counts_each_fac
     assert_eq!(completed[2]["media_type"], "image/svg+xml");
 
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .unwrap();
-    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let results = record.billing.images.clone();
     // Two distinct payloads; the replayed terminal event is one fact.
     assert_eq!(results.len(), 2);
-    assert!(results.iter().all(|result| result.result_class == "FINAL"
-        && result.source == "STREAM_EVENT"
-        && result.result_id.starts_with("openrouter.images.stream:")));
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    assert!(
+        results.iter().all(
+            |result| serde_json::to_value(result.result_class).unwrap() == "FINAL"
+                && serde_json::to_value(result.source).unwrap() == "STREAM_EVENT"
+                && result.result_id.starts_with(&format!(
+                    "{}:{}",
+                    "openrouter.images.stream".len(),
+                    "openrouter.images.stream"
+                ))
+        )
+    );
+    let quantities = record.billing.usage.clone();
     let quantity = |direction: &str, cache: &str, purpose: &str| {
         quantities
             .iter()
             .filter(|row| {
-                row.direction == direction && row.cache_kind == cache && row.purpose == purpose
+                serde_json::to_value(row.direction).unwrap() == direction
+                    && serde_json::to_value(row.cache_kind).unwrap() == cache
+                    && serde_json::to_value(row.purpose).unwrap() == purpose
             })
-            .filter_map(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
+            .filter_map(|row| row.quantity.map(|n| n.get()))
             .next()
     };
     // The platform's cumulative usage is applied exactly once, not summed over
@@ -1593,7 +1605,6 @@ async fn r104_r107_openrouter_buffered_json_for_stream_becomes_one_terminal_sse(
     use crate::proxy::direct_execution_regression::images::{
         image_capabilities, read_artifact_identity,
     };
-    use cyder_database::query_v2::QueryV2Repository;
 
     let upstream = MockUpstream::spawn_raw(
         "application/json",
@@ -1647,22 +1658,24 @@ async fn r104_r107_openrouter_buffered_json_for_stream_becomes_one_terminal_sse(
     assert_eq!(events[1]["usage"]["completion_tokens"], 512);
 
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .unwrap();
-    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let results = record.billing.images.clone();
     assert_eq!(results.len(), 2);
-    let quantities = QueryV2Repository::load_usage_quantities(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let quantities = record.billing.usage.clone();
     let output = quantities
         .iter()
-        .filter(|row| row.direction == "OUTPUT" && row.cache_kind == "NOT_APPLICABLE")
-        .filter_map(|row| row.quantity.as_deref().map(|v| v.parse::<i64>().unwrap()))
+        .filter(|row| {
+            serde_json::to_value(row.direction).unwrap() == "OUTPUT"
+                && serde_json::to_value(row.cache_kind).unwrap() == "NOT_APPLICABLE"
+        })
+        .filter_map(|row| row.quantity.map(|n| n.get()))
         .next();
     // The buffered usage is counted once even though the downstream is SSE.
     assert_eq!(output, Some(512));
@@ -1702,7 +1715,6 @@ async fn r104_r107_openrouter_buffered_json_for_stream_becomes_one_terminal_sse(
 #[tokio::test]
 async fn r104_r107_openrouter_images_stream_error_keeps_execution_facts() {
     use crate::proxy::direct_execution_regression::images::image_capabilities;
-    use cyder_database::query_v2::QueryV2Repository;
 
     let upstream = MockUpstream::spawn_raw(
         "text/event-stream",
@@ -1737,14 +1749,15 @@ async fn r104_r107_openrouter_images_stream_error_keeps_execution_facts() {
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
-    let record = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .unwrap();
-    let results = QueryV2Repository::load_image_results(fixture.database(), record.record_id)
-        .await
-        .unwrap();
+    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        fixture.database(),
+        request_id.clone(),
+    )
+    .await
+    .unwrap();
+    let results = record.billing.images.clone();
     assert!(
         results.is_empty(),
         "a failed stream must not persist an image result: {results:?}"
@@ -1787,7 +1800,7 @@ async fn r104_r107_openrouter_invalid_image_stream_payload_is_terminal_failure()
     assert!(!delivered.contains("not-base64"), "{delivered}");
     assert!(!delivered.contains("data: [DONE]"), "{delivered}");
     fixture
-        .assert_v21(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1854,7 +1867,7 @@ async fn model_update_materializes_new_free_billing_scene_before_catalog_reload(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v21(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v22(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1998,7 +2011,7 @@ const MIGRATED_API_KEY_SECRET: &str = "r102-verifier-only-key";
 /// empty database to imitate an upgrade.
 #[tokio::test]
 async fn r104_r107_migrated_key_owner_group_reaches_the_new_channel_exactly_once() {
-    use cyder_database::{DatabaseIoConfig, query_v2::QueryV2Repository, user::UserKeyRepository};
+    use cyder_database::{DatabaseIoConfig, user::UserKeyRepository};
     use std::time::Duration;
 
     let temp_dir = tempfile::tempdir().expect("migration regression temp dir should create");
@@ -2113,33 +2126,26 @@ async fn r104_r107_migrated_key_owner_group_reaches_the_new_channel_exactly_once
     );
 
     fixture
-        .assert_v21(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let request = QueryV2Repository::get_request(fixture.database(), request_id.clone())
-        .await
-        .expect("the migrated Key request must persist V20 evidence");
-    assert_eq!(request.api_key_id, MIGRATED_API_KEY_ID);
-    assert_eq!(request.request_count, 1);
-
-    // The new record is queryable under the new channel identity while the
-    // request itself stays a single dispatch.
-    let page = QueryV2Repository::list_requests(
+    let request = fixture.request_summary(&request_id).await;
+    assert_eq!(request.record.api_key_id, MIGRATED_API_KEY_ID);
+    assert_eq!(request.record.request_id, request_id);
+    let page = cyder_database::query_v2::v22::RequestQueryRepositoryV22::list_cursor(
         fixture.database(),
-        cyder_database::query_v2::RequestReadBoundaryV2 {
-            cutoff: cyder_database::query_v2::RequestCursorV2 {
-                received_at: i64::MAX,
-                record_id: i64::MAX,
-            },
-            after: None,
-        },
+        cyder_database::query_v2::v22::RequestFiltersV22::default(),
+        i64::MAX,
+        None,
+        None,
         10,
     )
     .await
-    .expect("retained evidence must list through the current query path");
+    .expect("retained evidence must list through the current native query path");
     assert!(
         page.items
             .iter()
-            .any(|item| item.request_id == request_id && item.api_key_id == MIGRATED_API_KEY_ID),
+            .any(|item| item.record.request_id == request_id
+                && item.record.api_key_id == MIGRATED_API_KEY_ID),
         "the migrated key's request must be listed"
     );
     upstream.stop().await;

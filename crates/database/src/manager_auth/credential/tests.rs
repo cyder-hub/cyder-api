@@ -103,7 +103,8 @@ async fn assert_lifecycle_state_unchanged(
 
 #[tokio::test]
 async fn manager_credential_repository_covers_singleton_insert_load_and_epoch_cas() {
-    let database = TestDatabase::new_sqlite_default("manager-credential-repository.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("manager-credential-repository.sqlite").await;
     let runtime = database.runtime();
     assert!(
         ManagerCredential::load(&runtime)
@@ -164,7 +165,8 @@ async fn manager_credential_repository_covers_singleton_insert_load_and_epoch_ca
 
 #[tokio::test]
 async fn manager_credential_transaction_rolls_back_credential_and_revocation_on_session_failure() {
-    let database = TestDatabase::new_sqlite_default("manager-credential-transaction.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_source16_default("manager-credential-transaction.sqlite").await;
     let runtime = database.runtime();
     let existing = ManagerAuthInstance::create_instance(
         &runtime,
@@ -210,7 +212,7 @@ async fn manager_credential_transaction_rolls_back_credential_and_revocation_on_
 
 #[tokio::test]
 async fn manager_totp_step_cas_allows_only_one_concurrent_acceptance() {
-    let database = TestDatabase::new_sqlite_default("manager-totp-step-cas.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("manager-totp-step-cas.sqlite").await;
     let runtime = database.runtime();
     let initial_epoch = "018fa7d8-6a00-7c9a-8f7e-111111111111";
     let enabled_epoch = "018fa7d8-6a00-7c9a-8f7e-222222222222";
@@ -281,7 +283,7 @@ async fn manager_totp_step_cas_allows_only_one_concurrent_acceptance() {
 
 #[tokio::test]
 async fn manager_totp_lifecycle_transactions_replace_codes_epochs_and_sessions_atomically() {
-    let database = TestDatabase::new_sqlite_default("manager-totp-lifecycle.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("manager-totp-lifecycle.sqlite").await;
     let runtime = database.runtime();
     let initial_epoch = "018fa7d8-6a00-7c9a-8f7e-100000000000";
     let enabled_epoch = "018fa7d8-6a00-7c9a-8f7e-200000000000";
@@ -426,7 +428,7 @@ async fn manager_totp_lifecycle_transactions_replace_codes_epochs_and_sessions_a
 
 #[tokio::test]
 async fn manager_totp_lifecycle_rolls_back_all_state_when_session_insert_fails() {
-    let database = TestDatabase::new_sqlite_default("manager-totp-rollback.sqlite").await;
+    let database = TestDatabase::new_sqlite_source16_default("manager-totp-rollback.sqlite").await;
     let runtime = database.runtime();
     let initial_epoch = "018fa7d8-6a00-7c9a-8f7e-600000000000";
     let enabled_epoch = "018fa7d8-6a00-7c9a-8f7e-700000000000";
@@ -482,7 +484,8 @@ async fn manager_totp_lifecycle_rolls_back_all_state_when_session_insert_fails()
 #[tokio::test]
 async fn manager_totp_lifecycle_rolls_back_at_every_sqlite_write_boundary() {
     let database =
-        TestDatabase::new_sqlite_default("manager-totp-write-boundary-rollback.sqlite").await;
+        TestDatabase::new_sqlite_source16_default("manager-totp-write-boundary-rollback.sqlite")
+            .await;
     let runtime = database.runtime();
     let initial_epoch = "018fa7d8-6a00-7c9a-8f7e-900000000000";
     let enabled_epoch = "018fa7d8-6a00-7c9a-8f7e-910000000000";
@@ -696,7 +699,7 @@ async fn postgres_manager_totp_repository_matches_sqlite_contract() {
         .expect("postgres smoke schema should reset");
     drop(setup);
 
-    let database = TestDatabase::new_postgres(&database_url).await;
+    let database = TestDatabase::new_postgres_source16(&database_url).await;
     let runtime = database.runtime();
     let initial_epoch = "018fa7d8-6a00-7c9a-8f7e-a00000000000";
     let enabled_epoch = "018fa7d8-6a00-7c9a-8f7e-a10000000000";

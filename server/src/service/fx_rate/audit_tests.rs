@@ -1,4 +1,4 @@
-use super::*;
+use super::{FxRateFetcher, FxRateService, provider::FxProviderError};
 use crate::service::{
     admin::{
         fx_rate::{
@@ -9,98 +9,122 @@ use crate::service::{
         mutation::AdminMutationRunner,
     },
     catalog::CatalogService,
-    cost_analysis::CostAnalysisTimezone,
 };
 use async_trait::async_trait;
-use cyder_domain::{cost::rate_card::CurrencyCode, user::UserOperation};
+use chrono::{NaiveDate, Utc};
+use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Repository;
+use cyder_domain::{
+    fx::{FxRatio, v2::FxFactCandidateV2},
+    user::UserOperation,
+};
 use diesel::{QueryableByName, sql_types::Text};
-use tokio::sync::Notify;
+use reqwest::Client;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::sync::{Notify, Semaphore};
 
-struct BlockingFailure {
-    reached: Notify,
-    release: Notify,
-    calls: std::sync::atomic::AtomicUsize,
+struct BlockingFetcher {
+    entered: Notify,
+    release: Semaphore,
+    calls: AtomicUsize,
+    response: Result<FxFactCandidateV2, FxProviderError>,
 }
 #[async_trait]
-impl FxRateProviderAdapter for BlockingFailure {
-    fn provider(&self) -> FxRateProvider {
-        FxRateProvider::Ecb
-    }
-    async fn fetch(
-        &self,
-        _: Arc<Client>,
-        _: i64,
-        _: NaiveDate,
-    ) -> Result<FxProviderObservation, FxProviderError> {
+impl FxRateFetcher for BlockingFetcher {
+    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidateV2, FxProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        self.reached.notify_one();
-        self.release.notified().await;
-        Err(FxProviderError::Transport)
+        self.entered.notify_one();
+        self.release.acquire().await.unwrap().forget();
+        self.response.clone()
     }
 }
 #[derive(QueryableByName)]
 struct Row {
-    #[diesel(sql_type = Text)]
+    #[diesel(sql_type=Text)]
     phase: String,
 }
-fn phases(url: &str) -> Vec<String> {
-    phases_for(url, "FX_SOURCE_CONFIGURE")
+fn phases(url: &str, kind: &str) -> Vec<String> {
+    let mut c = cyder_database::test_support::SqliteFixtureConnection::connect(url).unwrap();
+    c.load_with_text::<Row>("SELECT s.phase FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.operation_kind=? AND json_extract(a.root_payload,'$.summary.kind')!='ATTEMPT' ORDER BY a.id,s.sequence",kind).unwrap().into_iter().map(|r|r.phase).collect()
 }
-fn phases_for(url: &str, kind: &str) -> Vec<String> {
-    let mut conn = cyder_database::test_support::SqliteFixtureConnection::connect(url).unwrap();
-    conn.load_with_text::<Row>("SELECT s.phase FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.operation_kind=? AND json_extract(a.root_payload,'$.summary.kind')!='ATTEMPT' ORDER BY a.id,s.sequence", kind).unwrap().into_iter().map(|row| row.phase).collect()
+fn fetcher(fail: bool) -> Arc<BlockingFetcher> {
+    let d = NaiveDate::from_ymd_opt(2026, 10, 21).unwrap();
+    Arc::new(BlockingFetcher {
+        entered: Notify::new(),
+        release: Semaphore::new(0),
+        calls: AtomicUsize::new(0),
+        response: if fail {
+            Err(FxProviderError::Transport)
+        } else {
+            Ok(FxFactCandidateV2::ecb(
+                d,
+                FxRatio::try_new(1, 1).unwrap(),
+                d,
+                FxRatio::try_new(8, 1).unwrap(),
+            )
+            .unwrap())
+        },
+    })
 }
+async fn wait_finished(url: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if phases(url, "FX_REFRESH").len() == 2 {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("durable FX execution completion receipt")
+}
+
 async fn contract(cancel: bool) {
     let db = current_database(if cancel {
-        "fx-audit-cancel.sqlite"
+        "phase2-fx-audit-cancel.sqlite"
     } else {
-        "fx-audit-followup.sqlite"
+        "phase2-fx-audit-followup.sqlite"
     })
     .await;
-    let provider = Arc::new(BlockingFailure {
-        reached: Notify::new(),
-        release: Notify::new(),
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let fx = Arc::new(FxRateService::with_providers(
+    let provider = fetcher(cancel);
+    let fx = Arc::new(FxRateService::with_fetcher(
         db.runtime(),
         Arc::new(Client::new()),
-        vec![provider.clone()],
+        provider.clone(),
+        Arc::new(|| Utc::now().timestamp_millis()),
     ));
     let runner = Arc::new(AdminMutationRunner::new(Arc::new(
         CatalogService::new(db.runtime(), true).await,
     )));
-    let service = Arc::new(FxRateAdminService::new(
-        runner,
-        fx,
-        CostAnalysisTimezone::parse("UTC").unwrap(),
-    ));
-    let current_actor = actor(UserOperation::PricingManagement);
+    let service = Arc::new(FxRateAdminService::new(runner, fx.clone()));
+    let principal = actor(UserOperation::PricingManagement);
     let manual = service
         .record_manual_audited(
-            &current_actor,
+            &principal,
             RecordManualFxRateCommand {
-                operation_id: uuid::Uuid::new_v4(),
-                base_currency: CurrencyCode::parse("USD").unwrap(),
-                quote_currency: CurrencyCode::parse("CNY").unwrap(),
+                expected_revision: 0,
+                expected_fact_id: None,
                 rate_picos: 7_000_000_000_000,
-                reason: "private manual reason".into(),
+                reason: Some("private operator reason".into()),
             },
         )
         .await
         .unwrap();
-    // This local fixture fails only the subsequent automatic error persistence.
     if !cancel {
-        db.execute_batch("CREATE TRIGGER fx_followup_fault BEFORE UPDATE ON fx_rate_source_state WHEN NEW.last_error_code IS NOT NULL BEGIN SELECT RAISE(ABORT,'controlled automatic persistence failure'); END;").await.unwrap();
+        db.execute_batch("CREATE TRIGGER fx_followup_fault BEFORE INSERT ON fx_rate_fact WHEN NEW.source='ECB' BEGIN SELECT RAISE(ABORT,'controlled automatic fact persistence failure'); END;").await.unwrap();
     }
-    let task_service = Arc::clone(&service);
-    let expected = manual.status.source_state.revision;
+    let expected = manual.status.revision;
+    let fact_id = manual.fact.id;
+    let task_service = service.clone();
     let task = tokio::spawn(async move {
         task_service
             .configure_automatic_source_audited(
-                &current_actor,
+                &principal,
                 ConfigureAutomaticFxSourceCommand {
                     expected_revision: expected,
+                    expected_fact_id: Some(fact_id),
                     enabled: true,
                 },
             )
@@ -108,61 +132,50 @@ async fn contract(cancel: bool) {
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        provider.reached.notified(),
+        provider.entered.notified(),
     )
     .await
     .unwrap();
     assert_eq!(
-        phases(db.database_url()),
+        phases(db.database_url(), "FX_SOURCE_CONFIGURE"),
         ["COMMITTED", "RUNTIME_SYNCHRONIZED"]
     );
-    assert_eq!(phases_for(db.database_url(), "FX_REFRESH"), ["STARTED"]);
+    assert_eq!(phases(db.database_url(), "FX_REFRESH"), ["STARTED"]);
     if cancel {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
-        provider.release.notify_one();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                if FxRateRepository::load_source_state(&db.runtime())
-                    .await
-                    .unwrap()
-                    .last_error_code
-                    .is_some()
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        provider.release.add_permits(1);
+        wait_finished(db.database_url()).await;
     } else {
-        provider.release.notify_one();
+        provider.release.add_permits(1);
         assert!(
-            matches!(task.await.unwrap(), Err(FxRateAdminError::CommittedSourceUnavailable { revision }) if revision == expected + 1)
+            matches!(task.await.unwrap(),Err(FxRateAdminError::CommittedSourceUnavailable{pair}) if pair.revision()==expected+1 && pair.current_fact_id()==Some(fact_id))
         );
     }
-    let state = FxRateRepository::load_source_state(&db.runtime())
-        .await
-        .unwrap();
-    assert!(state.automatic_enabled);
-    assert_eq!(state.revision, expected + if cancel { 2 } else { 1 });
+    let state = fx.state().await.unwrap();
+    assert!(state.control.automatic_enabled());
     assert_eq!(
-        phases(db.database_url()),
-        ["COMMITTED", "RUNTIME_SYNCHRONIZED"]
+        state.control.pair().revision(),
+        expected + 1,
+        "fetch status cannot advance the setting revision"
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            if phases_for(db.database_url(), "FX_REFRESH").len() == 2 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    assert_eq!(state.control.current().unwrap().id(), fact_id);
     assert_eq!(
-        phases_for(db.database_url(), "FX_REFRESH"),
+        Repository::list(&db, None, 200).await.unwrap().items.len(),
+        1
+    );
+    assert_eq!(
+        state.refresh.last_error_code().unwrap().as_str(),
+        if cancel {
+            "FETCH_TRANSPORT"
+        } else {
+            "PERSISTENCE"
+        }
+    );
+    assert!(state.refresh.last_success_at().is_none());
+    wait_finished(db.database_url()).await;
+    assert_eq!(
+        phases(db.database_url(), "FX_REFRESH"),
         ["STARTED", if cancel { "FAILED" } else { "UNKNOWN" }]
     );
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
@@ -175,62 +188,54 @@ async fn contract(cancel: bool) {
 }
 #[tokio::test]
 async fn committed_fx_source_remains_saved_when_the_network_followup_cannot_persist() {
-    contract(false).await;
+    contract(false).await
 }
 #[tokio::test]
 async fn cancelled_fx_configuration_finishes_its_owned_followup_and_preserves_saved_settings() {
-    contract(true).await;
+    contract(true).await
 }
 
 #[tokio::test]
 async fn unavailable_followup_start_keeps_configuration_saved_and_never_calls_fx_provider() {
-    let db = current_database("fx-followup-admission.sqlite").await;
-    let provider = Arc::new(BlockingFailure {
-        reached: Notify::new(),
-        release: Notify::new(),
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    });
-    let fx = Arc::new(FxRateService::with_providers(
+    let db = current_database("phase2-fx-followup-admission.sqlite").await;
+    let provider = fetcher(false);
+    let fx = Arc::new(FxRateService::with_fetcher(
         db.runtime(),
         Arc::new(Client::new()),
-        vec![provider.clone()],
+        provider.clone(),
+        Arc::new(|| Utc::now().timestamp_millis()),
     ));
+    let state = fx.state().await.unwrap();
+    let off = fx.toggle(state.control.pair(), false).await.unwrap();
     let runner = Arc::new(AdminMutationRunner::new(Arc::new(
         CatalogService::new(db.runtime(), true).await,
     )));
-    let service = FxRateAdminService::new(runner, fx, CostAnalysisTimezone::parse("UTC").unwrap());
-    let actor = actor(UserOperation::PricingManagement);
-    let current = FxRateRepository::load_source_state(&db.runtime())
-        .await
-        .unwrap();
-    // Config COMMITTED and synchronization remain available; only external
-    // admission fails after that known commit.
+    let service = FxRateAdminService::new(runner, fx.clone());
     db.execute_batch("CREATE TRIGGER fx_admission_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.phase='STARTED' BEGIN SELECT RAISE(ABORT,'controlled FX admission failure'); END;").await.unwrap();
     let result = service
         .configure_automatic_source_audited(
-            &actor,
+            &actor(UserOperation::PricingManagement),
             ConfigureAutomaticFxSourceCommand {
-                expected_revision: current.revision,
+                expected_revision: off.state.pair().revision(),
+                expected_fact_id: None,
                 enabled: true,
             },
         )
         .await;
-    assert!(matches!(
-        result,
-        Err(FxRateAdminError::CommittedSourceUnavailable { .. })
-    ));
-    let saved = FxRateRepository::load_source_state(&db.runtime())
-        .await
-        .unwrap();
-    assert!(saved.automatic_enabled);
+    assert!(
+        matches!(result,Err(FxRateAdminError::CommittedSourceUnavailable{pair}) if pair.revision()==2 && pair.current_fact_id().is_none())
+    );
+    let saved = fx.state().await.unwrap();
+    assert!(saved.control.automatic_enabled());
+    assert_eq!(saved.control.pair().revision(), 2);
+    assert!(saved.control.current().is_none());
+    assert_eq!(saved.refresh, Default::default());
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert!(phases_for(db.database_url(), "FX_REFRESH").is_empty());
-    if !current.automatic_enabled {
-        assert_eq!(
-            phases(db.database_url()),
-            ["COMMITTED", "RUNTIME_SYNCHRONIZED"]
-        );
-    }
+    assert!(phases(db.database_url(), "FX_REFRESH").is_empty());
+    assert_eq!(
+        phases(db.database_url(), "FX_SOURCE_CONFIGURE"),
+        ["COMMITTED", "RUNTIME_SYNCHRONIZED"]
+    );
     db.execute_batch("DROP TRIGGER fx_admission_fault;")
         .await
         .unwrap();

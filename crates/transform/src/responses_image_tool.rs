@@ -345,6 +345,9 @@ impl ResponsesImageToolReducer {
             UsageProducerProfileV2::HostedImageTool,
         )
         .map_err(|_| ResponsesImageToolError::InvalidResult)?;
+        if !self.calls.is_empty() {
+            usage.observe_execution();
+        }
         if self.calls.is_empty() || !self.finals.is_empty() {
             usage
                 .observe_quantity(
@@ -701,6 +704,38 @@ mod tests {
                 .unwrap()
                 .terminal
         );
+    }
+
+    #[test]
+    fn execution_evidence_distinguishes_no_call_from_a_call_without_final_images() {
+        for (output, expected) in [
+            (json!([]), false),
+            (
+                json!([{"type":"image_generation_call","id":"empty-call","status":"failed"}]),
+                true,
+            ),
+        ] {
+            let mut reducer = ResponsesImageToolReducer::default();
+            reducer
+                .observe_non_stream_response(&json!({"status":"completed","output":output}))
+                .unwrap();
+            let observation = reducer.usage_observation(usage_identity(), None).unwrap();
+            assert_eq!(observation.execution_observed(), expected);
+            let fact = freeze_tool_usage(observation);
+            assert!(
+                !String::from_utf8(fact.canonical_json().unwrap())
+                    .unwrap()
+                    .contains("execution_observed")
+            );
+            let count = fact.components()[1]
+                .quantities()
+                .iter()
+                .find(|q| q.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+                .unwrap()
+                .value
+                .quantity();
+            assert_eq!(count, if expected { None } else { Some(0) });
+        }
     }
 
     #[test]

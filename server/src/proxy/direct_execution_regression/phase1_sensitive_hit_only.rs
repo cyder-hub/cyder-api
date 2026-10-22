@@ -91,14 +91,12 @@ async fn phase1_sensitive_hit_only_real_proxy_none_disabled_zero_excluded_block_
             assert_eq!(status, StatusCode::OK, "{case}: {body}");
         }
         fixture.app_state().flush_request_records().await;
-        let record = cyder_database::query_v2::QueryV2Repository::get_request(
-            fixture.database(),
-            request.clone(),
-        )
-        .await
-        .unwrap();
+        let terminal = fixture.committed_terminal(&request).await;
+        let record = &terminal.input().record;
+        assert_eq!(record.user_id.get(), fixture.downstream_user_id());
+        assert_eq!(record.api_key_id.get(), fixture.downstream_key_id());
         assert_eq!(
-            record.status,
+            serde_json::to_value(record.status).unwrap(),
             if matches!(case, "block" | "failure") {
                 "ERROR"
             } else {
@@ -182,13 +180,11 @@ async fn phase1_sensitive_hit_only_client_cancellation_keeps_hit_with_zero_resto
         .unwrap();
     assert_eq!(saved, request);
     fixture.app_state().flush_request_records().await;
-    let record = cyder_database::query_v2::QueryV2Repository::get_request(
-        fixture.database(),
-        request.clone(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(record.status, "CANCELLED");
+    let terminal = fixture.committed_terminal(&request).await;
+    assert_eq!(
+        terminal.input().record.status,
+        cyder_domain::enums::RequestRecordStatus::Cancelled
+    );
     let summary = SensitiveSummaryRepository::load_by_request_id(fixture.database(), request)
         .await
         .unwrap()

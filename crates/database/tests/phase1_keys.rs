@@ -11,7 +11,7 @@ use cyder_database::{
 use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
 const NOW: i64 = 1_800_000_000_000;
 async fn owner(db: &TestDatabase) -> i64 {
-    UserRepository::create_with_account(
+    UserRepository::create_source28_with_account(
         &db.runtime(),
         CreateUserInput {
             username: "key_owner".into(),
@@ -342,7 +342,7 @@ async fn reencrypt_compare_and_swap_preserves_key_identity(db: TestDatabase) {
         .await
         .unwrap()
         .unwrap();
-    let mut startup = cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+    let mut startup = cyder_database::startup::StartupDatabaseConnection::establish_phase1_with_currency_for_test(
         db.database_url(), std::time::Duration::from_secs(5), runtime.id_generator().as_ref(), AccountCurrency::Usd,
     ).unwrap();
     assert_eq!(

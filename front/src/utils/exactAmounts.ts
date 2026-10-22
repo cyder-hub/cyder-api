@@ -44,3 +44,7 @@ export function formatRatioPercent(
     : "";
   return `${whole}${fraction}%`;
 }
+
+export function isNegativePicoAmountString(value: string): boolean {
+  return /^-?(0|[1-9]\d*)$/.test(value) && BigInt(value) < 0n;
+}

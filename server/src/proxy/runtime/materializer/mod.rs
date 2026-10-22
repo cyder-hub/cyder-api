@@ -14,7 +14,7 @@ use crate::{
         request_context::{ProxyRequestContext, X_CLIENT_REQUEST_ID, X_REQUEST_ID},
         runtime::{
             header_policy::remove_unsupported_observability_headers,
-            request_patch::apply_request_patches_with_context, route_resolver::ExecutionTarget,
+            request_patch::apply_request_patches_with_observer, route_resolver::ExecutionTarget,
             transport::ProxyResponseMode,
         },
         utility::{
@@ -332,6 +332,15 @@ pub(in crate::proxy) async fn prepare_generation_request(
     is_stream: bool,
     original_headers: &HeaderMap,
 ) -> Result<PreparedGenerationRequest, ProxyError> {
+    prepare_generation_request_observed(target, is_stream, original_headers, None).await
+}
+
+pub(in crate::proxy) async fn prepare_generation_request_observed(
+    target: &ExecutionTarget,
+    is_stream: bool,
+    original_headers: &HeaderMap,
+    observer: Option<&crate::service::request_evidence::RequestEvidenceHandle>,
+) -> Result<PreparedGenerationRequest, ProxyError> {
     let assessment = target.channel_api.generation_assessment().ok_or_else(|| {
         ProxyError::gateway(
             ProxyErrorCode::ProviderConfigurationError,
@@ -369,7 +378,7 @@ pub(in crate::proxy) async fn prepare_generation_request(
         })
         .unwrap_or_default();
     let request_contract = target.channel_api.request_contract();
-    apply_request_patches_with_context(
+    apply_request_patches_with_observer(
         &mut body,
         &mut url,
         &mut headers,
@@ -379,6 +388,7 @@ pub(in crate::proxy) async fn prepare_generation_request(
             operation: RequestOperation::Conversation,
             multipart: false,
         },
+        observer,
     )?;
     if matches!(
         target.provider.channel_type,
@@ -507,9 +517,12 @@ pub(in crate::proxy) async fn prepare_generation_request(
             upstream_protocol,
             native_image_output: target.requires_image_resources
                 && (target.channel_api.identity().api_id == ChannelApiId::GenerateContent
-                    || (target.provider.channel_type
-                        == cyder_domain::channel::ChannelType::NewApi
-                        && target.channel_api.identity().api_id == ChannelApiId::ChatCompletions)),
+                    || (matches!(
+                        target.provider.channel_type,
+                        cyder_domain::channel::ChannelType::NewApi
+                            | cyder_domain::channel::ChannelType::Openrouter
+                    ) && target.channel_api.identity().api_id
+                        == ChannelApiId::ChatCompletions)),
             hosted_image_tool: target.hosted_image_tool.is_some(),
         },
         usage_profile,
@@ -595,6 +608,25 @@ pub(in crate::proxy) async fn materialize_images_request(
     attachments: &[MultipartAttachment],
     original_headers: &HeaderMap,
     max_body_size: usize,
+) -> Result<MaterializedRequest, ProxyError> {
+    materialize_images_request_observed(
+        target,
+        request,
+        attachments,
+        original_headers,
+        max_body_size,
+        None,
+    )
+    .await
+}
+
+pub(in crate::proxy) async fn materialize_images_request_observed(
+    target: &ExecutionTarget,
+    request: &ImagesRequest,
+    attachments: &[MultipartAttachment],
+    original_headers: &HeaderMap,
+    max_body_size: usize,
+    observer: Option<&crate::service::request_evidence::RequestEvidenceHandle>,
 ) -> Result<MaterializedRequest, ProxyError> {
     let is_stream = request.stream.unwrap_or(false);
     let channel_target = resolve_target(
@@ -701,7 +733,7 @@ pub(in crate::proxy) async fn materialize_images_request(
         serde_json::from_slice(&materialized.body)
             .map_err(|error| patch_validation_error("/", &error.to_string()))?
     };
-    apply_request_patches_with_context(
+    apply_request_patches_with_observer(
         &mut patch_body,
         &mut url,
         &mut headers,
@@ -716,6 +748,7 @@ pub(in crate::proxy) async fn materialize_images_request(
             },
             multipart,
         },
+        observer,
     )?;
     if !multipart {
         if cliproxyapi {

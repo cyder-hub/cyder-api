@@ -200,16 +200,16 @@ fn parse_projected_outcome(value: &str) -> DbResult<TransformProjectionOutcome> 
 
 fn classified_cte(window_start: i64, window_end: i64, provider_api_only: bool) -> String {
     let api_predicate = if provider_api_only {
-        " AND r101_api.request_record_id IS NOT NULL"
+        " AND r101_record.provider_id IS NOT NULL AND r101_record.api_id IS NOT NULL"
     } else {
         ""
     };
     format!(
         "r101_classified AS MATERIALIZED (
             SELECT r101_record.record_id,
-                   r101_api.provider_id,
-                   r101_api.channel_type,
-                   r101_api.api_id,
+                   r101_record.provider_id,
+                   r101_provider.channel_type,
+                   r101_record.api_id,
                    MAX(CASE r101_segment.highest_outcome
                            WHEN 'EXACT' THEN 0
                            WHEN 'LOSSY' THEN 1
@@ -217,14 +217,15 @@ fn classified_cte(window_start: i64, window_end: i64, provider_api_only: bool) -
                            ELSE NULL
                        END) AS severity
               FROM request_record AS r101_record
-              LEFT JOIN request_channel_api_snapshot AS r101_api
-                ON r101_api.request_record_id = r101_record.record_id
+              LEFT JOIN provider_version AS r101_provider
+                ON r101_provider.id = r101_record.provider_version_id
+               AND r101_provider.provider_id = r101_record.provider_id
               LEFT JOIN request_transform_segment_projection AS r101_segment
                 ON r101_segment.request_record_id = r101_record.record_id
              WHERE r101_record.received_at >= {window_start}
                AND r101_record.received_at < {window_end}{api_predicate}
              GROUP BY r101_record.record_id,
-                      r101_api.provider_id, r101_api.channel_type, r101_api.api_id
+                      r101_record.provider_id, r101_provider.channel_type, r101_record.api_id
         )"
     )
 }
@@ -258,16 +259,18 @@ pub(crate) fn top_issues_sql(window_start: i64, window_end: i64) -> String {
         "WITH r102_issue_source AS (
             SELECT r102_record.record_id,
                    r102_record.downstream_protocol,
-                   CASE r102_api.request_contract
-                       WHEN 'CHAT_COMPLETIONS' THEN 'OPENAI'
-                       WHEN 'IMAGES_GENERATIONS' THEN 'OPENAI'
-                       WHEN 'IMAGES_EDITS' THEN 'OPENAI'
-                       WHEN 'OPENAI_EMBEDDINGS' THEN 'OPENAI'
-                       WHEN 'COMPATIBLE_RERANK' THEN 'OPENAI'
-                       WHEN 'RESPONSES' THEN 'RESPONSES'
-                       WHEN 'ANTHROPIC_MESSAGES' THEN 'ANTHROPIC'
-                       WHEN 'GEMINI_GENERATE_CONTENT' THEN 'GEMINI'
-                       WHEN 'GEMINI_COUNT_TOKENS' THEN 'GEMINI'
+                   CASE r102_record.api_id
+                       WHEN 'chat_completions' THEN 'OPENAI'
+                       WHEN 'images_generations' THEN 'OPENAI'
+                       WHEN 'images_edits' THEN 'OPENAI'
+                       WHEN 'embeddings' THEN 'OPENAI'
+                       WHEN 'openai_embeddings' THEN 'OPENAI'
+                       WHEN 'openai_chat' THEN 'OPENAI'
+                       WHEN 'rerank' THEN 'OPENAI'
+                       WHEN 'responses' THEN 'RESPONSES'
+                       WHEN 'messages' THEN 'ANTHROPIC'
+                       WHEN 'generate_content' THEN 'GEMINI'
+                       WHEN 'count_tokens' THEN 'GEMINI'
                        ELSE NULL
                    END AS upstream_protocol,
                    r102_issue.outcome,
@@ -276,8 +279,6 @@ pub(crate) fn top_issues_sql(window_start: i64, window_end: i64) -> String {
                    r102_issue.failure_origin,
                    r102_issue.occurrence_count
               FROM request_record AS r102_record
-              LEFT JOIN request_channel_api_snapshot AS r102_api
-                ON r102_api.request_record_id = r102_record.record_id
               JOIN request_transform_issue_projection AS r102_issue
                 ON r102_issue.request_record_id = r102_record.record_id
              WHERE r102_record.received_at >= {window_start}
@@ -660,7 +661,8 @@ mod tests {
         assert!(issues.contains("COUNT(DISTINCT record_id)"));
         assert!(issues.contains("SUM(occurrence_count)"));
         assert!(issues.contains("request_transform_issue_projection"));
-        assert!(issues.contains("request_channel_api_snapshot"));
+        assert!(issues.contains("CASE r102_record.api_id"));
+        assert!(!issues.contains("request_channel_api_snapshot"));
         assert!(!issues.contains("request_diagnostic_transform_issue"));
         assert!(issues.contains("LIMIT 10"));
         assert!(issues.contains("CASE WHEN upstream_protocol IS NULL THEN 1 ELSE 0 END"));
@@ -671,15 +673,10 @@ mod tests {
             apis.matches("FROM request_record AS r101_record").count(),
             1
         );
-        assert!(apis.contains("r101_api.request_record_id IS NOT NULL"));
+        assert!(apis.contains("r101_record.api_id IS NOT NULL"));
         assert!(apis.contains("GROUP BY provider_id, channel_type, api_id"));
-        assert!(apis.contains("request_channel_api_snapshot"));
-        for retired in [
-            "source_id",
-            "provider_version",
-            "provider_credential",
-            "is_deleted",
-        ] {
+        assert!(apis.contains("provider_version AS r101_provider"));
+        for retired in ["source_id", "provider_credential", "is_deleted"] {
             assert!(
                 !apis.contains(retired),
                 "must not read current configuration: {retired}"

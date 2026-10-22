@@ -4,6 +4,7 @@
 
 mod ratio;
 mod types;
+pub mod v2;
 
 pub use crate::enums::{FxObservationKind, FxRateDerivation, FxRateProvider};
 pub use ratio::{FxRatio, FxRatioError, triangulate_common_base};

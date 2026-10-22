@@ -21,6 +21,7 @@ export interface StatisticsSelection {
   time: StatisticsTimeSelection;
   filters: StatisticsFilters;
   metric: StatisticsMoneyMetric;
+  includeUsageDetails: boolean;
   view: OperationsView;
   grouping: OperationsGrouping;
   order:OperationsOrder;
@@ -75,7 +76,7 @@ function offset(value: string | null): number | undefined {
 }
 
 export function defaultStatisticsSelection(): StatisticsSelection {
-  return { time: { kind: "PRESET", preset: "TODAY" }, filters: {}, metric: "VALUATION", view:"REQUEST",grouping:"PHYSICAL",order:"REQUESTS",modelPage:{limit:50,offset:0} };
+  return { time: { kind: "PRESET", preset: "TODAY" }, filters: {}, metric: "VALUATION", includeUsageDetails: false, view:"REQUEST",grouping:"PHYSICAL",order:"REQUESTS",modelPage:{limit:50,offset:0} };
 }
 
 export function decodeStatisticsSelection(search: string, page: StatisticsPageKind): StatisticsSelection {
@@ -85,6 +86,7 @@ export function decodeStatisticsSelection(search: string, page: StatisticsPageKi
   if (metric === "VALUATION" || metric === "COST" || (page === "USAGE" && metric === "WALLET_DEBIT")) {
     selection.metric = metric;
   }
+  selection.includeUsageDetails = page === "USAGE" && params.get("st_usage_details") === "true";
   const view=params.get("st_view"); if(OPERATIONS_VIEWS.includes(view as OperationsView)) selection.view=view as OperationsView;
   const grouping=params.get("st_grouping"); if(OPERATIONS_GROUPINGS.includes(grouping as OperationsGrouping)) selection.grouping=grouping as OperationsGrouping;
   const order=params.get("st_order"); if(["REQUESTS","OUTPUT_TOKENS","MONEY"].includes(order ?? "")) selection.order=order as OperationsOrder;
@@ -138,6 +140,7 @@ export function encodeStatisticsSelection(selection: StatisticsSelection, page: 
   params.set("st_metric", page === "HOME" && selection.metric === "WALLET_DEBIT" ? "VALUATION" : selection.metric);
   params.set("st_view",selection.view);params.set("st_grouping",selection.grouping);params.set("st_order",selection.order);
   params.set("st_limit",String(selection.modelPage.limit));params.set("st_offset",String(selection.modelPage.offset));
+  if (page === "USAGE" && selection.includeUsageDetails) params.set("st_usage_details", "true");
   if (page === "HOME") return params;
   params.set("st_time", selection.time.kind);
   if (selection.time.kind === "PRESET") {
@@ -165,7 +168,7 @@ export function encodeStatisticsSelection(selection: StatisticsSelection, page: 
 
 function cloneSelection(selection: StatisticsSelection): StatisticsSelection {
   const time = selection.time.kind === "ABSOLUTE" ? {kind:"ABSOLUTE" as const,range:{...selection.time.range}} : {...selection.time};
-  return { time, filters: { ...selection.filters }, metric: selection.metric,view:selection.view ?? "REQUEST",grouping:selection.grouping ?? "PHYSICAL",order:selection.order ?? "REQUESTS",modelPage:{...(selection.modelPage ?? {limit:50,offset:0})} };
+  return { time, filters: { ...selection.filters }, metric: selection.metric,includeUsageDetails:selection.includeUsageDetails ?? false,view:selection.view ?? "REQUEST",grouping:selection.grouping ?? "PHYSICAL",order:selection.order ?? "REQUESTS",modelPage:{...(selection.modelPage ?? {limit:50,offset:0})} };
 }
 
 function absoluteTimeDraft(range: StatisticsRange, timezone: string): StatisticsCustomTime {
@@ -290,7 +293,7 @@ export function createStatisticsQueryState(
             ...(time.kind==="PRESET" ? {preset:time.preset} : {range:time.kind==="ABSOLUTE" ? {...time.range} : resolved!.range}),
             filters:{...state.applied.filters},metric:state.applied.metric,
             view:state.applied.view,grouping:state.applied.grouping,model_page:{...state.applied.modelPage},order:state.applied.order,
-            expected_definition:state.context?.operations_definition,
+            include_usage_details:state.applied.includeUsageDetails, expected_definition:state.context?.operations_definition,
           },controller.signal,measurement?.parent_id);
         }
         if (currentGeneration !== generation || controller.signal.aborted) return;
@@ -351,15 +354,15 @@ export function createStatisticsQueryState(
   }
 
   function setMetric(metric: StatisticsMoneyMetric) {
-    if ((page === "HOME" || state.applied.view==="COMPONENT") && metric === "WALLET_DEBIT") return;
+    if (page === "HOME" && metric === "WALLET_DEBIT") return;
     if (state.applied.metric === metric) return;
     updateApplied({ ...state.applied, metric,modelPage:{...state.applied.modelPage,offset:0} });
   }
 
   function setView(view:OperationsView) {
-    if(view==="COMPONENT" && state.applied.metric==="WALLET_DEBIT") return false;
     updateApplied({...state.applied,view,modelPage:{...state.applied.modelPage,offset:0}});return true;
   }
+  function setUsageDetails(includeUsageDetails:boolean) { if (page !== "USAGE") return; updateApplied({...state.applied,includeUsageDetails,modelPage:{...state.applied.modelPage,offset:0}}); }
   function setGrouping(grouping:OperationsGrouping) {updateApplied({...state.applied,grouping,modelPage:{...state.applied.modelPage,offset:0}});}
   function setOrder(order:OperationsOrder) {updateApplied({...state.applied,order,modelPage:{...state.applied.modelPage,offset:0}});}
   function setModelPage(modelPage:{limit:number;offset:number}) {if(Number.isSafeInteger(modelPage.offset) && modelPage.offset>=0 && Number.isSafeInteger(modelPage.limit) && modelPage.limit>=1 && modelPage.limit<=100) updateApplied({...state.applied,modelPage});}
@@ -447,6 +450,6 @@ export function createStatisticsQueryState(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    start, stop, invalidateAccount, refresh, setPreset, setFilters, setMetric, setView,setGrouping,setOrder,setModelPage,setCustomDraft, applyCustom,
+    start, stop, invalidateAccount, refresh, setPreset, setFilters, setMetric, setView,setUsageDetails,setGrouping,setOrder,setModelPage,setCustomDraft, applyCustom,
   };
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the current R10.2 native schema contract; historical inputs stay frozen."""
+"""Run the frozen Source16 schema contract; current29 is covered by native migration tests."""
 from __future__ import annotations
 
 import sqlite3

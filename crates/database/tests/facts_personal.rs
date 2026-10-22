@@ -465,12 +465,12 @@ async fn matrix(db: &TestDatabase) {
 }
 #[tokio::test]
 async fn sqlite_personal_facts_preserve_owner_lifetime_wallet_filters_and_wide_records() {
-    matrix(&TestDatabase::new_sqlite_default("facts-personal.sqlite").await).await;
+    matrix(&TestDatabase::new_sqlite_source16_default("facts-personal.sqlite").await).await;
 }
 #[tokio::test]
 #[ignore = "named loopback PG17 cyder_facts_personal_test"]
 async fn postgres17_personal_facts_preserve_owner_lifetime_wallet_filters_and_wide_records() {
     let url = fixture::baseline::accounting::dedicated_postgres_url(PG_NAME);
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_NAME, "postgres");
-    matrix(&TestDatabase::new_postgres(&url).await).await;
+    matrix(&TestDatabase::new_postgres_source16(&url).await).await;
 }

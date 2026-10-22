@@ -1,17 +1,10 @@
-//! Four-state component resolution for V19 dispatch.
+//! Native PricingV5 owner resolution; FX belongs to the request, never an owner.
 
 use super::{CatalogService, RatingContextFailureKind, resolve_valuation_price};
 use crate::service::billing_context::{BillingPreflightFailure, BillingPreflightFailureKind};
-use cyder_database::{fx_rate::FxRateRepository, runtime::DatabaseRuntime};
+use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::{
-    cost::{
-        rate_card::CurrencyCode,
-        rating::{
-            v4::FrozenFxConversionV2,
-            v6::{FrozenAccountingProfileV1, PricingUnavailableReason},
-            v7::{ComponentRatingContextV6, FrozenComponentPricingV2},
-        },
-    },
+    cost::rating::v6::{FrozenAccountingProfileV1, PricingUnavailableReason},
     usage::v2::UsageComponentIdentity,
 };
 use tokio::time::Instant;
@@ -23,8 +16,28 @@ pub(crate) struct AccountingRatingDispatchTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ComponentPriceV22 {
+    Ready(super::FrozenValuationPriceV5),
+    Unavailable(PricingUnavailableReason),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ComponentPricingV22 {
+    pub(crate) identity: UsageComponentIdentity,
+    pub(crate) profile: FrozenAccountingProfileV1,
+    pub(crate) pricing: ComponentPriceV22,
+}
+impl ComponentPricingV22 {
+    pub(crate) fn accounting_mode(&self) -> cyder_domain::cost::accounting::AccountingMode {
+        self.profile.accounting_mode
+    }
+    pub(crate) fn valuation_ready(&self) -> bool {
+        matches!(self.pricing, ComponentPriceV22::Ready(_))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AccountingRatingResolution {
-    pub(crate) component: ComponentRatingContextV6,
+    pub(crate) component: ComponentPricingV22,
     pub(crate) valid_until: Option<i64>,
 }
 
@@ -32,7 +45,6 @@ pub(crate) async fn resolve_dispatch_accounting_rating_context(
     catalog: &CatalogService,
     database: &DatabaseRuntime,
     target: AccountingRatingDispatchTarget,
-    account_currency: Option<&CurrencyCode>,
     pricing_at: i64,
     lookup_deadline: Instant,
 ) -> Result<AccountingRatingResolution, BillingPreflightFailure> {
@@ -59,53 +71,17 @@ pub(crate) async fn resolve_dispatch_accounting_rating_context(
     };
     let (pricing, valid_until) = match price {
         Ok(resolution) => (
-            FrozenComponentPricingV2::Ready(resolution.price),
+            ComponentPriceV22::Ready(resolution.price),
             resolution.valid_until,
         ),
         Err((reason, _)) if needs_wallet => return Err(failure(admission_failure(reason))),
-        Err((reason, boundary)) => (FrozenComponentPricingV2::Unavailable(reason), boundary),
-    };
-    let wallet_fx = if needs_wallet {
-        let target_currency = account_currency
-            .ok_or_else(|| failure(BillingPreflightFailureKind::CreditCurrencyMismatch))?;
-        let FrozenComponentPricingV2::Ready(price) = &pricing else {
-            unreachable!("wallet price failures return above")
-        };
-        if price.currency() == target_currency {
-            Some(FrozenFxConversionV2::identity(target_currency.clone()))
-        } else {
-            let fx = tokio::time::timeout_at(
-                lookup_deadline,
-                FxRateRepository::resolve(
-                    database,
-                    price.currency().clone(),
-                    target_currency.clone(),
-                    pricing_at,
-                ),
-            )
-            .await
-            .map_err(|_| failure(BillingPreflightFailureKind::LookupTimeout))?
-            .map_err(|_| failure(BillingPreflightFailureKind::FxUnavailable))?;
-            Some(
-                FrozenFxConversionV2::rate(
-                    fx.fact_id,
-                    fx.source_currency,
-                    fx.account_currency,
-                    fx.ratio,
-                    fx.observed_at,
-                )
-                .map_err(|_| failure(BillingPreflightFailureKind::FxIntegrity))?,
-            )
-        }
-    } else {
-        None
+        Err((reason, boundary)) => (ComponentPriceV22::Unavailable(reason), boundary),
     };
     Ok(AccountingRatingResolution {
-        component: ComponentRatingContextV6 {
+        component: ComponentPricingV22 {
             identity: target.identity,
             profile: target.profile,
             pricing,
-            wallet_fx,
         },
         valid_until,
     })

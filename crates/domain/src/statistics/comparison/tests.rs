@@ -384,17 +384,14 @@ fn filters_and_money_view_are_single_shared_selection_in_both_periods() {
     assert_eq!(p.selection, selected);
     selected.view = OperationsView::Component;
     selected.money_metric = OperationsMoneyMetric::WalletDebit;
-    assert!(matches!(
-        OperationsComparisonPlan::for_preset(
-            StatisticsPreset::Today,
-            zone("UTC"),
-            ms("2026-10-03T12:00:00Z"),
-            selected
-        ),
-        Err(ComparisonError::Selection(
-            OperationsError::ComponentWalletDebit
-        ))
-    ));
+    let plan = OperationsComparisonPlan::for_preset(
+        StatisticsPreset::Today,
+        zone("UTC"),
+        ms("2026-10-03T12:00:00Z"),
+        selected,
+    )
+    .unwrap();
+    assert_eq!(plan.selection, selected);
 }
 
 #[test]

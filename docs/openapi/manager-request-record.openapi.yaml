@@ -1,9 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
-  version: 1.1.0-sensitive-content-summary
-  description: Current RequestRecord query for current V21 User-attributed evidence, diagnostics V3, exact valuation and ledger debit, USD amount kinds, image specification provenance, Artifact V4, and the independently hashed SensitiveContentSummaryV1 adjunct. Absence is null and cannot prove protection was enabled, checked or executed; only real hit candidates persist summaries. No policy plaintext or restore map is exposed.
-x-cyder-diagnostics-event-limit: 128
+  version: 2.0.0-record-format22
+  description: Current29 format-22 saved summaries and closed detail/billing facts. Identities and money use exact decimal strings. Primary/tool prices, adjustments and USD amounts are saved evidence. The independently persisted SensitiveContentSummaryV1 adjunct remains unchanged.
 x-cyder-sensitive-access-audit:
   scope: Only saved Artifact content/download; metadata/list reads remain ordinary reads. Current admin/manager OperationsRead authorization is required.
   barrier: After record/Artifact existence and request encoding/range validation, READ_STARTED with only typed request ID and Artifact kind must persist before opening the object or releasing its first byte. Failure returns HTTP 503/code 1312 with no saved body.
@@ -35,7 +34,7 @@ paths:
     get:
       operationId: listRequestRecords
       description: >-
-        Lists request-cardinal projections from current V21 evidence. Supplying page, page_size, or snapshot_at selects
+        Lists request-cardinal projections from format-22 evidence. All predicates, including the selected saved USD amount and actual adjustment, apply before pagination. Unknown or retired parameters return HTTP 400. Supplying page, page_size, or snapshot_at selects
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
@@ -74,13 +73,12 @@ paths:
         - { name: total_duration_ms_max, in: query, schema: { type: integer, format: int64, minimum: 0 } }
         - { name: known_token_lower_bound_min, in: query, schema: { type: integer, format: int64, minimum: 0 } }
         - { name: known_token_lower_bound_max, in: query, schema: { type: integer, format: int64, minimum: 0 } }
-        - { name: transform_outcome, in: query, schema: { type: string, enum: [FAILED, LOSSY, EXACT] } }
-        - { name: transform_segment, in: query, schema: { type: string, enum: [REQUEST, NON_STREAM_RESPONSE, STREAM_RESPONSE] } }
-        - { name: transform_issue_outcome, in: query, schema: { type: string, enum: [FAILED, LOSSY] } }
-        - { name: transform_action, in: query, schema: { type: string, enum: [PASS_THROUGH, SEND, DROP, SYNTHESIZE, REJECT, TERMINATE] } }
-        - { name: transform_reason_code, in: query, schema: { type: string } }
-        - { name: transform_failure_origin, in: query, schema: { type: string, enum: [DOWNSTREAM_INPUT, TARGET_CAPABILITY, UPSTREAM_PAYLOAD, TARGET_ENCODING, INTERNAL_INVARIANT] } }
-        - { name: transform_failure_origin_is_null, in: query, schema: { type: boolean } }
+        - { name: money_metric, in: query, schema: { type: string, enum: [VALUATION, COST, WALLET_DEBIT], default: VALUATION } }
+        - { name: amount_picos_min, in: query, schema: { type: string, pattern: '^(0|[1-9][0-9]*)$', maxLength: 19 } }
+        - { name: amount_picos_max, in: query, schema: { type: string, pattern: '^(0|[1-9][0-9]*)$', maxLength: 19 } }
+        - { name: has_tool, in: query, schema: { type: boolean }, description: Actual saved tool evidence only. }
+        - { name: tool_model_id, in: query, schema: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19 } }
+        - { name: has_pricing_adjustment, in: query, schema: { type: boolean }, description: Any actually applied primary or tool adjustment. }
         - { name: page, in: query, schema: { type: integer, format: int64, minimum: 1, default: 1 } }
         - { name: page_size, in: query, schema: { type: integer, format: int64, minimum: 1, maximum: 100, default: 50 } }
         - { name: snapshot_at, in: query, schema: { type: integer, format: int64, minimum: 0 } }
@@ -111,7 +109,7 @@ paths:
     get:
       operationId: getRequestRecordDiagnostics
       responses:
-        "200": { $ref: "#/components/responses/DiagnosticTimelineSuccess" }
+        "200": { $ref: "#/components/responses/DiagnosticFactsSuccess" }
         default: { $ref: "#/components/responses/ManagerError" }
   /api/admin/request-records/{request_id}/artifacts:
     parameters:
@@ -173,10 +171,10 @@ components:
       description: Current multi-component cost projection.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/CostFactEnvelope" } } }
-    DiagnosticTimelineSuccess:
+    DiagnosticFactsSuccess:
       description: Current flattened diagnostic timeline, whose diagnostic schema remains 17.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
-      content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticTimelineEnvelope" } } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticFactsEnvelope" } } }
     ArtifactListSuccess:
       description: Four-stage Artifact metadata.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
@@ -189,266 +187,1431 @@ components:
     RequestOperation:
       type: string
       enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS]
-    RequestCostSummary:
-      type: object
-      additionalProperties: false
-      required: [rating_status, component_count, unknown_component_count, single_source_currency, known_source_amount_picos, known_source_amount_picos_exact, usd_amount_picos, usd_amount_picos_exact]
-      properties:
-        rating_status: { type: [string, "null"] }
-        component_count: { type: integer, format: int64, minimum: 0 }
-        unknown_component_count: { type: integer, format: int64, minimum: 0 }
-        single_source_currency: { type: [string, "null"] }
-        known_source_amount_picos: { type: [integer, "null"], format: int64 }
-        known_source_amount_picos_exact: { type: [string, "null"], description: Exact decimal picos; prefer over the compatibility numeric field. }
-        usd_amount_picos: { type: [integer, "null"], format: int64 }
-        usd_amount_picos_exact: { type: [string, "null"], description: Exact decimal picos; prefer over the compatibility numeric field. }
     RequestSummary:
       type: object
-      required: [record_id, request_id, user_id, user_name, api_key_id, api_key_name, api_key_credential_id, api_key_mask, provider_name, provider_credential_id, provider_credential_mask, operation, status, terminal_stage, visibility, error_code, requested_model_name, logical_model_name, physical_model_name, upstream_model_name, received_at, total_duration_ms, first_response_body_after_ms, first_token_after_ms, request_count, usage_completeness, usage_finality, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, known_token_lower_bound, unknown_usage_count, settlement_status, diagnostic, cost]
+      additionalProperties: false
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source, diagnostic_entry_kind, diagnostic_case_id, diagnostic_template_version, diagnostic_step_ordinal]
       properties:
-        record_id: { type: integer, format: int64, minimum: 1 }
+        record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
-        api_key_id: { type: integer, format: int64, minimum: 1 }
-        api_key_name: { type: string, minLength: 1 }
-        api_key_credential_id: { type: integer, format: int64, minimum: 1 }
-        api_key_mask: { type: string, minLength: 1 }
-        provider_name: { type: [string, "null"] }
-        provider_credential_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        provider_credential_mask: { type: [string, "null"] }
-        user_id: { type: integer, format: int64, minimum: 1 }
-        user_name: { type: string, minLength: 1 }
+        client_request_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        user_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_credential_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_credential_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: responses }
+            - { type: string, const: chat_completions }
+            - { type: string, const: images_generations }
+            - { type: string, const: images_edits }
+            - { type: string, const: embeddings }
+            - { type: string, const: messages }
+            - { type: string, const: generate_content }
+            - { type: string, const: count_tokens }
+            - { type: string, const: openai_chat }
+            - { type: string, const: openai_embeddings }
+            - { type: string, const: rerank }
+        requested_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        resolved_patch_suffix:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        upstream_reported_model:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
         operation: { $ref: "#/components/schemas/RequestOperation" }
-        status: { type: string, enum: [SUCCESS, ERROR, CANCELLED] }
-        terminal_stage: { type: string }
-        visibility: { type: string, enum: [not_visible, headers_committed, body_started, unknown] }
-        error_code: { type: [string, "null"] }
-        requested_model_name: { type: string }
-        logical_model_name: { type: [string, "null"] }
-        physical_model_name: { type: [string, "null"] }
-        upstream_model_name: { type: [string, "null"] }
-        received_at: { type: integer, format: int64, minimum: 0 }
-        total_duration_ms: { type: integer, format: int64, minimum: 0 }
-        first_response_body_after_ms: { type: [integer, "null"], format: int64, minimum: 0 }
-        first_token_after_ms: { type: [integer, "null"], format: int64, minimum: 0 }
-        request_count: { type: integer, format: int64, const: 1 }
-        usage_completeness: { type: [string, "null"] }
-        usage_finality: { type: [string, "null"] }
-        known_input_tokens: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
-        known_cache_read_input_tokens: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
-        known_output_tokens: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
-        known_input_images: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
-        known_output_images: { type: [string, "null"], pattern: "^(0|[1-9][0-9]{0,38})$", description: "Exact known quantity lower bound as decimal text" }
-        known_token_lower_bound: { type: [integer, "null"], format: int64, minimum: 0 }
-        unknown_usage_count: { type: integer, format: int64, minimum: 0 }
-        settlement_status: { type: [string, "null"] }
-        diagnostic:
-          anyOf: [{ $ref: "#/components/schemas/RequestDiagnosticOrigin" }, { type: "null" }]
-        cost: { $ref: "#/components/schemas/RequestCostSummary" }
-    RequestSummaryListItem:
-      allOf: [{ $ref: "#/components/schemas/RequestSummary" }]
-      unevaluatedProperties: false
-    RequestDiagnosticOrigin:
+        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        status: { $ref: "#/components/schemas/RequestRecordStatus" }
+        visibility: { $ref: "#/components/schemas/ResponseVisibility" }
+        error_code:
+          anyOf:
+            - { type: string, enum: [authentication_error, api_key_disabled_error, api_key_expired_error, invalid_request_error, permission_error, request_body_too_large_error, unsupported_capability_error, request_patch_conflict_error, rate_limit_error, concurrency_limit_error, quota_exhausted_error, credit_balance_exhausted, service_unavailable, configuration_restart_required, client_cancelled_error, gateway_shutdown_error, server_error, protocol_transform_error, provider_configuration_error, downstream_send_error, upstream_invalid_request_error, upstream_authentication_error, upstream_rate_limit_error, upstream_payload_too_large_error, upstream_timeout_error, upstream_service_error, upstream_unexpected_status_error, upstream_connect_error, upstream_request_error, upstream_response_error, image_capacity_unavailable, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED] }
+            - { type: "null" }
+        upstream_outcome: { type: string, enum: [NOT_DISPATCHED, SUCCEEDED, FAILED, INDETERMINATE] }
+        actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
+        upstream_http_status:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        received_at: { type: integer }
+        persisted_at: { type: integer }
+        total_duration_ms: { type: integer }
+        record_format_version: { type: integer, const: 22 }
+        upstream_request_sent_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        first_response_body_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        first_token_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        usage_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: FINAL_COMPLETE }
+            - { type: string, const: FINAL_PARTIAL }
+            - { type: string, const: NON_FINAL }
+        known_token_lower_bound:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_cache_read_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_currency_code:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        wallet_currency_code:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        pricing_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cost_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cost_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        wallet_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
+        has_pricing_adjustment: { type: boolean }
+        primary_pricing_issue_flags: { type: integer }
+        tool_model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        tool_pricing_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        tool_cost_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        tool_wallet_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_pricing_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        tool_pricing_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        primary_cost_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        tool_cost_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        primary_wallet_settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: NOT_REQUIRED }
+            - { type: string, const: SETTLED }
+            - { type: string, const: PARTIALLY_SETTLED }
+            - { type: string, const: UNSETTLED }
+        tool_wallet_settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: NOT_REQUIRED }
+            - { type: string, const: SETTLED }
+            - { type: string, const: PARTIALLY_SETTLED }
+            - { type: string, const: UNSETTLED }
+        tool_pricing_issue_flags:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        user_name: { type: string }
+        api_key_name: { type: string }
+        api_key_mask: { type: string }
+        provider_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        provider_credential_mask:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        physical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        upstream_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        logical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        channel_type:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: OPENAI }
+            - { type: string, const: ANTHROPIC }
+            - { type: string, const: GEMINI }
+            - { type: string, const: DEEPSEEK }
+            - { type: string, const: CLINEPASS }
+            - { type: string, const: CLIPROXYAPI }
+            - { type: string, const: SILICONFLOW }
+            - { type: string, const: VERTEX_AI }
+            - { type: string, const: OPENAI_COMPATIBLE }
+            - { type: string, const: RESPONSES_COMPATIBLE }
+            - { type: string, const: ANTHROPIC_COMPATIBLE }
+            - { type: string, const: GEMINI_COMPATIBLE }
+            - { type: string, const: OPENROUTER }
+            - { type: string, const: OPENCODE_ZEN }
+            - { type: string, const: XAI }
+            - { type: string, const: NEW_API }
+        tool_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        tool_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        tool_upstream_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        diagnostic_entry_kind:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        diagnostic_case_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        diagnostic_template_version:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        diagnostic_step_ordinal:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+    DownstreamProtocol:
+      type: string
+      enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
+    RequestRecordStatus:
+      type: string
+      enum: [SUCCESS, ERROR, CANCELLED]
+    ResponseVisibility:
+      type: string
+      enum: [not_visible, headers_committed, body_started, unknown]
+    ActualResponseMode:
+      type: string
+      enum: [NOT_FORMED, NON_STREAMING, STREAMING]
+    PricingStatus:
+      type: string
+      enum: [RATED, PARTIALLY_RATED, UNRATED, RATING_FAILED, NOT_BILLABLE]
+    WalletSettlementStatus:
+      type: string
+      enum: [NOT_REQUIRED, SETTLED, PARTIALLY_SETTLED, UNSETTLED]
+    RequestRecordList:
       type: object
       additionalProperties: false
-      required: [source, entry_kind, case_id, template_version, step_ordinal, channel_type, api_id]
+      required: [items, next_cursor, page, page_size, total, snapshot_at]
       properties:
-        source: { type: string, const: ADMIN_DIAGNOSTIC }
-        entry_kind: { type: string, enum: [MODEL_QUICK, ALL_MODELS, CREDENTIAL_QUICK, ALL_CREDENTIALS, MODEL_ADVANCED] }
-        case_id: { type: string }
-        template_version: { type: integer, format: int64, minimum: 1 }
-        step_ordinal: { type: integer, format: int64, minimum: 1 }
-        channel_type: { type: string }
-        api_id: { type: string }
-    UsageQuantity:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/RequestSummary" }
+        next_cursor:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        page:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        page_size:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        total:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        snapshot_at:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+    RequestRecordDetail:
       type: object
       additionalProperties: false
-      required: [component_ordinal, quantity_ordinal, measure, direction, modality, cache_kind, purpose, observation_scope, accounting_role, availability, quantity, source, unknown_reason]
+      required: [detail, billing, pricing, tool_pricing, sensitive_content, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source, diagnostic_entry_kind, diagnostic_case_id, diagnostic_template_version, diagnostic_step_ordinal]
       properties:
-        component_ordinal: { type: integer, format: int64, minimum: 0 }
-        quantity_ordinal: { type: integer, format: int64, minimum: 0 }
-        measure: { type: string }
-        direction: { type: string }
-        modality: { type: string }
-        cache_kind: { type: string }
-        purpose: { type: string }
-        observation_scope: { type: string }
-        accounting_role: { type: string }
-        availability: { type: string }
-        quantity: { type: [integer, "null"], format: int64 }
-        source: { type: [string, "null"] }
-        unknown_reason: { type: [string, "null"] }
-    ImageResult:
+        detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
+        billing: { $ref: "#/components/schemas/RequestBilling" }
+        pricing: { $ref: "#/components/schemas/SavedPriceAmounts" }
+        tool_pricing:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SavedPriceAmounts" }
+        sensitive_content:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
+        record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        request_id: { type: string, format: uuid }
+        client_request_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        user_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_credential_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_credential_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: responses }
+            - { type: string, const: chat_completions }
+            - { type: string, const: images_generations }
+            - { type: string, const: images_edits }
+            - { type: string, const: embeddings }
+            - { type: string, const: messages }
+            - { type: string, const: generate_content }
+            - { type: string, const: count_tokens }
+            - { type: string, const: openai_chat }
+            - { type: string, const: openai_embeddings }
+            - { type: string, const: rerank }
+        requested_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        resolved_patch_suffix:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        upstream_reported_model:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        operation: { $ref: "#/components/schemas/RequestOperation" }
+        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        status: { $ref: "#/components/schemas/RequestRecordStatus" }
+        visibility: { $ref: "#/components/schemas/ResponseVisibility" }
+        error_code:
+          anyOf:
+            - { type: string, enum: [authentication_error, api_key_disabled_error, api_key_expired_error, invalid_request_error, permission_error, request_body_too_large_error, unsupported_capability_error, request_patch_conflict_error, rate_limit_error, concurrency_limit_error, quota_exhausted_error, credit_balance_exhausted, service_unavailable, configuration_restart_required, client_cancelled_error, gateway_shutdown_error, server_error, protocol_transform_error, provider_configuration_error, downstream_send_error, upstream_invalid_request_error, upstream_authentication_error, upstream_rate_limit_error, upstream_payload_too_large_error, upstream_timeout_error, upstream_service_error, upstream_unexpected_status_error, upstream_connect_error, upstream_request_error, upstream_response_error, image_capacity_unavailable, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED] }
+            - { type: "null" }
+        upstream_outcome: { type: string, enum: [NOT_DISPATCHED, SUCCEEDED, FAILED, INDETERMINATE] }
+        actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
+        upstream_http_status:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        received_at: { type: integer }
+        persisted_at: { type: integer }
+        total_duration_ms: { type: integer }
+        record_format_version: { type: integer, const: 22 }
+        upstream_request_sent_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        first_response_body_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        first_token_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        usage_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: FINAL_COMPLETE }
+            - { type: string, const: FINAL_PARTIAL }
+            - { type: string, const: NON_FINAL }
+        known_token_lower_bound:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_cache_read_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_currency_code:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        wallet_currency_code:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        pricing_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cost_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cost_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        wallet_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
+        has_pricing_adjustment: { type: boolean }
+        primary_pricing_issue_flags: { type: integer }
+        tool_model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        tool_pricing_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        tool_cost_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        tool_wallet_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_pricing_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        tool_pricing_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        primary_cost_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        tool_cost_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        primary_wallet_settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: NOT_REQUIRED }
+            - { type: string, const: SETTLED }
+            - { type: string, const: PARTIALLY_SETTLED }
+            - { type: string, const: UNSETTLED }
+        tool_wallet_settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: NOT_REQUIRED }
+            - { type: string, const: SETTLED }
+            - { type: string, const: PARTIALLY_SETTLED }
+            - { type: string, const: UNSETTLED }
+        tool_pricing_issue_flags:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        user_name: { type: string }
+        api_key_name: { type: string }
+        api_key_mask: { type: string }
+        provider_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        provider_credential_mask:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        physical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        upstream_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        logical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        channel_type:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: OPENAI }
+            - { type: string, const: ANTHROPIC }
+            - { type: string, const: GEMINI }
+            - { type: string, const: DEEPSEEK }
+            - { type: string, const: CLINEPASS }
+            - { type: string, const: CLIPROXYAPI }
+            - { type: string, const: SILICONFLOW }
+            - { type: string, const: VERTEX_AI }
+            - { type: string, const: OPENAI_COMPATIBLE }
+            - { type: string, const: RESPONSES_COMPATIBLE }
+            - { type: string, const: ANTHROPIC_COMPATIBLE }
+            - { type: string, const: GEMINI_COMPATIBLE }
+            - { type: string, const: OPENROUTER }
+            - { type: string, const: OPENCODE_ZEN }
+            - { type: string, const: XAI }
+            - { type: string, const: NEW_API }
+        tool_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        tool_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        tool_upstream_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        diagnostic_entry_kind:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        diagnostic_case_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        diagnostic_template_version:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        diagnostic_step_ordinal:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+    RequestTerminalDetail:
       type: object
       additionalProperties: false
-      required: [component_ordinal, result_ordinal, result_id, result_class, source, projected, width, width_source, height, height_source, resolution_namespace, resolution_value, resolution_source, quality_namespace, quality_value, quality_source]
+      required: [terminal_stage]
       properties:
-        component_ordinal: { type: integer, format: int64, minimum: 0 }
-        result_ordinal: { type: integer, format: int64, minimum: 0 }
-        result_id: { type: string }
-        result_class: { type: string }
-        source: { type: string }
-        projected: { type: boolean }
-        width: { type: [integer, "null"], format: int64, minimum: 1 }
-        width_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
-        height: { type: [integer, "null"], format: int64, minimum: 1 }
-        height_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
-        resolution_namespace: { type: [string, "null"] }
-        resolution_value: { type: [string, "null"] }
-        resolution_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
-        quality_namespace: { type: [string, "null"] }
-        quality_value: { type: [string, "null"] }
-        quality_source: { type: [string, "null"], enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED, null] }
-    CostComponent:
+        terminal_stage: { type: string, enum: [ADMISSION, PARSE, PRE_DISPATCH, UPSTREAM, TRANSFORM, DOWNSTREAM_DELIVERY] }
+        client_ip: { type: string }
+        downstream_http_status: { type: integer }
+        error_http_status: { type: integer }
+        timeout_phase: { type: string, enum: [connect, request_send, first_byte, response_idle, total] }
+        retry_after_seconds: { type: integer }
+        downstream_url: { type: string }
+        error_summary: { type: string }
+        error_summary_original_bytes: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        upstream_request_sent_at: { type: integer }
+        upstream_response_headers_after_ms: { type: integer }
+        upstream_first_body_chunk_after_ms: { type: integer }
+        max_upstream_response_idle_ms: { type: integer }
+        request_contract: { type: string, enum: [CHAT_COMPLETIONS, RESPONSES, IMAGES_GENERATIONS, IMAGES_EDITS, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK, SILICONFLOW_IMAGES, OPENROUTER_IMAGES, XAI_IMAGES_GENERATIONS, XAI_IMAGES_EDITS] }
+        rules_version: { type: integer }
+        selection_reason: { type: string, enum: [ADMIN_DIAGNOSTIC, ONLY_LEGAL_API, LOWEST_LOSS, PROTOCOL_MATCH, CHANNEL_DEFAULT, INSTANCE_DEFAULT, REMAINING_LOWEST_LOSS, REMAINING_PRIORITY] }
+        actual_upstream_method: { type: string }
+        actual_upstream_url: { type: string }
+        producer_profile: { type: string, enum: [OPEN_AI_CONVERSATION, OPEN_AI_CONVERSATION_IMAGES, RESPONSES_CONVERSATION, ANTHROPIC_CONVERSATION, GEMINI_CONVERSATION, OPEN_AI_IMAGES, OPEN_AI_COMPATIBLE_IMAGES, GEMINI_IMAGES_BRIDGE, HOSTED_IMAGE_TOOL, EMBEDDING, RERANK, COUNT_TOKENS] }
+        patch:
+          type: object
+          additionalProperties: false
+          required: [version_ids, result]
+          properties:
+            version_ids:
+              type: array
+              items: { type: string }
+            planned_rules:
+              type: array
+              items: { $ref: "#/components/schemas/SavedPatchRule" }
+            result: { type: string, enum: [FAILED, NOT_NEEDED, NOT_APPLIED, APPLIED] }
+            evaluation_issue:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, enum: [UNSUPPORTED_REQUEST_CONTRACT, DUPLICATE_SCOPE, INVALID_RULES, CONFLICT] }
+                rule: { $ref: "#/components/schemas/SavedPatchRule" }
+            overrides:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [lower, higher]
+                properties:
+                  lower: { $ref: "#/components/schemas/SavedPatchRule" }
+                  higher: { $ref: "#/components/schemas/SavedPatchRule" }
+            conflicts:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [lower, higher]
+                properties:
+                  lower: { $ref: "#/components/schemas/SavedPatchRule" }
+                  higher: { $ref: "#/components/schemas/SavedPatchRule" }
+            failed_rule: { $ref: "#/components/schemas/SavedPatchRule" }
+    SavedPatchRule:
       type: object
       additionalProperties: false
-      required: [component_ordinal, component_role, provider_id, model_id, rating_status, source_currency_code, source_amount_picos, valuation_amount_picos, valuation_applicable, usd_amount_picos, wallet_debit_enabled, cost_attribution, rate_card_id, rate_card_version_id, rate_card_schema_version, rate_card_effective_from, price_profile, schedule]
+      required: [version_id, rule_ordinal]
       properties:
-        component_ordinal: { type: integer, format: int64, minimum: 0 }
-        component_role: { type: string }
-        provider_id: { type: integer, format: int64, minimum: 1 }
-        model_id: { type: integer, format: int64, minimum: 1 }
-        rating_status: { type: string }
-        source_currency_code: { type: [string, "null"] }
-        source_amount_picos: { type: [integer, "null"], format: int64 }
-        valuation_amount_picos: { type: [string, "null"], description: Exact known valuation; historical FREE stored zero is null. }
-        valuation_applicable: { type: boolean }
-        usd_amount_picos: { type: [integer, "null"], format: int64 }
-        wallet_debit_enabled: { type: boolean }
-        cost_attribution: { type: string, enum: [INCLUDED, EXCLUDED, UNCLASSIFIED] }
-        rate_card_id: { type: [integer, "null"], format: int64 }
-        rate_card_version_id: { type: [integer, "null"], format: int64 }
-        rate_card_schema_version: { type: [integer, "null"], enum: [4, null] }
-        rate_card_effective_from: { type: [integer, "null"], format: int64, description: Effective time of the exact saved Rate Card version; never the current version. }
-        price_profile: { type: [string, "null"] }
-        schedule:
-          oneOf: [{ $ref: "#/components/schemas/CostScheduleRef" }, { type: "null" }]
-          description: Immutable schedule version actually selected for this saved request; null for standard pricing.
-    CostScheduleRef:
+        version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        rule_ordinal: { type: integer }
+    RequestBilling:
       type: object
       additionalProperties: false
-      required: [schedule_id, version_id, digest, matched]
+      required: []
       properties:
-        schedule_id: { type: integer, format: int64, minimum: 1 }
-        version_id: { type: integer, format: int64, minimum: 1 }
-        digest: { type: string, description: Hex SHA-256 digest of the selected immutable schedule version. }
-        matched: { type: boolean, description: Whether the selected version chose the alternate price. }
-    CostLine:
-      type: object
-      additionalProperties: false
-      required: [component_ordinal, line_ordinal, selector_kind, measure, direction, modality, cache_kind, purpose, observation_scope, quantity, pricing_quantity, unit_amount_picos, amount_picos, unit_price_source, image_result_id]
-      properties:
-        component_ordinal: { type: integer, format: int64, minimum: 0 }
-        line_ordinal: { type: integer, format: int64, minimum: 0 }
-        selector_kind: { type: string, enum: [REQUEST_COUNT, USAGE] }
-        measure: { type: [string, "null"] }
-        direction: { type: [string, "null"] }
-        modality: { type: [string, "null"] }
-        cache_kind: { type: [string, "null"] }
-        purpose: { type: [string, "null"] }
-        observation_scope: { type: [string, "null"] }
-        quantity: { type: string, pattern: "^(0|[1-9][0-9]{0,38})$" }
-        pricing_quantity: { type: integer, format: int64, minimum: 1 }
-        unit_amount_picos: { type: integer, format: int64, minimum: 0 }
-        amount_picos: { type: integer, format: int64, minimum: 0 }
-        unit_price_source: { type: string }
-        image_result_id: { type: [string, "null"] }
-    SettlementComponent:
-      type: object
-      additionalProperties: false
-      required: [component_ordinal, source_currency_code, source_amount_picos, account_currency_code, converted_amount_picos, issue_code]
-      properties:
-        component_ordinal: { type: integer, format: int64, minimum: 0 }
-        source_currency_code: { type: [string, "null"] }
-        source_amount_picos: { type: [integer, "null"], format: int64 }
-        account_currency_code: { type: [string, "null"] }
-        converted_amount_picos: { type: [integer, "null"], format: int64 }
-        issue_code: { type: [string, "null"] }
-    CreditSettlement:
-      type: object
-      additionalProperties: false
-      required: [status, credit_account_id, account_currency_code, converted_amount_picos, unknown_exposure_added, failure_reason, components]
-      properties:
-        status: { type: string }
-        credit_account_id: { type: [integer, "null"], format: int64 }
-        account_currency_code: { type: [string, "null"] }
-        converted_amount_picos: { type: [integer, "null"], format: int64 }
-        unknown_exposure_added: { type: boolean }
-        failure_reason: { type: [string, "null"] }
-        components: { type: array, items: { $ref: "#/components/schemas/SettlementComponent" } }
-    WalletDebit:
-      type: object
-      additionalProperties: false
-      required: [account_currency_code, amount_picos, components, breakdown_complete]
-      properties:
-        account_currency_code: { type: string }
-        amount_picos: { type: string, description: Exact decimal picos of the posted COST_DEBIT ledger transaction. }
-        components:
+        pricing_at: { type: integer }
+        request_charge: { $ref: "#/components/schemas/SavedRequestCharge" }
+        tool: { $ref: "#/components/schemas/SavedToolBilling" }
+        fx:
           type: array
           items:
             type: object
             additionalProperties: false
-            required: [component_ordinal, amount_picos]
+            required: [fx_rate_fact_id, uses]
             properties:
-              component_ordinal: { type: integer, format: int64, minimum: 0 }
-              amount_picos: { type: string }
-        breakdown_complete: { type: boolean, description: True only when component amounts reconcile to the ledger debit. }
-    UsdProjectionComponent:
-      type: object
-      additionalProperties: false
-      required: [component_ordinal, source_currency_code, source_amount_picos, usd_amount_picos, missing_reason]
-      properties:
-        component_ordinal: { type: integer, format: int64, minimum: 0 }
-        source_currency_code: { type: [string, "null"] }
-        source_amount_picos: { type: [string, "null"] }
-        usd_amount_picos: { type: [string, "null"] }
-        missing_reason: { type: [string, "null"] }
-    UsdProjection:
-      type: object
-      additionalProperties: false
-      required: [amount_kind, schema_version, source_coverage, usd_amount_picos, components]
-      properties:
-        amount_kind: { type: string, enum: [VALUATION, WALLET_DEBIT] }
-        schema_version: { type: integer, enum: [2, 3] }
-        source_coverage: { type: string, enum: [COMPLETE, PARTIAL, UNAVAILABLE] }
-        usd_amount_picos: { type: [string, "null"] }
-        components: { type: array, items: { $ref: "#/components/schemas/UsdProjectionComponent" } }
-    Diagnostic:
-      type: object
-      additionalProperties: false
-      required: [ordinal, code, component_ordinal, detail]
-      properties:
-        ordinal: { type: integer, format: int64, minimum: 0 }
-        code: { type: string }
-        component_ordinal: { type: [integer, "null"], format: int64 }
-        detail: { type: [string, "null"] }
-    RequestRecordDetail:
-      allOf:
-        - { $ref: "#/components/schemas/RequestSummary" }
-        - type: object
-          required: [usage_quantities, image_results, cost_components, cost_lines, credit_settlement, wallet_debit, valuation_usd, wallet_usd, diagnostics, sensitive_content]
+              fx_rate_fact_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+              uses:
+                type: array
+                items: { type: string, enum: [TOOL_TO_PRICING, PRIMARY_TO_WALLET, TOOL_TO_WALLET, PRICING_TO_USD, WALLET_TO_USD] }
+              issues:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [use, code]
+                  properties:
+                    use: { type: string, enum: [TOOL_TO_PRICING, PRIMARY_TO_WALLET, TOOL_TO_WALLET, PRICING_TO_USD, WALLET_TO_USD] }
+                    code: { type: string, const: OVERFLOW }
+        billing_profile_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        rate_card_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        schedule:
+          type: object
+          additionalProperties: false
+          required: [schedule_version_id, matched]
           properties:
-            usage_quantities: { type: array, items: { $ref: "#/components/schemas/UsageQuantity" } }
-            image_results: { type: array, items: { $ref: "#/components/schemas/ImageResult" } }
-            cost_components: { type: array, items: { $ref: "#/components/schemas/CostComponent" } }
-            cost_lines: { type: array, items: { $ref: "#/components/schemas/CostLine" } }
-            credit_settlement:
-              oneOf: [{ $ref: "#/components/schemas/CreditSettlement" }, { type: "null" }]
-            wallet_debit:
-              oneOf: [{ $ref: "#/components/schemas/WalletDebit" }, { type: "null" }]
-            valuation_usd:
-              oneOf: [{ $ref: "#/components/schemas/UsdProjection" }, { type: "null" }]
-            wallet_usd:
-              oneOf: [{ $ref: "#/components/schemas/UsdProjection" }, { type: "null" }]
-            diagnostics: { type: array, items: { $ref: "#/components/schemas/Diagnostic" } }
-            sensitive_content:
-              description: Frozen request fact shared with the self detail. Null means no retained protection record, not disabled or evaluated. Current policy changes do not alter it.
-              oneOf: [{ type: "null" }, { $ref: "#/components/schemas/SensitiveContentSummaryV1" }]
-      unevaluatedProperties: false
+            schedule_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+            matched: { type: boolean }
+        pricing_adjustment_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        adjustment_factor_ppm: { type: integer }
+        usage:
+          type: array
+          items: { $ref: "#/components/schemas/SavedUsage" }
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/SavedImage" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+    SavedRequestCharge:
+      type: object
+      additionalProperties: false
+      required: [unit_amount_picos, amount_picos]
+      properties:
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        unit_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+    SavedPricingIssue:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { $ref: "#/components/schemas/PricingIssueCode" }
+        selector: { $ref: "#/components/schemas/SavedUsageDimension" }
+        at_dispatch:
+          type: object
+          additionalProperties: false
+          required: []
+          properties:
+            input_total_tokens: { type: string }
+            image_spec: { $ref: "#/components/schemas/SavedImageSpec" }
+    PricingIssueCode:
+      type: string
+      enum: [COMPONENT_MISMATCH, MISSING_BINDING, MISSING_PRICE, UNKNOWN_SPEC, UNMATCHED_SPEC, TIER_BASIS_UNKNOWN, IMAGE_QUANTITY_CONFLICT, USAGE_CONFLICT, OVERFLOW]
+    SavedUsageDimension:
+      type: object
+      additionalProperties: false
+      required: [measure, direction, modality, cache_kind, purpose]
+      properties:
+        measure: { type: string, enum: [TOKEN, IMAGE] }
+        direction: { type: string, enum: [INPUT, OUTPUT, TOTAL] }
+        modality: { type: string, enum: [IMAGE, TEXT, ALL] }
+        cache_kind: { type: string, enum: [NOT_APPLICABLE, UNCACHED, READ, WRITE, AGGREGATE] }
+        purpose: { type: string, enum: [STANDARD, REASONING, REFERENCE_IMAGE, MASK_IMAGE, FINAL_IMAGE, PROVIDER_TOTAL] }
+    SavedImageSpec:
+      type: object
+      additionalProperties: false
+      required: []
+      properties:
+        dimensions:
+          type: object
+          additionalProperties: false
+          required: [width, height, source]
+          properties:
+            width: { type: integer }
+            height: { type: integer }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+        resolution:
+          type: object
+          additionalProperties: false
+          required: [value, source]
+          properties:
+            value: { type: string }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+        quality:
+          type: object
+          additionalProperties: false
+          required: [value, source]
+          properties:
+            value: { type: string }
+            source: { type: string, enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED] }
+    SavedImageSpecSource:
+      type: string
+      enum: [PROVIDER_REPORTED, DECODED_HEADER, CONTRACT_GUARANTEED, REQUEST_DECLARED]
+    SavedToolBilling:
+      type: object
+      additionalProperties: false
+      required: []
+      properties:
+        source_currency_code: { type: string, enum: [USD, CNY] }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        billing_profile_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        rate_card_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        schedule:
+          type: object
+          additionalProperties: false
+          required: [schedule_version_id, matched]
+          properties:
+            schedule_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+            matched: { type: boolean }
+        pricing_adjustment_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        adjustment_factor_ppm: { type: integer }
+        usage:
+          type: array
+          items: { $ref: "#/components/schemas/SavedUsage" }
+        images:
+          type: array
+          items: { $ref: "#/components/schemas/SavedImage" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+    SavedUsage:
+      type: object
+      additionalProperties: false
+      required: [measure, direction, modality, cache_kind, purpose]
+      properties:
+        accounting_role: { type: string, enum: [CHARGEABLE, DETAIL] }
+        quantity: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        source: { type: string, enum: [PROVIDER_REPORTED, GATEWAY_OBSERVED, CONTRACT_GUARANTEED, CALCULATED_RESIDUAL] }
+        unknown_reason: { type: string, enum: [NOT_OBSERVED, MISSING_PARTITION_MEMBER, CONFLICTING_OBSERVATION, ARITHMETIC_OVERFLOW, SNAPSHOT_REGRESSION, TERMINAL_NOT_OBSERVED] }
+        price: { $ref: "#/components/schemas/SavedPrice" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+        measure: { type: string, enum: [TOKEN, IMAGE] }
+        direction: { type: string, enum: [INPUT, OUTPUT, TOTAL] }
+        modality: { type: string, enum: [IMAGE, TEXT, ALL] }
+        cache_kind: { type: string, enum: [NOT_APPLICABLE, UNCACHED, READ, WRITE, AGGREGATE] }
+        purpose: { type: string, enum: [STANDARD, REASONING, REFERENCE_IMAGE, MASK_IMAGE, FINAL_IMAGE, PROVIDER_TOTAL] }
+      description: "A saved usage location. Known quantity/source excludes unknown_reason. Zero is known. DETAIL rows do not charge; absent price remains unavailable."
+    SavedPrice:
+      type: object
+      additionalProperties: false
+      required: [unit_amount_picos, amount_picos]
+      properties:
+        unit_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+    SavedImage:
+      type: object
+      additionalProperties: false
+      required: [result_id, result_class, source, downstream_materialized]
+      properties:
+        result_id: { type: string }
+        result_class: { type: string, enum: [PREVIEW, FINAL, THOUGHT] }
+        source: { type: string, enum: [PROVIDER_RESPONSE, STREAM_EVENT, GATEWAY_DECODED] }
+        downstream_materialized: { type: boolean }
+        spec: { $ref: "#/components/schemas/SavedImageSpec" }
+        price: { $ref: "#/components/schemas/SavedPrice" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/SavedPricingIssue" }
+    SavedImageSource:
+      type: string
+      enum: [PROVIDER_RESPONSE, STREAM_EVENT, GATEWAY_DECODED]
+    SavedFxUse:
+      type: string
+      enum: [TOOL_TO_PRICING, PRIMARY_TO_WALLET, TOOL_TO_WALLET, PRICING_TO_USD, WALLET_TO_USD]
+    SavedPriceAmounts:
+      type: object
+      additionalProperties: false
+      required: [subtotal_before_picos, subtotal_after_picos]
+      properties:
+        subtotal_before_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+        subtotal_after_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+    DiagnosticFacts:
+      type: object
+      additionalProperties: false
+      required: [record_format_version, request_id, status, error_code, detail, billing]
+      properties:
+        record_format_version: { type: integer, const: 22 }
+        request_id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/RequestRecordStatus" }
+        error_code:
+          anyOf:
+            - { type: string, enum: [authentication_error, api_key_disabled_error, api_key_expired_error, invalid_request_error, permission_error, request_body_too_large_error, unsupported_capability_error, request_patch_conflict_error, rate_limit_error, concurrency_limit_error, quota_exhausted_error, credit_balance_exhausted, service_unavailable, configuration_restart_required, client_cancelled_error, gateway_shutdown_error, server_error, protocol_transform_error, provider_configuration_error, downstream_send_error, upstream_invalid_request_error, upstream_authentication_error, upstream_rate_limit_error, upstream_payload_too_large_error, upstream_timeout_error, upstream_service_error, upstream_unexpected_status_error, upstream_connect_error, upstream_request_error, upstream_response_error, image_capacity_unavailable, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED] }
+            - { type: "null" }
+        detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
+        billing: { $ref: "#/components/schemas/RequestBilling" }
+    ArtifactMetadata:
+      type: object
+      additionalProperties: false
+      required: [artifact_kind, capture_outcome, partial_reason, failure_code, body_representation, storage_format, content_type, content_encoding, original_size_bytes, stored_size_bytes, content_sha256, object_sha256, storage_backend, object_state, captured_at, object_state_updated_at]
+      properties:
+        artifact_kind: { $ref: "#/components/schemas/RequestArtifactKind" }
+        capture_outcome: { $ref: "#/components/schemas/RequestArtifactCaptureOutcome" }
+        partial_reason:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: EXECUTION_INTERRUPTED }
+            - { type: string, const: CLIENT_CANCELLED }
+            - { type: string, const: TIMEOUT }
+            - { type: string, const: BODY_LIMIT_EXCEEDED }
+            - { type: string, const: CAPTURE_CAPACITY_EXHAUSTED }
+            - { type: string, const: CAPTURE_STORAGE_INTERRUPTED }
+            - { type: string, const: SHUTDOWN_INTERRUPTED }
+        failure_code:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: BODY_LIMIT_EXCEEDED }
+            - { type: string, const: SHUTDOWN_INTERRUPTED }
+            - { type: string, const: BODY_READ_FAILED }
+            - { type: string, const: BODY_DECODE_FAILED }
+            - { type: string, const: BODY_BUILD_FAILED }
+            - { type: string, const: ITEM_CAPACITY_EXHAUSTED }
+            - { type: string, const: BYTE_CAPACITY_EXHAUSTED }
+            - { type: string, const: DISK_RESERVE_EXHAUSTED }
+            - { type: string, const: WRITER_UNAVAILABLE }
+            - { type: string, const: COMPRESSION_FAILED }
+            - { type: string, const: OBJECT_WRITE_FAILED }
+            - { type: string, const: OBJECT_FINALIZE_FAILED }
+            - { type: string, const: OBJECT_CONFLICT }
+            - { type: string, const: COMPLETION_TIMEOUT }
+        body_representation: { type: string, const: EXACT_APPLICATION_BODY_V1 }
+        storage_format:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: GZIP_V1 }
+        content_type: { $ref: "#/components/schemas/RequestArtifactContentType" }
+        content_encoding: { $ref: "#/components/schemas/RequestArtifactContentEncoding" }
+        original_size_bytes:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        stored_size_bytes:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        content_sha256:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        object_sha256:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        storage_backend:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: LOCAL }
+            - { type: string, const: S3 }
+        object_state: { $ref: "#/components/schemas/RequestArtifactObjectState" }
+        captured_at: { type: integer }
+        object_state_updated_at: { type: integer }
+    RequestArtifactKind:
+      type: string
+      enum: [DOWNSTREAM_REQUEST, UPSTREAM_REQUEST, UPSTREAM_RESPONSE, DOWNSTREAM_RESPONSE]
+    RequestArtifactCaptureOutcome:
+      type: string
+      enum: [FAILED, COMPLETE, PARTIAL]
+    RequestArtifactContentType:
+      type: string
+      enum: [TEXT, JSON, BINARY, UNKNOWN]
+    RequestArtifactContentEncoding:
+      type: string
+      enum: [IDENTITY, GZIP, OTHER]
+    RequestArtifactObjectState:
+      type: string
+      enum: [PRESENT, NOT_CREATED, MISSING, CORRUPT]
+    ArtifactList:
+      type: object
+      additionalProperties: false
+      required: [record_format_version, request_id, actual_response_mode, downstream_http_status, artifacts]
+      properties:
+        record_format_version: { type: integer, const: 22 }
+        request_id: { type: string, format: uuid }
+        actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
+        downstream_http_status:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        artifacts:
+          type: array
+          items: { $ref: "#/components/schemas/ArtifactMetadata" }
+    RequestEvidenceRuntime:
+      type: object
+      additionalProperties: false
+      required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
+      properties:
+        evidence_schema_version: { type: integer, const: 22 }
+        lifecycle: { $ref: "#/components/schemas/RequestEvidenceLifecycle" }
+        accepting: { type: boolean }
+        degraded: { type: boolean }
+        queue_capacity: { type: integer }
+        queue_depth: { type: integer }
+        queue_high_water: { type: integer }
+        max_buffered_bytes: { type: integer }
+        buffered_bytes: { type: integer }
+        buffered_bytes_high_water: { type: integer }
+        admission_waiters: { type: integer }
+        admission_waiters_high_water: { type: integer }
+        in_flight: { type: integer }
+        in_flight_high_water: { type: integer }
+        enqueued: { type: integer }
+        inserted: { type: integer }
+        already_persisted: { type: integer }
+        conflicts: { type: integer }
+        retry_attempts: { type: integer }
+        retry_exhausted: { type: integer }
+        permanent_failures: { type: integer }
+        gap_total: { type: integer }
+        gaps_by_reason: { $ref: "#/components/schemas/EvidenceGapReasonCounts" }
+        notification_pending: { type: integer }
+        notification_completed: { type: integer }
+        notification_deferred: { type: integer }
+        notification_failed: { type: integer }
+        finalizations_active: { type: integer }
+        finalizations_high_water: { type: integer }
+        worker_panics: { type: integer }
+        last_success_at:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        last_error_at:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        last_recovery_at:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+    RequestEvidenceLifecycle:
+      type: string
+      enum: [FAILED, OPEN, DRAINING, CLOSED]
+    EvidenceGapReasonCounts:
+      type: object
+      additionalProperties: false
+      required: [freeze_invalid, canonical_encoding_failed, envelope_exceeds_buffer_budget, buffer_budget_exhausted, admission_waiters_full, admission_timeout, writer_not_accepting, retry_exhausted, permanent_persistence_error, conflicting_terminal, record_without_detail, worker_panicked, admission_task_unavailable]
+      properties:
+        freeze_invalid: { type: integer }
+        canonical_encoding_failed: { type: integer }
+        envelope_exceeds_buffer_budget: { type: integer }
+        buffer_budget_exhausted: { type: integer }
+        admission_waiters_full: { type: integer }
+        admission_timeout: { type: integer }
+        writer_not_accepting: { type: integer }
+        retry_exhausted: { type: integer }
+        permanent_persistence_error: { type: integer }
+        conflicting_terminal: { type: integer }
+        record_without_detail: { type: integer }
+        worker_panicked: { type: integer }
+        admission_task_unavailable: { type: integer }
+    CostFact:
+      type: object
+      additionalProperties: false
+      required: [detail, billing, pricing, tool_pricing, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source, diagnostic_entry_kind, diagnostic_case_id, diagnostic_template_version, diagnostic_step_ordinal]
+      properties:
+        detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
+        billing: { $ref: "#/components/schemas/RequestBilling" }
+        pricing: { $ref: "#/components/schemas/SavedPriceAmounts" }
+        tool_pricing:
+          anyOf:
+            - { type: "null" }
+            - { $ref: "#/components/schemas/SavedPriceAmounts" }
+        record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        request_id: { type: string, format: uuid }
+        client_request_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        user_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_key_credential_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        logical_model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        provider_credential_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        api_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: responses }
+            - { type: string, const: chat_completions }
+            - { type: string, const: images_generations }
+            - { type: string, const: images_edits }
+            - { type: string, const: embeddings }
+            - { type: string, const: messages }
+            - { type: string, const: generate_content }
+            - { type: string, const: count_tokens }
+            - { type: string, const: openai_chat }
+            - { type: string, const: openai_embeddings }
+            - { type: string, const: rerank }
+        requested_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        resolved_patch_suffix:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        upstream_reported_model:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        operation: { $ref: "#/components/schemas/RequestOperation" }
+        downstream_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        status: { $ref: "#/components/schemas/RequestRecordStatus" }
+        visibility: { $ref: "#/components/schemas/ResponseVisibility" }
+        error_code:
+          anyOf:
+            - { type: string, enum: [authentication_error, api_key_disabled_error, api_key_expired_error, invalid_request_error, permission_error, request_body_too_large_error, unsupported_capability_error, request_patch_conflict_error, rate_limit_error, concurrency_limit_error, quota_exhausted_error, credit_balance_exhausted, service_unavailable, configuration_restart_required, client_cancelled_error, gateway_shutdown_error, server_error, protocol_transform_error, provider_configuration_error, downstream_send_error, upstream_invalid_request_error, upstream_authentication_error, upstream_rate_limit_error, upstream_payload_too_large_error, upstream_timeout_error, upstream_service_error, upstream_unexpected_status_error, upstream_connect_error, upstream_request_error, upstream_response_error, image_capacity_unavailable, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED] }
+            - { type: "null" }
+        upstream_outcome: { type: string, enum: [NOT_DISPATCHED, SUCCEEDED, FAILED, INDETERMINATE] }
+        actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
+        upstream_http_status:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        received_at: { type: integer }
+        persisted_at: { type: integer }
+        total_duration_ms: { type: integer }
+        record_format_version: { type: integer, const: 22 }
+        upstream_request_sent_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        first_response_body_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        first_token_after_ms:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        usage_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: FINAL_COMPLETE }
+            - { type: string, const: FINAL_PARTIAL }
+            - { type: string, const: NON_FINAL }
+        known_token_lower_bound:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_cache_read_input_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_input_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        known_output_images:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_currency_code:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        wallet_currency_code:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [USD, CNY] }
+        pricing_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cost_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cost_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        wallet_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
+        has_pricing_adjustment: { type: boolean }
+        primary_pricing_issue_flags: { type: integer }
+        tool_model_version_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        tool_pricing_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        tool_cost_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        tool_wallet_usd_amount_picos:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_pricing_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        tool_pricing_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        primary_cost_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        tool_cost_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: RATED }
+            - { type: string, const: PARTIALLY_RATED }
+            - { type: string, const: UNRATED }
+            - { type: string, const: RATING_FAILED }
+            - { type: string, const: NOT_BILLABLE }
+        primary_wallet_settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: NOT_REQUIRED }
+            - { type: string, const: SETTLED }
+            - { type: string, const: PARTIALLY_SETTLED }
+            - { type: string, const: UNSETTLED }
+        tool_wallet_settlement_status:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: NOT_REQUIRED }
+            - { type: string, const: SETTLED }
+            - { type: string, const: PARTIALLY_SETTLED }
+            - { type: string, const: UNSETTLED }
+        tool_pricing_issue_flags:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        user_name: { type: string }
+        api_key_name: { type: string }
+        api_key_mask: { type: string }
+        provider_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        provider_credential_mask:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        physical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        upstream_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        logical_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        channel_type:
+          anyOf:
+            - { type: "null" }
+            - { type: string, const: OPENAI }
+            - { type: string, const: ANTHROPIC }
+            - { type: string, const: GEMINI }
+            - { type: string, const: DEEPSEEK }
+            - { type: string, const: CLINEPASS }
+            - { type: string, const: CLIPROXYAPI }
+            - { type: string, const: SILICONFLOW }
+            - { type: string, const: VERTEX_AI }
+            - { type: string, const: OPENAI_COMPATIBLE }
+            - { type: string, const: RESPONSES_COMPATIBLE }
+            - { type: string, const: ANTHROPIC_COMPATIBLE }
+            - { type: string, const: GEMINI_COMPATIBLE }
+            - { type: string, const: OPENROUTER }
+            - { type: string, const: OPENCODE_ZEN }
+            - { type: string, const: XAI }
+            - { type: string, const: NEW_API }
+        tool_model_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        tool_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        tool_upstream_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        diagnostic_entry_kind:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        diagnostic_case_id:
+          anyOf:
+            - { type: "null" }
+            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
+        diagnostic_template_version:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
+        diagnostic_step_ordinal:
+          anyOf:
+            - { type: "null" }
+            - { type: integer }
     SensitiveContentSummaryV1:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V21 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V22 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }
@@ -492,80 +1655,6 @@ components:
     SensitivePresetId:
       type: string
       enum: [private_key, openai_api_key, anthropic_api_key, google_api_key, github_token, gitlab_token, aws_access_key_id]
-    RequestRecordList:
-      type: object
-      additionalProperties: false
-      required: [items, next_cursor, page, page_size, total, snapshot_at]
-      properties:
-        items: { type: array, items: { $ref: "#/components/schemas/RequestSummaryListItem" } }
-        next_cursor: { type: [string, "null"] }
-        page: { type: [integer, "null"], format: int64 }
-        page_size: { type: [integer, "null"], format: int64 }
-        total: { type: [integer, "null"], format: int64 }
-        snapshot_at: { type: [integer, "null"], format: int64 }
-    CostFact:
-      type: object
-      additionalProperties: false
-      required: [request_id, request_record_id, summary, components]
-      properties:
-        request_id: { type: string, format: uuid }
-        request_record_id: { type: integer, format: int64, minimum: 1 }
-        summary: { $ref: "#/components/schemas/RequestCostSummary" }
-        components: { type: array, items: { $ref: "#/components/schemas/CostComponent" } }
-    DiagnosticTimeline:
-      type: object
-      additionalProperties: false
-      required: [diagnostics_schema_version, request_id, events]
-      properties:
-        diagnostics_schema_version: { type: integer, const: 17 }
-        request_id: { type: string, format: uuid }
-        events: { type: array, maxItems: 128, items: { $ref: "#/components/schemas/Diagnostic" } }
-    ArtifactMetadata:
-      type: object
-      additionalProperties: false
-      required: [artifact_kind, capture_outcome, partial_reason, failure_code, body_representation, storage_format, content_type, content_encoding, original_size_bytes, stored_size_bytes, content_sha256, object_sha256, storage_backend, object_state, captured_at, object_state_updated_at, last_verified_at]
-      properties:
-        artifact_kind: { type: string, enum: [DOWNSTREAM_REQUEST, UPSTREAM_REQUEST, UPSTREAM_RESPONSE, DOWNSTREAM_RESPONSE] }
-        capture_outcome: { type: string, enum: [COMPLETE, PARTIAL, FAILED] }
-        partial_reason: { type: [string, "null"] }
-        failure_code: { type: [string, "null"] }
-        body_representation: { type: string, const: EXACT_APPLICATION_BODY_V1 }
-        storage_format: { type: [string, "null"], enum: [GZIP_V1, null] }
-        content_type: { type: string, enum: [JSON, TEXT, BINARY, UNKNOWN] }
-        content_encoding: { type: string, enum: [IDENTITY, GZIP, OTHER] }
-        original_size_bytes: { type: [integer, "null"], format: int64 }
-        stored_size_bytes: { type: [integer, "null"], format: int64 }
-        content_sha256: { type: [string, "null"] }
-        object_sha256: { type: [string, "null"] }
-        storage_backend: { type: [string, "null"], enum: [LOCAL, S3, null] }
-        object_state: { type: string, enum: [PRESENT, NOT_CREATED, MISSING, CORRUPT] }
-        captured_at: { type: integer, format: int64 }
-        object_state_updated_at: { type: integer, format: int64 }
-        last_verified_at: { type: [integer, "null"], format: int64 }
-    ArtifactList:
-      type: object
-      additionalProperties: false
-      required: [artifact_schema_version, request_id, actual_response_mode, downstream_http_status, artifacts]
-      properties:
-        artifact_schema_version: { type: integer, const: 4 }
-        request_id: { type: string, format: uuid }
-        actual_response_mode: { type: string, enum: [NOT_FORMED, NON_STREAMING, STREAMING] }
-        downstream_http_status: { type: [integer, "null"] }
-        artifacts: { type: array, maxItems: 4, items: { $ref: "#/components/schemas/ArtifactMetadata" } }
-    RequestEvidenceRuntime:
-      type: object
-      required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, buffered_bytes, in_flight, gaps_by_reason]
-      properties:
-        evidence_schema_version: { type: integer, const: 21 }
-        lifecycle: { type: string, enum: [OPEN, DRAINING, CLOSED, FAILED] }
-        accepting: { type: boolean }
-        degraded: { type: boolean }
-        queue_capacity: { type: integer, minimum: 0 }
-        queue_depth: { type: integer, minimum: 0 }
-        buffered_bytes: { type: integer, minimum: 0 }
-        in_flight: { type: integer, minimum: 0 }
-        gaps_by_reason: { type: object, additionalProperties: { type: integer, minimum: 0 } }
-      additionalProperties: true
     RequestArtifactRuntime:
       type: object
       additionalProperties: false
@@ -579,44 +1668,58 @@ components:
         last_backend_error_class: { type: [string, "null"] }
         last_error_at: { type: [integer, "null"], format: int64 }
         last_recovery_at: { type: [integer, "null"], format: int64 }
-    RequestRecordListEnvelope: { $ref: "#/components/schemas/RequestRecordListEnvelopeObject" }
-    RequestRecordListEnvelopeObject:
+    RequestRecordListEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/RequestRecordList" } }
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RequestRecordList" }
     RequestRecordEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/RequestRecordDetail" } }
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RequestRecordDetail" }
     CostFactEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/CostFact" } }
-    DiagnosticTimelineEnvelope:
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/CostFact" }
+    DiagnosticFactsEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/DiagnosticTimeline" } }
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/DiagnosticFacts" }
     ArtifactListEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/ArtifactList" } }
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/ArtifactList" }
     RequestEvidenceRuntimeEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/RequestEvidenceRuntime" } }
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RequestEvidenceRuntime" }
     RequestArtifactRuntimeEnvelope:
       type: object
       additionalProperties: false
       required: [code, data]
-      properties: { code: { type: integer, const: 0 }, data: { $ref: "#/components/schemas/RequestArtifactRuntime" } }
+      properties:
+        code: { type: integer, const: 0 }
+        data: { $ref: "#/components/schemas/RequestArtifactRuntime" }
     ManagerError:
       type: object
-      additionalProperties: false
       required: [code, msg]
-      properties: { code: { type: integer }, msg: { type: string } }
+      properties:
+        code: { type: integer }
+        msg: { type: string }

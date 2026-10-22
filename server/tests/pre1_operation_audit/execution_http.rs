@@ -48,7 +48,7 @@ fn external(url: &str) -> Vec<(Value, Vec<String>)> {
 // Full rows of the actual immutable source/financial tables, including nulls
 // and binary evidence. Only isolated fixture-derived projections are repaired.
 fn source_snapshot(url: &str) -> Vec<Vec<String>> {
-    ["request_record","request_execution_component","request_usage_fact","request_usage_quantity","cost_fact","cost_component","cost_line","credit_settlement","credit_settlement_component","credit_transaction","credit_adjustment_receipt","fx_rate_fact"].into_iter().map(|table| {
+    ["request_record","request_record_data","request_record_tool","request_artifact","credit_transaction","credit_adjustment_receipt","fx_rate_fact"].into_iter().map(|table| {
         let columns=rows(url,&format!("SELECT name AS value FROM pragma_table_info('{table}') ORDER BY cid"));
         assert!(!columns.is_empty());
         let fields=columns.iter().map(|column|format!("'{column}',CASE WHEN typeof(\"{column}\")='blob' THEN hex(\"{column}\") ELSE \"{column}\" END")).collect::<Vec<_>>().join(",");

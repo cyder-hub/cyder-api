@@ -1,5 +1,5 @@
 import { request } from "./http";
-import type { BillingScene, ImageSpecKey, PriceSelector, PricingPayloadV4, RateCardVersionDetail, UsageQuantityKey } from "./types";
+import type { BillingScene, ImageSpecKey, PriceSelector, PricingPayloadV5, RateCardVersionDetail, UsageQuantityKey } from "./types";
 
 export interface SimulationUsage {
   quantities: { key: UsageQuantityKey; value: { state: "KNOWN"; quantity: string } | { state: "UNKNOWN" } }[];
@@ -32,12 +32,12 @@ export interface PriceSimulationResponse {
   subtotal_before_adjustment_picos: string | null;
   adjustment_factor_ppm: number | null;
   subtotal_after_adjustment_picos: string | null;
-  lines: { ordinal: number; selector: PriceSelector; quantity: string; unit_amount_picos: string; pricing_quantity: string; amount_picos: string; price_source: "FLAT" | "SPEC_ROW" | "UNMATCHED_SPEC_DEFAULT" }[];
+  lines: { ordinal: number; selector: PriceSelector; quantity: string; unit_amount_picos: string; amount_picos: string; price_source: "FLAT" | "SPEC_ROW" | "UNMATCHED_SPEC_DEFAULT" }[];
   issues: { code: "MISSING_USAGE" | "MISSING_PRICE" | "UNKNOWN_SPEC" | "UNMATCHED_SPEC" | "TIER_BASIS_UNKNOWN" | "IMAGE_QUANTITY_CONFLICT" | "OVERFLOW"; selector: PriceSelector | null }[];
 }
 export type PriceSimulationTarget =
   | { kind: "MODEL_BINDING"; scene: BillingScene; modelId: number; modelRevision: number; profileRevision: number; versions: RateCardVersionDetail[] }
-  | { kind: "DRAFT"; scene: BillingScene; currency: string; scheduleId: number | null; pricing: PricingPayloadV4 | null };
+  | { kind: "DRAFT"; scene: BillingScene; currency: string; scheduleId: number | null; pricing: PricingPayloadV5 | null };
 
 export function simulatePrice(target: PriceSimulationTarget, pricingAt: number, usage: SimulationUsage, signal?: AbortSignal): Promise<PriceSimulationResponse> {
   if (target.kind === "MODEL_BINDING") {

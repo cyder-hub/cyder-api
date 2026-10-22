@@ -90,7 +90,7 @@ async fn sqlite_production_operations_permissions_cas_safe_dto_and_durable_tests
     run(false).await;
 }
 #[tokio::test]
-#[ignore = "explicit dedicated loopback PostgreSQL 17 cyder_pre1_operations_notifications_test"]
+#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_database_refactor_phase2_test"]
 async fn postgres17_production_operations_permissions_cas_safe_dto_and_durable_tests() {
     run(true).await;
 }
@@ -119,16 +119,13 @@ async fn run(postgres: bool) {
         cyder_api::service::id_generator::install_process_id_generator(generator.clone()).is_ok()
     );
     let url = if postgres {
-        const NAME: &str = "cyder_pre1_operations_notifications_test";
-        let url = std::env::var("CYDER_TEST_POSTGRES_URL")
-            .expect("explicit dedicated loopback PG17 fixture required");
-        let parsed = url::Url::parse(&url).unwrap();
-        assert_eq!(parsed.host_str(), Some("127.0.0.1"));
-        assert_eq!(parsed.username(), "postgres");
-        assert!(parsed.port().is_some());
-        assert_eq!(parsed.path(), format!("/{NAME}"));
-        assert!(parsed.query().is_none());
-        cyder_database::TestDatabase::reset_dedicated_postgres17_schema(&url, NAME, "postgres");
+        let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+        cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
+        cyder_database::TestDatabase::reset_dedicated_postgres17_schema(
+            &url,
+            cyder_database::test_support::phase2_source28_postgres::DATABASE,
+            "postgres",
+        );
         url
     } else {
         db_path.to_string_lossy().into_owned()
@@ -146,12 +143,11 @@ async fn run(postgres: bool) {
             .await
             .unwrap(),
     );
-    let fx = cyder_database::fx_rate::FxRateRepository::load_source_state(&database)
-        .await
-        .unwrap();
-    cyder_database::fx_rate::FxRateRepository::configure_automatic_source(
+    use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Fx;
+    let fx = Fx::control(&database).await.unwrap();
+    Fx::toggle(
         &database,
-        fx.revision,
+        fx.pair(),
         false,
         chrono::Utc::now().timestamp_millis(),
     )
@@ -320,6 +316,44 @@ async fn run(postgres: bool) {
     assert_eq!(
         body["data"]["rules"][0]["scope"]["credential_id"],
         "9223372036854775700"
+    );
+    for enabled in [false, true] {
+        let mut retired = update.clone();
+        retired["expected_revision"] = json!(2);
+        retired["rules"] = json!([{"kind":"COST_COMPLETENESS","scope":{"type":"COST_GAP","category":"MISSING_FX"},"enabled":enabled,"parameters":{"type":"COST","observation_ms":900000,"min_requests":1},"repeat_interval_ms":1800000}]);
+        let (status, body) = send(
+            &router,
+            request(
+                Method::PUT,
+                "/api/admin/operations/settings",
+                Some(&admin),
+                Some(retired),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "new retired rule must be rejected: {body}"
+        );
+    }
+    let (_, unchanged) = send(
+        &router,
+        request(
+            Method::GET,
+            "/api/admin/operations/settings",
+            Some(&admin),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(unchanged["data"]["revision"], 2);
+    assert!(
+        unchanged["data"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["scope"]["category"] != "MISSING_FX")
     );
     let mut invalid_scope = update.clone();
     invalid_scope["expected_revision"] = json!(2);

@@ -14,7 +14,7 @@ use cyder_domain::{
         DiagnosticEntryKind, DiagnosticRequestContext, DiagnosticRequestContextInput,
         diagnostic_case,
     },
-    request_evidence::{ApiKeySnapshot, ArtifactKindV4, normalize_url},
+    request_evidence::{ApiKeySnapshot, ArtifactKindV4},
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -562,7 +562,10 @@ async fn execute_diagnostic_request(
                 RequestStreamMode::NonStreaming
             },
             downstream_method: "POST".to_string(),
-            downstream_request_url: normalize_url("/internal/model-diagnostics"),
+            downstream_request_url: cyder_domain::request_evidence::v22::CapturedUrlV22::capture(
+                "/internal/model-diagnostics",
+            )
+            .ok(),
             received_at: request_context.received_at_ms,
             received_instant: request_context.received_at_instant,
         },

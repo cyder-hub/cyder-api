@@ -111,16 +111,15 @@ balance to zero; later wallet-enabled admission uses the new balance.
 User wallets use integer micros at the Manager boundary and exact picos in
 the ledger. Manual `ADD`, `DEDUCT` and `SET_TO` adjustments require a
 unique `operation_id`; retrying the same operation is idempotent. A User plan
-can make a capped `FIXED_GRANT` or `TOP_UP_TO` grant on a daily, weekly or
-monthly boundary in the application timezone. Plans are versioned, updated
-with `expected_revision`, and disabled explicitly. The first eligible grant
+can make an optionally capped `FIXED_GRANT` or `TOP_UP_TO` grant on a daily, weekly or
+monthly boundary in the application timezone. Plans are versioned and updated with `expected_revision`. Saving does not implicitly enable a plan; enable and disable are separate commands. A blank fixed-grant cap is unlimited and a positive cap may be below the grant amount. The User enable flag remains separate from plan enablement. The first eligible grant
 and a simultaneous debit are serialized through wallet ownership. There is
 no credit transfer between Users, checkout, payment processing, or end-user
 billing portal.
 
-New terminal requests write **Evidence V21 / RatingContext V6 / CostFact V7 / Settlement V3** with the actual User, Key Root and saved Credential identity. There is no Key metadata-version identity. Current Key/Provider names can change while request-time Credential masks and model identity remain frozen. Personal views never expose upstream Credential details. Whole-request statistics read retained facts directly; there is no rebuildable statistics projection or Manager Key rank panel. Prometheus has no User/Key identity labels.
+New terminal requests write **Evidence V22** with actual User, Key Root and saved Credential ownership. The four core request tables hold immutable root/data/tool/Artifact facts, saved usage/pricing JSON and exact valuation/cost/wallet summaries; the same transaction posts at most one real debit. Legacy Usage/Cost/Settlement tables are not current read models. There is no Key metadata-version identity. Current Key/Provider names can change while saved Credential masks and model versions preserve historical identity. Personal views never expose upstream Credential details. Whole-request statistics read saved facts directly, with no rebuildable projection or Manager Key rank panel. Prometheus has no User/Key identity labels.
 
-Step 28 intentionally clears the approved old request/financial history and wallet balances, disables retained plans, and resets existing model scenes to `VALUATION_ONLY` with no card. Earlier migrations' historical-preservation statements below apply to those historical boundaries. New V21 facts persist normally and repeated Current startup never resets them. See [phase-one upgrade](database-refactor-phase1-upgrade.md), [usage accounting](home-usage-accounting.md), and [Prometheus](prometheus-metrics.md).
+Current step 29 reaches 55 business tables/489 columns, clears its approved 26-table old request/financial graph, zeros User wallets, disables retained plans and revokes all old browser sessions. It preserves Source28 model modes/card bindings, calendars, adjustments, passwords and TOTP. Only upgrades crossing historical step 28 first apply its `VALUATION_ONLY`/no-card reset. New V22 facts and new sessions survive repeated Current 29 startup. No effective USD/CNY fact blocks model dispatch in every accounting mode; initialize FX through management. Earlier preservation statements below belong to their historical boundaries. See [phase-two upgrade](database-refactor-phase2-upgrade.md), [usage accounting](home-usage-accounting.md), and [Prometheus](prometheus-metrics.md).
 
 ## Manager workflow
 
@@ -129,8 +128,7 @@ name or Key prefix/last four; edit nickname, state and shared RPM/concurrency;
 inspect/adjust the wallet through the User-scoped
 `/api/admin/user/{user_id}/wallet` routes; review its last-30-day request, known-token and
 wallet-debit summary; manage the plan; then issue and maintain subordinate
-Keys. The wallet retains a stable `account_id` internally and the service
-checks its User ownership. The summary uses the application timezone and links to the full
+Keys. The wallet is keyed directly by `user_id`; there is no separate current account identity or close status. The service checks User ownership. The summary uses the application timezone and links to the full
 User-filtered Usage Statistics page. A former Key deep link resolves its owner with
 `GET /api/admin/user/keys/{key_id}/owner` before opening that User.
 Admin and manager manage Group rules, memberships and the optional default
@@ -195,20 +193,20 @@ Key capacity and personal-page behavior.
 
 Step 20 adds encrypted User sensitive-content policies and immutable request
 summary adjuncts. It enables no rules automatically and leaves prior evidence
-digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. At that historical stage startup accepted empty and supported contiguous 16- through 22-step registration; Current supports the original 16–27 prefixes and Current 28.
+digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. At that historical stage startup accepted empty and supported contiguous 16- through 22-step registration; Current supports empty databases, contiguous 16–28 prefixes and Current 29 validation.
 See [Sensitive content](sensitive-content.md) for policy ownership, rotation,
 coverage and fixed resource limits.
 
-## Current roles and personal statistics upgrade (steps 21–22)
+## Historical roles and personal statistics upgrade (steps 21–22)
 
-The paired SQLite/PostgreSQL current chain has 28 ordered migrations; the following step-21/22 description is historical. Step 21 changes
+The current paired chain has 29 migrations; the following step-21/22 description is historical. Step 21 changes
 only role/TOTP constraints and adds fixed manager/User security contracts.
 It preserves identifiers, password verifiers, encrypted bindings/recovery,
 sessions, wallet, Keys, Groups and historical facts; migration itself does not
 revoke sessions. Only subsequent security commands invalidate their target.
 An old 20-step binary rejects the newer registration.
 
-Historical step 22 created/reset personal statistics projections. Current step 27 removes approved statistics/cost derived tables and backfill progress while preserving identity, PRIMARY physical/Logical labels, source requests, Usage/Cost/USD, settlements, ledger and balances. Whole-request personal reads now aggregate retained facts with explicit missing/quality coverage; no rerating, rebuild or new debit occurs. See [usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
+Historical step 22 created/reset personal statistics projections. Historical step 27 removed the approved derived tables while preserving its source facts. Steps 28/29 later perform their separately approved resets. Current whole-request personal reads aggregate native V22 summaries and actual posted wallet facts with explicit usage/pricing/settlement coverage; no rerating, rebuild or extra debit occurs. See [usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
 
 Rehearse on an isolated restored copy, stop all old writers/admission, and
 back up the full database, selected YAML/Secrets, Artifact/cache namespace and
@@ -233,7 +231,7 @@ The source-only migration chain rejects a database with the step-17 marker.
 Start the new binary on the candidate after migration; verify User/Key counts,
 wallet balances, a Key-authenticated balance read, User admission and an exact
 settlement, Request Record attribution, and User statistics. Monitor Evidence
-Writer, statistics pending count, runtime governance and the fixed 13-task
+Writer, statistics pending count, runtime governance and the then-current 13-task
 Supervisor. Test the new proxy routes before reopening traffic. The
 [capacity report](capacity-acceptance.md) records a one-million-row,
 20-request/s SQLite and PostgreSQL 17 rehearsal, including shared User

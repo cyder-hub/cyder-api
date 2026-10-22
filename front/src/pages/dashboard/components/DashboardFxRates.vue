@@ -53,7 +53,6 @@ onUnmounted(() => {
     :loading="loading"
     :error="error"
     compact
-    :show-history="false"
     @retry="load"
   />
   </div>

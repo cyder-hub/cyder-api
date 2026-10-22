@@ -6,11 +6,11 @@ import { SELF_STATISTICS_PRESETS } from "../src/services/types/selfStatistics.ts
 import { statisticsTokenTotal, statisticsTokenText, statisticsWalletText, statisticsCacheRatio, statisticsTrendSeries, statisticsRecordQuery } from "../src/pages/account-statistics/statisticsPresentation.ts";
 import { recordFiltersFromQuery } from "../src/pages/account-record/recordState.ts";
 
-const quantity = (sum = "0", known = 0, unknown = 0) => ({ known_sum: sum, known_samples: known, unknown_samples: unknown });
+const quantity = (sum = "0", known = 0, unknown = 0) => ({ known_sum: sum, known_samples: String(known), unknown_samples: String(unknown) });
 function totals() {
   return { requests: { total: 1, success: 0, failed: 1, error: 0, cancelled: 1 },
-    tokens: { input: quantity("9007199254740993", 1), output: quantity("7", 1), uncached_input: quantity("100", 1), cache_write_input: quantity("200", 1), cache_read_input: quantity("300", 1), cache_ratio: { read_tokens: "300", total_input_tokens: "600", valid_components: 1 } },
-    wallet: { currency: "CNY", known_debit_picos: "1", complete_debit_picos: "1", known_requests: 1, unknown_requests: 0, pending_requests: 0, partial_requests: 0, state: "KNOWN" } };
+    tokens: { known_token_lower_bound: quantity("9007199254741000",1), input: quantity("9007199254740993", 1), output: quantity("7", 1), uncached_input: quantity("100", 1), cache_write_input: quantity("200", 1), cache_read_input: quantity("300", 1), cache_ratio: { read_tokens: "300", total_input_tokens: "600", valid_samples: "1" } },
+    wallet: { currency: "CNY", known_debit_picos: "1", complete_debit_picos: "1", known_requests: "1", unknown_requests: "0", partial_requests: "0", state: "KNOWN" } };
 }
 function page(id = "one") {
   return { totals: totals(), filters: {}, range: { start_ms: 1001, end_ms: 2003 }, query_complete: true, trend: [{ start_ms: 1001, end_ms: 2003, totals: totals() }], physical: { total: 90, limit: 50, offset: 0, items: [{ kind: "PHYSICAL", id: "4", name: id, totals: totals() }] }, logical: { total: 1, limit: 50, offset: 0, items: [{ kind: "PHYSICAL_DIRECT", name: null, totals: totals() }] } };
@@ -135,7 +135,7 @@ test("whole-request Token total is exact and excludes duplicate cache components
   const value = totals(); assert.equal(statisticsTokenTotal(value).known_sum, "9007199254741000");
   assert.equal(statisticsTokenText(statisticsTokenTotal(value), 1, true, "unknown", "en-US"), "9,007,199,254,741,000");
   assert.equal(statisticsCacheRatio(value), "50.0%");
-  value.tokens.cache_ratio.valid_components = 0; assert.equal(statisticsCacheRatio(value), null);
+  value.tokens.cache_ratio.valid_samples = "0"; assert.equal(statisticsCacheRatio(value), null);
 });
 
 test("token evidence distinguishes unknown, known zero and partial lower bounds", () => {
@@ -151,18 +151,18 @@ test("wallet precision preserves one pico, very large values and User currency",
   assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 12000000.00");
 });
 
-test("wallet unknown and pending amounts are not zero; partial data uses exact lower bounds", () => {
+test("wallet unknown amounts remain unknown while posted debits stay exact despite incomplete settlement", () => {
   const value = totals(); value.wallet.complete_debit_picos = null; value.wallet.known_requests = 0;
   assert.equal(statisticsWalletText(value, true, "unknown"), "CNY unknown");
-  value.wallet.known_requests = 1; assert.equal(statisticsWalletText(value, true, "unknown"), "≥CNY 0.000000000001");
+  value.wallet.known_requests = "1"; value.wallet.partial_requests = "1"; assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.000000000001");
   value.wallet.complete_debit_picos = "0"; assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.00");
   assert.equal(statisticsWalletText(value, false, "unknown"), "≥CNY 0.00");
 });
 
 test("unknown quantities stay gaps and failed fact queries never render data", () => {
-  const value = page(); value.trend[0].totals.wallet.complete_debit_picos = null;
+  const value = page(); value.trend[0].totals.wallet.complete_debit_picos = null; value.trend[0].totals.wallet.unknown_requests = "1";
   assert.deepEqual(statisticsTrendSeries(value, "WALLET"), [null]);
-  value.trend[0].totals.tokens.output.unknown_samples = 1; assert.deepEqual(statisticsTrendSeries(value, "TOKENS"), [null]);
+  value.trend[0].totals.tokens.known_token_lower_bound.unknown_samples = "1"; assert.deepEqual(statisticsTrendSeries(value, "TOKENS"), [null]);
   assert.deepEqual(statisticsTrendSeries(value, "FAILED"), [1]);
   value.query_complete = false;
   for (const metric of ["REQUESTS", "SUCCESS", "FAILED", "TOKENS", "WALLET"]) assert.deepEqual(statisticsTrendSeries(value, metric), [null]);

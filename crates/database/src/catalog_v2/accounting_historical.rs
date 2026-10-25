@@ -126,36 +126,9 @@ impl SourceAccountingRepository {
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_accounting_profile(
         database: &DatabaseRuntime,
         aggregate: VersionedModelAccountingProfile,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::insert_accounting_profile_with_audit(
-            database,
-            aggregate,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn insert_accounting_profile_audited(
-        database: &DatabaseRuntime,
-        aggregate: VersionedModelAccountingProfile,
-        audit: DatabaseMutationAudit,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::insert_accounting_profile_with_audit(
-            database,
-            aggregate,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn insert_accounting_profile_with_audit(
-        database: &DatabaseRuntime,
-        aggregate: VersionedModelAccountingProfile,
-        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         aggregate
             .validate()
@@ -167,52 +140,21 @@ impl SourceAccountingRepository {
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO model_billing_profile(id,model_id,billing_scene,current_version_id,revision,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
                         .bind::<BigInt,_>(aggregate.root.id).bind::<BigInt,_>(aggregate.root.model_id).bind::<Text,_>(scene_str(aggregate.root.scene)).bind::<BigInt,_>(aggregate.root.current_version_id)
                         .bind::<BigInt,_>(aggregate.root.revision).bind::<BigInt,_>(aggregate.root.created_at).bind::<BigInt,_>(aggregate.root.updated_at),&mut *conn).await.map_err(PersistenceError::from)?;
-                    let owner = diesel_async::RunQueryDsl::get_result::<ModelOwnerRow>(diesel::sql_query("SELECT provider_id FROM model WHERE id=$1 AND deleted_at IS NULL").bind::<BigInt,_>(aggregate.root.model_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    audit.require_one_of(&[OperationKind::ModelBillingUpdate], OperationTarget::PhysicalModel { provider_id: owner.provider_id, id: aggregate.root.model_id }, Some(aggregate.root.revision))?;
-                    audit.require_model_profile(aggregate.root.scene, aggregate.root.id)?;
+                    let _owner = diesel_async::RunQueryDsl::get_result::<ModelOwnerRow>(diesel::sql_query("SELECT provider_id FROM model WHERE id=$1 AND deleted_at IS NULL").bind::<BigInt,_>(aggregate.root.model_id), &mut *conn).await.map_err(PersistenceError::from)?;
+
+
                     insert_accounting_version(conn,&aggregate.current).await?;
-                    append_mutation_audit!(conn, audit);
+
                     Ok(())
                 }).await
             })
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_accounting_profile(
         database: &DatabaseRuntime,
         plan: ModelAccountingProfileMutationPlan,
         now: i64,
-    ) -> Result<Option<i64>, CatalogV2PersistenceError> {
-        Self::commit_accounting_profile_with_audit(
-            database,
-            plan,
-            now,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn commit_accounting_profile_audited(
-        database: &DatabaseRuntime,
-        plan: ModelAccountingProfileMutationPlan,
-        now: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<Option<i64>, CatalogV2PersistenceError> {
-        Self::commit_accounting_profile_with_audit(
-            database,
-            plan,
-            now,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn commit_accounting_profile_with_audit(
-        database: &DatabaseRuntime,
-        plan: ModelAccountingProfileMutationPlan,
-        now: i64,
-        audit: MutationAudit,
     ) -> Result<Option<i64>, CatalogV2PersistenceError> {
         let ModelAccountingProfileMutationPlan::AppendVersion {
             expected_revision,
@@ -233,10 +175,10 @@ impl SourceAccountingRepository {
                         .bind::<BigInt,_>(version.id).bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(version.profile_id).bind::<BigInt,_>(version.model_id).bind::<BigInt,_>(expected_revision),&mut *conn).await.map_err(PersistenceError::from)?;
                     if changed!=1{return Err(CatalogV2PersistenceError::RevisionConflict);}
                     insert_accounting_version(conn,&version).await?;
-                    let owner = diesel_async::RunQueryDsl::get_result::<ModelOwnerRow>(diesel::sql_query("SELECT provider_id FROM model WHERE id=$1 AND deleted_at IS NULL").bind::<BigInt,_>(version.model_id), &mut *conn).await.map_err(PersistenceError::from)?;
-                    audit.require_one_of(&[OperationKind::ModelBillingUpdate, OperationKind::ModelBatchUpdate], OperationTarget::PhysicalModel { provider_id: owner.provider_id, id: version.model_id }, Some(new_revision))?;
-                    audit.require_model_profile(persisted.root.scene, persisted.root.id)?;
-                    append_mutation_audit!(conn, audit);
+                    let _owner = diesel_async::RunQueryDsl::get_result::<ModelOwnerRow>(diesel::sql_query("SELECT provider_id FROM model WHERE id=$1 AND deleted_at IS NULL").bind::<BigInt,_>(version.model_id), &mut *conn).await.map_err(PersistenceError::from)?;
+
+
+
                     Ok(Some(version.id))
             })
         })).await

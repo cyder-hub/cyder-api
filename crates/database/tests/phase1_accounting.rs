@@ -538,50 +538,19 @@ async fn postgres17_phase1_accounting_upgrade() {
     );
     upgrade_and_defaults(TestDatabase::new_postgres_source16(&url).await).await;
 }
-async fn audit_atomic_noop(db: TestDatabase) {
-    use cyder_database::operation_audit::DatabaseMutationAudit;
-    use cyder_domain::operation_audit::*;
+async fn independent_log_atomicity_and_noop(db: TestDatabase) {
     setup(&db).await;
     let rt = db.runtime();
     let first = Repo::get_accounting_profile(&rt, 30).await.unwrap();
-    let audit = |id, revision| {
-        DatabaseMutationAudit::new(
-            AuditedOperation::new(
-                OperationId::new(id).unwrap(),
-                OperationActor::from_verified_identity(
-                    cyder_domain::user::UserIdentity::try_new(91, "synthetic_manager").unwrap(),
-                    cyder_domain::user::UserRole::Manager,
-                )
-                .unwrap(),
-                OperationKind::ModelBillingUpdate,
-                OperationTarget::PhysicalModel {
-                    provider_id: 1,
-                    id: 10,
-                },
-                AuditSummary::Model {
-                    is_enabled: None,
-                    billing_changed: true,
-                    public_names_changed: false,
-                    billing_scene: Some(BillingScene::Conversation),
-                    billing_profile_id: Some(OperationId::new(30).unwrap()),
-                },
-                NOW,
-                Some(revision),
-                OperationLinks::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
-    let fault = match db.backend() {
+    let log_fault = match db.backend() {
         DatabaseBackendKind::Sqlite => {
-            "CREATE TRIGGER accounting_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END;"
+            "CREATE TRIGGER accounting_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;"
         }
         DatabaseBackendKind::Postgres => {
-            "CREATE FUNCTION accounting_audit_fault_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER accounting_audit_fault BEFORE INSERT ON operation_audit_stage FOR EACH ROW EXECUTE FUNCTION accounting_audit_fault_fn();"
+            "CREATE FUNCTION accounting_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER accounting_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION accounting_log_fault();"
         }
     };
-    db.execute_batch(fault).await.unwrap();
+    db.execute_batch(log_fault).await.unwrap();
     let plan = first
         .plan_update(
             0,
@@ -593,8 +562,17 @@ async fn audit_atomic_noop(db: TestDatabase) {
             },
         )
         .unwrap();
+    let version_fault = match db.backend() {
+        DatabaseBackendKind::Sqlite => {
+            "CREATE TRIGGER accounting_version_fault BEFORE INSERT ON model_billing_profile_version BEGIN SELECT RAISE(ABORT, 'synthetic version failure'); END;"
+        }
+        DatabaseBackendKind::Postgres => {
+            "CREATE FUNCTION accounting_version_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic version failure'; END $$; CREATE TRIGGER accounting_version_fault BEFORE INSERT ON model_billing_profile_version FOR EACH ROW EXECUTE FUNCTION accounting_version_fault();"
+        }
+    };
+    db.execute_batch(version_fault).await.unwrap();
     assert!(
-        Repo::commit_accounting_profile_audited(&rt, plan.clone(), NOW + 1, audit(9900, 1))
+        Repo::commit_accounting_profile(&rt, plan.clone(), NOW + 1)
             .await
             .is_err()
     );
@@ -606,56 +584,57 @@ async fn audit_atomic_noop(db: TestDatabase) {
         )
         .is_empty()
     );
-    assert!(
-        fixture::rows(
-            &db,
-            "SELECT CAST(id AS TEXT) AS value FROM operation_audit WHERE id=9900"
-        )
-        .is_empty()
-    );
     let noop = first
         .plan_update(0, 0, NOW + 1, ModelAccountingProfileDraft::default())
         .unwrap();
     assert_eq!(
-        Repo::commit_accounting_profile_audited(&rt, noop, NOW + 1, audit(9901, 0))
+        Repo::commit_accounting_profile(&rt, noop.clone(), NOW + 1)
             .await
             .unwrap(),
         None
     );
-    assert!(
-        fixture::rows(
-            &db,
-            "SELECT CAST(id AS TEXT) AS value FROM operation_audit WHERE id=9901"
-        )
-        .is_empty()
-    );
-    let drop = match db.backend() {
-        DatabaseBackendKind::Sqlite => "DROP TRIGGER accounting_audit_fault;",
+    let drop_fault = match db.backend() {
+        DatabaseBackendKind::Sqlite => "DROP TRIGGER accounting_version_fault;",
         DatabaseBackendKind::Postgres => {
-            "DROP TRIGGER accounting_audit_fault ON operation_audit_stage; DROP FUNCTION accounting_audit_fault_fn();"
+            "DROP TRIGGER accounting_version_fault ON model_billing_profile_version; DROP FUNCTION accounting_version_fault();"
         }
     };
-    db.execute_batch(drop).await.unwrap();
+    db.execute_batch(drop_fault).await.unwrap();
+    let mut forged = plan.clone();
+    if let ModelAccountingProfileMutationPlan::AppendVersion {
+        ref mut version, ..
+    } = forged
+    {
+        version.model_id = 99999;
+    }
     assert!(
-        Repo::commit_accounting_profile_audited(&rt, plan.clone(), NOW + 1, audit(9900, 2))
+        Repo::commit_accounting_profile(&rt, forged, NOW + 1)
             .await
             .is_err()
     );
     assert_eq!(Repo::get_accounting_profile(&rt, 30).await.unwrap(), first);
-    Repo::commit_accounting_profile_audited(&rt, plan, NOW + 1, audit(9900, 1))
+    Repo::commit_accounting_profile(&rt, plan, NOW + 1)
         .await
         .unwrap();
+    assert!(matches!(
+        Repo::commit_accounting_profile(&rt, noop, NOW + 1).await,
+        Err(Error::RevisionConflict)
+    ));
+    let saved = Repo::get_accounting_profile(&rt, 30).await.unwrap();
+    assert_eq!(saved.root.revision, 1);
+    assert_eq!(saved.current.id, 100);
+    assert_eq!(saved.current.accounting_mode, AccountingMode::ValuationOnly);
     assert_eq!(
         fixture::rows(
             &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit_stage WHERE operation_id=9900"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
         ),
-        vec!["1"]
+        vec!["0"]
     );
     rt.close_and_drain().await;
 }
 paired!(
-    sqlite_phase1_accounting_audit,
-    postgres17_phase1_accounting_audit,
-    audit_atomic_noop
+    sqlite_phase1_accounting_logging_failure_and_atomic_noop,
+    postgres17_phase1_accounting_logging_failure_and_atomic_noop,
+    independent_log_atomicity_and_noop
 );

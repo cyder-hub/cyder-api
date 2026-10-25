@@ -1,9 +1,3 @@
-use crate::operation_audit::{
-    DatabaseMutationAudit,
-    mutation::{MutationAudit, append_mutation_audit},
-};
-use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
@@ -179,11 +173,6 @@ macro_rules! replace_state {
     }};
 }
 
-enum FxAppendAudit {
-    Automatic,
-    Manual(MutationAudit),
-}
-
 impl FxRateRepository {
     /// Resolve the same visible pair as `resolve`, on the terminal's connection.
     /// Missing evidence is distinct from any database or integrity failure.
@@ -259,7 +248,6 @@ impl FxRateRepository {
             database,
             PreparedObservation::automatic(input),
             DatabaseWorkload::Background,
-            FxAppendAudit::Automatic,
         )
         .await
     }
@@ -273,21 +261,6 @@ impl FxRateRepository {
             database,
             PreparedObservation::manual(input),
             DatabaseWorkload::Foreground,
-            FxAppendAudit::Manual(MutationAudit::HistoricalFixture),
-        )
-        .await
-    }
-
-    pub async fn append_manual_audited(
-        database: &DatabaseRuntime,
-        input: FxManualObservationInput,
-        audit: DatabaseMutationAudit,
-    ) -> Result<AppendFxObservationResult, FxRateRepositoryError> {
-        Self::append(
-            database,
-            PreparedObservation::manual(input),
-            DatabaseWorkload::Foreground,
-            FxAppendAudit::Manual(MutationAudit::Required(audit)),
         )
         .await
     }
@@ -296,7 +269,6 @@ impl FxRateRepository {
         database: &DatabaseRuntime,
         prepared: PreparedObservation,
         workload: DatabaseWorkload,
-        audit: FxAppendAudit,
     ) -> Result<AppendFxObservationResult, FxRateRepositoryError> {
         let observation_id = database.id_generator().generate_id();
         let fact_ids = prepared
@@ -366,30 +338,6 @@ impl FxRateRepository {
                                 .map_err(|source| db_error("insert FX fact", source))?;
                             }
 
-                            if let FxAppendAudit::Manual(audit) = &audit {
-                                let fact = prepared
-                                    .candidate
-                                    .facts()
-                                    .first()
-                                    .ok_or_else(|| integrity("manual FX fact missing"))?;
-                                audit
-                                    .require(
-                                        OperationKind::FxManualRecord,
-                                        OperationTarget::Fx {},
-                                        None,
-                                    )
-                                    .map_err(FxRateRepositoryError::Persistence)?;
-                                audit
-                                    .require_summary(&AuditSummary::Fx {
-                                        base_currency: Some(fact.pair().base().clone()),
-                                        quote_currency: Some(fact.pair().quote().clone()),
-                                        rate_numerator: Some(fact.ratio().numerator()),
-                                        rate_denominator: Some(fact.ratio().denominator()),
-                                        automatic_enabled: None,
-                                    })
-                                    .map_err(FxRateRepositoryError::Persistence)?;
-                                append_mutation_audit!(conn, audit);
-                            }
                             let observation = decode_observation(parent, facts)?;
                             let current = load_state!(&mut *conn)?;
                             let next = state_after_success(&current, &prepared)?;
@@ -428,39 +376,15 @@ impl FxRateRepository {
         enabled: bool,
         updated_at: i64,
     ) -> Result<PersistedFxRateSourceState, FxRateRepositoryError> {
-        Self::configure_automatic_source_with_audit(
-            database,
-            expected_revision,
-            enabled,
-            updated_at,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::configure_automatic_source_write(database, expected_revision, enabled, updated_at)
+            .await
     }
 
-    pub async fn configure_automatic_source_audited(
+    async fn configure_automatic_source_write(
         database: &DatabaseRuntime,
         expected_revision: i64,
         enabled: bool,
         updated_at: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<PersistedFxRateSourceState, FxRateRepositoryError> {
-        Self::configure_automatic_source_with_audit(
-            database,
-            expected_revision,
-            enabled,
-            updated_at,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn configure_automatic_source_with_audit(
-        database: &DatabaseRuntime,
-        expected_revision: i64,
-        enabled: bool,
-        updated_at: i64,
-        audit: MutationAudit,
     ) -> Result<PersistedFxRateSourceState, FxRateRepositoryError> {
         if expected_revision < 0 || updated_at < 0 {
             return Err(FxRateRepositoryError::InvalidObservation(
@@ -495,23 +419,7 @@ impl FxRateRepository {
                                 updated_at: updated_at.max(current.updated_at),
                             };
                             replace_state!(&mut *conn, &current, &next);
-                            audit
-                                .require(
-                                    OperationKind::FxSourceConfigure,
-                                    OperationTarget::Fx {},
-                                    Some(next.revision),
-                                )
-                                .map_err(FxRateRepositoryError::Persistence)?;
-                            audit
-                                .require_summary(&AuditSummary::Fx {
-                                    base_currency: None,
-                                    quote_currency: None,
-                                    rate_numerator: None,
-                                    rate_denominator: None,
-                                    automatic_enabled: Some(enabled),
-                                })
-                                .map_err(FxRateRepositoryError::Persistence)?;
-                            append_mutation_audit!(conn, audit);
+
                             decode_state(next)
                         })
                         .await

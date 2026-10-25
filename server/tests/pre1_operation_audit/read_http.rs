@@ -1,40 +1,97 @@
 use super::*;
-use cyder_domain::operation_audit::{OperationActor, OperationKind, OperationReadScope};
-use cyder_domain::user::UserIdentity;
+use cyder_database::operation_audit::OperationRecordRepository;
+use cyder_domain::operation_audit::records::*;
+use diesel::{Connection, QueryableByName, RunQueryDsl};
 
 async fn get(router: &Router, token: &str, path: &str) -> Value {
     let (status, body) = send(router, request(Method::GET, path, Some(token), None)).await;
     assert_eq!(status, StatusCode::OK, "{path}: {body}");
     body["data"].clone()
 }
+#[derive(QueryableByName)]
+struct Receipt {
+    #[diesel(sql_type=diesel::sql_types::Text)]
+    operation_id: String,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    user_id: i64,
+    #[diesel(sql_type=diesel::sql_types::Nullable<diesel::sql_types::BigInt>)]
+    transaction_id: Option<i64>,
+}
 pub(super) async fn contract(
     router: &Router,
     state: &Arc<AppState>,
+    database: &Arc<DatabaseRuntime>,
     url: &str,
+    admin_id: i64,
     admin: &str,
     manager_id: i64,
     manager: &str,
     ordinary: &str,
 ) {
-    let before = provider::records(url);
-    let scope = OperationReadScope::from_verified_actor(
-        OperationActor::from_verified_identity(
-            UserIdentity::try_new(manager_id, "current_manager").unwrap(),
-            UserRole::Manager,
-        )
-        .unwrap(),
-    );
-    let expected = before
-        .iter()
-        .filter(|(root, _)| {
-            let kind: OperationKind = serde_json::from_value(root["kind"].clone()).unwrap();
-            scope.allows(kind, root["actor"]["identity"]["user_id"].as_i64().unwrap())
+    provider::assert_no_logs(url);
+    let mut connection = diesel::SqliteConnection::establish(url).unwrap();
+    diesel::sql_query("DROP TRIGGER operation_http_log_fault")
+        .execute(&mut connection)
+        .unwrap();
+    // Typed historical fixtures exercise pagination independently of the later
+    // selected production record-content tasks. No retired actor/phase rows exist.
+    let mut expected = std::collections::BTreeSet::new();
+    for id in 1_000_000..1_000_105 {
+        let record = RecordContext {
+            id: EntityId::new(id).unwrap(),
+            occurred_at: 100,
+            actor_user_id: EntityId::new(manager_id).unwrap(),
+            operation_kind: OperationKind::ProviderUpdate,
+            target: RecordTarget {
+                kind: TargetKind::Provider,
+                id: Some(EntityId::new(id).unwrap()),
+            },
+        }
+        .finish(SingleOutcome::Applied {
+            changes: Changes {
+                fields: vec![FieldChange::Name(ValueChange {
+                    before: Some("Before".into()),
+                    after: Some("After".into()),
+                })],
+                ..Default::default()
+            },
+            post_commit_failure: None,
         })
-        .collect::<Vec<_>>();
-    assert!(
-        before.len() > 50 && expected.len() > 50,
-        "exercise real default pagination"
-    );
+        .unwrap()
+        .unwrap();
+        OperationRecordRepository::insert(database, record)
+            .await
+            .unwrap();
+        expected.insert(id.to_string());
+    }
+    let receipt=diesel::sql_query("SELECT r.operation_id,r.user_id,(SELECT t.id FROM credit_transaction t WHERE t.adjustment_operation_id=r.operation_id LIMIT 1) AS transaction_id FROM credit_adjustment_receipt r ORDER BY r.created_at,r.operation_id LIMIT 1").get_result::<Receipt>(&mut connection).unwrap();
+    let financial = RecordContext {
+        id: EntityId::new(1_000_200).unwrap(),
+        occurred_at: 101,
+        actor_user_id: EntityId::new(admin_id).unwrap(),
+        operation_kind: OperationKind::UserWalletAdjust,
+        target: RecordTarget {
+            kind: TargetKind::UserWallet,
+            id: Some(EntityId::new(receipt.user_id).unwrap()),
+        },
+    }
+    .finish(SingleOutcome::Applied {
+        changes: Changes {
+            financial: vec![FinancialReference::WalletAdjustment {
+                adjustment_receipt_id: uuid::Uuid::parse_str(&receipt.operation_id).unwrap(),
+                transaction_id: receipt.transaction_id.map(|id| EntityId::new(id).unwrap()),
+            }],
+            ..Default::default()
+        },
+        post_commit_failure: None,
+    })
+    .unwrap()
+    .unwrap();
+    let expected_financial = serde_json::to_value(&financial.input().detail_json).unwrap();
+    OperationRecordRepository::insert(database, financial)
+        .await
+        .unwrap();
+    diesel::sql_query("CREATE TRIGGER operation_http_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log storage failure'); END").execute(&mut connection).unwrap();
     let base = "/api/admin/operation-records";
     for path in [
         base,
@@ -48,142 +105,84 @@ pub(super) async fn contract(
             StatusCode::FORBIDDEN
         );
     }
-    let page = get(router, admin, base).await;
-    assert_eq!(page["total"].as_u64().unwrap() as usize, before.len());
-    assert_eq!(page["items"].as_array().unwrap().len(), 50);
+    let all = get(router, admin, base).await;
+    assert_eq!(all["total"], 106);
+    assert_eq!(all["items"].as_array().unwrap().len(), 50);
     let mut path = format!("{base}?limit=100");
     let mut seen = std::collections::BTreeSet::new();
     loop {
         let page = get(router, manager, &path).await;
-        assert_eq!(page["total"].as_u64().unwrap() as usize, expected.len());
+        assert_eq!(page["total"], 105);
         for item in page["items"].as_array().unwrap() {
-            assert!(seen.insert(item["id"].as_i64().unwrap()));
-            let kind: OperationKind = serde_json::from_value(item["kind"].clone()).unwrap();
-            assert!(scope.allows(kind, item["actor"]["identity"]["user_id"].as_i64().unwrap()));
-            assert!(!item.to_string().contains("private-"));
-            assert!(!item["stages"].as_array().unwrap().is_empty());
+            assert!(seen.insert(item["id"].as_str().unwrap().to_owned()));
+            assert_eq!(item["operation_kind"], "PROVIDER_UPDATE");
+            assert_eq!(item["actor_user_id"], manager_id.to_string());
+            assert!(
+                item.get("stages").is_none()
+                    && item.get("parent_operation_id").is_none()
+                    && item.get("actor_role").is_none()
+            );
         }
         let Some(cursor) = page["next_cursor"].as_str() else {
             break;
         };
         path = format!("{base}?limit=100&cursor={cursor}");
     }
-    assert_eq!(
-        seen,
-        expected
-            .iter()
-            .map(|(root, _)| root["id"].as_i64().unwrap())
-            .collect()
-    );
+    assert_eq!(seen, expected);
     let absent = send(
         router,
         request(Method::GET, &format!("{base}/99999"), Some(manager), None),
     )
     .await;
     assert_eq!(absent.0, StatusCode::NOT_FOUND);
-    for (root, _) in &before {
-        let id = root["id"].as_i64().unwrap();
-        if seen.contains(&id) {
-            continue;
-        }
-        let hidden = send(
-            router,
-            request(Method::GET, &format!("{base}/{id}"), Some(manager), None),
-        )
-        .await;
-        assert_eq!(
-            hidden, absent,
-            "hidden known ID {id} has exactly the missing response"
-        );
-    }
-    let wallet = before
-        .iter()
-        .find(|(root, _)| root["kind"] == "USER_WALLET_ADJUST" && root["revision"].is_number())
-        .unwrap()
-        .0
-        .clone();
-    let wallet_id = wallet["id"].as_i64().unwrap();
-    let detail = get(router, admin, &format!("{base}/{wallet_id}")).await;
     assert_eq!(
-        detail["record"]["summary"]["currency"],
-        wallet["summary"]["currency"]
+        send(
+            router,
+            request(Method::GET, &format!("{base}/1000200"), Some(manager), None)
+        )
+        .await,
+        absent
     );
-    for field in ["requested_amount_picos", "amount_picos"] {
-        assert_eq!(
-            detail["record"]["summary"][field].as_str().unwrap(),
-            wallet["summary"][field].as_i64().unwrap().to_string()
-        );
-    }
-    for suffix in [
-        "kind=USER_WALLET_ADJUST".to_string(),
-        "kind=USER_CREATE".to_string(),
-        "kind=NOTIFICATION_SETTINGS_UPDATE".to_string(),
-        format!("parent_operation_id={wallet_id}"),
-    ] {
-        let page = get(router, manager, &format!("{base}?{suffix}")).await;
+    let detail = get(router, admin, &format!("{base}/1000200")).await;
+    assert_eq!(
+        detail["record"]["detail_json"], expected_financial,
+        "detail retains exact financial reference, without copied amounts"
+    );
+    for kind in ["USER_WALLET_ADJUST", "USER_CREATE", "USER_TOTP_CLEAR"] {
+        let page = get(router, manager, &format!("{base}?kind={kind}")).await;
         assert_eq!(page["total"], 0);
         assert!(page["items"].as_array().unwrap().is_empty());
-        let options = get(router, manager, &format!("{base}/options?{suffix}")).await;
-        for field in ["actors", "targets", "kinds", "phases", "results"] {
+        let options = get(router, manager, &format!("{base}/options?kind={kind}")).await;
+        for field in ["actors", "targets", "kinds", "results"] {
             assert!(options[field].as_array().unwrap().is_empty());
         }
     }
-    let admin_options = get(
+    let options = get(
         router,
         admin,
         &format!("{base}/options?kind=USER_WALLET_ADJUST"),
     )
     .await;
-    let target = admin_options["targets"][0]["value"].as_str().unwrap();
+    let target = options["targets"][0]["value"].as_str().unwrap();
     assert_eq!(
         get(router, manager, &format!("{base}?target={target}")).await["total"],
         0
     );
     let options = get(router, manager, &format!("{base}/options")).await;
-    let expected_actors = expected
-        .iter()
-        .map(|(root, _)| root["actor"]["identity"]["user_id"].as_i64().unwrap())
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(
-        options["actors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v["user_id"].as_i64().unwrap())
-            .collect::<std::collections::BTreeSet<_>>(),
-        expected_actors
-    );
-    for kind in options["kinds"].as_array().unwrap() {
-        let kind: OperationKind = serde_json::from_value(kind.clone()).unwrap();
-        assert!(scope.allows(kind, manager_id));
-    }
-    // A request link added in the terminal stage is filterable without widening
-    // the allowed operation categories to a governance record.
-    let diagnostic = get(router, manager, &format!("{base}?kind=DIAGNOSTIC_EXECUTE")).await;
-    let diagnostic_id = diagnostic["items"][0]["id"].as_i64().unwrap();
-    let diagnostic = get(router, manager, &format!("{base}/{diagnostic_id}")).await;
-    let request_id = diagnostic["record"]["stages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find_map(|s| s["request_id"].as_str())
-        .unwrap();
-    assert!(
-        get(router, manager, &format!("{base}?request_id={request_id}")).await["total"]
-            .as_u64()
-            .unwrap()
-            > 0
-    );
+    assert!(options.get("phases").is_none());
+    assert_eq!(options["kinds"], json!(["PROVIDER_UPDATE"]));
     for invalid in [
         "limit=101",
         "limit=0",
         "actor_user_id=-1",
         "from_ms=2&to_ms=1",
         "cursor=broken",
-        "request_id=bad",
         "kind=ARBITRARY",
         "actor_role=admin",
         "target=secret",
+        "phase=STARTED",
+        "parent_operation_id=1000200",
+        "request_id=7ff03923-1d4d-46df-9b84-70d3e5a4aaf8",
     ] {
         assert_eq!(
             send(
@@ -209,10 +208,6 @@ pub(super) async fn contract(
             StatusCode::NOT_FOUND
         );
     }
-    assert_eq!(
-        provider::records(url),
-        before,
-        "read/invalid/excluded method paths create no audit commands"
-    );
+    assert_eq!(provider::count(url, "operation_audit", "1=1"), 106);
     state.take_operation_actors_for_test();
 }

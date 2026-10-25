@@ -1,7 +1,7 @@
 //! Valid native historical facts, committed by the same Store as the gateway.
 use cyder_database::{
     catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as Cards, runtime::DatabaseRuntime,
-    terminal_v22::TerminalStoreV22, test_support::phase2_terminal,
+    terminal_v23::TerminalStoreV23, test_support::phase3_terminal,
 };
 use cyder_domain::{
     cost::{
@@ -175,7 +175,7 @@ pub async fn insert(
             .unwrap(),
         )
         .unwrap();
-        let mut graph = phase2_terminal::input(record, AccountingMode::WalletAndCost, None)
+        let mut graph = phase3_terminal::input(record, AccountingMode::WalletAndCost, None)
             .terminal()
             .input()
             .clone();
@@ -213,9 +213,9 @@ pub async fn insert(
             }
             .into(),
         );
-        TerminalStoreV22::persist(
+        TerminalStoreV23::persist(
             database,
-            phase2_terminal::rated_input(graph, usage, Some(context)),
+            phase3_terminal::rated_input(graph, usage, Some(context)),
         )
         .await
         .unwrap();

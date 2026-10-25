@@ -90,7 +90,7 @@
           <Button :disabled="!canStart" @click="startRun(true)">{{ $t("providerEditPage.diagnostics.start") }}</Button>
         </template>
         <template v-else-if="running">
-          <Button variant="destructive" @click="cancelRun">{{ $t("providerEditPage.diagnostics.interrupt") }}</Button>
+          <Button variant="destructive" @click="cancelRun(true)">{{ $t("providerEditPage.diagnostics.interrupt") }}</Button>
         </template>
         <template v-else>
           <Button variant="outline" @click="phase = 'config'">{{ $t("providerEditPage.diagnostics.backToConfig") }}</Button>
@@ -145,8 +145,22 @@ const previewError = ref<string | null>(null);
 const running = ref(false);
 let previewController: AbortController | null = null;
 let previewGeneration = 0;
+let runGeneration = 0;
+let runGroupId: string | null = null;
+let disposed = false;
 
 const groupId = computed(() => `advanced:${props.model.id}`);
+const cancelRun = (preserveSummary = false) => {
+  const activeGroup = runGroupId;
+  runGroupId = null;
+  if (activeGroup !== null) props.controller.cancel(activeGroup, { preserveSummary });
+};
+const stopRun = () => {
+  runGeneration += 1;
+  cancelRun();
+  runGroupId = null;
+  running.value = false;
+};
 const usableCredentials = computed(() => props.credentials.filter((item) => item.is_enabled && item.credential_form === props.credentialForm));
 const hostModels = computed(() => props.models
   .filter((item) => item.id !== null && item.is_enabled && item.capabilities.includes("CONVERSATION") && item.capabilities.includes("CONVERSATION_IMAGE_OUTPUT"))
@@ -222,7 +236,12 @@ const refreshPreview = async () => {
   }
 };
 
-watch(() => props.open, (open) => { if (open) reset(); else previewController?.abort(); }, { immediate: true });
+watch([() => props.open, () => props.model.id, () => props.providerId], ([open]) => {
+  stopRun();
+  previewGeneration += 1;
+  previewController?.abort();
+  if (open) reset();
+}, { immediate: true, flush: "sync" });
 watch([() => props.open, selectedPairs, credentialId, hostModelId, phase], () => { void refreshPreview(); }, { deep: true, immediate: true });
 
 const resultRows = computed(() => (prepared.value?.items ?? []).map((item) => {
@@ -258,7 +277,10 @@ const costSummary = computed(() => {
 });
 
 const startRun = async (useDisplayedPreview: boolean) => {
-  if (!canPreview.value || running.value || (useDisplayedPreview && !preview.value)) return;
+  if (disposed || !props.open || !canPreview.value || running.value || (useDisplayedPreview && !preview.value)) return;
+  const generation = ++runGeneration;
+  const isCurrent = () => !disposed && props.open && generation === runGeneration;
+  runGroupId = groupId.value;
   phase.value = "results";
   prepared.value = null;
   knownCostTotals.value = [];
@@ -268,18 +290,21 @@ const startRun = async (useDisplayedPreview: boolean) => {
   try {
     const result = await props.controller.prepareAndStart(groupId.value, props.providerId, selection(), {
       preview: useDisplayedPreview ? preview.value ?? undefined : undefined,
-      onPreview: (plan) => { preview.value = plan; },
-      onPrepared: (plan) => { prepared.value = plan; },
+      onPreview: (plan) => { if (isCurrent()) preview.value = plan; },
+      onPrepared: (plan) => { if (isCurrent()) prepared.value = plan; },
     });
+    if (!isCurrent()) return;
     knownCostTotals.value = result.summary.knownCostTotals;
     unknownCostCount.value = result.summary.unknownCostRequestCount;
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === "AbortError")) previewError.value = error instanceof Error ? error.message : $t("common.unknownError");
+    if (isCurrent() && !(error instanceof DOMException && error.name === "AbortError")) previewError.value = error instanceof Error ? error.message : $t("common.unknownError");
   } finally {
-    running.value = false;
+    if (isCurrent()) {
+      running.value = false;
+      runGroupId = null;
+    }
   }
 };
-const cancelRun = () => props.controller.cancel(groupId.value);
 const confirmLeave = async (): Promise<boolean> => {
   if (running.value && !await confirm({ title: $t("providerEditPage.diagnostics.closeConfirmTitle"), description: $t("providerEditPage.diagnostics.closeConfirmDescription") })) return false;
   if (running.value) cancelRun();
@@ -290,7 +315,12 @@ const requestClose = async () => {
   emit("update:open", false);
 };
 const handleOpenChange = (value: boolean) => { if (!value) void requestClose(); };
-onBeforeUnmount(() => { previewController?.abort(); if (running.value) cancelRun(); });
+onBeforeUnmount(() => {
+  disposed = true;
+  previewGeneration += 1;
+  previewController?.abort();
+  stopRun();
+});
 
 defineExpose({ running, requestClose, confirmLeave });
 </script>

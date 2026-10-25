@@ -41,7 +41,7 @@ mod barrier;
 mod dispatcher;
 mod input;
 #[cfg(test)]
-mod native_v22_tests;
+mod native_v23_tests;
 mod persistence;
 mod sink;
 mod state;
@@ -92,7 +92,9 @@ pub(crate) struct EvidenceWriter {
     shared: Arc<WriterShared>,
     id_generator: Arc<cyder_domain::id::IdGenerator>,
     #[cfg(test)]
-    native_capture: Mutex<Option<mpsc::Sender<super::terminal_v22::NativeTerminalInputV22>>>,
+    native_capture: Mutex<Option<mpsc::Sender<super::terminal_v23::NativeTerminalInputV23>>>,
+    #[cfg(test)]
+    transform_collection_failure: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +104,18 @@ pub(crate) struct EvidenceTaskReporters {
 }
 
 impl EvidenceWriter {
+    #[cfg(test)]
+    pub(crate) fn inject_transform_collection_failure_for_test(&self, enabled: bool) {
+        self.transform_collection_failure
+            .store(enabled, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transform_collection_failure_for_test(&self) -> bool {
+        self.transform_collection_failure
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
     #[cfg(test)]
     pub(crate) fn new(database: Arc<DatabaseRuntime>) -> Self {
         Self::with_config(database, EvidenceWriterConfig::default())
@@ -227,6 +241,8 @@ impl EvidenceWriter {
             id_generator: Arc::clone(database.id_generator()),
             #[cfg(test)]
             native_capture: Mutex::new(None),
+            #[cfg(test)]
+            transform_collection_failure: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -256,7 +272,7 @@ impl EvidenceWriter {
     pub(crate) fn capture_native_inputs_for_test(
         &self,
         capacity: usize,
-    ) -> mpsc::Receiver<super::terminal_v22::NativeTerminalInputV22> {
+    ) -> mpsc::Receiver<super::terminal_v23::NativeTerminalInputV23> {
         assert!((1..=16).contains(&capacity));
         let (sender, receiver) = mpsc::channel(capacity);
         let mut slot = self.native_capture.lock().expect("native capture lock");
@@ -267,7 +283,7 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) fn capture_native_input_for_test(
         &self,
-        input: &super::terminal_v22::NativeTerminalInputV22,
+        input: &super::terminal_v23::NativeTerminalInputV23,
     ) {
         if let Some(sender) = self
             .native_capture

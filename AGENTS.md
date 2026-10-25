@@ -44,17 +44,17 @@ The codebase already has:
 - admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
 - seven personal console pages: Home, Records, Statistics, Credit, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
 - whole-request personal statistics directly from retained facts, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 29-step paired SQLite/PostgreSQL migration chain: frozen step 27 retains the historical 85-table/766-column source; frozen step 28 reaches 73/667; step 29 applies the approved 26-table request/financial reset and 20-table retirement, reaching 55 business tables/489 columns (maximum 28)
-- native immutable Evidence V22 in request_record/request_record_data/request_record_tool/request_artifact (28/28/12/14 columns), with saved usage/pricing JSON, ordinary-column summaries, atomic User-wallet debit and exact three-view USD shares
+- a 30-step paired SQLite/PostgreSQL migration chain: frozen steps 27/28/29 retain their historical 85/766, 73/667 and 55/489 boundaries; step 30 preserves request/financial facts, replaces management logs and retires diagnostic/notification persistence, reaching 43 business tables/389 columns (maximum 30)
+- native immutable Evidence V23 writes with retained V22 reads in request_record/request_record_data/request_record_tool/request_artifact (30/30/12/14 columns), independent request/response transform status and optional safe event JSON, with saved usage/pricing JSON, ordinary-column summaries, atomic User-wallet debit and exact three-view USD shares
 - Pricing V5 JSON Rate Cards with fixed units of one million Tokens and one Image/Request, USD/CNY, schema-1 calendars, immutable model-owned adjustments, one shared rational USD/CNY fact history and User-owned wallet/plan governance
 - provider runtime aggregation and dashboard operational signals
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
-- fixed 12-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
+- fixed 10-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
 - bounded two-stage process shutdown with stop-accept, a linearized dispatch fence, request/stream grace and force cancellation, ordered persistence/worker/database drain, and an absolute global deadline
-- append-only durable management operation records, atomic business commits and sensitive-read release barriers; see [operation audit](docs/operation-audit.md)
+- append-only selected management result records, with one independent best-effort write after the actual business result and no audit admission/release barrier; see [operation audit](docs/operation-audit.md)
 - fact-only dual-view historical operations statistics with fixed previous-period comparisons, versioned integer quality histograms, shared two-slot reads and a startup-only 300-second query budget
 - default-enabled bounded persistent performance JSONL, admin-only settings/export and explicit business-data refresh without automatic polling
-- bounded operations evaluation and durable HTTPS Webhook/TLS SMTP delivery under two DEGRADABLE owners; see [operations notifications](docs/operations-notifications.md)
+- retired operations notifications: no settings/events/delivery/API/UI/queue owners; an internal standalone TLS SMTP transport has local tests and no current business consumer; see [retirement boundary](docs/operations-notifications.md)
 - reference Grafana/Prometheus assets under `deploy/observability`, without external deployment
 - request patch rules with explain/conflict/runtime trace
 - request-level log persistence with status, timing, and token summaries
@@ -68,7 +68,7 @@ models. These active domains do not read, adapt, or expose legacy cost facts.
 Model routes, request attempts, retry/fallback, request replay/bundles,
 legacy alert/notification delivery, and the generic System Config control plane were
 deliberately removed before 1.0. Do not restore their old DTOs, tables,
-configuration layers, or disabled skeletons. The current operations notification domain is separately designed and does not adapt those retired contracts. Future designs must begin from
+configuration layers, or disabled skeletons. The phase-three retirement also removes the separately designed operations notification domain; do not restore it or its seven tables/Secrets/queues. Shared statistics, Evidence post-commit notifications and the other ten supervised owners remain. Future designs must begin from
 explicit domain contracts and respect the ownership rules in
 [`docs/backend-architecture.md`](docs/backend-architecture.md).
 
@@ -81,9 +81,9 @@ recreate the retired request bundle contract.
 When deciding what to build next, bias toward those areas.
 
 Current upgrade and matched program/UI/config/Secret/DB/Artifact recovery are documented in
-[`docs/database-refactor-phase2-upgrade.md`](docs/database-refactor-phase2-upgrade.md).
+[`docs/database-refactor-phase3-upgrade.md`](docs/database-refactor-phase3-upgrade.md). Step 30 preserves Source 29 wallets, enabled plans, sessions, request/financial JSON and bodies; it resets only the diagnostic consumer selection and removes the approved old audit/diagnostic/notification state. New diagnostics keep plans/results in memory and require admin Key reselection. The historical [phase-two guide](docs/database-refactor-phase2-upgrade.md) retains step 29 semantics.
 Step 29 revokes all old browser sessions, zeros User wallets and disables retained
-plans while preserving Source28 model modes/card bindings, calendars and adjustments.
+plans while preserving Source 28 model modes/card bindings, calendars and adjustments.
 Only upgrades crossing historical step 28 apply its `VALUATION_ONLY`/no-card reset;
 new models default to `COST_ONLY` with no card and missing prices stay Unknown.
 No effective USD/CNY fact blocks model dispatch in all four accounting modes;

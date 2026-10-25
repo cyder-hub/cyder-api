@@ -6,7 +6,11 @@ pub mod phase2_preparation;
 pub mod phase2_source28_postgres;
 pub mod phase2_terminal;
 pub mod phase2_terminal_read;
+pub mod phase3_preparation;
+pub mod phase3_terminal;
+pub mod phase3_terminal_read;
 pub mod source28;
+pub mod source29;
 pub use inspection::SqliteFixtureConnection;
 
 use std::sync::{Arc, OnceLock};

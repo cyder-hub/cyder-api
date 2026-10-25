@@ -60,7 +60,6 @@ mod model_diagnostics;
 #[cfg(test)]
 pub(crate) use model_diagnostics::router_for_current_compat_test;
 mod operation_audit;
-mod operations;
 mod performance;
 mod performance_logs;
 mod portable_config;
@@ -131,7 +130,6 @@ pub(crate) fn create_web_router_with_public_dir(
     let admin_router = create_state_router()
         .merge(create_request_record_router())
         .merge(operation_audit::create_operation_audit_router())
-        .merge(operations::create_operations_router())
         .merge(create_user_router())
         .merge(create_user_group_router())
         .merge(create_user_key_policy_router())

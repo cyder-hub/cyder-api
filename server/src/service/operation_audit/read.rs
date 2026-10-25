@@ -1,8 +1,9 @@
 use super::*;
 use cyder_database::operation_audit::{
     OperationAuditCursor, OperationAuditDetail, OperationAuditFilters, OperationAuditOptions,
-    OperationAuditPage,
+    OperationAuditPage, OperationAuditRepository,
 };
+use cyder_domain::operation_audit::records::EntityId as RecordId;
 
 fn read_scope(
     actor: &VerifiedOperationActor,
@@ -34,7 +35,7 @@ impl OperationAuditService {
     pub(crate) async fn detail(
         &self,
         actor: &VerifiedOperationActor,
-        id: OperationId,
+        id: RecordId,
     ) -> Result<Option<OperationAuditDetail>, OperationAuditServiceError> {
         Ok(OperationAuditRepository::detail(&self.database, read_scope(actor)?, id).await?)
     }
@@ -50,6 +51,7 @@ impl OperationAuditService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyder_domain::operation_audit::records::EntityId as RecordId;
     #[tokio::test]
     async fn read_entry_actor_is_required_before_any_audit_query() {
         let db =
@@ -69,7 +71,7 @@ mod tests {
                 .await
                 .map(|_| ()),
             service
-                .detail(&write, OperationId::new(1).unwrap())
+                .detail(&write, RecordId::new(1).unwrap())
                 .await
                 .map(|_| ()),
             service
@@ -90,14 +92,16 @@ mod tests {
             UserOperation::OperationAuditRead,
         )
         .unwrap();
-        assert_eq!(
-            service
-                .list(&read, OperationAuditFilters::default(), None, 50)
-                .await
-                .unwrap()
-                .total,
-            0
-        );
+        assert!(read_scope(&read).is_ok());
         db.runtime().close_and_drain().await;
+        // Wrong grants must be rejected even when no storage operation can run.
+        assert!(matches!(
+            service
+                .list(&write, OperationAuditFilters::default(), None, 50)
+                .await,
+            Err(OperationAuditServiceError::Domain(
+                OperationAuditError::Forbidden
+            ))
+        ));
     }
 }

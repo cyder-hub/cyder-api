@@ -1,14 +1,15 @@
 import { computed, ref } from "vue";
 import { currentAccountGeneration, currentAccountSubject, onAccountScopeChange } from "../../services/accountScope.ts";
 import { mayPerformUserOperation } from "../../router/management-permissions.ts";
+import { isAuditEntityId } from "../../services/types/operationAudit.ts";
 import type { OperationAuditDetail, OperationAuditFilters, OperationAuditOptions, OperationAuditPage, OperationAuditQuery } from "../../services/types/operationAudit.ts";
 
 export interface OperationAuditDependencies {
   list: (query: OperationAuditQuery, signal: AbortSignal) => Promise<OperationAuditPage>;
   options: (filters: OperationAuditFilters, signal: AbortSignal) => Promise<OperationAuditOptions>;
-  detail: (id: number, signal: AbortSignal) => Promise<OperationAuditDetail>;
+  detail: (id: string, signal: AbortSignal) => Promise<OperationAuditDetail>;
 }
-const emptyOptions = (): OperationAuditOptions => ({ actors: [], actors_truncated: false, targets: [], targets_truncated: false, kinds: [], phases: [], results: [] });
+const emptyOptions = (): OperationAuditOptions => ({ actors: [], actors_truncated: false, targets: [], targets_truncated: false, kinds: [], results: [] });
 
 /** A page instance belongs to one verified account generation, including its filters and cursors. */
 export function createOperationAuditState(deps: OperationAuditDependencies, initial: OperationAuditFilters = {}) {
@@ -19,7 +20,7 @@ export function createOperationAuditState(deps: OperationAuditDependencies, init
   const page = ref<OperationAuditPage>({ items: [], total: 0, next_cursor: null });
   const options = ref<OperationAuditOptions>(emptyOptions());
   const detail = ref<OperationAuditDetail | null>(null);
-  const selectedId = ref<number | null>(null);
+  const selectedId = ref<string | null>(null);
   const loading = ref(false), optionsLoading = ref(false), detailLoading = ref(false);
   const error = ref(false), optionsError = ref(false), detailError = ref(false);
   const cursors = ref<Array<string | undefined>>([undefined]);
@@ -47,15 +48,14 @@ export function createOperationAuditState(deps: OperationAuditDependencies, init
   async function loadOptions() {
     if (!allowed()) return;
     const controller = begin("options"); optionsLoading.value = true; optionsError.value = false; options.value = emptyOptions();
-    // Choice lists describe this time/association scope, so selecting one choice does not erase its alternatives.
-    const { from_ms, to_ms, parent_operation_id, request_id } = filters.value;
-    try { const value = await deps.options({ from_ms, to_ms, parent_operation_id, request_id }, controller.signal); if (current("options", controller)) options.value = value; }
+    const scope = { ...filters.value };
+    try { const value = await deps.options(scope, controller.signal); if (current("options", controller)) options.value = value; }
     catch { if (current("options", controller)) optionsError.value = true; }
     finally { if (current("options", controller)) optionsLoading.value = false; }
   }
   function closeDetail() { slots.detail?.abort(); slots.detail = null; selectedId.value = null; detail.value = null; detailLoading.value = detailError.value = false; }
-  async function openDetail(id: number) {
-    if (!allowed() || !Number.isSafeInteger(id) || id <= 0) return;
+  async function openDetail(id: string) {
+    if (!allowed() || !isAuditEntityId(id)) return;
     const controller = begin("detail"); selectedId.value = id; detail.value = null; detailLoading.value = true; detailError.value = false;
     try { const value = await deps.detail(id, controller.signal); if (current("detail", controller)) detail.value = value; }
     catch { if (current("detail", controller)) detailError.value = true; }

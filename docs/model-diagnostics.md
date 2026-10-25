@@ -45,9 +45,8 @@ call with `left=2` and `right=3`, without forced `tool_choice` or Gemini `ANY`.
 They assert the returned call count, name, and arguments before returning the
 tool result. Both steps retain tool definitions, and the second step carries
 the complete native assistant history. Output-limit truncation is reported
-separately from a missing call or answer. V1/V2 contexts remain readable with
-their historical meaning, while a PREPARE credential signed for either older
-template is rejected under V3.
+separately from a missing call or answer. V1/V2 contexts retain
+their historical template meaning only in frozen Source verification; Current 30 does not retain old diagnostic context rows. A PREPARE credential signed for an older template is rejected under V3.
 
 xAI and New API use saved Provider roots and the same consumer API Key,
 upstream credential, three execution permits, receipts, and cancellation
@@ -74,16 +73,16 @@ Interrupting or losing the connection leaves the receipt and cost uncertain when
 
 ## Concurrency, cancellation, and persistence
 
-All diagnostics in one Provider page share three frontend execution slots. AppState also has a fixed three-permit diagnostic semaphore; a fourth simultaneous case fails immediately as `MODEL_DIAGNOSTIC_BUSY`. Cases are not stored in localStorage, queued on the server, polled, or recovered after navigation/restart.
+All diagnostics in one Provider page share three frontend execution slots. AppState also has a fixed three-permit diagnostic semaphore; a fourth simultaneous case fails immediately as `MODEL_DIAGNOSTIC_BUSY`. Plans, proofs, queue, results and assertions are not stored in database, Redis, localStorage or sessionStorage, queued on the server, polled, or recovered after navigation/restart.
 
-Interrupting a group stops future dispatch and aborts its active HTTP requests. Closing a running advanced Dialog, pressing Escape, clicking its overlay, or leaving the route asks for confirmation; refresh/browser close uses the native unload boundary. A cancellation cannot undo upstream work already accepted. Existing Evidence finalization continues independently, so any usage and charges that occurred remain visible in Request Records. Network uncertainty, busy responses, upstream errors, and governance failures are never automatically retried.
+Interrupting a group stops future dispatch and aborts its active HTTP requests. Closing a running advanced Dialog, pressing Escape, clicking its overlay, or leaving the route asks for confirmation; refresh/browser close uses the native unload boundary. Closing the parameter preview when a run starts does not cancel execution. An execution connection error stops the remaining queue and cancels other in-flight calls. A cancellation cannot undo upstream work already accepted. Existing Evidence finalization continues independently, so any usage and charges that occurred remain visible in Request Records. Network uncertainty, busy responses, upstream errors, and governance failures are never automatically retried.
 
 The displayed total is the exact sum of completion receipts grouped by currency. If usage, rating, settlement, cancellation, or receipt persistence is incomplete, the UI displays the known amount plus the number of unknown/incomplete requests and marks billing Evidence unconfirmed; it never turns unknown cost into zero or reports a Writer failure as a successful case.
 An omitted per-request price is optional. A usage selector observed with a known quantity of zero also needs no price; for example, a text-only probe with zero reference images does not become incomplete because the Rate Card has no reference-image price. A positive unpriced quantity still makes the cost incomplete.
 
 ## Evidence and troubleshooting
 
-Every dispatched formal step has one normal Evidence V21 RequestRecord plus immutable `request_diagnostic_context`, UsageFact, applicable CostFact, and settlement result. Request Records can be filtered by source `ADMIN_DIAGNOSTIC`; list/detail views show entry kind, case, selected API, and step ordinal. Diagnostics continue to participate in the normal usage, cost, credit, runtime, and retention projections without adding high-cardinality Prometheus labels.
+Every dispatched formal step has one normal native Evidence V23 graph, saved usage/pricing facts, applicable cost and settlement result. The root source `ADMIN_DIAGNOSTIC` permits request filtering. Plans, templates/case selections, proofs, queue, progress, assertions and results stay in frontend/backend memory, including when ordinary runtime governance uses Redis. They are not stored in database, Redis or browser persistence. There is no persistent diagnostic report/context table or recovery handle. Normal request links, safe two-sided transform events, usage, cost, credit and runtime evidence remain available without high-cardinality Prometheus labels.
 
 Use the failure code and linked Request Record to distinguish target/plan staleness, consumer governance rejection, upstream transport/application failure, semantic assertion failure, cancellation, and Evidence persistence uncertainty. A successful upstream request whose diagnostic assertion fails remains a successful RequestRecord and is still charged according to its facts.
 
@@ -93,6 +92,24 @@ local final-request validation retains its static field path and reason.
 
 The legacy `POST /api/admin/provider/{id}/check` route has two intentionally different modes: saved-object input delegates to this formal path; `draft_channel` input remains a temporary, non-wallet connection probe for unsaved configuration.
 
-## Phase-one compatibility boundary
+## Current settings and upgrade boundary
 
-Prepared execution credentials bind the selected Key Root revision and current preview fingerprint for at most 15 minutes; no Key metadata-version ID is restored. The normal V21/Context6/Cost7/Settlement3 Writer persists dispatched steps. Diagnostic Context V1, existing events/timeline and Artifact V4 formats stay unchanged. Step 28 clears prior diagnostic request history with the approved request graph, preserves the selected consumer Key, and does not restore old diagnostic jobs or a new timeline. See [upgrade and recovery](database-refactor-phase1-upgrade.md).
+Prepared execution credentials bind the selected Key Root revision and current
+preview fingerprint for at most 15 minutes; no Key metadata-version identity is
+restored. The sole persistent selection is `system_setting` key
+`diagnostic.consumer_key_id`, a positive Key ID or null with normal revision CAS.
+Current 30 initializes null/revision 0 rather than inheriting the removed settings
+row. Admin must explicitly reselect; this does not modify the Key. Manager can
+read and execute but cannot select a different consumer.
+
+Formal diagnostics and Provider checks create no management operation record.
+Changing the selected Key is a selected management mutation and attempts one
+best-effort result after the business result; its logging cannot block dispatch,
+change a committed setting or gate Evidence persistence. Current Key/User
+lifecycle, permissions, governance and wallet checks remain authoritative.
+
+See [phase-three upgrade/recovery](database-refactor-phase3-upgrade.md).
+Historical steps 28/29 retain their separate request/financial resets; Source 29
+requests, money, enabled plans and sessions survive step 30. Old V22 JSON may
+mention diagnostics while its initialized root source is STANDARD; it is not
+rewritten or presented as a persisted diagnostic report.

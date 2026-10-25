@@ -1,14 +1,14 @@
-//! Current29 fixtures use the native calculator and atomic Store.
+//! Current30 fixtures use the native calculator and atomic Store.
 use cyder_database::{
     TestDatabase,
-    terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
-    test_support::phase2_terminal as fixture,
+    terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
+    test_support::phase3_terminal as fixture,
     user::{UserKeyRepository, UserKeySnapshot},
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
     enums::*,
-    request_evidence::v22::*,
+    request_evidence::{v22::*, v23::*},
     usage::{v2::*, v22::*},
 };
 
@@ -16,7 +16,7 @@ pub(crate) fn cancelled(
     database: &TestDatabase,
     key: &UserKeySnapshot,
     received_at: i64,
-) -> TerminalRequestInputV22 {
+) -> TerminalRequestInputV23 {
     let record = database.runtime().id_generator().generate_id();
     let template = fixture::input(record, AccountingMode::CostOnly, None);
     let mut g = template.terminal().input().clone();
@@ -41,7 +41,7 @@ pub(crate) fn cancelled(
     r.received_at = received_at;
     r.persisted_at = received_at + 1;
     r.total_duration_ms = 1;
-    g.data.upstream_request_sent_after_ms = None;
+    g.record.upstream_request_sent_after_ms = None;
     g.data.first_response_body_after_ms = None;
     g.data.first_token_after_ms = None;
     g.data.detail_json = serde_json::from_value(serde_json::json!({
@@ -111,7 +111,7 @@ pub(crate) async fn seed(database: &TestDatabase) -> UserKeySnapshot {
     graph.record.received_at = 120000;
     graph.record.persisted_at = 120010;
     graph.data.detail_json.upstream_request_sent_at = Some(120000);
-    TerminalStoreV22::persist(
+    TerminalStoreV23::persist(
         database,
         fixture::rated_input(graph, usage, value.pricing().cloned()),
     )
@@ -129,13 +129,13 @@ pub(crate) async fn seed(database: &TestDatabase) -> UserKeySnapshot {
     graph.record.total_duration_ms = 20;
     graph.data.detail_json.upstream_request_sent_at = Some(119000);
     graph.data.detail_json.terminal_stage = TerminalStageV22::Upstream;
-    TerminalStoreV22::persist(
+    TerminalStoreV23::persist(
         database,
         fixture::rated_input(graph, value.usage().clone(), value.pricing().cloned()),
     )
     .await
     .unwrap();
-    TerminalStoreV22::persist(database, cancelled(database, &key, 118000))
+    TerminalStoreV23::persist(database, cancelled(database, &key, 118000))
         .await
         .unwrap();
     key

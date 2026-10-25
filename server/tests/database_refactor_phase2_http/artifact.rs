@@ -18,10 +18,8 @@ struct CountRow {
     value: i64,
 }
 
-fn audit_stage(connection: &mut SqliteConnection, request_id: &str, phase: &str) -> i64 {
-    diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.request_id=$1 AND a.operation_kind='ARTIFACT_READ' AND s.phase=$2")
-        .bind::<Text, _>(request_id)
-        .bind::<Text, _>(phase)
+fn operation_count(connection: &mut SqliteConnection) -> i64 {
+    diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit")
         .get_result::<CountRow>(connection)
         .unwrap()
         .value
@@ -32,7 +30,7 @@ pub(super) async fn verify(router: &Router, admin: &str, db_url: &str, provider_
     connection
         .batch_execute("PRAGMA busy_timeout=5000")
         .unwrap();
-    let id = diesel::sql_query("SELECT r.request_id AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id=$1 AND r.status='SUCCESS' AND d.upstream_request_sent_after_ms IS NOT NULL ORDER BY r.record_id LIMIT 1")
+    let id = diesel::sql_query("SELECT r.request_id AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id=$1 AND r.status='SUCCESS' AND r.upstream_request_sent_after_ms IS NOT NULL ORDER BY r.record_id LIMIT 1")
         .bind::<BigInt, _>(provider_id)
         .get_result::<TextRow>(&mut connection)
         .unwrap()
@@ -41,7 +39,7 @@ pub(super) async fn verify(router: &Router, admin: &str, db_url: &str, provider_
     let (status, list, _) = send(router, request(Method::GET, &list_path, Some(admin), None)).await;
     assert_eq!(status, StatusCode::OK, "{list}");
     let data = &list["data"];
-    assert_eq!(data["record_format_version"], 22);
+    assert_eq!(data["record_format_version"], 23);
     assert_eq!(data["request_id"], id);
     let artifacts = data["artifacts"].as_array().unwrap();
     assert_eq!(artifacts.len(), 4);
@@ -66,19 +64,12 @@ pub(super) async fn verify(router: &Router, admin: &str, db_url: &str, provider_
         value
     };
 
-    // Fail the actual durable read admission. The saved upstream response must
-    // remain unreleased even though its native metadata and object are present.
-    assert_eq!(audit_stage(&mut connection, &id, "READ_STARTED"), 0);
-    connection.batch_execute("CREATE TRIGGER phase2_artifact_audit_fault BEFORE INSERT ON operation_audit WHEN NEW.operation_kind='ARTIFACT_READ' BEGIN SELECT RAISE(ABORT,'synthetic Artifact audit failure'); END").unwrap();
-    let (status, denied, no_store) = send(router, content_request()).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{denied}");
-    assert_eq!(denied["code"], 1312);
-    assert!(denied.get("choices").is_none());
-    assert!(no_store);
-    assert_eq!(audit_stage(&mut connection, &id, "READ_STARTED"), 0);
-    connection
-        .batch_execute("DROP TRIGGER phase2_artifact_audit_fault")
-        .unwrap();
+    let before_records = operation_count(&mut connection);
+    let retired = diesel::sql_query("SELECT COUNT(*) AS value FROM sqlite_master WHERE type='table' AND name='operation_audit_stage'")
+        .get_result::<CountRow>(&mut connection).unwrap().value;
+    assert_eq!(retired, 0);
+    // Log failure cannot block an authorized, integrity-checked Artifact read.
+    connection.batch_execute("CREATE TRIGGER phase2_artifact_audit_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic Artifact log failure'); END").unwrap();
 
     // The HTTP reader must verify PRESENT objects without a same-state write.
     // This trigger would reject the retired last-verified timestamp update.
@@ -87,11 +78,7 @@ pub(super) async fn verify(router: &Router, admin: &str, db_url: &str, provider_
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CONTENT_ENCODING], "gzip");
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    assert_eq!(
-        audit_stage(&mut connection, &id, "READ_STARTED"),
-        1,
-        "durable read admission exists before consuming any response bytes"
-    );
+    assert_eq!(operation_count(&mut connection), before_records);
     let bytes = to_bytes(response.into_body(), RESPONSE_LIMIT_BYTES)
         .await
         .unwrap();
@@ -119,13 +106,14 @@ pub(super) async fn verify(router: &Router, admin: &str, db_url: &str, provider_
     );
     let body: Value = serde_json::from_slice(&decoded).unwrap();
     assert_eq!(body["choices"][0]["message"]["content"], "ok");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while audit_stage(&mut connection, &id, "READ_COMPLETED") != 1 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("verified stream completion must append its durable audit stage");
+    assert_eq!(
+        operation_count(&mut connection),
+        before_records,
+        "Artifact reads do not create selected operation results or stages"
+    );
+    connection
+        .batch_execute("DROP TRIGGER phase2_artifact_audit_fault")
+        .unwrap();
     connection
         .batch_execute("DROP TRIGGER phase2_artifact_no_same_state")
         .unwrap();

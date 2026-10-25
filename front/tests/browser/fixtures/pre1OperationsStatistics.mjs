@@ -10,7 +10,10 @@ export async function runStatisticsSmoke() {
   const labels=messages.operationsStatistics;
   const app=await productionConsole({controlledClock:true});
   const {api,ok}=app;
-  const report={result:'pending',chrome:app.version,production_router:true,sqlite_steps:29,sections:['statistics'],checks:[],artifactDir:app.artifactDir};
+  const steps=database(app.dbPath,String.raw`import sqlite3,json,sys
+c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT count(*) FROM __diesel_schema_migrations').fetchone()[0]));c.close()`);
+  assert.equal(steps,30);
+  const report={result:'pending',chrome:app.version,production_router:true,sqlite_steps:steps,sections:['statistics'],checks:[],artifactDir:app.artifactDir};
   let page,mockFailure;const calls=[],open=new Set();
   const upstream=createServer(async(request,response)=>{
     try {
@@ -69,9 +72,10 @@ export async function runStatisticsSmoke() {
     const current=ok(await api('GET',`/api/admin/model/${model.id}`,undefined,managerAccess),'current model');
     ok(await api('PUT',`/api/admin/model/${model.id}`,{expected_revision:current.revision,public_name:'Renamed current model',upstream_model_name:current.upstream_model_name,capabilities:current.capabilities,default_image_tool_model_id:current.default_image_tool_model_id,is_enabled:current.is_enabled,direct_access_enabled:current.direct_access_enabled},managerAccess),'rename current model');
     ok(await api('POST',`/api/me/keys/${key.key.id}/revoke`,{expected_revision:key.key.revision},userAccess),'revoke historical Key');
+    const factTables=['request_record','request_record_data','request_record_tool','request_artifact','fx_rate_fact','credit_account','credit_transaction','credit_adjustment_receipt','credit_replenishment_plan','credit_replenishment_plan_version','credit_replenishment_cycle','operation_audit'];
     const sourceSnapshot=()=>database(app.dbPath,String.raw`import sqlite3,sys,json,hashlib
-c=sqlite3.connect(sys.argv[1]); names=[r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name") if r[0] in ['request_record','request_record_data','request_record_tool','request_artifact','fx_rate_fact','credit_account','credit_transaction','credit_adjustment_receipt','credit_replenishment_plan','credit_replenishment_plan_version','credit_replenishment_cycle','operation_audit','operation_audit_stage']];print(json.dumps({name:hashlib.sha256(repr(c.execute('SELECT * FROM "'+name+'" ORDER BY 1').fetchall()).encode()).hexdigest() for name in names}));c.close()`);
-    await wait(()=>database(app.dbPath,"import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT count(*) FROM request_artifact WHERE failure_code IS NULL AND object_state IS NULL').fetchone()[0]));c.close()")===0,'artifact manifests settled');const before=sourceSnapshot();assert.ok(Object.keys(before).length===13);
+c=sqlite3.connect(sys.argv[1]); names=json.loads(sys.argv[2]); actual={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")};assert set(names)<=actual;assert 'operation_audit_stage' not in actual;print(json.dumps({name:hashlib.sha256(repr(c.execute('SELECT * FROM "'+name+'" ORDER BY 1').fetchall()).encode()).hexdigest() for name in names}));c.close()`,[JSON.stringify(factTables)]);
+    await wait(()=>database(app.dbPath,"import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT count(*) FROM request_artifact WHERE failure_code IS NULL AND object_state IS NULL').fetchone()[0]));c.close()")===0,'artifact manifests settled');const before=sourceSnapshot();assert.deepEqual(Object.keys(before).sort(),[...factTables].sort());
     const url=new URLSearchParams({st_time:'ABSOLUTE',st_from_ms:String(range.start_ms),st_to_ms:String(range.end_ms),st_view:'REQUEST',st_grouping:'PHYSICAL',st_metric:'COST',st_user:String(user.user.id),st_limit:'1',st_offset:'0',st_order:'REQUESTS'});
     const usagePath='/app/admin/usage-statistics?'+url;
     page=await app.tab();await page.viewport(1440,1000);await page.login('admin',password);await page.navigate(usagePath);

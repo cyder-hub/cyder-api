@@ -1,8 +1,8 @@
-//! Native Current29 transaction behavior; all IDs and facts are owned fixtures.
-use cyder_database::test_support::phase2_terminal::{input, seed};
+//! Native Current30 transaction behavior; all IDs and facts are owned fixtures.
+use cyder_database::test_support::phase3_terminal::{input, seed};
 use cyder_database::{
     TestDatabase, catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as Cards,
-    credit_account::v2::WalletRepositoryV2 as Wallets, terminal_v22::*,
+    credit_account::v2::WalletRepositoryV2 as Wallets, terminal_v23::*,
     test_support::phase2_source28_postgres as pg,
 };
 use cyder_domain::{
@@ -13,7 +13,7 @@ use cyder_domain::{
     },
     fx::FxRatio,
     model::BillingScene,
-    request_evidence::{v22::*, *},
+    request_evidence::{v22::*, v23::*, *},
     usage::{v2::*, v22::*},
 };
 use diesel::{Connection, QueryableByName, RunQueryDsl, sql_types::BigInt};
@@ -53,23 +53,23 @@ async fn atomic(db: TestDatabase) {
     i.verify_first_write().unwrap();
     let original = Wallets::get(&db, 7).await.unwrap();
     for fault in [
-        TerminalWriteFaultV22::AfterRoot,
-        TerminalWriteFaultV22::AfterData,
-        TerminalWriteFaultV22::AfterTool,
-        TerminalWriteFaultV22::AfterArtifacts,
-        TerminalWriteFaultV22::AfterAuxiliary,
-        TerminalWriteFaultV22::AfterWallet,
-        TerminalWriteFaultV22::AfterLedger,
+        TerminalWriteFaultV23::AfterRoot,
+        TerminalWriteFaultV23::AfterData,
+        TerminalWriteFaultV23::AfterTool,
+        TerminalWriteFaultV23::AfterArtifacts,
+        TerminalWriteFaultV23::AfterAuxiliary,
+        TerminalWriteFaultV23::AfterWallet,
+        TerminalWriteFaultV23::AfterLedger,
     ] {
         assert!(
             matches!(
-                TerminalStoreV22::persist_with_test_control(
+                TerminalStoreV23::persist_with_test_control(
                     &db,
                     i.clone(),
-                    TerminalWriteControlV22::with_fault(fault)
+                    TerminalWriteControlV23::with_fault(fault)
                 )
                 .await,
-                Err(TerminalStoreV22Error::InjectedFailure)
+                Err(TerminalStoreV23Error::InjectedFailure)
             ),
             "{fault:?}"
         );
@@ -78,7 +78,6 @@ async fn atomic(db: TestDatabase) {
             "request_record_data",
             "request_record_tool",
             "request_artifact",
-            "request_diagnostic_context",
             "request_sensitive_content_summary",
         ] {
             assert_eq!(
@@ -96,14 +95,14 @@ async fn atomic(db: TestDatabase) {
         );
         assert_eq!(Wallets::get(&db, 7).await.unwrap(), original);
     }
-    let TerminalPersistOutcomeV22::Inserted(commit) =
-        TerminalStoreV22::persist(&db, i.clone()).await.unwrap()
+    let TerminalPersistOutcomeV23::Inserted(commit) =
+        TerminalStoreV23::persist(&db, i.clone()).await.unwrap()
     else {
         panic!("first write")
     };
     assert_eq!(commit.persisted_at, 110);
     let stored =
-        cyder_database::test_support::phase2_terminal_read::load_terminal(&db, &commit.request_id)
+        cyder_database::test_support::phase3_terminal_read::load_terminal(&db, &commit.request_id)
             .await
             .unwrap();
     assert_eq!(stored.input().record.persisted_at, commit.persisted_at);
@@ -112,25 +111,25 @@ async fn atomic(db: TestDatabase) {
         *i.terminal(),
         "the committed immutable facts retain their preparation timestamp"
     );
+    assert_eq!(stored.input().data.record_format_version, 23);
     assert_eq!(
-        scalar(
-            &db,
-            "SELECT created_at AS count FROM request_diagnostic_context WHERE request_record_id=9001"
-        ),
-        110
+        stored.input().record.request_source,
+        RequestSourceV23::Standard
     );
+    assert_eq!(
+        stored.input().data.request_transform_status,
+        TransformStatusV23::Unknown
+    );
+    assert_eq!(
+        stored.input().data.response_transform_status,
+        TransformStatusV23::Unknown
+    );
+    assert!(stored.input().data.diagnostic_json.is_none());
     assert_eq!(
         stored.input().data.billing_json,
         i.terminal().input().data.billing_json
     );
     assert_eq!(stored.input().artifacts, i.terminal().input().artifacts);
-    assert_eq!(
-        scalar(
-            &db,
-            "SELECT COUNT(*) AS count FROM request_diagnostic_context"
-        ),
-        1
-    );
     assert_eq!(
         scalar(
             &db,
@@ -145,7 +144,7 @@ async fn atomic(db: TestDatabase) {
     assert_eq!(
         scalar(
             &db,
-            "SELECT COUNT(*) AS count FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN request_artifact a ON a.request_record_id=r.record_id WHERE d.wallet_amount_picos=10 AND d.record_format_version=22"
+            "SELECT COUNT(*) AS count FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN request_artifact a ON a.request_record_id=r.record_id WHERE d.wallet_amount_picos=10 AND d.record_format_version=23"
         ),
         1
     );
@@ -163,16 +162,15 @@ async fn atomic(db: TestDatabase) {
     // A retried body may differ. Its two SQL identities return the committed result.
     let mut changed = i.terminal().input().clone();
     changed.record.requested_model_name = Some("different retry body".into());
-    let retry = TerminalRequestInputV22::new(
-        TerminalRecordV22::try_new(changed).unwrap(),
+    let retry = TerminalRequestInputV23::new(
+        TerminalRecordV23::try_new(changed).unwrap(),
         NormalizedRequestUsageV22::default(),
-        None,
         None,
         None,
     );
     assert!(matches!(
-        TerminalStoreV22::persist(&db, retry).await.unwrap(),
-        TerminalPersistOutcomeV22::Existing(_)
+        TerminalStoreV23::persist(&db, retry).await.unwrap(),
+        TerminalPersistOutcomeV23::Existing(_)
     ));
     assert_eq!(Wallets::get(&db, 7).await.unwrap(), wallet);
     assert_eq!(
@@ -195,19 +193,19 @@ async fn lost_reply(db: TestDatabase) {
     seed(&db, AccountingMode::WalletOnly, true).await;
     let i = input(9010, AccountingMode::WalletOnly, None);
     assert!(matches!(
-        TerminalStoreV22::persist_with_test_control(
+        TerminalStoreV23::persist_with_test_control(
             &db,
             i.clone(),
-            TerminalWriteControlV22::with_fault(TerminalWriteFaultV22::LostReplyAfterCommit)
+            TerminalWriteControlV23::with_fault(TerminalWriteFaultV23::LostReplyAfterCommit)
         )
         .await,
-        Err(TerminalStoreV22Error::Persistence(
+        Err(TerminalStoreV23Error::Persistence(
             cyder_database::error::PersistenceError::ResultChannelClosed
         ))
     ));
     let before = Wallets::get(&db, 7).await.unwrap();
-    let TerminalPersistOutcomeV22::Existing(old) =
-        TerminalStoreV22::persist(&db, i.clone()).await.unwrap()
+    let TerminalPersistOutcomeV23::Existing(old) =
+        TerminalStoreV23::persist(&db, i.clone()).await.unwrap()
     else {
         panic!("lost reply retry")
     };
@@ -218,16 +216,15 @@ async fn lost_reply(db: TestDatabase) {
     for a in &mut other.artifacts {
         a.request_record_id = id(9011);
     }
-    let conflict = TerminalRequestInputV22::new(
-        TerminalRecordV22::try_new(other).unwrap(),
+    let conflict = TerminalRequestInputV23::new(
+        TerminalRecordV23::try_new(other).unwrap(),
         i.usage().clone(),
         i.pricing().cloned().map(Box::new),
         None,
-        None,
     );
     assert!(matches!(
-        TerminalStoreV22::persist(&db, conflict).await,
-        Err(TerminalStoreV22Error::IdempotencyConflict)
+        TerminalStoreV23::persist(&db, conflict).await,
+        Err(TerminalStoreV23Error::IdempotencyConflict)
     ));
     let runtime = db.runtime();
     let mut tasks = vec![];
@@ -235,13 +232,13 @@ async fn lost_reply(db: TestDatabase) {
         let runtime = runtime.clone();
         let i = i.clone();
         tasks.push(tokio::spawn(async move {
-            TerminalStoreV22::persist(&runtime, i).await
+            TerminalStoreV23::persist(&runtime, i).await
         }));
     }
     for t in tasks {
         assert!(matches!(
             t.await.unwrap().unwrap(),
-            TerminalPersistOutcomeV22::Existing(_)
+            TerminalPersistOutcomeV23::Existing(_)
         ));
     }
     assert_eq!(
@@ -257,13 +254,13 @@ async fn lost_reply(db: TestDatabase) {
 async fn no_wallet(db: TestDatabase) {
     seed(&db, AccountingMode::CostOnly, false).await;
     let i = input(9020, AccountingMode::CostOnly, None);
-    let TerminalPersistOutcomeV22::Inserted(c) =
-        TerminalStoreV22::persist(&db, i.clone()).await.unwrap()
+    let TerminalPersistOutcomeV23::Inserted(c) =
+        TerminalStoreV23::persist(&db, i.clone()).await.unwrap()
     else {
         panic!("first write")
     };
     assert!(c.wallet.is_none());
-    let TerminalPersistOutcomeV22::Existing(c) = TerminalStoreV22::persist(&db, i).await.unwrap()
+    let TerminalPersistOutcomeV23::Existing(c) = TerminalStoreV23::persist(&db, i).await.unwrap()
     else {
         panic!("retry")
     };
@@ -329,20 +326,20 @@ async fn adjustment_interleavings(db: TestDatabase) {
         if id == 301 {
             Catalog::delete_adjustment(&db, 301, 20).await.unwrap();
             assert!(matches!(
-                TerminalStoreV22::persist(
+                TerminalStoreV23::persist(
                     &db,
                     input(9301, AccountingMode::WalletAndCost, Some((301, 1_000_000)))
                 )
                 .await,
-                Err(TerminalStoreV22Error::HistoricalReference("adjustment"))
+                Err(TerminalStoreV23Error::HistoricalReference("adjustment"))
             ));
         }
     }
-    let barrier = TerminalWriteBarrierV22::default();
+    let barrier = TerminalWriteBarrierV23::default();
     let runtime = db.runtime();
-    let control = TerminalWriteControlV22::with_barrier(barrier.clone());
+    let control = TerminalWriteControlV23::with_barrier(barrier.clone());
     let commit = tokio::spawn(async move {
-        TerminalStoreV22::persist_with_test_control(
+        TerminalStoreV23::persist_with_test_control(
             &runtime,
             input(9300, AccountingMode::WalletAndCost, Some((300, 1_000_000))),
             control,
@@ -359,7 +356,7 @@ async fn adjustment_interleavings(db: TestDatabase) {
     barrier.release();
     assert!(matches!(
         commit.await.unwrap().unwrap(),
-        TerminalPersistOutcomeV22::Inserted(_)
+        TerminalPersistOutcomeV23::Inserted(_)
     ));
     assert!(matches!(
         deletion.await.unwrap(),
@@ -394,8 +391,8 @@ async fn reference_forgery(db: TestDatabase) {
     // Recomputed money still fits the row contract, but the immutable stored
     // profile has another mode. First-write validation must reject the reference.
     assert!(matches!(
-        TerminalStoreV22::persist(&db, input(9310, AccountingMode::WalletOnly, None)).await,
-        Err(TerminalStoreV22Error::HistoricalReference(_))
+        TerminalStoreV23::persist(&db, input(9310, AccountingMode::WalletOnly, None)).await,
+        Err(TerminalStoreV23Error::HistoricalReference(_))
     ));
     let value = input(9311, AccountingMode::WalletAndCost, None);
     let context = value.pricing().unwrap();
@@ -410,17 +407,16 @@ async fn reference_forgery(db: TestDatabase) {
     // All three currencies are USD: billing_json has no FX use, but its frozen
     // gate fact must still match the committed 7/1 fact instead of accepting 8/1.
     assert!(value.terminal().input().data.billing_json.fx.is_empty());
-    let forged = TerminalRequestInputV22::new(
+    let forged = TerminalRequestInputV23::new(
         value.terminal().clone(),
         value.usage().clone(),
         Some(Box::new(forged)),
         None,
-        None,
     );
     forged.verify_first_write().unwrap();
     assert!(matches!(
-        TerminalStoreV22::persist(&db, forged).await,
-        Err(TerminalStoreV22Error::HistoricalReference(
+        TerminalStoreV23::persist(&db, forged).await,
+        Err(TerminalStoreV23Error::HistoricalReference(
             "frozen FX fact/use"
         ))
     ));
@@ -453,7 +449,7 @@ async fn postgres17_native_first_write_rejects_forged_profile_and_same_currency_
 
 async fn partial_and_zero(db: TestDatabase) {
     use cyder_database::catalog_v2::CatalogV2Repository as Catalog;
-    use cyder_database::test_support::phase2_terminal::input_with_output;
+    use cyder_database::test_support::phase3_terminal::input_with_output;
     use cyder_domain::cost::rate_card::v2::PricingAdjustmentV2;
     seed(&db, AccountingMode::WalletAndCost, true).await;
     let partial = input_with_output(9400, AccountingMode::WalletAndCost, None, 1);
@@ -465,10 +461,10 @@ async fn partial_and_zero(db: TestDatabase) {
         partial.terminal().input().data.wallet_amount_picos.get(),
         10
     );
-    TerminalStoreV22::persist(&db, partial.clone())
+    TerminalStoreV23::persist(&db, partial.clone())
         .await
         .unwrap();
-    TerminalStoreV22::persist(&db, partial).await.unwrap();
+    TerminalStoreV23::persist(&db, partial).await.unwrap();
     let w = Wallets::get(&db, 7).await.unwrap();
     assert_eq!(w.amounts().available(), -5);
     assert_eq!(w.amounts().consumed(), 10);
@@ -508,10 +504,10 @@ async fn partial_and_zero(db: TestDatabase) {
             .wallet_settlement_status,
         WalletSettlementStatusV22::PartiallySettled
     );
-    TerminalStoreV22::persist(&db, partial_zero.clone())
+    TerminalStoreV23::persist(&db, partial_zero.clone())
         .await
         .unwrap();
-    TerminalStoreV22::persist(&db, partial_zero).await.unwrap();
+    TerminalStoreV23::persist(&db, partial_zero).await.unwrap();
     let w = Wallets::get(&db, 7).await.unwrap();
     assert_eq!(w.amounts().available(), -5);
     assert_eq!(w.amounts().consumed(), 10);
@@ -522,7 +518,7 @@ async fn partial_and_zero(db: TestDatabase) {
         zero.terminal().input().data.wallet_settlement_status,
         WalletSettlementStatusV22::Settled
     );
-    TerminalStoreV22::persist(&db, zero).await.unwrap();
+    TerminalStoreV23::persist(&db, zero).await.unwrap();
     assert_eq!(Wallets::get(&db, 7).await.unwrap(), w);
     assert_eq!(
         scalar(
@@ -544,7 +540,7 @@ async fn partial_and_zero(db: TestDatabase) {
     ))
     .await
     .unwrap();
-    TerminalStoreV22::persist(
+    TerminalStoreV23::persist(
         &db,
         input(9403, AccountingMode::WalletAndCost, Some((400, 0))),
     )
@@ -553,8 +549,8 @@ async fn partial_and_zero(db: TestDatabase) {
     assert_eq!(Wallets::get(&db, 7).await.unwrap().revision(), i64::MAX);
     let before = Wallets::get(&db, 7).await.unwrap();
     assert!(matches!(
-        TerminalStoreV22::persist(&db, input(9404, AccountingMode::WalletAndCost, None)).await,
-        Err(TerminalStoreV22Error::Wallet(
+        TerminalStoreV23::persist(&db, input(9404, AccountingMode::WalletAndCost, None)).await,
+        Err(TerminalStoreV23Error::Wallet(
             cyder_domain::credit::v2::CreditErrorV2::Overflow
         ))
     ));
@@ -579,7 +575,7 @@ async fn postgres17_native_partial_zero_exposure_once_and_revision_boundary() {
 }
 
 async fn tool_atomic(db: TestDatabase) {
-    use cyder_database::test_support::phase2_terminal::{input_with_tool, seed_tool};
+    use cyder_database::test_support::phase3_terminal::{input_with_tool, seed_tool};
     seed(&db, AccountingMode::WalletAndCost, true).await;
     seed_tool(&db).await;
     let i = input_with_tool(9500);
@@ -589,17 +585,17 @@ async fn tool_atomic(db: TestDatabase) {
     assert_eq!(tool.tool_wallet_usd_amount_picos.unwrap().get(), 1);
     let before = Wallets::get(&db, 7).await.unwrap();
     for fault in [
-        TerminalWriteFaultV22::AfterTool,
-        TerminalWriteFaultV22::AfterLedger,
+        TerminalWriteFaultV23::AfterTool,
+        TerminalWriteFaultV23::AfterLedger,
     ] {
         assert!(matches!(
-            TerminalStoreV22::persist_with_test_control(
+            TerminalStoreV23::persist_with_test_control(
                 &db,
                 i.clone(),
-                TerminalWriteControlV22::with_fault(fault)
+                TerminalWriteControlV23::with_fault(fault)
             )
             .await,
-            Err(TerminalStoreV22Error::InjectedFailure)
+            Err(TerminalStoreV23Error::InjectedFailure)
         ));
         assert_eq!(
             scalar(&db, "SELECT COUNT(*) AS count FROM request_record_tool"),
@@ -611,8 +607,8 @@ async fn tool_atomic(db: TestDatabase) {
         );
         assert_eq!(Wallets::get(&db, 7).await.unwrap(), before);
     }
-    TerminalStoreV22::persist(&db, i.clone()).await.unwrap();
-    let stored = cyder_database::test_support::phase2_terminal_read::load_terminal(
+    TerminalStoreV23::persist(&db, i.clone()).await.unwrap();
+    let stored = cyder_database::test_support::phase3_terminal_read::load_terminal(
         &db,
         i.terminal().input().record.request_id.as_str(),
     )
@@ -623,7 +619,7 @@ async fn tool_atomic(db: TestDatabase) {
         stored.input().data.billing_json,
         i.terminal().input().data.billing_json
     );
-    TerminalStoreV22::persist(&db, i).await.unwrap();
+    TerminalStoreV23::persist(&db, i).await.unwrap();
     assert_eq!(
         scalar(
             &db,
@@ -661,7 +657,7 @@ async fn postgres17_native_tool_shares_and_graph_rollback_without_a_second_debit
 }
 
 async fn ownership_and_auxiliary(db: TestDatabase) {
-    use cyder_database::test_support::phase2_terminal::{diagnostic, seed_tool, sensitive};
+    use cyder_database::test_support::phase3_terminal::{seed_tool, sensitive};
     seed(&db, AccountingMode::WalletAndCost, true).await;
     seed_tool(&db).await;
     db.execute_transactional_fixture_batch("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(8,'other-terminal','Other terminal',TRUE,0,1,1,'user',NULL,'00000000-0000-4000-8000-000000000008',0);
@@ -673,7 +669,7 @@ INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_i
     let before = Wallets::get(&db, 7).await.unwrap();
     for invalid in 0..5 {
         let mut graph = value.terminal().input().clone();
-        let mut context = diagnostic(9600);
+        let mut summary = sensitive(9600);
         match invalid {
             0 => graph.record.api_key_credential_id = id(62),
             1 => graph.record.user_id = id(8),
@@ -681,20 +677,28 @@ INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_i
                 graph.record.logical_model_id = Some(id(550));
                 graph.record.logical_model_version_id = Some(id(551));
             }
-            3 => context.payload = "{".into(),
-            _ => context.model_id = 20,
+            3 => summary.payload = "{".into(),
+            _ => {
+                let mut wrong = summary.validate().unwrap().input().clone();
+                wrong.user_id = 8;
+                summary =
+                    cyder_database::sensitive_content::PreparedSensitiveContentSummaryV1::try_new(
+                        &cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(wrong)
+                            .unwrap(),
+                    )
+                    .unwrap();
+            }
         }
-        let forged = TerminalRequestInputV22::new(
-            TerminalRecordV22::try_new(graph).unwrap(),
+        let forged = TerminalRequestInputV23::new(
+            TerminalRecordV23::try_new(graph).unwrap(),
             value.usage().clone(),
             value.pricing().cloned().map(Box::new),
-            Some(context),
-            None,
+            Some(summary),
         );
         assert!(
             matches!(
-                TerminalStoreV22::persist(&db, forged).await,
-                Err(TerminalStoreV22Error::OwnerMismatch | TerminalStoreV22Error::InvalidInput)
+                TerminalStoreV23::persist(&db, forged).await,
+                Err(TerminalStoreV23Error::OwnerMismatch | TerminalStoreV23Error::InvalidInput)
             ),
             "invalid {invalid}"
         );
@@ -705,7 +709,7 @@ INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_i
         assert_eq!(
             scalar(
                 &db,
-                "SELECT COUNT(*) AS count FROM request_diagnostic_context"
+                "SELECT COUNT(*) AS count FROM request_sensitive_content_summary"
             ),
             0
         );
@@ -717,16 +721,15 @@ INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_i
     graph.record.logical_model_id = Some(id(552));
     graph.record.logical_model_version_id = Some(id(553));
     graph.record.requested_model_name = Some("native-logical".into());
-    let valid = TerminalRequestInputV22::new(
-        TerminalRecordV22::try_new(graph).unwrap(),
+    let valid = TerminalRequestInputV23::new(
+        TerminalRecordV23::try_new(graph).unwrap(),
         value.usage().clone(),
         value.pricing().cloned().map(Box::new),
-        None,
         Some(sensitive(9600)),
     );
     assert!(matches!(
-        TerminalStoreV22::persist(&db, valid).await.unwrap(),
-        TerminalPersistOutcomeV22::Inserted(_)
+        TerminalStoreV23::persist(&db, valid).await.unwrap(),
+        TerminalPersistOutcomeV23::Inserted(_)
     ));
     assert_eq!(
         Wallets::get(&db, 7).await.unwrap().amounts().available(),
@@ -967,11 +970,10 @@ async fn json_history_references(db: TestDatabase) {
             conflicts: vec![],
             failed_rule: None,
         });
-        let value = TerminalRequestInputV22::new(
-            TerminalRecordV22::try_new(graph).unwrap(),
+        let value = TerminalRequestInputV23::new(
+            TerminalRecordV23::try_new(graph).unwrap(),
             original.usage().clone(),
             Some(Box::new(context)),
-            None,
             None,
         );
         value.verify_first_write().unwrap();
@@ -987,8 +989,8 @@ async fn json_history_references(db: TestDatabase) {
         make(false, 1, 701, true),
     ] {
         assert!(matches!(
-            TerminalStoreV22::persist(&db, value).await,
-            Err(TerminalStoreV22Error::HistoricalReference(_))
+            TerminalStoreV23::persist(&db, value).await,
+            Err(TerminalStoreV23Error::HistoricalReference(_))
         ));
         assert_eq!(
             scalar(&db, "SELECT COUNT(*) AS count FROM request_record"),
@@ -997,8 +999,8 @@ async fn json_history_references(db: TestDatabase) {
         assert_eq!(Wallets::get(&db, 7).await.unwrap(), before);
     }
     let valid = make(false, 1, 701, false);
-    TerminalStoreV22::persist(&db, valid.clone()).await.unwrap();
-    let stored = cyder_database::test_support::phase2_terminal_read::load_terminal(
+    TerminalStoreV23::persist(&db, valid.clone()).await.unwrap();
+    let stored = cyder_database::test_support::phase3_terminal_read::load_terminal(
         &db,
         valid.terminal().input().record.request_id.as_str(),
     )

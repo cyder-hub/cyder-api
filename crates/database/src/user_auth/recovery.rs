@@ -1,17 +1,11 @@
-use crate::operation_audit::{SelfSecurityAudit, self_security::append_self_security_audit};
 use cyder_domain::auth::{
     validate_manager_credential_epoch, validate_manager_recovery_code_record,
-};
-use cyder_domain::{
-    operation_audit::{AuditSummary, OperationKind},
-    user::UserRole,
 };
 use diesel::{
     QueryableByName,
     result::Error as DieselError,
     sql_types::{BigInt, Bool, Text},
 };
-use std::str::FromStr;
 use thiserror::Error;
 
 use crate::{
@@ -65,7 +59,6 @@ struct CountRow {
 }
 
 impl UserRecoveryRepository {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn consume_and_revoke(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -82,7 +75,6 @@ impl UserRecoveryRepository {
             expected_verifier,
             now_ms,
             RecoveryFailurePoint::None,
-            SelfSecurityAudit::HistoricalFixture,
         )
         .await
     }
@@ -105,29 +97,6 @@ impl UserRecoveryRepository {
             expected_verifier,
             now_ms,
             failure,
-            SelfSecurityAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn consume_and_revoke_with_audit_source(
-        database: &DatabaseRuntime,
-        user_id: i64,
-        expected_epoch: &str,
-        code_id: &str,
-        expected_verifier: &str,
-        now_ms: i64,
-        source: SelfSecurityAudit,
-    ) -> Result<usize, UserRecoveryRepositoryError> {
-        Self::consume_inner(
-            database,
-            user_id,
-            expected_epoch,
-            code_id,
-            expected_verifier,
-            now_ms,
-            RecoveryFailurePoint::None,
-            source,
         )
         .await
     }
@@ -140,7 +109,6 @@ impl UserRecoveryRepository {
         expected_verifier: &str,
         now_ms: i64,
         failure: RecoveryFailurePoint,
-        source: SelfSecurityAudit,
     ) -> Result<usize, UserRecoveryRepositoryError> {
         if user_id <= 0
             || now_ms < 0
@@ -181,9 +149,6 @@ impl UserRecoveryRepository {
                         .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(user_id), &mut *conn,
                 ).await?;
                 if failure==RecoveryFailurePoint::AfterSessionRevoke { return Err(UserRecoveryRepositoryError::InjectedFailure); }
-                let role = UserRole::from_str(&owner.role).map_err(|_| UserRecoveryRepositoryError::StateConflict)?;
-                source.require(OperationKind::SelfTotpRecovery, user_id, role, Some(owner.credential_revision), &AuditSummary::Security { password_changed: false, totp_changed: false, sessions_invalidated: true, credential_revision: Some(owner.credential_revision) })?;
-                append_self_security_audit!(conn, source);
                 Ok(revoked)
             })
         })).await

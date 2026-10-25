@@ -1,7 +1,6 @@
 use super::*;
-use cyder_domain::{
-    operation_audit::AuditSummary,
-    provider::{ProviderContractError, ProviderCredentialIdentity, ProviderCredentialMetadata},
+use cyder_domain::provider::{
+    ProviderContractError, ProviderCredentialIdentity, ProviderCredentialMetadata,
 };
 use diesel::sql_types::{BigInt, Binary, Bool, Integer, Nullable, Text};
 use thiserror::Error;
@@ -121,24 +120,16 @@ const COLUMNS: &str = "id,provider_id,credential_form,description,key_mask,revis
 
 pub struct ProviderCredentialRepository;
 impl ProviderCredentialRepository {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         input: &NewProviderCredential,
     ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
-        Self::create_write(database, input, MutationAudit::HistoricalFixture).await
+        Self::create_write(database, input).await
     }
-    pub async fn create_audited(
-        database: &DatabaseRuntime,
-        input: &NewProviderCredential,
-        audit: DatabaseMutationAudit,
-    ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
-        Self::create_write(database, input, MutationAudit::Required(audit)).await
-    }
+
     async fn create_write(
         database: &DatabaseRuntime,
         input: &NewProviderCredential,
-        audit: MutationAudit,
     ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
         if input.id <= 0
             || input.provider_id <= 0
@@ -163,15 +154,7 @@ impl ProviderCredentialRepository {
         };
         // Apply the domain's description validation before any database mutation.
         ProviderCredentialIdentity::validate_description(input.description.as_deref())?;
-        audit.require(
-            OperationKind::ProviderCredentialCreate,
-            OperationTarget::ProviderCredential {
-                provider_id: input.provider_id,
-                id: input.id,
-            },
-            Some(1),
-        )?;
-        audit.require_summary(&credential_summary(input.is_enabled))?;
+
         let input = input.clone();
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             provider_async_transaction!(connection as conn, no_models, {
@@ -189,7 +172,7 @@ impl ProviderCredentialRepository {
                     .bind::<Binary,_>(input.encrypted_secret.ciphertext().to_vec()).bind::<Binary,_>(input.encrypted_secret.nonce().to_vec())
                     .bind::<Integer,_>(input.encrypted_secret.format_version()).bind::<Text,_>(input.encrypted_secret.key_fingerprint())
                     .bind::<Text,_>(input.secret_hmac), &mut *conn).await.map_err(|error| map_provider_api_key_write_error("insert", error))?;
-                append_mutation_audit!(conn, audit);
+
                 Ok(row.metadata())
             })
         })).await
@@ -250,7 +233,6 @@ impl ProviderCredentialRepository {
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn update(
         database: &DatabaseRuntime,
         provider_id: i64,
@@ -263,68 +245,25 @@ impl ProviderCredentialRepository {
             id,
             input.expected_revision,
             Some(input.clone()),
-            MutationAudit::HistoricalFixture,
         )
         .await
     }
-    pub async fn update_audited(
-        database: &DatabaseRuntime,
-        provider_id: i64,
-        id: i64,
-        input: &UpdateProviderCredentialMetadata,
-        audit: DatabaseMutationAudit,
-    ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
-        Self::mutate(
-            database,
-            provider_id,
-            id,
-            input.expected_revision,
-            Some(input.clone()),
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-    #[cfg(any(test, feature = "test-support"))]
+
     pub async fn delete(
         database: &DatabaseRuntime,
         provider_id: i64,
         id: i64,
         expected_revision: i64,
     ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
-        Self::mutate(
-            database,
-            provider_id,
-            id,
-            expected_revision,
-            None,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::mutate(database, provider_id, id, expected_revision, None).await
     }
-    pub async fn delete_audited(
-        database: &DatabaseRuntime,
-        provider_id: i64,
-        id: i64,
-        expected_revision: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
-        Self::mutate(
-            database,
-            provider_id,
-            id,
-            expected_revision,
-            None,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
+
     async fn mutate(
         database: &DatabaseRuntime,
         provider_id: i64,
         id: i64,
         expected_revision: i64,
         update: Option<UpdateProviderCredentialMetadata>,
-        audit: MutationAudit,
     ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             provider_async_transaction!(connection as conn, no_models, {
@@ -344,18 +283,17 @@ impl ProviderCredentialRepository {
                 }
                 let state = row.identity();
                 let now = Utc::now().timestamp_millis();
-                let (next, kind) = if let Some(input) = update {
+                let next = if let Some(input) = update {
                     let planned = state.plan_metadata_update(expected_revision, input.description, input.is_enabled, now)?;
-                    let revision = planned.as_ref().map_or(state.revision, |next| next.revision);
-                    audit.require(OperationKind::ProviderCredentialUpdate, OperationTarget::ProviderCredential { provider_id, id }, Some(revision))?;
+
                     let Some(next) = planned else { return Ok(row.metadata()); };
-                    (next, OperationKind::ProviderCredentialUpdate)
+                    next
                 } else {
                     let next = state.plan_delete(expected_revision, now)?;
-                    (next, OperationKind::ProviderCredentialDelete)
+                    next
                 };
-                audit.require(kind, OperationTarget::ProviderCredential { provider_id, id }, Some(next.revision))?;
-                audit.require_summary(&credential_summary(next.is_enabled))?;
+
+
                 let sql = if next.deleted_at.is_some() {
                     format!("UPDATE provider_credential SET description=$1,is_enabled=$2,revision=$3,updated_at=$4,deleted_at=$4,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id=$5 AND provider_id=$6 AND revision=$7 AND deleted_at IS NULL RETURNING {COLUMNS}")
                 } else {
@@ -365,19 +303,9 @@ impl ProviderCredentialRepository {
                     .bind::<Nullable<Text>,_>(next.description).bind::<Bool,_>(next.is_enabled)
                     .bind::<BigInt,_>(next.revision).bind::<BigInt,_>(next.updated_at)
                     .bind::<BigInt,_>(id).bind::<BigInt,_>(provider_id).bind::<BigInt,_>(expected_revision), &mut *conn).await?;
-                append_mutation_audit!(conn, audit);
+
                 Ok(result.metadata())
             })
         })).await
-    }
-}
-
-fn credential_summary(is_enabled: bool) -> AuditSummary {
-    AuditSummary::ProviderConfig {
-        is_enabled: Some(is_enabled),
-        channel: None,
-        credential_changed: true,
-        name_changed: false,
-        config_changed: false,
     }
 }

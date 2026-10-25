@@ -5,6 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { productionConsole, database, delay, root } from "./helpers/productionConsole.mjs";
 
+import { operationRecord } from "./helpers/operationRecord.mjs";
+
 const app = await productionConsole();
 const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
 try {
@@ -21,11 +23,11 @@ try {
   await page.fill("#provider-key", "browser-audited-provider");
   await page.fill("#bootstrap-credential", "sk-browser-audited-credential-private");
   // Isolated SQLite fault: append a bad auxiliary current version only after
-  // COMMITTED was inserted. The command target and its old immutable versions
+  // the business version was inserted. The command target and its old immutable versions
   // remain intact; real catalog loading then fails in the product process.
   database(app.dbPath, String.raw`import sqlite3,sys
 c=sqlite3.connect(sys.argv[1]); aux=int(sys.argv[2]); assert c.execute('SELECT COUNT(*) FROM provider WHERE id=?',(aux,)).fetchone()[0]==1
-c.executescript(f"""CREATE TRIGGER browser_catalog_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND NEW.phase='COMMITTED' BEGIN
+c.executescript(f"""CREATE TRIGGER browser_catalog_fault AFTER INSERT ON provider_version WHEN (SELECT provider_key FROM provider WHERE id=NEW.provider_id)='browser-audited-provider' BEGIN
 INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
 SELECT 90000001,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,2,json_set(config_json,'$.fixture_invalid',1) FROM provider_version WHERE id=(SELECT current_version_id FROM provider WHERE id={aux});
 UPDATE provider SET current_version_id=90000001,revision=revision+1 WHERE id={aux}; END;""")
@@ -37,14 +39,14 @@ c.close()`, [String(auxiliary.id)]);
   const saved = database(app.dbPath, String.raw`import sqlite3,json,sys
 c=sqlite3.connect(sys.argv[1]); p=c.execute("SELECT id,revision FROM provider WHERE provider_key='browser-audited-provider'").fetchone(); assert p
 credentials=c.execute('SELECT COUNT(*) FROM provider_credential WHERE provider_id=? AND deleted_at IS NULL', (p[0],)).fetchone()[0]
-a=c.execute("SELECT id,root_payload FROM operation_audit WHERE operation_kind='PROVIDER_BOOTSTRAP'").fetchall(); assert len(a)==1
-phases=[r[0] for r in c.execute('SELECT phase FROM operation_audit_stage WHERE operation_id=? ORDER BY sequence',(a[0][0],))]
-print(json.dumps({'id':p[0],'revision':p[1],'credentials':credentials,'phases':phases,'root':json.loads(a[0][1])})); c.close()`);
+print(json.dumps({'id':p[0],'revision':p[1],'credentials':credentials})); c.close()`);
   assert.equal(id, saved.id);
   assert.equal(saved.credentials, 1);
-  assert.deepEqual(saved.phases, ["COMMITTED", "COMMITTED_SYNC_FAILED"]);
-  assert.equal(saved.root.actor.role, "admin");
-  assert.ok(!JSON.stringify(saved.root).includes("sk-browser"));
+  const record = operationRecord(app, "PROVIDER_BOOTSTRAP");
+  assert.equal(record.actor, String(database(app.dbPath, "import sqlite3,json,sys;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute(\"SELECT id FROM users WHERE username='admin'\").fetchone()[0]));c.close()")));
+  assert.equal(record.target_id, String(saved.id));
+  assert.equal(record.detail.content.post_commit_failure, "CACHE_SYNCHRONIZATION_FAILED");
+  assert.ok(!JSON.stringify(record).includes("sk-browser"));
   await delay(600);
   assert.equal(page.requests.slice(before).filter(({ url, method }) => method === "POST" && new URL(url).pathname === "/api/admin/provider/bootstrap").length, 1, "committed bootstrap is not replayed");
   assert.ok(await page.eval(`document.body.textContent.includes(${JSON.stringify(messages.providerEditPage.alert.committedSyncFailed)})`), "explicit saved/sync-failed message");
@@ -57,7 +59,7 @@ c=sqlite3.connect(sys.argv[1]); c.execute('DROP TRIGGER browser_catalog_fault');
   await page.viewport(390, 844);
   await page.screenshot("provider-audit-mobile");
   assert.equal(await page.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true);
-  console.log(JSON.stringify({ result: "passed", chrome: app.version, persistentBootstrap: 1, bootstrapRequests: 1, stages: saved.phases, artifactDir: app.artifactDir }));
+  console.log(JSON.stringify({ result: "passed", chrome: app.version, persistentBootstrap: 1, bootstrapRequests: 1, resultRecord: record.result, artifactDir: app.artifactDir }));
 } finally {
   await app.close();
 }

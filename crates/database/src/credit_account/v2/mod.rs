@@ -32,12 +32,8 @@ pub struct WalletAdjustmentResultV2 {
     pub receipt: CreditAdjustmentReceiptV2,
     /// Resolved from the actual associated ledger, never persisted in a receipt.
     pub applied_delta_picos: i64,
+    pub transaction_id: Option<i64>,
     pub created: bool,
-}
-#[derive(Clone, Debug)]
-pub struct AuditedWalletAdjustmentV2 {
-    pub adjustment: WalletAdjustmentResultV2,
-    pub committed_audit: Option<crate::operation_audit::DatabaseMutationAudit>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletReconciliationV2 {

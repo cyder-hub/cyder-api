@@ -796,12 +796,12 @@ fn persistence_concurrency_remains_single_writer_for_sqlite() {
 }
 
 use cyder_database::test_support::{
-    phase2_terminal as native_fixture, phase2_terminal_read::load_terminal,
+    phase3_terminal as native_fixture, phase3_terminal_read::load_terminal,
 };
 use cyder_domain::cost::accounting::AccountingMode;
 
 // These seven cases exercise the retained V17/V18 historical contracts. Their
-// Source16 schema is explicit; current Writer coverage below uses Current29/V22.
+// Source16 schema is explicit; current Writer coverage below uses Current30/V23.
 
 #[tokio::test]
 async fn v17_submission_retries_then_flushes_and_drains_under_the_same_owner() {
@@ -1125,15 +1125,15 @@ async fn writer_rejects_new_v17_submission_after_owner_drain() {
 }
 
 #[tokio::test]
-async fn repository_writer_persists_current_v21_graph_visible_to_manager_queries() {
+async fn repository_writer_persists_current_v23_graph_visible_to_manager_queries() {
     let database = TestDatabase::new_sqlite_default("v21-writer-repository.sqlite").await;
     native_fixture::seed(&database, AccountingMode::CostOnly, false).await;
     let existing = native_fixture::input(23000, AccountingMode::CostOnly, None);
     assert!(matches!(
-        cyder_database::terminal_v22::TerminalStoreV22::persist(&database, existing.clone())
+        cyder_database::terminal_v23::TerminalStoreV23::persist(&database, existing.clone())
             .await
             .unwrap(),
-        cyder_database::terminal_v22::TerminalPersistOutcomeV22::Inserted(_)
+        cyder_database::terminal_v23::TerminalPersistOutcomeV23::Inserted(_)
     ));
     let restarted = EvidenceWriter::new(database.runtime());
     assert!(restarted.admit_input(existing).await.accepted());
@@ -1155,7 +1155,7 @@ async fn repository_writer_persists_current_v21_graph_visible_to_manager_queries
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1, "{flush:?}");
     let committed = load_terminal(&database, &request_id).await.unwrap();
-    assert_eq!(committed.input().data.record_format_version, 22);
+    assert_eq!(committed.input().data.record_format_version, 23);
     assert_eq!(committed.input().data.cost_amount_picos.unwrap().get(), 10);
 
     let row = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
@@ -1223,7 +1223,7 @@ async fn repository_performance_trace_preserves_write_retry_and_parent_link() {
 }
 
 #[tokio::test]
-async fn repository_writer_persists_current_v21_and_preserves_idempotency() {
+async fn repository_writer_persists_current_v23_and_preserves_idempotency() {
     let database = TestDatabase::new_sqlite_default("v22-writer-idempotency.sqlite").await;
     native_fixture::seed(&database, AccountingMode::CostOnly, false).await;
     let input = native_fixture::input(23000, AccountingMode::CostOnly, None);
@@ -1648,9 +1648,9 @@ impl RequestRecordPersistedSink for UserAccountSink {
 }
 
 #[tokio::test]
-async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_notifies_once() {
+async fn sensitive_content_v23_writer_reserves_summary_rolls_back_faults_and_notifies_once() {
     use cyder_database::{
-        credit_account::v2::WalletRepositoryV2 as Wallets, terminal_v22::TerminalRequestInputV22,
+        credit_account::v2::WalletRepositoryV2 as Wallets, terminal_v23::TerminalRequestInputV23,
     };
     let database = TestDatabase::new_sqlite_default("v22-writer-user-wallet.sqlite").await;
     native_fixture::seed(&database, AccountingMode::WalletAndCost, true).await;
@@ -1662,11 +1662,10 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
         .request_id
         .as_str()
         .to_owned();
-    let absent = TerminalRequestInputV22::new(
+    let absent = TerminalRequestInputV23::new(
         input.terminal().clone(),
         input.usage().clone(),
         input.pricing().cloned().map(Box::new),
-        Some(native_fixture::diagnostic(23000)),
         None,
     );
     let base_bytes = absent.buffered_size_bytes().unwrap();
@@ -1708,7 +1707,7 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
     assert!(matches!(
         load_terminal(&database, &request_id).await,
         Err(
-            cyder_database::terminal_v22::TerminalStoreV22Error::Database(
+            cyder_database::terminal_v23::TerminalStoreV23Error::Database(
                 diesel::result::Error::NotFound
             )
         )
@@ -1723,15 +1722,15 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
         .unwrap()
         .is_none()
     );
-    assert!(
-        cyder_database::model_diagnostics::RequestDiagnosticContextRepository::load_by_request_id(
-            &database,
-            request_id.clone()
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
+    #[derive(diesel::QueryableByName)]
+    struct RetiredTableCount {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        count: i64,
+    }
+    let retired = cyder_database::test_support::SqliteFixtureConnection::connect(database.database_url()).unwrap()
+        .get_result::<RetiredTableCount>("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name IN ('request_diagnostic_context','request_transform_issue_projection','request_transform_segment_projection')")
+        .unwrap();
+    assert_eq!(retired.count, 0);
     assert!(failed_writer.close_and_drain().await.completed);
     database
         .execute_batch("DROP TRIGGER test_writer_sensitive_summary_failure")
@@ -1760,11 +1759,10 @@ async fn sensitive_content_v21_writer_reserves_summary_rolls_back_faults_and_not
     let other = native_fixture::input(23001, AccountingMode::WalletAndCost, None);
     let mut graph = other.terminal().input().clone();
     graph.record.request_id = RequestRecordId::parse(&request_id).unwrap();
-    let conflict = TerminalRequestInputV22::new(
-        cyder_domain::request_evidence::v22::TerminalRecordV22::try_new(graph).unwrap(),
+    let conflict = TerminalRequestInputV23::new(
+        cyder_domain::request_evidence::v23::TerminalRecordV23::try_new(graph).unwrap(),
         other.usage().clone(),
         other.pricing().cloned().map(Box::new),
-        Some(native_fixture::diagnostic(23001)),
         Some(native_fixture::sensitive(23001)),
     );
     assert!(writer.admit_input(conflict).await.accepted());

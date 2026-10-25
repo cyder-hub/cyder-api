@@ -34,6 +34,8 @@ pub(super) struct RequestRecordQueryParams {
     source: Option<OperationsTrafficSource>,
     failure_category: Option<QualityFailureCategory>,
     request_source: Option<RequestSourceQuery>,
+    request_transform_status: Option<cyder_domain::request_evidence::v23::TransformStatusV23>,
+    response_transform_status: Option<cyder_domain::request_evidence::v23::TransformStatusV23>,
     request_id: Option<String>,
     client_request_id: Option<String>,
     user_id: Option<i64>,
@@ -124,6 +126,8 @@ impl TryFrom<RequestRecordQueryParams> for RequestRecordListInput {
                         RequestRecordSourceFilter::AdminDiagnostic
                     }
                 }),
+                request_transform_status: value.request_transform_status,
+                response_transform_status: value.response_transform_status,
                 request_id,
                 client_request_id: value.client_request_id,
                 user_id: value.user_id,

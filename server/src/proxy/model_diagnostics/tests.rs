@@ -54,7 +54,7 @@ async fn configure_diagnostic_target(fixture: &ImageRouterFixture) -> Diagnostic
         fixture.database(),
         settings.revision,
         Some(fixture.downstream_key_id()),
-        1,
+        chrono::Utc::now().timestamp_millis(),
     )
     .await
     .unwrap();
@@ -181,15 +181,11 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
         RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
             .await
             .unwrap();
-    let diagnostic = &persisted.display;
-    assert_eq!(diagnostic.request_source, "ADMIN_DIAGNOSTIC");
+    assert_eq!(persisted.record.request_source, "ADMIN_DIAGNOSTIC");
+    assert_eq!(prepared.entry_kind, DiagnosticEntryKind::ModelQuick);
     assert_eq!(
-        diagnostic.diagnostic_entry_kind.as_deref(),
-        Some("MODEL_QUICK")
-    );
-    assert_eq!(
-        diagnostic.diagnostic_case_id.as_deref(),
-        Some("CONVERSATION_TEXT_NON_STREAMING")
+        prepared.items[0].case_id,
+        DiagnosticCaseId::ConversationTextNonStreaming
     );
     assert_eq!(persisted.record.api_id.as_deref(), Some("responses"));
     let diagnostic_page = RequestQueryRepositoryV22::list_numbered(
@@ -218,13 +214,37 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
     .await
     .unwrap();
     assert_eq!(standard_page.total, 0);
+    let (ordinary, ordinary_id) = fixture.post_json("/openai/responses", json!({
+        "model": fixture.requested_model(), "input": "ordinary same consumer", "stream": false,
+    })).await;
+    let (status, body) = crate::proxy::direct_execution_regression::images::consume(ordinary).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    let ordinary = fixture.committed_terminal(&ordinary_id).await;
+    assert_eq!(
+        ordinary.input().record.api_key_id.get(),
+        persisted.record.api_key_id
+    );
+    assert_eq!(
+        ordinary.input().record.request_source,
+        cyder_domain::request_evidence::v23::RequestSourceV23::Standard
+    );
+    let shape = crate::persistence_fixture::sqlite_phase3_diagnostic_shape(
+        fixture.test_database().database_url(),
+        None,
+    );
+    assert!(shape.0.iter().all(|(_, columns)| *columns == 0));
+    assert_eq!(
+        shape.1, 0,
+        "neither formal nor ordinary dispatch creates operation records"
+    );
+    assert_eq!(upstream.requests().await.len(), 2);
 
     upstream.stop().await;
     fixture.close().await;
 }
 
 #[tokio::test]
-async fn r105_r109_formal_chat_diagnostics_use_saved_targets_and_persist_context() {
+async fn r105_r109_formal_chat_diagnostics_use_saved_targets_without_persisting_context() {
     for (channel, name) in [
         (ChannelType::Xai, "r10509-diagnostic-xai-chat.sqlite"),
         (ChannelType::NewApi, "r10509-diagnostic-newapi-chat.sqlite"),
@@ -319,7 +339,7 @@ async fn r105_r109_formal_chat_diagnostics_use_saved_targets_and_persist_context
         )
         .await
         .unwrap();
-        assert_eq!(record.display.request_source, "ADMIN_DIAGNOSTIC");
+        assert_eq!(record.record.request_source, "ADMIN_DIAGNOSTIC");
         upstream.stop().await;
         fixture.close().await;
     }
@@ -475,7 +495,7 @@ async fn consumer_change_between_sequence_steps_rejects_the_second_dispatch() {
         fixture.database(),
         settings.revision,
         Some(replacement.key.id),
-        1,
+        chrono::Utc::now().timestamp_millis(),
     )
     .await
     .unwrap();
@@ -517,7 +537,7 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
         fixture.database(),
         settings.revision,
         Some(fixture.downstream_key_id()),
-        1,
+        chrono::Utc::now().timestamp_millis(),
     )
     .await
     .unwrap();
@@ -556,31 +576,36 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
         fixture.requested_model(),
     )
     .unwrap();
-    let outcome = execute_diagnostic_conversation(
-        Arc::clone(fixture.app_state()),
-        DiagnosticConversationInput {
-            entry_kind: DiagnosticEntryKind::ModelAdvanced,
-            case_id: DiagnosticCaseId::ConversationTextNonStreaming,
-            provider_id: provider.id,
-            provider_version_id: provider.version_id,
-            model_id: model.id,
-            model_version_id: model.version_id,
-            credential_id: credential.id,
-            api: ChannelApiIdentity {
-                channel_type: ChannelType::Openai,
-                api_id: ChannelApiId::ChatCompletions,
-            },
-            downstream_protocol: template.downstream_protocol,
-            is_stream: template.is_stream,
-            requested_patch_suffix: None,
-            step_ordinal: 1,
-            request: template.request,
-            completion_deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-            cancellation: DiagnosticRequestCancellation::new(),
+    let input = |step_ordinal| DiagnosticConversationInput {
+        entry_kind: DiagnosticEntryKind::ModelAdvanced,
+        case_id: DiagnosticCaseId::ConversationTextNonStreaming,
+        provider_id: provider.id,
+        provider_version_id: provider.version_id,
+        model_id: model.id,
+        model_version_id: model.version_id,
+        credential_id: credential.id,
+        api: ChannelApiIdentity {
+            channel_type: ChannelType::Openai,
+            api_id: ChannelApiId::ChatCompletions,
         },
-    )
-    .await
-    .unwrap();
+        downstream_protocol: template.downstream_protocol,
+        is_stream: template.is_stream,
+        requested_patch_suffix: None,
+        step_ordinal,
+        request: template.request.clone(),
+        completion_deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+        cancellation: DiagnosticRequestCancellation::new(),
+    };
+    for step in [0, u8::MAX] {
+        assert!(matches!(
+            execute_diagnostic_conversation(Arc::clone(fixture.app_state()), input(step)).await,
+            Err(DiagnosticConversationSetupError::DiagnosticContext)
+        ));
+    }
+    assert!(upstream.requests().await.is_empty());
+    let outcome = execute_diagnostic_conversation(Arc::clone(fixture.app_state()), input(1))
+        .await
+        .unwrap();
     let response = outcome.response.unwrap();
     assert_eq!(
         response.status,
@@ -624,23 +649,23 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
             .await
             .unwrap();
     assert_eq!(request.record.status, "SUCCESS");
-    let context =
-        cyder_database::model_diagnostics::RequestDiagnosticContextRepository::load_by_request_id(
-            fixture.database(),
-            outcome.request_id,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    assert_eq!(request.record.request_source, "ADMIN_DIAGNOSTIC");
+    assert_eq!(request.record.provider_id, Some(provider.id));
     assert_eq!(
-        context.case_id(),
-        DiagnosticCaseId::ConversationTextNonStreaming
+        request.record.provider_version_id,
+        Some(provider.version_id)
     );
-    assert_eq!(context.selection().credential_id(), credential.id);
-    assert_eq!(
-        context.selection().identity().api().api_id,
-        ChannelApiId::ChatCompletions
+    assert_eq!(request.record.model_id, Some(model.id));
+    assert_eq!(request.record.model_version_id, Some(model.version_id));
+    assert_eq!(request.record.provider_credential_id, Some(credential.id));
+    assert_eq!(request.record.api_id.as_deref(), Some("chat_completions"));
+    let shape = crate::persistence_fixture::sqlite_phase3_diagnostic_shape(
+        fixture.test_database().database_url(),
+        Some(&outcome.request_id),
     );
+    assert!(shape.0.iter().all(|(_, columns)| *columns == 0));
+    assert_eq!(shape.1, 0, "execution produces no operation record");
+    assert!(shape.2.is_some());
 
     upstream.stop().await;
     fixture.close().await;
@@ -662,7 +687,7 @@ async fn lifecycle_stop_accept_prevents_diagnostic_dispatch() {
         fixture.database(),
         settings.revision,
         Some(fixture.downstream_key_id()),
-        1,
+        chrono::Utc::now().timestamp_millis(),
     )
     .await
     .unwrap();
@@ -969,10 +994,7 @@ async fn r105_r109_newapi_chat_image_diagnostic_runs_native_nonstreaming_case() 
         RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
             .await
             .unwrap();
-    assert_eq!(
-        record.display.diagnostic_case_id.as_deref(),
-        Some("CONVERSATION_IMAGE_OUTPUT")
-    );
+    assert_eq!(record.record.request_source, "ADMIN_DIAGNOSTIC");
     upstream.stop().await;
     fixture.close().await;
 }
@@ -1076,10 +1098,7 @@ async fn r105_r109_xai_hosted_tool_diagnostic_uses_local_binding_without_wire_mo
         RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
             .await
             .unwrap();
-    assert_eq!(
-        record.display.diagnostic_case_id.as_deref(),
-        Some("HOSTED_IMAGE_TOOL")
-    );
+    assert_eq!(record.record.request_source, "ADMIN_DIAGNOSTIC");
     upstream.stop().await;
     fixture.close().await;
 }
@@ -1181,10 +1200,7 @@ async fn r105_r109_formal_image_diagnostics_keep_unknown_size_and_persist_receip
         )
         .await
         .unwrap();
-        assert_eq!(
-            record.display.diagnostic_case_id.as_deref(),
-            Some("IMAGE_GENERATION")
-        );
+        assert_eq!(record.record.request_source, "ADMIN_DIAGNOSTIC");
         upstream.stop().await;
         fixture.close().await;
     }
@@ -1578,6 +1594,7 @@ async fn cancelling_an_inflight_image_diagnostic_releases_the_image_capacity_lea
     );
     assert_eq!(fixture.app_state().image_generation_admission().active(), 0);
     assert_eq!(upstream.requests().await.len(), 1);
+    assert_disconnect_facts(&fixture, 1).await;
 
     upstream.stop().await;
     fixture.close().await;
@@ -1609,7 +1626,7 @@ async fn streaming_conversation_consumes_the_terminal_frame_before_returning_suc
         fixture.database(),
         settings.revision,
         Some(fixture.downstream_key_id()),
-        1,
+        chrono::Utc::now().timestamp_millis(),
     )
     .await
     .unwrap();
@@ -1806,7 +1823,7 @@ async fn request_level_cancellation_stops_an_inflight_stream_and_persists_cancel
         fixture.database(),
         settings.revision,
         Some(fixture.downstream_key_id()),
-        1,
+        chrono::Utc::now().timestamp_millis(),
     )
     .await
     .unwrap();
@@ -1902,6 +1919,7 @@ async fn request_level_cancellation_stops_an_inflight_stream_and_persists_cancel
             .active,
         0
     );
+    assert_disconnect_facts(&fixture, 1).await;
 
     upstream.stop().await;
     fixture.close().await;
@@ -1931,7 +1949,7 @@ async fn dropping_the_execution_future_cancels_body_and_releases_lifecycle_owner
         fixture.database(),
         settings.revision,
         Some(fixture.downstream_key_id()),
-        1,
+        chrono::Utc::now().timestamp_millis(),
     )
     .await
     .unwrap();
@@ -2051,6 +2069,7 @@ async fn dropping_the_execution_future_cancels_body_and_releases_lifecycle_owner
         0
     );
     assert_eq!(upstream.requests().await.len(), 1);
+    assert_disconnect_facts(&fixture, 1).await;
 
     upstream.stop().await;
     fixture.close().await;
@@ -2212,7 +2231,10 @@ async fn wait_for_disconnect_records(
     })
     .await;
     match result {
-        Ok(statuses) => statuses,
+        Ok(statuses) => {
+            assert_disconnect_facts(fixture, expected_count).await;
+            statuses
+        }
         Err(_) => panic!(
             "HTTP disconnect must settle request evidence: writer={:?}, finalizer={:?}, lifecycle={:?}",
             fixture.app_state().evidence_writer().snapshot(),
@@ -2220,6 +2242,89 @@ async fn wait_for_disconnect_records(
             fixture.app_state().lifecycle_snapshot().proxy_requests,
         ),
     }
+}
+
+async fn assert_disconnect_facts(fixture: &ImageRouterFixture, expected_count: usize) {
+    use cyder_domain::request_evidence::v23::{RequestSourceV23, TransformStatusV23};
+    fixture.app_state().flush_request_records().await;
+    let records = RequestQueryRepositoryV22::list_numbered(
+        fixture.database(),
+        RequestFiltersV22::default(),
+        i64::MAX,
+        1,
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(records.total as usize, expected_count);
+    let ledger = cyder_database::user::self_credit::UserSelfCreditRepository::transactions(
+        fixture.database(),
+        fixture.downstream_user_id(),
+        i64::MAX,
+        None,
+        100,
+    )
+    .await
+    .unwrap();
+    assert!(ledger.next.is_none());
+    for row in records.items {
+        let terminal = fixture.committed_terminal(&row.record.request_id).await;
+        let saved = terminal.input();
+        assert_eq!(saved.data.record_format_version, 23);
+        assert_eq!(
+            saved.record.request_source,
+            RequestSourceV23::AdminDiagnostic
+        );
+        assert_ne!(
+            saved.data.request_transform_status,
+            TransformStatusV23::Unknown
+        );
+        if saved.data.response_transform_status == TransformStatusV23::Unknown {
+            // An entered stream interrupted before a reliable conclusion stays unknown.
+            assert_eq!(saved.record.status, RequestRecordStatus::Cancelled);
+            assert!(
+                saved
+                    .data
+                    .diagnostic_json
+                    .as_ref()
+                    .unwrap()
+                    .response
+                    .events
+                    .iter()
+                    .all(|event| !matches!(
+                        event.impact,
+                        cyder_domain::request_evidence::v23::TransformEventImpactV23::SemanticLoss
+                            | cyder_domain::request_evidence::v23::TransformEventImpactV23::Rejected
+                            | cyder_domain::request_evidence::v23::TransformEventImpactV23::Error
+                    ))
+            );
+        }
+        let charged = saved.data.wallet_amount_picos.get();
+        let debits: Vec<_> = ledger
+            .items
+            .iter()
+            .filter(|entry| {
+                entry.request_id.as_deref() == Some(row.record.request_id.as_str())
+                    && entry.kind == cyder_domain::credit::CreditTransactionKind::CostDebit
+            })
+            .map(|entry| entry.amount_picos)
+            .collect();
+        assert_eq!(debits, if charged == 0 { vec![] } else { vec![-charged] });
+    }
+    assert_eq!(
+        fixture
+            .app_state()
+            .credit_runtime()
+            .in_flight_count(fixture.downstream_user_id())
+            .await
+            .unwrap(),
+        0
+    );
+    let authority = fixture.app_state().model_diagnostics().authority();
+    let _one = authority.try_acquire().unwrap();
+    let _two = authority.try_acquire().unwrap();
+    let _three = authority.try_acquire().unwrap();
+    assert!(authority.try_acquire().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2238,6 +2343,10 @@ async fn real_http_disconnect_cancels_non_streaming_response_wait() {
     )
     .await;
     let target = configure_diagnostic_target(&fixture).await;
+    fixture
+        .app_state()
+        .evidence_writer()
+        .inject_transform_collection_failure_for_test(true);
     let credential = prepare_disconnect_case(
         &fixture,
         target,
@@ -2352,10 +2461,19 @@ async fn real_http_disconnect_between_tool_steps_prevents_the_second_dispatch() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_http_disconnect_while_waiting_for_writer_receipt_preserves_success() {
+    delayed_writer_disconnect(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_http_disconnect_with_delayed_writer_failure_keeps_graph_and_wallet_uncommitted() {
+    delayed_writer_disconnect(true).await;
+}
+
+async fn delayed_writer_disconnect(writer_failure: bool) {
     let upstream = MockUpstream::spawn(json!({
         "id":"chatcmpl-writer-wait","object":"chat.completion","created":1,"model":"upstream-image-model",
         "choices":[{"index":0,"message":{"role":"assistant","content":"DIAGNOSTIC_OK"},"finish_reason":"stop"}],
-        "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3}
+        "usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}
     }))
     .await;
     let fixture = ImageRouterFixture::new_for_default_conversation(
@@ -2364,6 +2482,20 @@ async fn real_http_disconnect_while_waiting_for_writer_receipt_preserves_success
         &upstream.base_url,
     )
     .await;
+    fixture
+        .make_scenes_metered(&[(
+            cyder_domain::model::BillingScene::Conversation,
+            cyder_domain::usage::v2::TOKEN_INPUT_STANDARD,
+            3_000_000,
+        )])
+        .await;
+    let balance_before =
+        cyder_database::user::UserRepository::get(fixture.database(), fixture.downstream_user_id())
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available();
     let target = configure_diagnostic_target(&fixture).await;
     let credential = prepare_disconnect_case(
         &fixture,
@@ -2376,6 +2508,14 @@ async fn real_http_disconnect_while_waiting_for_writer_receipt_preserves_success
     let release = Arc::new(tokio::sync::Notify::new());
     let cancellation =
         DiagnosticRequestCancellation::with_test_gates(None, Some((Arc::clone(&entered), release)));
+    let mut held = cyder_database::test_support::SqliteFixtureConnection::connect(
+        fixture.test_database().database_url(),
+    )
+    .unwrap();
+    if writer_failure {
+        held.batch_execute("CREATE TRIGGER phase3_delayed_writer_fault BEFORE INSERT ON request_record BEGIN SELECT RAISE(ABORT,'synthetic delayed transaction failure'); END;").unwrap();
+    }
+    held.batch_execute("BEGIN IMMEDIATE;").unwrap();
     disconnect_http_case_when(
         Arc::clone(fixture.app_state()),
         credential,
@@ -2383,8 +2523,155 @@ async fn real_http_disconnect_while_waiting_for_writer_receipt_preserves_success
         &entered,
     )
     .await;
+    assert_eq!(fixture.app_state().evidence_writer().snapshot().inserted, 0);
+    assert_eq!(
+        fixture
+            .app_state()
+            .credit_runtime()
+            .in_flight_count(fixture.downstream_user_id())
+            .await
+            .unwrap(),
+        1,
+        "the dispatched request keeps its original financial lease while its actual SQL commit is delayed"
+    );
+    held.batch_execute("COMMIT;").unwrap();
+    if writer_failure {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if fixture.app_state().evidence_writer().snapshot().gap_total == 1
+                    && fixture
+                        .app_state()
+                        .credit_runtime()
+                        .in_flight_count(fixture.downstream_user_id())
+                        .await
+                        .unwrap()
+                        == 0
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let page = RequestQueryRepositoryV22::list_numbered(
+            fixture.database(),
+            RequestFiltersV22::default(),
+            i64::MAX,
+            1,
+            10,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.total, 0);
+        assert_eq!(
+            cyder_database::user::UserRepository::get(
+                fixture.database(),
+                fixture.downstream_user_id()
+            )
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available(),
+            balance_before
+        );
+        let ledger = cyder_database::user::self_credit::UserSelfCreditRepository::transactions(
+            fixture.database(),
+            fixture.downstream_user_id(),
+            i64::MAX,
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+        assert!(
+            ledger
+                .items
+                .iter()
+                .all(|row| row.kind != cyder_domain::credit::CreditTransactionKind::CostDebit)
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        assert_eq!(
+            fixture
+                .app_state()
+                .lifecycle_snapshot()
+                .proxy_requests
+                .active,
+            0
+        );
+        held.batch_execute("DROP TRIGGER phase3_delayed_writer_fault;")
+            .unwrap();
+        drop(held);
+        upstream.stop().await;
+        fixture.close().await;
+        return;
+    }
+    drop(held);
     assert_eq!(wait_for_disconnect_records(&fixture, 1).await, ["SUCCESS"]);
     assert_eq!(upstream.requests().await.len(), 1);
+    let records = RequestQueryRepositoryV22::list_numbered(
+        fixture.database(),
+        RequestFiltersV22::default(),
+        i64::MAX,
+        1,
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(records.total, 1);
+    let request_id = &records.items[0].record.request_id;
+    let terminal = fixture.committed_terminal(request_id).await;
+    let saved = terminal.input();
+    assert_eq!(saved.data.record_format_version, 23);
+    assert_eq!(
+        saved.record.request_source,
+        cyder_domain::request_evidence::v23::RequestSourceV23::AdminDiagnostic
+    );
+    assert_eq!(
+        saved.data.known_input_tokens.map(|value| value.get()),
+        Some(2)
+    );
+    assert_eq!(
+        saved.data.known_output_tokens.map(|value| value.get()),
+        Some(1)
+    );
+    assert_eq!(saved.data.pricing_amount_picos.unwrap().get(), 6_000_000);
+    assert_eq!(saved.data.cost_amount_picos.unwrap().get(), 6_000_000);
+    assert_eq!(saved.data.wallet_amount_picos.get(), 6_000_000);
+    let ledger = cyder_database::user::self_credit::UserSelfCreditRepository::transactions(
+        fixture.database(),
+        fixture.downstream_user_id(),
+        i64::MAX,
+        None,
+        100,
+    )
+    .await
+    .unwrap();
+    assert!(ledger.next.is_none());
+    let debits: Vec<_> = ledger
+        .items
+        .iter()
+        .filter(|entry| {
+            entry.request_id.as_deref() == Some(request_id.as_str())
+                && entry.kind == cyder_domain::credit::CreditTransactionKind::CostDebit
+        })
+        .map(|entry| entry.amount_picos)
+        .collect();
+    assert_eq!(
+        debits,
+        [-6_000_000],
+        "disconnect must retain exactly one real debit"
+    );
+    assert_eq!(
+        cyder_database::user::UserRepository::get(fixture.database(), fixture.downstream_user_id())
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available(),
+        balance_before - 6_000_000
+    );
 
     upstream.stop().await;
     fixture.close().await;
@@ -2530,6 +2817,7 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
     assert_eq!(requests.items.len(), 1);
     assert_eq!(requests.items[0].record.status, "CANCELLED");
     assert_eq!(upstream.requests().await.len(), 1);
+    assert_disconnect_facts(&fixture, 1).await;
     let authority = fixture.app_state().model_diagnostics().authority();
     let _one = authority.try_acquire().unwrap();
     let _two = authority.try_acquire().unwrap();
@@ -2544,3 +2832,6 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
 
 #[path = "phase1_diagnostic_compat.rs"]
 mod phase1_diagnostic_compat;
+
+#[path = "phase3_regression.rs"]
+mod phase3_regression;

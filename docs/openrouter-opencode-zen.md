@@ -1,5 +1,7 @@
 # OpenRouter and OpenCode Zen channels
 
+Current migration/recovery follows the [phase-three guide](database-refactor-phase3-upgrade.md). Historical channel increments below do not override the frozen step28/29 resets or step30 preservation boundary.
+
 This guide describes the executable R10.4/R10.7 contracts for the `OPENROUTER`
 and `OPENCODE_ZEN` Provider channels. Both are ordinary Cyder channels: the
 administrator supplies one Provider credential, declares Models and operations,
@@ -205,7 +207,7 @@ unknown. Neither utility has a per-model API switch.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one current Evidence V21 graph.
+Each dispatched operation produces at most one native Evidence V23 graph (with retained V22 reads).
 Usage is normalized per channel/API contract by an explicitly named producer
 profile: chat cache reads/writes, reasoning tokens, and text/image tokens keep
 their containment and ownership, wire totals cross-check known components
@@ -221,7 +223,7 @@ trustworthy pixel specification keeps `UnknownSpec`; `viewBox`, CSS, or the
 requested `size` are never guessed, and no format price dimension is added.
 
 Cyder rates only its normalized Usage with the Model's internal Rate Card, then
-applies the current CostFact V5 and Credit Settlement V2 contracts. OpenRouter
+applies the current Pricing V5 and atomic native wallet settlement contracts. OpenRouter
 `cost`/`cost_details` and Zen's `cost` string are upstream prose: they never
 influence internal amounts, are never converted into output usage or failure,
 and never prove that no other charge exists. Missing usage, errors,

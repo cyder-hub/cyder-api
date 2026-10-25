@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -39,11 +39,11 @@ class Cdp {
         if (message.method === "Runtime.exceptionThrown") this.errors.push(message.params.exceptionDetails.text);
         return;
       }
-      const pending = this.pending.get(message.id); if (!pending) return; this.pending.delete(message.id);
+      const pending = this.pending.get(message.id); if (!pending) return; this.pending.delete(message.id); clearTimeout(pending.timer);
       message.error ? pending.reject(new Error(message.error.message)) : pending.resolve(message.result);
     };
   }
-  async send(method, params = {}) { await this.ready; const id = ++this.id; const result = new Promise((yes, no) => this.pending.set(id, { resolve: yes, reject: no })); this.ws.send(JSON.stringify({ id, method, params })); return result; }
+  async send(method, params = {}) { await this.ready; const id = ++this.id; const result = new Promise((yes, no) => { const timer=setTimeout(()=>{this.pending.delete(id);no(new Error(`CDP timeout: ${method}`));},30_000); this.pending.set(id, { resolve: yes, reject: no, timer }); }); this.ws.send(JSON.stringify({ id, method, params })); return result; }
   async eval(expression) { const result = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text); return result.result.value; }
   async wait(expression, label) { await wait(async () => { try { return await this.eval(expression); } catch { return false; } }, label); }
   async navigate(path) { await this.send("Page.navigate", { url: this.base + path }); await this.send("Page.bringToFront"); }
@@ -64,10 +64,10 @@ class Cdp {
   async logout() { await this.click('button[aria-label="Account menu"]'); await this.wait("Boolean(document.querySelector('[role=menuitem]'))", "account menu"); await this.click("[role=menuitem]", "Log out this session"); await this.wait("location.pathname === '/app/login'", "logout"); }
   async viewport(width, height) { await this.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 }); }
   async screenshot(name) { const result = await this.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: false }); writeFileSync(join(this.artifactDir, `${name}.png`), Buffer.from(result.data, "base64")); }
-  close() { this.ws.close(); }
+  close() { for(const pending of this.pending.values()){clearTimeout(pending.timer);pending.reject(new Error("CDP session closed"));} this.pending.clear(); this.ws.close(); }
 }
 
-export async function productionConsole({ controlledClock = false, prometheus = false, cutover = false, redisUrl = null } = {}) {
+export async function productionConsole({ controlledClock = false, prometheus = false, cutover = false, redisUrl = null, phase3Records = false, runtimeRedis = false } = {}) {
   const binary = join(root, "target/debug/cyder-api"), dist = join(root, "front/dist");
   assert.ok(existsSync(binary) && existsSync(join(dist, "index.html")), "build product and frontend before browser gate");
   const temporary = mkdtempSync(join(tmpdir(), "cyder-pre1-joint-console-"));
@@ -76,15 +76,20 @@ export async function productionConsole({ controlledClock = false, prometheus = 
   symlinkSync(dist, join(temporary, "public"));
   const dbPath = join(dbDir, "joint.sqlite"), base = `http://127.0.0.1:${await freePort()}`, config = join(configDir, "config.yaml");
   const jwtRoot = randomBytes(48).toString("base64");
-  const source = spawnSync("cargo", ["test", "--locked", "-p", "cyder-api", "--test", "database_refactor_phase2_browser_fixture", "write_phase2_browser_source", "--", "--ignored", "--exact", "--test-threads=1"], {
+  assert.ok(!phase3Records || !cutover);
+  const encryptionKey = phase3Records ? createHash("sha256").update(jwtRoot).digest("hex") : randomBytes(32).toString("hex");
+  const source = spawnSync("cargo", ["test", "--locked", "-p", "cyder-api", "--test", phase3Records ? "database_refactor_phase3_browser_fixture" : "database_refactor_phase2_browser_fixture", phase3Records ? "write_phase3_browser_source" : "write_phase2_browser_source", "--", "--ignored", "--exact", "--test-threads=1"], {
     cwd: root, env: { ...process.env, CYDER_PHASE2_BROWSER_SOURCE_PATH: dbPath, CYDER_PHASE2_BROWSER_CUTOVER: cutover ? "1" : "0", CYDER_PHASE2_BROWSER_JWT_ROOT: jwtRoot }, encoding: "utf8", timeout: 180_000,
   });
   assert.equal(source.status, 0, `isolated browser source: ${source.stderr?.slice(-500)} ${source.stdout?.slice(-500)}`);
   assert.match(source.stdout, /1 passed; 0 failed/);
+  const recordSamples = phase3Records ? JSON.parse(readFileSync(dbPath.replace(/\.sqlite$/, ".records.json"), "utf8")) : null;
   const cutoverSessions = cutover ? JSON.parse(readFileSync(dbPath.replace(/\.sqlite$/, ".cutover.json"), "utf8")) : [];
   if(redisUrl)assert.match(redisUrl,/^redis:\/\/127\.0\.0\.1:(6379|55444)\/(0)?$/);
+  assert.ok(!runtimeRedis || redisUrl);
   const redisConfig=redisUrl?`redis:\n  url: ${JSON.stringify(redisUrl)}\ncache:\n  catalog:\n    backend: redis\n    redis:\n      key_prefix: 'console-${randomBytes(8).toString("hex")}:'\n`:"";
-  writeFileSync(config, `host: 127.0.0.1\nport: ${new URL(base).port}\njwt_secret: '${jwtRoot}'\ndb_url: '${dbPath}'\nmanager_auth:\n  browser_origin: '${base}'\nsecret_encryption:\n  encryption_key: '${randomBytes(32).toString("hex")}'\n${prometheus ? "prometheus:\n  enabled: true\n" : ""}${redisConfig}`, { mode: 0o600 });
+  const runtimeConfig=runtimeRedis?`runtime_state:\n  backend: redis\n  fallback_to_memory: false\n  redis:\n    key_prefix: 'phase3-${randomBytes(8).toString("hex")}:'\n`:"";
+  writeFileSync(config, `host: 127.0.0.1\nport: ${new URL(base).port}\njwt_secret: '${jwtRoot}'\ndb_url: '${dbPath}'\nmanager_auth:\n  browser_origin: '${base}'\nsecret_encryption:\n  encryption_key: '${encryptionKey}'\n${prometheus ? "prometheus:\n  enabled: true\n" : ""}${redisConfig}${runtimeConfig}`, { mode: 0o600 });
   const env = { ...process.env, CYDER_DATA_DIR: dataDir, CYDER_CONFIG_PATH: config, CYDER_MANAGER_AUTH_BROWSER_ORIGIN: base };
   for (const key of ["CYDER_HOST", "CYDER_PORT", "CYDER_BASE_PATH"]) delete env[key];
   let clockFile = null;
@@ -127,7 +132,7 @@ export async function productionConsole({ controlledClock = false, prometheus = 
       const envelope = JSON.parse(payload); return { status: response.status, data: envelope.data, code: envelope.code, error: envelope.error };
     }
     const ok = (response, label) => { assert.equal(response.status, 200, `${label}: status ${response.status}, code ${response.code}`); return response.data; };
-    return { base, temporary, artifactDir, dbPath, cutoverSessions, tab, api, ok, close, version: version.Browser, log: () => serverLog,
+    return { base, temporary, artifactDir, dbPath, cutoverSessions, recordSamples, tab, api, ok, close, version: version.Browser, log: () => serverLog,
       async restart() {
         await stopServer(); startServer();
         await wait(async () => { if (server.exitCode !== null) throw new Error(`restarted product exited: ${server.exitCode}`); try { return (await fetch(base + "/api/ready")).status === 200; } catch { return false; } }, "production restart readiness", 60_000);

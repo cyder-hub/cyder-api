@@ -1098,11 +1098,13 @@ async fn overdue_sqlite_writes_reach_deterministic_commit_and_rollback() {
     let mut config = runtime_config(2);
     config.operation_deadline_seconds = 1;
     let database = TestDatabase::new_sqlite("runtime-write-deadline.sqlite", 1, config).await;
-    database
-        .execute_sqlite_batch(
+    // Fixture DDL precedes the deadline experiment. Its scheduling under a
+    // loaded test runner must not consume the one-second runtime budget.
+    crate::test_support::SqliteFixtureConnection::connect(database.database_url())
+        .unwrap()
+        .batch_execute(
             "CREATE TABLE runtime_deadline_write (id BIGINT PRIMARY KEY, value BIGINT NOT NULL);",
         )
-        .await
         .expect("deadline write table should create");
     let runtime = database.runtime();
     tokio::time::pause();

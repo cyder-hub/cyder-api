@@ -24,7 +24,7 @@ async fn assert_persisted_price(
     matched: bool,
 ) -> Vec<u8> {
     fixture
-        .assert_v22(request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v23(request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
         fixture.database(),
@@ -402,7 +402,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
             fixture.database(),

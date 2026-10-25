@@ -7,18 +7,6 @@ fn execute(url: &str, sql: &str) {
         .unwrap();
 }
 
-fn records(url: &str) -> Vec<(Value, Vec<String>)> {
-    provider::records(url)
-        .into_iter()
-        .filter(|(root, _)| {
-            root["kind"].as_str().is_some_and(|kind| {
-                kind.starts_with("RATE_CARD_")
-                    || kind.starts_with("PRICING_")
-                    || kind.starts_with("FX_")
-            })
-        })
-        .collect()
-}
 fn price() -> Value {
     json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":"0","items":[{
         "selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":"123"},
@@ -42,7 +30,7 @@ pub(super) async fn contract(
     manager: &str,
     user: &str,
 ) {
-    assert!(records(url).is_empty());
+    provider::assert_no_logs(url);
     let now = chrono::Utc::now().timestamp_millis();
     let effective = now + 1000;
     let create = json!({"pricing_schema_version":5,"schedule_id":null,"name":"private-price-card","description":"private-description",
@@ -79,7 +67,7 @@ pub(super) async fn contract(
     );
     execute(
         url,
-        "CREATE TRIGGER pricing_audit_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.sequence=0 BEGIN SELECT RAISE(ABORT,'controlled audit fault'); END;",
+        "CREATE TRIGGER pricing_business_fault BEFORE INSERT ON rate_card_version BEGIN SELECT RAISE(ABORT,'synthetic price version failure'); END;",
     );
     let rejected = send(
         router,
@@ -97,7 +85,11 @@ pub(super) async fn contract(
         "{}",
         rejected.1
     );
-    execute(url, "DROP TRIGGER pricing_audit_fault;");
+    assert_eq!(
+        provider::count(url, "rate_card", "name='private-price-card'"),
+        0
+    );
+    execute(url, "DROP TRIGGER pricing_business_fault;");
     let card = call(
         router,
         manager,
@@ -177,7 +169,7 @@ pub(super) async fn contract(
     .await;
     assert_eq!(cancelled["revision"], 3);
     assert_eq!(cancelled["versions"][0], created["versions"][0]);
-    let before = records(url).len();
+    let before_versions = provider::count(url, "pricing_schedule_version", "1=1");
     call(
         router,
         manager,
@@ -186,23 +178,18 @@ pub(super) async fn contract(
         json!({"pricing_at":effective,"payload":schedule(),"version_id":null}),
     )
     .await;
-    assert_eq!(records(url).len(), before);
-
-    // Force a real post-commit schedule load failure in this isolated database.
-    execute(
-        url,
-        "CREATE TRIGGER pricing_committed_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND EXISTS(SELECT 1 FROM operation_audit a WHERE a.id=NEW.operation_id AND a.operation_kind='PRICING_SCHEDULE_CREATE') BEGIN UPDATE pricing_schedule SET name=' ' WHERE id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;",
+    assert_eq!(
+        provider::count(url, "pricing_schedule_version", "1=1"),
+        before_versions
     );
+
+    // The supported fixture injects the existing post-commit publication read failure.
+    state.fail_operation_schedule_sync_once_for_test();
     let (status, saved) = send(router, request(Method::POST, "/api/admin/pricing-schedule", Some(manager),
         Some(json!({"name":"private-saved-schedule","description":null,"effective_from":effective+600_000,"payload":schedule()})))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{saved}");
     assert_eq!(saved["committed"], true);
     let saved_id = saved["resource"]["id"].as_i64().unwrap();
-    execute(url, "DROP TRIGGER pricing_committed_fault;");
-    execute(
-        url,
-        &format!("UPDATE pricing_schedule SET name='private-saved-schedule' WHERE id={saved_id};"),
-    );
     let (status, read_back) = send(
         router,
         request(
@@ -290,7 +277,7 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(manual["created"], true);
-    let before = records(url).len();
+    let before_facts = provider::count(url, "fx_rate_fact", "1=1");
     assert_eq!(
         call(
             router,
@@ -302,7 +289,7 @@ pub(super) async fn contract(
         .await["created"],
         false
     );
-    assert_eq!(records(url).len(), before);
+    assert_eq!(provider::count(url, "fx_rate_fact", "1=1"), before_facts);
     let revision = manual["status"]["revision"].as_i64().unwrap();
     call(
         router,
@@ -312,25 +299,7 @@ pub(super) async fn contract(
         json!({"expected_revision":revision,"expected_fact_id":manual["status"]["current_fact_id"],"enabled":false}),
     )
     .await;
-    assert_eq!(records(url).len(), before);
-    for (root, phases) in records(url) {
-        assert_eq!(root["actor"]["identity"]["user_id"], manager_id);
-        assert_eq!(root["actor"]["role"], "manager");
-        let encoded = root.to_string();
-        assert!(!encoded.contains("private-") && !encoded.contains("Asia/Shanghai"));
-        if phases.first().is_some_and(|phase| phase == "COMMITTED") {
-            assert_eq!(phases.len(), 2);
-            assert!(matches!(
-                phases[1].as_str(),
-                "RUNTIME_SYNCHRONIZED" | "COMMITTED_SYNC_FAILED"
-            ));
-        }
-    }
-    assert!(
-        records(url)
-            .iter()
-            .any(|(root, phases)| root["target"]["id"] == saved_id
-                && phases.last().unwrap() == "COMMITTED_SYNC_FAILED")
-    );
+    assert_eq!(provider::count(url, "fx_rate_fact", "1=1"), before_facts);
+    provider::assert_no_logs(url);
     state.take_operation_actors_for_test();
 }

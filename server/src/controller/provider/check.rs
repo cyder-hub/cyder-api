@@ -119,23 +119,6 @@ struct PreparedProviderCheckRequest {
     body: Value,
 }
 
-struct ProviderCheckExecutionError {
-    response: ManagerApiError,
-    result: cyder_domain::operation_audit::OperationResult,
-}
-impl From<ManagerApiError> for ProviderCheckExecutionError {
-    fn from(response: ManagerApiError) -> Self {
-        let result = temporary_check_failure(&response);
-        Self { response, result }
-    }
-}
-fn transport_failure(response: ManagerApiError) -> ProviderCheckExecutionError {
-    ProviderCheckExecutionError {
-        response,
-        result: cyder_domain::operation_audit::OperationResult::TransportFailed,
-    }
-}
-
 fn provider_check_patch_error(error: ProxyError) -> ManagerApiError {
     let formatted_error = error.to_string();
     match error.code() {
@@ -278,7 +261,7 @@ async fn send_provider_check_request(
     mut prepared: PreparedProviderCheckRequest,
     proxy_timeouts: &ProxyTimeoutConfig,
     response_limits: &NonStreamResponseConfig,
-) -> Result<(), ProviderCheckExecutionError> {
+) -> Result<(), ManagerApiError> {
     apply_channel_request_authentication(&mut prepared.headers, &prepared.target, credential)
         .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))?;
     let client = app_state
@@ -297,17 +280,11 @@ async fn send_provider_check_request(
         proxy_timeouts,
     )
     .await
-    .map_err(|error| {
-        transport_failure(ManagerApiError::ParamInvalid(Some(
-            error.public_message().to_string(),
-        )))
-    })?;
+    .map_err(|error| ManagerApiError::ParamInvalid(Some(error.public_message().to_string())))?;
     if !response.status().is_success() {
-        return Err(transport_failure(ManagerApiError::ParamInvalid(Some(
-            format!(
-                "Provider default generation API returned status {}",
-                response.status()
-            ),
+        return Err(ManagerApiError::ParamInvalid(Some(format!(
+            "Provider default generation API returned status {}",
+            response.status()
         ))));
     }
     let body = read_complete_response_body_with_timeouts(
@@ -321,9 +298,9 @@ async fn send_provider_check_request(
     )
     .await
     .map_err(|error| {
-        transport_failure(ManagerApiError::ParamInvalid(Some(format!(
+        ManagerApiError::ParamInvalid(Some(format!(
             "Provider check response could not be read: {error}"
-        ))))
+        )))
     })?;
     if matches!(
         prepared.target.identity().channel_type,
@@ -352,16 +329,16 @@ async fn send_provider_check_request(
             None,
         )
         .map_err(|failure| {
-            transport_failure(ManagerApiError::ParamInvalid(Some(format!(
+            ManagerApiError::ParamInvalid(Some(format!(
                 "Provider check response failed channel validation: {:?}",
                 failure.reason_code,
-            ))))
+            )))
         })?;
         if output.value.application_outcome != cyder_transform::ResponseApplicationOutcome::Success
         {
-            return Err(transport_failure(ManagerApiError::ParamInvalid(Some(
+            return Err(ManagerApiError::ParamInvalid(Some(
                 "Provider check returned a failed application response".into(),
-            ))));
+            )));
         }
     }
     Ok(())
@@ -370,7 +347,7 @@ async fn send_provider_check_request(
 async fn execute_provider_check(
     app_state: &Arc<AppState>,
     context: &ProviderCheckContext,
-) -> Result<ProviderCheckResult, ProviderCheckExecutionError> {
+) -> Result<ProviderCheckResult, ManagerApiError> {
     let prepared = prepare_provider_check_request(app_state, context).await?;
     let (credential, transient_key_id) = match (
         context.provider_credential_id,
@@ -444,9 +421,7 @@ pub(super) async fn check_provider(
     let Json(payload) = provider_json_payload(payload)?;
     let context = prepare_check_payload(&app_state, provider_id, payload).await?;
     Ok(HttpResult::new(
-        execute_provider_check(&app_state, &context)
-            .await
-            .map_err(|error| error.response)?,
+        execute_provider_check(&app_state, &context).await?,
     ))
 }
 
@@ -479,44 +454,19 @@ async fn prepare_check_payload(
     Ok(context)
 }
 
-async fn execute_check_payload_audited(
+async fn execute_check_payload(
     app_state: Arc<AppState>,
     actor: &VerifiedOperationActor,
     provider_id: i64,
     payload: CheckProviderPayload,
 ) -> Result<HttpResult<ProviderCheckResult>, ManagerApiError> {
-    let context = prepare_check_payload(&app_state, provider_id, payload).await?;
-    app_state
-        .admin()
-        .provider
-        .run_connection_check(
-            actor,
-            context.provider.id,
-            execute_provider_check(&app_state, &context),
-            |result| result.success,
-            |error| error.result,
-        )
-        .await
-        .map_err(|_| ManagerApiError::StoreError(None))?
-        .map_err(|error| error.response)
-        .map(HttpResult::new)
-}
-
-fn temporary_check_failure(
-    error: &ManagerApiError,
-) -> cyder_domain::operation_audit::OperationResult {
-    use cyder_domain::operation_audit::OperationResult;
-    match error {
-        ManagerApiError::ParamInvalid(_) | ManagerApiError::ProviderApiKeySecretUnavailable => {
-            OperationResult::InvalidInput
-        }
-        ManagerApiError::DatabaseDup(_) => OperationResult::Conflict,
-        ManagerApiError::NotFound(_) => OperationResult::NotFound,
-        ManagerApiError::StoreError(_)
-        | ManagerApiError::DatabaseFatal(_)
-        | ManagerApiError::InternalServerError(_) => OperationResult::StorageUnavailable,
-        _ => OperationResult::TransportFailed,
+    if actor.permission() != cyder_domain::user::UserOperation::ProviderManagement {
+        return Err(ManagerApiError::Forbidden(None));
     }
+    let context = prepare_check_payload(&app_state, provider_id, payload).await?;
+    execute_provider_check(&app_state, &context)
+        .await
+        .map(HttpResult::new)
 }
 
 pub(super) async fn check_provider_route(
@@ -526,6 +476,9 @@ pub(super) async fn check_provider_route(
     Extension(manager): Extension<crate::utils::auth::ManagerAuthContext>,
     payload: Result<Json<CheckProviderPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderCheckResult>, ManagerApiError> {
+    if actor.permission() != cyder_domain::user::UserOperation::ProviderManagement {
+        return Err(ManagerApiError::Forbidden(None));
+    }
     let Json(payload) = provider_json_payload(payload)?;
     let is_saved_only = payload.draft_channel.is_none()
         && payload.draft_model.is_none()
@@ -533,7 +486,7 @@ pub(super) async fn check_provider_route(
         && payload.model_id.is_some()
         && payload.provider_credential_id.is_some();
     if !is_saved_only {
-        return execute_check_payload_audited(app_state, &actor, provider_id, payload).await;
+        return execute_check_payload(app_state, &actor, provider_id, payload).await;
     }
     let model_id = payload.model_id.expect("saved-only check has a model");
     let provider_credential_id = payload
@@ -595,15 +548,12 @@ pub(super) async fn check_provider_route(
         .authority()
         .try_acquire()
         .ok_or(ManagerApiError::DiagnosticBusy)?;
-    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case_audited(
+    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(&app_state),
-        &actor,
-        crate::proxy::model_diagnostics::runner::DiagnosticAuditCommand::SavedProviderCheck,
         credential,
         crate::proxy::model_diagnostics::execution::DiagnosticRequestCancellation::new(),
     )
-    .await
-    .map_err(|_| ManagerApiError::StoreError(None))?;
+    .await;
     let success = result.status == DiagnosticExecutionStatus::Succeeded;
     Ok(HttpResult::new(ProviderCheckResult {
         success,

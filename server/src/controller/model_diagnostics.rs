@@ -171,6 +171,9 @@ async fn execute_diagnostic(
     Extension(manager): Extension<ManagerAuthContext>,
     payload: Result<Json<ExecuteDiagnosticRequest>, JsonRejection>,
 ) -> Result<HttpResult<ExecuteDiagnosticResponse>, ManagerApiError> {
+    if actor.permission() != cyder_domain::user::UserOperation::DiagnosticsExecute {
+        return Err(ManagerApiError::Forbidden(None));
+    }
     let request = json(payload)?;
     let credential = app_state
         .model_diagnostics()
@@ -244,15 +247,12 @@ async fn execute_diagnostic(
         .try_acquire()
         .ok_or(ManagerApiError::DiagnosticBusy)?;
     let case_id = credential.case_id;
-    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case_audited(
+    let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
         Arc::clone(&app_state),
-        &actor,
-        crate::proxy::model_diagnostics::runner::DiagnosticAuditCommand::Formal,
         credential,
         crate::proxy::model_diagnostics::execution::DiagnosticRequestCancellation::new(),
     )
-    .await
-    .map_err(|_| ManagerApiError::StoreError(None))?;
+    .await;
     Ok(HttpResult::new(ExecuteDiagnosticResponse {
         case_id,
         result,
@@ -333,6 +333,76 @@ mod tests {
             )
             .expect("diagnostic fixture should migrate to User schema"),
         );
+    }
+
+    #[tokio::test]
+    async fn execution_routes_reject_a_different_grant_before_credentials_or_storage() {
+        use cyder_domain::user::{UserOperation, UserRole};
+        let database =
+            TestDatabase::new_sqlite_default("phase3-diagnostic-execution-permission.sqlite").await;
+        upgrade_to_user_schema(&database);
+        let app_state = create_test_app_state(database.clone()).await;
+        database.execute_batch("CREATE TRIGGER execution_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
+        let actor =
+            crate::service::admin::model::audit_tests::actor(UserOperation::PricingManagement);
+        for (path, payload, provider) in [
+            (
+                "/provider/7/diagnostics/execute",
+                json!({"execution_credential":"unprocessed"}),
+                false,
+            ),
+            (
+                "/provider/7/check",
+                json!({"model_id":8,"provider_credential_id":9}),
+                true,
+            ),
+        ] {
+            let manager = ManagerAuthContext {
+                manager_id: 7,
+                role: UserRole::Manager,
+                manager_subject: "operator".into(),
+                login_instance_id: 1,
+                access_jti: String::new(),
+                historical_session_version: None,
+                issued_at: 100,
+                expires_at: 200,
+                credential_epoch: uuid::Uuid::new_v4(),
+                token: "synthetic-unprocessed-token".into(),
+                secret_governance_approved: false,
+            };
+            let router = if provider {
+                crate::controller::provider::create_provider_router()
+            } else {
+                create_model_diagnostics_router()
+            };
+            let response = router
+                .layer(Extension(actor.clone()))
+                .layer(Extension(manager))
+                .with_state(app_state.clone())
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri(path)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_response(response, StatusCode::FORBIDDEN, 1006).await;
+        }
+        #[derive(diesel::QueryableByName)]
+        struct Count {
+            #[diesel(sql_type=diesel::sql_types::BigInt)]
+            value: i64,
+        }
+        let count =
+            cyder_database::test_support::SqliteFixtureConnection::connect(database.database_url())
+                .unwrap()
+                .get_result::<Count>("SELECT COUNT(*) AS value FROM operation_audit")
+                .unwrap()
+                .value;
+        assert_eq!(count, 0);
     }
 
     #[test]
@@ -581,7 +651,7 @@ mod tests {
                 (
                     Method::PUT,
                     "/model-diagnostics/settings",
-                    json!({"expected_revision": revision, "default_api_key_id": null}),
+                    json!({"expected_revision": 0, "default_api_key_id": null}),
                     StatusCode::OK,
                     0,
                 ),
@@ -626,7 +696,10 @@ mod tests {
                 }
                 let response = assert_response(send(&app_state, request).await, status, code).await;
                 if method == Method::PUT {
-                    assert_eq!(response["data"]["revision"], revision + 1);
+                    assert_eq!(
+                        response["data"]["revision"], 0,
+                        "clearing the already-empty selection is a no-op"
+                    );
                 }
             }
         }

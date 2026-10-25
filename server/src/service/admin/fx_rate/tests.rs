@@ -262,10 +262,30 @@ async fn configuration_noop_preserves_verified_actor_permission_checks() {
             )
             .await;
         assert!(
-            matches!(result, Err(FxRateAdminError::AuditUnavailable(_))),
+            matches!(result, Err(FxRateAdminError::PermissionDenied)),
             "both no-op and mutation require PricingManagement"
         );
     }
+    assert!(matches!(
+        service
+            .refresh_audited(&actor(UserOperation::ProviderManagement))
+            .await,
+        Err(FxRateAdminError::PermissionDenied)
+    ));
+    assert!(matches!(
+        service
+            .record_manual_audited(
+                &actor(UserOperation::ProviderManagement),
+                RecordManualFxRateCommand {
+                    expected_revision: 0,
+                    expected_fact_id: None,
+                    rate_picos: 7_000_000_000_000,
+                    reason: None,
+                }
+            )
+            .await,
+        Err(FxRateAdminError::PermissionDenied)
+    ));
     let state = service.status().await.unwrap();
     assert!(state.automatic_enabled);
     assert_eq!(state.revision, 0);
@@ -315,5 +335,138 @@ async fn complete_toggle_target_returns_actual_pair_without_overflowing_stale_ex
     ));
     assert_eq!(service.status().await.unwrap(), outcome.status);
     assert!(runner.drain_mutation_events().is_empty());
+    db.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn selected_fx_records_actual_manual_fact_and_config_without_automatic_refresh_records() {
+    use crate::service::admin::model::audit_tests::actor;
+    use cyder_domain::operation_audit::records::RecordDetail;
+    use diesel::{QueryableByName, sql_types::Text};
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=Text)]
+        value: String,
+    }
+    fn records(db: &TestDatabase) -> Vec<serde_json::Value> {
+        cyder_database::test_support::SqliteFixtureConnection::connect(db.database_url()).unwrap().load::<Row>("SELECT json_object('kind',operation_kind,'result',result,'detail',json(detail_json)) AS value FROM operation_audit ORDER BY id").unwrap().into_iter().map(|row| {let value:serde_json::Value=serde_json::from_str(&row.value).unwrap();RecordDetail::decode(value["detail"].to_string().as_bytes()).unwrap();value}).collect()
+    }
+    struct ControlledFetcher;
+    #[async_trait::async_trait]
+    impl crate::service::fx_rate::FxRateFetcher for ControlledFetcher {
+        async fn fetch(
+            &self,
+            _client: Arc<reqwest::Client>,
+            _at: i64,
+        ) -> Result<FxFactCandidateV2, crate::service::fx_rate::FxProviderError> {
+            Err(crate::service::fx_rate::FxProviderError::Timeout)
+        }
+    }
+    let db = TestDatabase::new_sqlite_default("selected-fx-records.sqlite").await;
+    let (mut service, _) = service(&db).await;
+    service.fx_rate = Arc::new(FxRateService::with_fetcher(
+        db.runtime(),
+        Arc::new(reqwest::Client::new()),
+        Arc::new(ControlledFetcher),
+        Arc::new(|| chrono::Utc::now().timestamp_millis()),
+    ));
+    let actor = actor(UserOperation::PricingManagement);
+    let command = RecordManualFxRateCommand {
+        expected_revision: 0,
+        expected_fact_id: None,
+        rate_picos: 7_250_000_000_000,
+        reason: Some("private FX financial reason".into()),
+    };
+    let first = service
+        .record_manual_audited(&actor, command)
+        .await
+        .unwrap();
+    let rows = records(&db);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "FX_MANUAL_RECORD");
+    assert_eq!(
+        rows[0]["detail"]["content"]["changes"]["financial"][0]["fact_id"],
+        first.fact.id.to_string()
+    );
+    service
+        .record_manual_audited(
+            &actor,
+            RecordManualFxRateCommand {
+                expected_revision: first.status.revision,
+                expected_fact_id: Some(first.fact.id),
+                rate_picos: 7_250_000_000_000,
+                reason: Some("private FX financial reason".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(records(&db).len(), 1);
+    let on = service
+        .configure_automatic_source_audited(
+            &actor,
+            ConfigureAutomaticFxSourceCommand {
+                expected_revision: first.status.revision,
+                expected_fact_id: Some(first.fact.id),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(on.outcome, FxRefreshResultKind::Failed);
+    let rows = records(&db);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["kind"], "FX_SOURCE_CONFIGURE");
+    assert_eq!(
+        rows[1]["detail"]["content"]["changes"]["fields"][0],
+        serde_json::json!({"field":"FX_AUTOMATIC_ENABLED","change":{"before":false,"after":true}})
+    );
+    service.fx_rate.refresh().await.unwrap();
+    assert_eq!(records(&db).len(), 2);
+    let status = service.status().await.unwrap();
+    service
+        .configure_automatic_source_audited(
+            &actor,
+            ConfigureAutomaticFxSourceCommand {
+                expected_revision: 0,
+                expected_fact_id: None,
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(records(&db).len(), 2);
+    assert!(
+        service
+            .configure_automatic_source_audited(
+                &actor,
+                ConfigureAutomaticFxSourceCommand {
+                    expected_revision: 0,
+                    expected_fact_id: None,
+                    enabled: false
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(records(&db)[2]["detail"]["content"]["reason"], "CONFLICT");
+    db.execute_batch("CREATE TRIGGER fx_record_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic record failure'); END;").await.unwrap();
+    service
+        .configure_automatic_source_audited(
+            &actor,
+            ConfigureAutomaticFxSourceCommand {
+                expected_revision: status.revision,
+                expected_fact_id: status.current_fact_id,
+                enabled: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!service.status().await.unwrap().automatic_enabled);
+    assert_eq!(records(&db).len(), 3);
+    assert!(
+        !serde_json::to_string(&records(&db))
+            .unwrap()
+            .contains("private FX financial reason")
+    );
     db.runtime().close_and_drain().await;
 }

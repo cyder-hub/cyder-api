@@ -1,13 +1,11 @@
 use super::*;
 use crate::service::app_state::create_test_app_state;
 use cyder_database::{
-    TestDatabase, operation_audit::OperationAuditRepository, startup::StartupDatabaseConnection,
-    user_auth::AuthRequestContext,
+    TestDatabase, startup::StartupDatabaseConnection, user_auth::AuthRequestContext,
 };
 use cyder_domain::{
     channel::{GenerationApiPolicy, KnownApiRootConfig},
-    operation_audit::{OperationActor, OperationId, OperationPhase, OperationReadScope},
-    user::{UserIdentity, UserOperation, UserRole, Username},
+    user::{UserOperation, UserRole, Username},
 };
 use diesel::{QueryableByName, sql_types::BigInt};
 
@@ -18,7 +16,7 @@ struct AuditId {
 }
 
 #[tokio::test]
-async fn cancelled_provider_response_preserves_commit_cache_and_runtime_audit_stage() {
+async fn cancelled_provider_response_preserves_commit_and_cache_with_logging_unavailable() {
     let database = TestDatabase::new_sqlite_default("provider-audit-cancellation.sqlite").await;
     let url = database.database_url().to_owned();
     drop(
@@ -31,6 +29,7 @@ async fn cancelled_provider_response_preserves_commit_cache_and_runtime_audit_st
     );
     database.refresh_statistics_schema_boundary();
     let state = create_test_app_state(database).await;
+    cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER phase3_provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
     let actor = VerifiedOperationActor::from_authorized_context(
         &AuthRequestContext {
             user_id: 7,
@@ -85,44 +84,10 @@ async fn cancelled_provider_response_preserves_commit_cache_and_runtime_audit_st
     .await
     .unwrap();
     let mut conn = cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap();
-    let id = conn
-        .get_result::<AuditId>(
-            "SELECT id FROM operation_audit WHERE operation_kind='PROVIDER_CREATE'",
-        )
-        .unwrap()
-        .id;
-    let scope = OperationReadScope::from_verified_actor(
-        OperationActor::from_verified_identity(
-            UserIdentity::try_new(7, "operator").unwrap(),
-            UserRole::Manager,
-        )
-        .unwrap(),
-    );
-    let record = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let record = OperationAuditRepository::get(
-                state.database(),
-                OperationId::new(id).unwrap(),
-                scope.clone(),
-            )
-            .await
+    assert!(
+        conn.load::<AuditId>("SELECT id FROM operation_audit")
             .unwrap()
-            .unwrap();
-            if record.stages.len() == 2 {
-                break record;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        record.operation.target(),
-        &OperationTarget::Provider { id: provider.id }
-    );
-    assert_eq!(
-        record.stages[1].phase(),
-        OperationPhase::RuntimeSynchronized
+            .is_empty()
     );
     assert_eq!(
         state
@@ -151,6 +116,7 @@ async fn credential_sync_failure_retains_the_saved_key_and_closed_committed_rece
     );
     database.refresh_statistics_schema_boundary();
     let state = create_test_app_state(database).await;
+    cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER phase3_provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
     let actor = VerifiedOperationActor::from_authorized_context(
         &AuthRequestContext {
             user_id: 7,
@@ -230,33 +196,16 @@ async fn credential_sync_failure_retains_the_saved_key_and_closed_committed_rece
         "failed snapshot stays closed"
     );
     let mut conn = cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap();
-    let id = conn
-        .get_result::<AuditId>(
-            "SELECT id FROM operation_audit WHERE operation_kind='PROVIDER_CREDENTIAL_CREATE'",
-        )
-        .unwrap()
-        .id;
-    let record = OperationAuditRepository::get(
-        state.database(),
-        OperationId::new(id).unwrap(),
-        OperationReadScope::from_verified_actor(actor.actor().clone()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        record.stages[1].phase(),
-        OperationPhase::CommittedSyncFailed
+    assert!(
+        conn.load::<AuditId>("SELECT id FROM operation_audit")
+            .unwrap()
+            .is_empty()
     );
-    let payload = serde_json::to_string(&record.operation).unwrap();
-    assert!(!payload.contains("sk-credential"));
-    assert!(!payload.contains("private description"));
-    assert!(!payload.contains("controlled key snapshot"));
     state.shutdown_persistence().await;
 }
 
 #[tokio::test]
-async fn phase1_credential_service_noop_cas_and_sensitive_release_preserve_real_metadata() {
+async fn phase3_credential_noop_cas_and_secret_release_do_not_depend_on_logging() {
     use axum::{body::to_bytes, response::IntoResponse};
     use cyder_database::provider::{
         NewProvider, NewProviderCredential, ProviderCredentialRepository,
@@ -336,7 +285,7 @@ async fn phase1_credential_service_noop_cas_and_sensitive_release_preserve_real_
     .unwrap();
     let mut inspection =
         cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap();
-    inspection.batch_execute("CREATE TRIGGER phase1_noop_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic audit unavailable'); END;").unwrap();
+    inspection.batch_execute("CREATE TRIGGER phase1_noop_audit_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic audit unavailable'); END;").unwrap();
     let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = Arc::clone(&invalidations);
     state
@@ -403,32 +352,23 @@ async fn phase1_credential_service_noop_cas_and_sensitive_release_preserve_real_
             .unwrap(),
         initial
     );
-    let read_actor =
-        VerifiedOperationActor::from_authorized_context(&context, UserOperation::SecretReveal)
-            .unwrap();
-    inspection.batch_execute("CREATE TRIGGER phase1_sensitive_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic read barrier unavailable'); END;").unwrap();
+    inspection.batch_execute("CREATE TRIGGER phase1_sensitive_audit_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic read log unavailable'); END;").unwrap();
+    let value = state
+        .admin()
+        .provider
+        .reveal_provider_credential(provider_id, id)
+        .await
+        .unwrap();
+    assert_eq!(value.summary, initial);
     assert!(
         state
             .admin()
             .provider
-            .reveal_provider_credential_audited(&read_actor, provider_id, id)
+            .reveal_provider_credential(provider_id + 1, id)
             .await
-            .is_err(),
-        "no Secret value is released when durable READ_STARTED fails"
+            .is_err()
     );
-    inspection
-        .batch_execute("DROP TRIGGER phase1_sensitive_audit_fault;")
-        .unwrap();
-    let access = state
-        .admin()
-        .provider
-        .reveal_provider_credential_audited(&read_actor, provider_id, id)
-        .await
-        .unwrap();
-    assert_eq!(access.value.summary, initial);
-    let response = access
-        .guard
-        .protect(crate::utils::HttpResult::new(access.value).into_response());
+    let response = crate::utils::HttpResult::new(value).into_response();
     let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(
@@ -437,25 +377,10 @@ async fn phase1_credential_service_noop_cas_and_sensitive_release_preserve_real_
             .contains(secret.expose())
     );
     assert!(!body.to_string().contains("secret_ciphertext"));
-    let operation_id = inspection
-        .get_result::<AuditId>(
-            "SELECT id FROM operation_audit WHERE operation_kind='PROVIDER_CREDENTIAL_REVEAL'",
-        )
-        .unwrap()
-        .id;
-    let record = OperationAuditRepository::get(
-        state.database(),
-        OperationId::new(operation_id).unwrap(),
-        OperationReadScope::from_verified_actor(read_actor.actor().clone()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(record.operation.revision(), Some(1));
-    assert_eq!(record.stages[0].phase(), OperationPhase::ReadStarted);
-    let payload = serde_json::to_string(&record.operation).unwrap();
-    assert!(!payload.contains(secret.expose()));
-    assert!(!payload.contains("secret_hmac"));
+    assert!(!body.to_string().contains("secret_hmac"));
+    inspection
+        .batch_execute("DROP TRIGGER phase1_sensitive_audit_fault;")
+        .unwrap();
     let left = UpdateProviderCredentialInput {
         expected_revision: 1,
         description: Some("left".into()),
@@ -501,5 +426,45 @@ async fn phase1_credential_service_noop_cas_and_sensitive_release_preserve_real_
     assert_eq!(changed.revision, 2);
     assert_eq!(changed.key_mask, initial.key_mask);
     assert_eq!(changed.created_at, initial.created_at);
+    state.shutdown_persistence().await;
+}
+
+#[tokio::test]
+async fn provider_write_requires_its_granted_permission_before_any_effect() {
+    let database = TestDatabase::new_sqlite_default("provider-unauthorized.sqlite").await;
+    let state = create_test_app_state(database).await;
+    let context = AuthRequestContext {
+        user_id: 7,
+        username: Username::parse("operator").unwrap(),
+        nickname: String::new(),
+        role: UserRole::Manager,
+        session_id: 1,
+        credential_epoch: uuid::Uuid::new_v4().to_string(),
+    };
+    let actor =
+        VerifiedOperationActor::from_authorized_context(&context, UserOperation::PricingManagement)
+            .unwrap();
+    let result = state
+        .admin()
+        .provider
+        .create_provider_audited(
+            &actor,
+            ProviderUpsertInput {
+                name: "Rejected".into(),
+                key: "must-not-exist".into(),
+                is_enabled: true,
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                channel_type: ChannelType::Openai,
+                channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(ProviderAdminError::PermissionDenied)));
+    assert!(
+        ProviderRepository::get_by_key(state.database(), "must-not-exist")
+            .await
+            .unwrap()
+            .is_none()
+    );
     state.shutdown_persistence().await;
 }

@@ -54,8 +54,9 @@ use {
     cyder_transform::wire_usage::{WireEvidenceSource, WireMeter},
     cyder_transform::{
         ResponseApplicationOutcome, TransformContext, TransformDiagnosticCollector,
-        TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformSafeSummary,
-        materialized_response_output_image_count, observe_channel_images_usage_bytes,
+        TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformRunFactV23,
+        TransformSafeSummary, TransformSideV23, materialized_response_output_image_count,
+        merge_transform_summaries, observe_channel_images_usage_bytes,
         observe_channel_non_stream_generation_usage_bytes, observe_channel_utility_usage_bytes,
         observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,
         protocols_share_wire_format,
@@ -518,6 +519,12 @@ fn observe_explicit_wire_outcome(
     }
 }
 
+fn completed_response_transform(fact: TransformRunFactV23) -> TransformOutcomeSummary {
+    let mut summary = TransformOutcomeSummary::default();
+    summary.record_run_fact_v23(TransformSideV23::Response, fact);
+    summary
+}
+
 fn record_non_stream_response_transform_diagnostics(
     context: &RequestEvidenceContext,
     summary: &TransformOutcomeSummary,
@@ -802,6 +809,11 @@ pub(super) async fn handle_non_streaming_response(
         );
         let mut utility_observation_degraded = false;
         let mut buffered_images_json_to_sse = false;
+        evidence_context
+            .lock()
+            .await
+            .evidence
+            .record_transform_run_fact(TransformSideV23::Response, TransformRunFactV23::Entered);
         let transformed = match response_mode {
             ProxyResponseMode::Conversation {
                 downstream_protocol,
@@ -942,7 +954,7 @@ pub(super) async fn handle_non_streaming_response(
                     Ok((
                         decompressed_body.clone(),
                         ResponseApplicationOutcome::Success,
-                        Default::default(),
+                        completed_response_transform(TransformRunFactV23::PassthroughCompleted),
                     ))
                 }
             }
@@ -1025,7 +1037,17 @@ pub(super) async fn handle_non_streaming_response(
                     Ok(body) => Ok((
                         body,
                         ResponseApplicationOutcome::Success,
-                        Default::default(),
+                        completed_response_transform(
+                            if bridge_to_gemini
+                                || siliconflow
+                                || openrouter
+                                || (newapi && is_stream)
+                            {
+                                TransformRunFactV23::ConversionCompleted
+                            } else {
+                                TransformRunFactV23::PassthroughCompleted
+                            },
+                        ),
                     )),
                     Err(_) => Err(cyder_transform::transform_failure(
                         cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
@@ -1145,7 +1167,8 @@ pub(super) async fn handle_non_streaming_response(
                 reason_code: TransformReasonCode::ObservationParseFailed,
                 safe_summary: Some(TransformSafeSummary::from_bytes(&decompressed_body)),
             });
-            transform_summary = collector.into_summary();
+            transform_summary =
+                merge_transform_summaries([transform_summary, collector.into_summary()]);
         }
 
         let mut context = evidence_context.lock().await;

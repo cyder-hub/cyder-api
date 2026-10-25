@@ -67,7 +67,7 @@ export interface SelfRecordOptions {
 export interface SelfRecordDetail {
   sensitive_content: SensitiveContentSummaryV1 | null;
   summary: SelfRecordSummary;
-  record_format_version: 22;
+  record_format_version: 22 | 23;
   billing: SelfBilling;
 }
 export interface SelfBillingOwner {

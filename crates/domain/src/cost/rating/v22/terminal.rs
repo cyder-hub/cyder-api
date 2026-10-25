@@ -1,14 +1,18 @@
 //! First-write validation compares recomputed values, never a terminal hash.
 use super::*;
+use crate::request_evidence::{terminal_core::TerminalCore, v23::TerminalRecordV23};
 
 impl RatedRequestV22 {
     pub fn verify_terminal(&self, terminal: &TerminalRecordV22) -> Result<(), PricingV22Error> {
-        let input = terminal.input();
+        self.verify_terminal_core(&TerminalCore::from(terminal.input()))
+    }
+
+    fn verify_terminal_core(&self, input: &TerminalCore<'_>) -> Result<(), PricingV22Error> {
         let data = &input.data;
         let usage = &self.usage_summary;
         let money = &self.money;
         let amount = |value: Option<NonnegativeV22>| value.map(NonnegativeV22::get);
-        if data.billing_json != self.billing
+        if data.billing_json != &self.billing
             || (
                 data.usage_status,
                 data.known_token_lower_bound,
@@ -112,7 +116,22 @@ pub fn verify_terminal_pricing_v22(
     usage: NormalizedRequestUsageV22,
     context: Option<&FrozenRequestPricingV22>,
 ) -> Result<RatedRequestV22, PricingV22Error> {
-    let input = terminal.input();
+    verify_terminal_pricing(&TerminalCore::from(terminal.input()), usage, context)
+}
+
+pub fn verify_terminal_pricing_v23(
+    terminal: &TerminalRecordV23,
+    usage: NormalizedRequestUsageV22,
+    context: Option<&FrozenRequestPricingV22>,
+) -> Result<RatedRequestV22, PricingV22Error> {
+    verify_terminal_pricing(&TerminalCore::from(terminal.input()), usage, context)
+}
+
+fn verify_terminal_pricing(
+    input: &TerminalCore<'_>,
+    usage: NormalizedRequestUsageV22,
+    context: Option<&FrozenRequestPricingV22>,
+) -> Result<RatedRequestV22, PricingV22Error> {
     if input.data.upstream_request_sent_after_ms.is_some() != context.is_some()
         || context.is_some_and(|context| {
             input.record.model_version_id != Some(context.primary.0.model_version_id)
@@ -124,6 +143,6 @@ pub fn verify_terminal_pricing_v22(
         ));
     }
     let rated = rate_request_v22(usage, context)?;
-    rated.verify_terminal(terminal)?;
+    rated.verify_terminal_core(input)?;
     Ok(rated)
 }

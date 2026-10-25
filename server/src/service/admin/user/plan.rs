@@ -66,15 +66,7 @@ enum PlanCommand {
         enabled: bool,
     },
 }
-impl PlanCommand {
-    fn kind(&self) -> OperationKind {
-        match self {
-            Self::Save(_) => OperationKind::UserPlanReplace,
-            Self::Toggle { enabled: true, .. } => OperationKind::UserPlanEnable,
-            Self::Toggle { .. } => OperationKind::UserPlanDisable,
-        }
-    }
-}
+
 impl UserAdminService {
     pub async fn get_plan(&self, user_id: i64) -> Result<Option<UserPlanViewV2>, UserAdminError> {
         UserRepository::get_root(&self.database, user_id).await?;
@@ -114,51 +106,26 @@ impl UserAdminService {
         user_id: i64,
         command: PlanCommand,
     ) -> Result<UserPlanViewV2, UserAdminError> {
-        actor.mark_command_started();
-        let service = self.clone();
-        let kind = command.kind();
-        await_cancellation_safe(async move {
-            let result = service.plan_command_owned(&actor, user_id, command).await;
-            if let Err(error) = &result {
-                if let Some(failure) = user_command_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            kind,
-                            Some(user_id),
-                            OperationPhase::Failed,
-                            failure,
-                        )
-                        .await;
-                }
-            }
-            result
+        if actor.permission() != cyder_domain::user::UserOperation::WalletManagement {
+            return Err(UserAdminError::PermissionDenied);
+        }
+        let kind = match &command {
+            PlanCommand::Save(_) => OperationKind::UserPlanReplace,
+            PlanCommand::Toggle { enabled: true, .. } => OperationKind::UserPlanEnable,
+            PlanCommand::Toggle { enabled: false, .. } => OperationKind::UserPlanDisable,
+        };
+        self.recorded(&actor, kind, Some(user_id), move |service| async move {
+            service.plan_command_owned(user_id, command).await
         })
         .await
-        .map_err(|_| UserAdminError::MutationTask)?
     }
+
     async fn plan_command_owned(
         &self,
-        actor: &VerifiedOperationActor,
         user_id: i64,
         command: PlanCommand,
     ) -> Result<UserPlanViewV2, UserAdminError> {
-        // Preparing checks the fixed permission before reads and no-op paths.
-        // This intent's summary is replaced by the actual state under the lock.
-        let kind = command.kind();
-        let intent = MutationCommandActor::Verified(actor.clone()).prepare_with_service(
-            &self.operation_audit,
-            kind,
-            OperationTarget::UserPlan { user_id, id: None },
-            AuditSummary::Plan { is_enabled: false },
-            None,
-            OperationLinks::default(),
-        )?;
-        let PreparedMutationAudit::Required(intent) = intent else {
-            unreachable!("verified actor prepares required evidence")
-        };
-        let now = intent.operation().occurred_at();
+        let now = chrono::Utc::now().timestamp_millis();
         // Persist automatic timezone maintenance separately. A changed rule
         // version consumes plan config CAS, so an old editor must refresh;
         // rolling it back with that expected conflict would prevent recovery.
@@ -170,7 +137,7 @@ impl UserAdminService {
                     .plan
                     .validate(self.timezone)
                     .map_err(PlanRepositoryErrorV2::from)?;
-                PlanRepositoryV2::save_audited(
+                PlanRepositoryV2::save(
                     &self.database,
                     PlanSaveV2 {
                         user_id,
@@ -179,7 +146,6 @@ impl UserAdminService {
                         rules,
                         now,
                     },
-                    intent,
                 )
                 .await?
             }
@@ -187,7 +153,7 @@ impl UserAdminService {
                 expected_revision,
                 enabled,
             } => {
-                PlanRepositoryV2::set_enabled_audited(
+                PlanRepositoryV2::set_enabled(
                     &self.database,
                     PlanToggleV2 {
                         user_id,
@@ -196,41 +162,29 @@ impl UserAdminService {
                         server_timezone: self.timezone,
                         now,
                     },
-                    intent,
                 )
                 .await?
             }
         };
+        if let Some(record) = &self.record {
+            if write.changed {
+                record.applied(Some(user_id), || record::plan(&write));
+            } else {
+                record.noop();
+            }
+        }
         let revision = write.snapshot.plan.revision();
         let synchronized = self.credit_runtime.publish_wallet(&write.wallet).await;
-        if let Some(actual) = write.committed_audit {
-            PreparedMutationAudit::Required(actual)
-                .record_sync_with_service(&self.operation_audit, synchronized.is_ok())
-                .await;
-        }
+
         synchronized.map_err(|_| UserAdminError::SavedCommand {
             user_id,
             resource: UserSavedResource::Plan,
             id: None,
             revision,
+            failure: UserSavedFailure::Publication,
         })?;
         Ok(write.snapshot.into())
     }
 }
-pub(super) fn plan_failure(error: &PlanRepositoryErrorV2) -> Option<OperationResult> {
-    Some(match error {
-        PlanRepositoryErrorV2::UserNotFound(_) | PlanRepositoryErrorV2::PlanNotFound(_) => {
-            OperationResult::NotFound
-        }
-        PlanRepositoryErrorV2::Domain(CreditErrorV2::Conflict) => OperationResult::Conflict,
-        PlanRepositoryErrorV2::Domain(CreditErrorV2::Integrity(_))
-        | PlanRepositoryErrorV2::Database(_) => OperationResult::StorageUnavailable,
-        PlanRepositoryErrorV2::Persistence(error) => {
-            return super::super::audit::persistence_failure(error);
-        }
-        PlanRepositoryErrorV2::Domain(_) => OperationResult::InvalidInput,
-    })
-}
-
 #[cfg(test)]
 mod tests;

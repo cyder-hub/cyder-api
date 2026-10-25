@@ -298,60 +298,43 @@ async fn noop_overflow_and_invalid_config(db: TestDatabase) {
     assert!(Providers::list_summary(&runtime).await.unwrap()[0].balance_query_available == false);
     runtime.close_and_drain().await;
 }
-async fn provider_audit_and_config_commit_atomically(db: TestDatabase) {
-    use cyder_database::operation_audit::DatabaseMutationAudit;
-    use cyder_domain::operation_audit::*;
+async fn provider_log_failure_and_config_transaction_are_independent(db: TestDatabase) {
     let runtime = db.runtime();
     let id = runtime.id_generator().generate_id();
-    Providers::create(&runtime, &input(id, "audited", "Original"))
+    Providers::create(&runtime, &input(id, "logging-independent", "Original"))
         .await
         .unwrap();
-    let audit = |operation_id: i64, revision: i64, name_changed: bool, config_changed: bool| {
-        DatabaseMutationAudit::new(
-            AuditedOperation::new(
-                OperationId::new(operation_id).unwrap(),
-                OperationActor::from_verified_identity(
-                    cyder_domain::user::UserIdentity::try_new(91, "synthetic_manager").unwrap(),
-                    cyder_domain::user::UserRole::Manager,
-                )
-                .unwrap(),
-                OperationKind::ProviderUpdate,
-                OperationTarget::Provider { id },
-                AuditSummary::ProviderConfig {
-                    is_enabled: Some(true),
-                    channel: Some(ChannelType::Openai),
-                    credential_changed: false,
-                    name_changed,
-                    config_changed,
-                },
-                NOW + 1,
-                Some(revision),
-                OperationLinks::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
+    let pg = db.database_url().starts_with("postgres");
+    db.execute_batch(if pg {
+        "CREATE FUNCTION phase3_provider_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER phase3_provider_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION phase3_provider_log_fault();"
+    } else {"CREATE TRIGGER phase3_provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;"}).await.unwrap();
     let before = Versions::get(&runtime, id).await.unwrap();
-    let fault = match db.backend() {
-        cyder_database::runtime::DatabaseBackendKind::Sqlite => {
-            "CREATE TRIGGER phase1_provider_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END;"
-        }
-        cyder_database::runtime::DatabaseBackendKind::Postgres => {
-            "CREATE FUNCTION phase1_provider_audit_fault_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER phase1_provider_audit_fault BEFORE INSERT ON operation_audit_stage FOR EACH ROW EXECUTE FUNCTION phase1_provider_audit_fault_fn();"
-        }
-    };
-    db.execute_batch(fault).await.unwrap();
+    assert_eq!(
+        Versions::update_provider(
+            &runtime,
+            id,
+            0,
+            0,
+            NOW + 1,
+            draft("Original", ProviderApiKeyMode::Queue)
+        )
+        .await
+        .unwrap(),
+        VersionedWriteOutcome::Noop
+    );
+    assert_eq!(Versions::get(&runtime, id).await.unwrap(), before);
+    db.execute_batch(if pg {
+        "CREATE FUNCTION phase3_provider_version_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic version failure'; END $$; CREATE TRIGGER phase3_provider_version_fault BEFORE INSERT ON provider_version FOR EACH ROW EXECUTE FUNCTION phase3_provider_version_fault();"
+    } else {"CREATE TRIGGER phase3_provider_version_fault BEFORE INSERT ON provider_version BEGIN SELECT RAISE(ABORT,'synthetic version failure'); END;"}).await.unwrap();
     let version_id = runtime.id_generator().generate_id();
     assert!(
-        Versions::update_provider_audited(
+        Versions::update_provider(
             &runtime,
             id,
             0,
             version_id,
             NOW + 1,
-            draft("Changed", ProviderApiKeyMode::Random),
-            audit(901, 1, true, true)
+            draft("Changed", ProviderApiKeyMode::Random)
         )
         .await
         .is_err()
@@ -361,92 +344,61 @@ async fn provider_audit_and_config_commit_atomically(db: TestDatabase) {
         Versions::list_versions(&runtime, id).await.unwrap().len(),
         1
     );
-    assert!(fixture::rows(&db, "SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
-    let drop = match db.backend() {
-        cyder_database::runtime::DatabaseBackendKind::Sqlite => {
-            "DROP TRIGGER phase1_provider_audit_fault;"
-        }
-        cyder_database::runtime::DatabaseBackendKind::Postgres => {
-            "DROP TRIGGER phase1_provider_audit_fault ON operation_audit_stage; DROP FUNCTION phase1_provider_audit_fault_fn();"
-        }
-    };
-    db.execute_batch(drop).await.unwrap();
-    assert!(
-        Versions::update_provider_audited(
-            &runtime,
-            id,
-            0,
-            version_id,
-            NOW + 1,
-            draft("Changed", ProviderApiKeyMode::Random),
-            audit(902, 1, false, true)
-        )
-        .await
-        .is_err(),
-        "summary must describe the actual name change"
-    );
-    assert_eq!(Versions::get(&runtime, id).await.unwrap(), before);
-    assert_eq!(
-        Versions::update_provider_audited(
-            &runtime,
-            id,
-            0,
-            0,
-            NOW + 1,
-            draft("Original", ProviderApiKeyMode::Queue),
-            audit(903, 0, false, false)
-        )
-        .await
-        .unwrap(),
-        VersionedWriteOutcome::Noop
-    );
-    assert!(fixture::rows(&db, "SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
-    Versions::update_provider_audited(
+    db.execute_batch(if pg {"DROP TRIGGER phase3_provider_version_fault ON provider_version; DROP FUNCTION phase3_provider_version_fault();"} else {"DROP TRIGGER phase3_provider_version_fault;"}).await.unwrap();
+    Versions::update_provider(
         &runtime,
         id,
         0,
         version_id,
         NOW + 1,
         draft("Changed", ProviderApiKeyMode::Random),
-        audit(904, 1, true, true),
     )
     .await
     .unwrap();
-    let json = fixture::rows(
-        &db,
-        "SELECT root_payload AS value FROM operation_audit WHERE id=904",
+    let saved = Versions::get(&runtime, id).await.unwrap();
+    assert_eq!(saved.root.name, "Changed");
+    assert_eq!(saved.root.revision, 1);
+    assert_eq!(
+        saved.current.credential_selection_mode,
+        ProviderApiKeyMode::Random
     );
-    let payload: serde_json::Value = serde_json::from_str(&json[0]).unwrap();
-    let summary: AuditSummary = serde_json::from_value(payload["summary"].clone()).unwrap();
-    assert!(matches!(
-        summary,
-        AuditSummary::ProviderConfig {
-            name_changed: true,
-            config_changed: true,
-            ..
-        }
-    ));
-    assert!(!json[0].contains("balance_config_changed"));
+    assert_eq!(
+        Versions::list_versions(&runtime, id).await.unwrap().len(),
+        2
+    );
+    assert!(fixture::rows(&db, "SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
+    assert!(
+        Versions::update_provider(
+            &runtime,
+            id,
+            0,
+            runtime.id_generator().generate_id(),
+            NOW + 2,
+            draft("Stale", ProviderApiKeyMode::Queue)
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(Versions::get(&runtime, id).await.unwrap(), saved);
     runtime.close_and_drain().await;
 }
 macro_rules! paired {
     ($sqlite:ident,$postgres:ident,$case:ident) => {
         #[tokio::test]
         async fn $sqlite() {
-            $case(
-                TestDatabase::new_sqlite_phase1_for_test(
-                    concat!(stringify!($sqlite), ".sqlite"),
-                    NOW,
-                )
-                .await,
-            )
-            .await;
+            $case(TestDatabase::new_sqlite_default(concat!(stringify!($sqlite), ".sqlite")).await)
+                .await;
         }
         #[tokio::test]
         #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
         async fn $postgres() {
             let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-            $case(TestDatabase::new_postgres_phase1_for_test(&url, NOW).await).await;
+            TestDatabase::reset_dedicated_postgres17_schema(
+                &url,
+                "cyder_database_refactor_phase1_test",
+                "postgres",
+            );
+            $case(TestDatabase::new_postgres(&url).await).await;
         }
     };
 }
@@ -467,7 +419,7 @@ paired!(
 );
 
 paired!(
-    sqlite_provider_audit_atomic,
-    postgres17_provider_audit_atomic,
-    provider_audit_and_config_commit_atomically
+    sqlite_provider_log_failure_preserves_config_transaction,
+    postgres17_provider_log_failure_preserves_config_transaction,
+    provider_log_failure_and_config_transaction_are_independent
 );

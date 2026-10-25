@@ -6,12 +6,10 @@ use crate::service::runtime::credit::{
 };
 use async_trait::async_trait;
 use cyder_database::{
-    TestDatabase, operation_audit::OperationAuditRepository, startup::StartupDatabaseConnection,
-    user_auth::AuthRequestContext,
+    TestDatabase, startup::StartupDatabaseConnection, user_auth::AuthRequestContext,
 };
 use cyder_domain::{
     enums::{CreditReplenishmentInterval, CreditReplenishmentMode},
-    operation_audit::{OperationId, OperationReadScope},
     user::{UserRole, Username},
 };
 use std::time::Duration;
@@ -21,6 +19,7 @@ struct PublicationBarrier {
     inner: MemoryCreditRuntimeStore,
     entered: Notify,
     release: Notify,
+    fail_publication: bool,
 }
 #[async_trait]
 impl CreditRuntimeStore for PublicationBarrier {
@@ -34,6 +33,11 @@ impl CreditRuntimeStore for PublicationBarrier {
     ) -> Result<CreditRuntimeReplaceOutcome, CreditRuntimeStoreError> {
         self.entered.notify_one();
         self.release.notified().await;
+        if self.fail_publication {
+            return Err(CreditRuntimeStoreError::Integrity(
+                "controlled publication integrity failure".into(),
+            ));
+        }
         self.inner.replace_if_newer(facts, verified_at).await
     }
     async fn admit(
@@ -122,6 +126,7 @@ async fn cancellation_contract(plan: bool) {
         inner: MemoryCreditRuntimeStore::default(),
         entered: Notify::new(),
         release: Notify::new(),
+        fail_publication: false,
     });
     let actor = VerifiedOperationActor::from_test_context(
         &AuthRequestContext {
@@ -136,7 +141,6 @@ async fn cancellation_contract(plan: bool) {
         cyder_domain::user::UserOperation::WalletManagement,
     )
     .unwrap();
-    let scope = OperationReadScope::from_verified_actor(actor.actor().clone());
     let service = UserAdminService::new(
         Arc::clone(&runtime),
         Arc::new(CatalogService::new(Arc::clone(&runtime), true).await),
@@ -149,8 +153,8 @@ async fn cancellation_contract(plan: bool) {
             &crate::config::SecretEncryptionConfig::default(),
         )),
         chrono_tz::UTC,
-        Arc::new(OperationAuditService::new(Arc::clone(&runtime))),
     );
+    db.execute_batch("CREATE TRIGGER unavailable_operation_log BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
     let response = tokio::spawn(async move {
         if plan {
             service
@@ -190,32 +194,36 @@ async fn cancellation_contract(plan: bool) {
     tokio::time::timeout(Duration::from_secs(10), publication.entered.notified())
         .await
         .unwrap();
-    let ids = baseline::accounting::snapshot::rows(
-        &db,
-        "SELECT CAST(id AS TEXT) AS value FROM operation_audit",
-    );
-    assert_eq!(ids.len(), 1);
-    let id = OperationId::new(ids[0].parse().unwrap()).unwrap();
-    let record = OperationAuditRepository::get(&runtime, id, scope.clone())
+    let committed = cyder_database::credit_account::v2::WalletRepositoryV2::get(&runtime, uid)
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(record.stages.len(), 1);
-    assert_eq!(record.stages[0].phase(), OperationPhase::Committed);
+    assert_eq!(committed.amounts().available(), 10_000_000);
+    assert_eq!(committed.revision(), 1);
+    let rows = |sql| baseline::accounting::snapshot::rows(&db, sql);
+    assert_eq!(
+        rows("SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction"),
+        ["1"]
+    );
+    assert_eq!(
+        rows("SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_adjustment_receipt"),
+        [if plan { "0" } else { "1" }]
+    );
+    assert_eq!(
+        rows("SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_replenishment_cycle"),
+        [if plan { "1" } else { "0" }]
+    );
+    assert!(rows("SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
     response.abort();
     assert!(response.await.unwrap_err().is_cancelled());
     publication.release.notify_one();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let record = OperationAuditRepository::get(&runtime, id, scope.clone())
+            if publication
+                .snapshot(publication_user, chrono::Utc::now().timestamp_millis())
                 .await
                 .unwrap()
-                .unwrap();
-            if record.stages.len() == 2 {
-                assert_eq!(
-                    record.stages[1].phase(),
-                    OperationPhase::RuntimeSynchronized
-                );
+                .is_some()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -242,10 +250,120 @@ async fn cancellation_contract(plan: bool) {
 }
 
 #[tokio::test]
-async fn cancelled_wallet_response_retains_actual_transaction_publication_and_audit_owner() {
+async fn cancelled_wallet_response_retains_commit_and_publication_with_logging_unavailable() {
     cancellation_contract(false).await;
 }
 #[tokio::test]
-async fn cancelled_plan_response_retains_enable_grant_publication_and_audit_owner() {
+async fn cancelled_plan_response_retains_enable_grant_and_publication_with_logging_unavailable() {
     cancellation_contract(true).await;
+}
+
+#[tokio::test]
+async fn manual_wallet_publication_failure_records_the_real_commit_and_safe_failure_kind() {
+    let db = crate::service::admin::model::audit_tests::current_database(
+        "wallet-selected-publication.sqlite",
+    )
+    .await;
+    let runtime = db.runtime();
+    let owner = UserRepository::create_with_account(
+        &runtime,
+        CreateUserInput {
+            username: "selected_publication_owner".into(),
+            nickname: "Owner".into(),
+            currency: AccountCurrency::Usd,
+            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
+            created_at: 100,
+        },
+    )
+    .await
+    .unwrap()
+    .user
+    .id();
+    let publication = Arc::new(PublicationBarrier {
+        inner: MemoryCreditRuntimeStore::default(),
+        entered: Notify::new(),
+        release: Notify::new(),
+        fail_publication: true,
+    });
+    let service = UserAdminService::new(
+        Arc::clone(&runtime),
+        Arc::new(CatalogService::new(Arc::clone(&runtime), true).await),
+        Arc::new(UserGovernanceService::new_memory(Arc::clone(&runtime))),
+        Arc::new(CreditRuntimeService::new(
+            Arc::clone(&runtime),
+            publication.clone(),
+        )),
+        Arc::new(SecretEncryptionService::from_config(
+            &crate::config::SecretEncryptionConfig::default(),
+        )),
+        chrono_tz::UTC,
+    );
+    let actor = VerifiedOperationActor::from_test_context(
+        &AuthRequestContext {
+            user_id: 7,
+            username: Username::parse("operator").unwrap(),
+            nickname: String::new(),
+            role: UserRole::Admin,
+            session_id: 8,
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+        },
+        cyder_domain::user::UserOperation::WalletManagement,
+    )
+    .unwrap();
+    let response = tokio::spawn(async move {
+        service
+            .adjust_wallet_audited(
+                actor,
+                owner,
+                AdjustUserWalletRequest {
+                    operation_id: uuid::Uuid::new_v4().to_string(),
+                    operation: CreditAdjustmentOperation::Add,
+                    amount_micros: 10,
+                    reason: "private publication failure reason".into(),
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), publication.entered.notified())
+        .await
+        .unwrap();
+    let rows = |sql| baseline::accounting::snapshot::rows(&db, sql);
+    assert_eq!(
+        rows("SELECT CAST(COUNT(*) AS TEXT) AS value FROM credit_transaction"),
+        ["1"]
+    );
+    assert!(rows("SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
+    publication.release.notify_one();
+    assert!(matches!(
+        response.await.unwrap(),
+        Err(UserAdminError::SavedCommand {
+            failure: UserSavedFailure::Publication,
+            ..
+        })
+    ));
+    let records = rows(
+        "SELECT json_object('result',result,'detail',json(detail_json)) AS value FROM operation_audit",
+    );
+    assert_eq!(records.len(), 1);
+    let value: serde_json::Value = serde_json::from_str(&records[0]).unwrap();
+    assert_eq!(value["result"], "SUCCESS");
+    assert_eq!(
+        value["detail"]["content"]["post_commit_failure"],
+        "CACHE_SYNCHRONIZATION_FAILED"
+    );
+    let transaction = rows("SELECT CAST(id AS TEXT) AS value FROM credit_transaction");
+    assert_eq!(
+        value["detail"]["content"]["changes"]["financial"][0]["transaction_id"],
+        transaction[0]
+    );
+    assert!(!records[0].contains("private publication failure reason"));
+    assert_eq!(
+        cyder_database::credit_account::v2::WalletRepositoryV2::get(&runtime, owner)
+            .await
+            .unwrap()
+            .amounts()
+            .available(),
+        10_000_000
+    );
+    runtime.close_and_drain().await;
 }

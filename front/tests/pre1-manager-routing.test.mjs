@@ -13,12 +13,12 @@ import { createGroupMembershipState } from "../src/pages/user-group/membershipSt
 const subject = (role, user_id = 42) => ({ role, user_id, username: `account_${user_id}`, nickname: "Fixture", is_enabled: true });
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const self = ["SELF_ACCOUNT", "SELF_KEYS", "SELF_PASSWORD", "SELF_TOTP"];
-const management = ["PROVIDER_MANAGEMENT", "MODEL_MANAGEMENT", "REQUEST_PATCH_MANAGEMENT", "PRICING_MANAGEMENT", "GROUP_MANAGEMENT", "OPERATIONS_READ", "OPERATIONS_EVENT_MANAGE", "DIAGNOSTICS_EXECUTE", "DIAGNOSTICS_SETTINGS_READ", "SECRET_REVEAL", "OPERATION_AUDIT_READ"];
+const management = ["PROVIDER_MANAGEMENT", "MODEL_MANAGEMENT", "REQUEST_PATCH_MANAGEMENT", "PRICING_MANAGEMENT", "GROUP_MANAGEMENT", "OPERATIONS_READ", "DIAGNOSTICS_EXECUTE", "DIAGNOSTICS_SETTINGS_READ", "SECRET_REVEAL", "OPERATION_AUDIT_READ"];
 const admin = ["USER_MANAGEMENT", "USER_ROLE_CHANGE", "USER_TOTP_CLEAR", "WALLET_MANAGEMENT", "KEY_POLICY_MANAGEMENT", "DIAGNOSTICS_SETTINGS_WRITE", "SYSTEM_GOVERNANCE"];
 
-test("all 23 fixed operation permissions preserve administrator and ordinary User boundaries", () => {
+test("all 22 fixed operation permissions preserve administrator and ordinary User boundaries", () => {
   const operations = [...self, ...management, ...admin, "UNCLASSIFIED"];
-  assert.equal(operations.length, 23);
+  assert.equal(operations.length, 22);
   for (const role of ["admin", "manager", "user"]) {
     for (const op of operations) {
       const expected = self.includes(op) || (role !== "user" && management.includes(op)) || (role === "admin" && admin.includes(op));
@@ -35,12 +35,12 @@ test("every registered management destination has a fixed permission; unknown ro
   const source = await readFile(new URL("../src/router/index.ts", import.meta.url), "utf8");
   const section = source.slice(source.indexOf('path: "/admin"'), source.indexOf('path: "/login"'));
   const names = new Set([...section.matchAll(/name: RouteName\.(\w+)/g)].map((m) => RouteName[m[1]]));
-  assert.equal(names.size, 28);
+  assert.equal(names.size, 25);
   assert.deepEqual([...names].sort(), Object.keys(managementPageOperations).sort());
   for (const name of names) {
     assert.equal(mayEnterManagementRoute(subject("admin"), true, name), true);
     assert.equal(mayEnterManagementRoute(subject("user"), true, name), false);
-    assert.equal(mayEnterManagementRoute(subject("manager"), true, name), ![RouteName.User, RouteName.UserDetail, RouteName.PortableConfig, RouteName.Security, RouteName.OperationsSettings].includes(name));
+    assert.equal(mayEnterManagementRoute(subject("manager"), true, name), ![RouteName.User, RouteName.UserDetail, RouteName.PortableConfig, RouteName.Security].includes(name));
   }
   for (const name of [undefined, "Unregistered", "toString", Symbol("route")]) assert.equal(mayEnterManagementRoute(subject("admin"), true, name), false);
   assert.equal(mayEnterManagementRoute(subject("user"), false, RouteName.Account), true);
@@ -48,8 +48,8 @@ test("every registered management destination has a fixed permission; unknown ro
 
 test("manager navigation includes its groups and excludes account management, wallet and Keys", () => {
   const names = permittedManagementItems(navItems, subject("manager")).map((x) => x.name);
-  assert.deepEqual(names, [RouteName.Dashboard, RouteName.OperationAudit, RouteName.OperationsEvents, RouteName.Record, RouteName.UsageStatistics, RouteName.Provider, RouteName.UserGroups, RouteName.RateCard]);
-  assert.equal(permittedManagementItems(navItems, subject("admin")).length, 9);
+  assert.deepEqual(names, [RouteName.Dashboard, RouteName.OperationAudit, RouteName.Record, RouteName.UsageStatistics, RouteName.Provider, RouteName.UserGroups, RouteName.RateCard]);
+  assert.equal(permittedManagementItems(navItems, subject("admin")).length, 8);
   assert.deepEqual(permittedManagementItems(navItems, subject("user")), []);
   assert.deepEqual(permittedManagementItems(navItems, null), []);
 });

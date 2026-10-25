@@ -1,9 +1,4 @@
-use crate::operation_audit::{
-    DatabaseMutationAudit,
-    mutation::{MutationAudit, append_mutation_audit},
-};
 use crate::system_setting::{lock_setting, write_setting};
-use cyder_domain::operation_audit::{AuditSummary, OperationId, OperationKind, OperationTarget};
 use cyder_domain::system_setting::{DefaultGroupSetting, SystemSettingKey, SystemSettingValue};
 use std::collections::BTreeSet;
 
@@ -59,45 +54,25 @@ macro_rules! insert_rules {
 }
 
 impl UserGroupRepository {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         draft: GroupDraft,
         now_ms: i64,
     ) -> Result<UserGroup, UserGroupRepositoryError> {
-        Self::create_with_audit(
+        Self::create_write(
             database,
             database.id_generator().generate_id(),
             draft,
             now_ms,
-            MutationAudit::HistoricalFixture,
         )
         .await
     }
 
-    pub async fn create_audited(
+    async fn create_write(
         database: &DatabaseRuntime,
         group_id: i64,
         draft: GroupDraft,
         now_ms: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserGroup, UserGroupRepositoryError> {
-        Self::create_with_audit(
-            database,
-            group_id,
-            draft,
-            now_ms,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn create_with_audit(
-        database: &DatabaseRuntime,
-        group_id: i64,
-        draft: GroupDraft,
-        now_ms: i64,
-        audit: MutationAudit,
     ) -> Result<UserGroup, UserGroupRepositoryError> {
         let group = validate_draft(group_id, draft, 0, now_ms, now_ms)?;
         let rule_ids = group
@@ -120,15 +95,14 @@ impl UserGroupRepository {
                 ).await.map_err(map_group_insert_error)?;
                 insert_rules!(conn, group_id, &group.rules, rule_ids);
 
-                audit.require(OperationKind::UserGroupCreate, OperationTarget::UserGroup { id: group_id }, Some(group.state.revision))?;
-                audit.require_summary(&AuditSummary::Group { member_count: 0, rule_count: u32::try_from(group.rules.len()).map_err(|_| UserGroupRepositoryError::Inconsistent)? })?;
-                append_mutation_audit!(conn, audit);
+
+
+
                 Ok(group)
             })
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn update(
         database: &DatabaseRuntime,
         group_id: i64,
@@ -136,44 +110,28 @@ impl UserGroupRepository {
         draft: GroupDraft,
         now_ms: i64,
     ) -> Result<UserGroup, UserGroupRepositoryError> {
-        Self::update_with_audit(
-            database,
-            group_id,
-            expected_revision,
-            draft,
-            now_ms,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::update_write(database, group_id, expected_revision, draft, now_ms)
+            .await
+            .map(|commit| commit.after)
     }
 
-    pub async fn update_audited(
+    pub async fn update_committed(
         database: &DatabaseRuntime,
         group_id: i64,
         expected_revision: i64,
         draft: GroupDraft,
         now_ms: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserGroup, UserGroupRepositoryError> {
-        Self::update_with_audit(
-            database,
-            group_id,
-            expected_revision,
-            draft,
-            now_ms,
-            MutationAudit::Required(audit),
-        )
-        .await
+    ) -> Result<GroupUpdateCommit, UserGroupRepositoryError> {
+        Self::update_write(database, group_id, expected_revision, draft, now_ms).await
     }
 
-    async fn update_with_audit(
+    async fn update_write(
         database: &DatabaseRuntime,
         group_id: i64,
         expected_revision: i64,
         draft: GroupDraft,
         now_ms: i64,
-        audit: MutationAudit,
-    ) -> Result<UserGroup, UserGroupRepositoryError> {
+    ) -> Result<GroupUpdateCommit, UserGroupRepositoryError> {
         if group_id <= 0 || expected_revision < 0 || now_ms < 0 {
             return Err(UserGroupError::InvalidState.into());
         }
@@ -191,6 +149,12 @@ impl UserGroupRepository {
                     &mut *conn,
                 ).await.optional()?.ok_or(UserGroupRepositoryError::GroupNotFound(group_id))?.decode()?;
                 if old.revision != expected_revision { return Err(UserGroupRepositoryError::GroupRevisionConflict); }
+                let before_rules = diesel_async::RunQueryDsl::load::<RuleRow>(
+                    diesel::sql_query("SELECT group_id,effect,target_kind,provider_id,model_id,logical_model_id FROM user_group_model_rule WHERE group_id=$1 ORDER BY id")
+                        .bind::<BigInt,_>(group_id), &mut *conn,
+                ).await?.into_iter().map(RuleRow::decode).collect::<Result<Vec<_>,_>>();
+                // Unreadable old rules must not prevent a valid replacement from repairing them.
+                let before = before_rules.ok().and_then(|rules| UserGroup::try_new(old.clone(), rules).ok());
                 let next_revision = old.revision.checked_add(1).ok_or(UserGroupRepositoryError::Inconsistent)?;
                 let group = validate_draft(group_id, draft, next_revision, old.created_at, now_ms.max(old.updated_at))?;
                 check_targets!(conn, &group.rules);
@@ -213,62 +177,49 @@ impl UserGroupRepository {
                     &mut *conn,
                 ).await?;
                 insert_rules!(conn, group_id, &group.rules, rule_ids);
+                let mut default_cleared = false;
                 if let Some(setting) = setting {
                     let default = DefaultGroupSetting::try_from(setting).map_err(crate::system_setting::SystemSettingRepositoryError::from)?;
                     if default.default_group_id == Some(group_id) {
+                        default_cleared = true;
                         write_setting!(conn, setting, setting.revision(), now_ms.max(setting.updated_at()), SystemSettingValue::UserDefaultGroupId(None));
                     }
                 }
 
-                audit.require(OperationKind::UserGroupUpdate, OperationTarget::UserGroup { id: group_id }, Some(group.state.revision))?;
-                audit.require_summary(&AuditSummary::Group { member_count: 0, rule_count: u32::try_from(group.rules.len()).map_err(|_| UserGroupRepositoryError::Inconsistent)? })?;
-                append_mutation_audit!(conn, audit);
-                Ok(group)
+
+
+
+                Ok(GroupUpdateCommit { before, after: group, default_cleared })
             })
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete(
         database: &DatabaseRuntime,
         group_id: i64,
         expected_revision: i64,
         now_ms: i64,
     ) -> Result<UserGroupState, UserGroupRepositoryError> {
-        Self::delete_with_audit(
-            database,
-            group_id,
-            expected_revision,
-            now_ms,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::delete_write(database, group_id, expected_revision, now_ms)
+            .await
+            .map(|commit| commit.state)
     }
 
-    pub async fn delete_audited(
+    pub async fn delete_committed(
         database: &DatabaseRuntime,
         group_id: i64,
         expected_revision: i64,
         now_ms: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserGroupState, UserGroupRepositoryError> {
-        Self::delete_with_audit(
-            database,
-            group_id,
-            expected_revision,
-            now_ms,
-            MutationAudit::Required(audit),
-        )
-        .await
+    ) -> Result<GroupDeleteCommit, UserGroupRepositoryError> {
+        Self::delete_write(database, group_id, expected_revision, now_ms).await
     }
 
-    async fn delete_with_audit(
+    async fn delete_write(
         database: &DatabaseRuntime,
         group_id: i64,
         expected_revision: i64,
         now_ms: i64,
-        audit: MutationAudit,
-    ) -> Result<UserGroupState, UserGroupRepositoryError> {
+    ) -> Result<GroupDeleteCommit, UserGroupRepositoryError> {
         if group_id <= 0 || expected_revision < 0 || now_ms < 0 {
             return Err(UserGroupError::InvalidState.into());
         }
@@ -295,59 +246,45 @@ impl UserGroupRepository {
                 ).await?;
                 if changed != 1 { return Err(UserGroupRepositoryError::GroupRevisionConflict); }
                 let default = DefaultGroupSetting::try_from(setting).map_err(crate::system_setting::SystemSettingRepositoryError::from)?;
-                if default.default_group_id == Some(group_id) {
+                let default_cleared = default.default_group_id == Some(group_id);
+                if default_cleared {
                     write_setting!(conn, setting, setting.revision(), now_ms.max(setting.updated_at()), SystemSettingValue::UserDefaultGroupId(None));
                 }
 
-                audit.require(OperationKind::UserGroupDelete, OperationTarget::UserGroup { id: group_id }, Some(state.revision))?;
-                audit.require_summary(&AuditSummary::Group { member_count: 0, rule_count: 0 })?;
-                append_mutation_audit!(conn, audit);
-                Ok(state)
+
+
+
+                Ok(GroupDeleteCommit { state, default_cleared })
             })
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn set_default(
         database: &DatabaseRuntime,
         expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
     ) -> Result<DefaultGroupSetting, UserGroupRepositoryError> {
-        Self::set_default_with_audit(
-            database,
-            expected_revision,
-            group_id,
-            now_ms,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::set_default_write(database, expected_revision, group_id, now_ms)
+            .await
+            .map(|commit| commit.after)
     }
 
-    pub async fn set_default_audited(
+    pub async fn set_default_committed(
         database: &DatabaseRuntime,
         expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<DefaultGroupSetting, UserGroupRepositoryError> {
-        Self::set_default_with_audit(
-            database,
-            expected_revision,
-            group_id,
-            now_ms,
-            MutationAudit::Required(audit),
-        )
-        .await
+    ) -> Result<DefaultGroupCommit, UserGroupRepositoryError> {
+        Self::set_default_write(database, expected_revision, group_id, now_ms).await
     }
 
-    async fn set_default_with_audit(
+    async fn set_default_write(
         database: &DatabaseRuntime,
         expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
-        audit: MutationAudit,
-    ) -> Result<DefaultGroupSetting, UserGroupRepositoryError> {
+    ) -> Result<DefaultGroupCommit, UserGroupRepositoryError> {
         if expected_revision < 0 || now_ms < 0 || group_id.is_some_and(|id| id <= 0) {
             return Err(UserGroupError::InvalidState.into());
         }
@@ -363,57 +300,45 @@ impl UserGroupRepository {
                     ).await?;
                     if valid != 1 { return Err(UserGroupRepositoryError::InvalidDefaultGroup); }
                 }
+                let before = DefaultGroupSetting::try_from(setting).map_err(crate::system_setting::SystemSettingRepositoryError::from)?;
                 let next = write_setting!(conn, setting, expected_revision, now_ms, SystemSettingValue::UserDefaultGroupId(group_id));
                 let policy = DefaultGroupSetting::try_from(next).map_err(crate::system_setting::SystemSettingRepositoryError::from)?;
-                if next == setting { return Ok(policy); }
+                if next == setting { return Ok(DefaultGroupCommit { before, after: policy }); }
 
-                audit.require(OperationKind::DefaultGroupSet, OperationTarget::GroupPolicy {}, Some(policy.revision))?;
-                audit.require_summary(&AuditSummary::GroupPolicy { default_group_id: group_id.map(OperationId::new).transpose().map_err(|_| UserGroupRepositoryError::Inconsistent)? })?;
-                append_mutation_audit!(conn, audit);
-                Ok(policy)
+
+
+
+                Ok(DefaultGroupCommit { before, after: policy })
             })
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn patch_members(
         database: &DatabaseRuntime,
         user_id: i64,
         delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
     ) -> Result<UserMembership, UserGroupRepositoryError> {
-        Self::patch_members_with_audit(
-            database,
-            user_id,
-            delta,
-            now_ms,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::patch_members_write(database, user_id, delta, now_ms)
+            .await
+            .map(|commit| commit.after)
     }
-    pub async fn patch_members_audited(
+
+    pub async fn patch_members_committed(
         database: &DatabaseRuntime,
         user_id: i64,
         delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserMembership, UserGroupRepositoryError> {
-        Self::patch_members_with_audit(
-            database,
-            user_id,
-            delta,
-            now_ms,
-            MutationAudit::Required(audit),
-        )
-        .await
+    ) -> Result<MembershipCommit, UserGroupRepositoryError> {
+        Self::patch_members_write(database, user_id, delta, now_ms).await
     }
-    async fn patch_members_with_audit(
+
+    async fn patch_members_write(
         database: &DatabaseRuntime,
         user_id: i64,
         delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
-        audit: MutationAudit,
-    ) -> Result<UserMembership, UserGroupRepositoryError> {
+    ) -> Result<MembershipCommit, UserGroupRepositoryError> {
         if user_id <= 0 || now_ms < 0 {
             return Err(UserGroupError::InvalidState.into());
         }
@@ -435,17 +360,18 @@ impl UserGroupRepository {
                 if owner!=1 { return Err(UserGroupRepositoryError::UserNotFound(user_id)); }
                 let current=diesel_async::RunQueryDsl::load::<IdRow>(diesel::sql_query("SELECT group_id AS id FROM user_group_member WHERE user_id=$1 ORDER BY group_id").bind::<BigInt,_>(user_id),&mut *conn).await?.into_iter().map(|row|row.id).collect::<Vec<_>>();
                 let group_ids=delta.apply_to(&current)?;
-                if group_ids==current { return Ok(UserMembership{user_id,group_ids}); }
+                let before=UserMembership{user_id,group_ids:current.clone()};
+                if group_ids==current { return Ok(MembershipCommit{before,after:UserMembership{user_id,group_ids}}); }
                 for group in &removes {
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM user_group_member WHERE user_id=$1 AND group_id=$2").bind::<BigInt,_>(user_id).bind::<BigInt,_>(*group),&mut *conn).await?;
                 }
                 for group in &adds {
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_group_member(user_id,group_id) VALUES($1,$2) ON CONFLICT(user_id,group_id) DO NOTHING").bind::<BigInt,_>(user_id).bind::<BigInt,_>(*group),&mut *conn).await?;
                 }
-                audit.require(OperationKind::UserGroupMembersReplace,OperationTarget::User{id:user_id},None)?;
-                audit.require_summary(&AuditSummary::Group{member_count:u32::try_from(group_ids.len()).map_err(|_|UserGroupRepositoryError::Inconsistent)?,rule_count:0})?;
-                append_mutation_audit!(conn,audit);
-                Ok(UserMembership{user_id,group_ids})
+
+
+
+                Ok(MembershipCommit{before,after:UserMembership{user_id,group_ids}})
             })
         })).await
     }

@@ -493,7 +493,7 @@ impl SessionContext {
             }
             let Some(total_tokens) = usage.input_tokens.checked_add(usage.output_tokens) else {
                 self.unified_usage_cache = None;
-                self.record_diagnostic(TransformDiagnosticFact {
+                let fact = TransformDiagnosticFact {
                     sequence: 0,
                     phase: TransformPhase::ResponseObserve,
                     semantic_unit: TransformSemanticUnit::Usage,
@@ -501,7 +501,9 @@ impl SessionContext {
                     action: TransformAction::PassThrough,
                     reason_code: TransformReasonCode::UsageOverflow,
                     safe_summary: None,
-                });
+                };
+                self.record_diagnostic(fact.clone());
+                crate::transform::diagnostics::record_captured_transform_fact(fact);
                 return;
             };
             usage.total_tokens = total_tokens;

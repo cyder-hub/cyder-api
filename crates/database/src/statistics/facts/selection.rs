@@ -34,7 +34,7 @@ impl Builder {
         Ok(self.text(value.as_str().ok_or_else(|| invalid("closed dimension"))?))
     }
 }
-pub(in crate::statistics) const JOINS: &str = "JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN request_record_tool t ON t.request_record_id=r.record_id LEFT JOIN model_version tmv ON tmv.id=t.tool_model_version_id LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id";
+pub(in crate::statistics) const JOINS: &str = "JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN request_record_tool t ON t.request_record_id=r.record_id LEFT JOIN model_version tmv ON tmv.id=t.tool_model_version_id";
 pub(in crate::statistics) struct SourceSelection {
     pub scope: Scope,
     pub primary: String,

@@ -17,6 +17,7 @@ pub(crate) async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>, i64) {
         .delete_provider_credential(provider, key, 1)
         .await
         .unwrap();
+    db.execute_batch("CREATE TRIGGER model_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
     (db, state, provider)
 }
 
@@ -451,6 +452,224 @@ async fn committed_sync_failure_preserves_identity_and_retry_returns_exists() {
             .unwrap()
             .len(),
         1
+    );
+    state.evidence_writer().close_and_drain().await;
+    db.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn selected_import_keeps_one_batch_actual_versions_safe_failed_names_and_noop_counts() {
+    use super::super::{audit_tests::actor, record_tests::records};
+    let (db, state, provider) = fixture("selected-import-results.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let actor = actor(UserOperation::ProviderManagement);
+    state
+        .admin()
+        .model
+        .import_models_audited(
+            &actor,
+            provider,
+            request(&["Created", "Created", "", "bad\nname", " bad "]),
+        )
+        .await
+        .unwrap();
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "MODEL_IMPORT");
+    assert_eq!(rows[0]["result"], "PARTIAL");
+    let items = rows[0]["detail"]["content"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 4);
+    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert_eq!(items[1]["outcome"]["reason"], "BUSINESS_REJECTED");
+    assert!(items[1].get("unresolved_public_name").is_none());
+    assert!(items[2].get("unresolved_public_name").is_none());
+    assert!(!rows[0].to_string().contains("bad\\nname"));
+    let id = items[0]["target"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    let saved = CatalogV2Repository::get_model(state.database(), id)
+        .await
+        .unwrap();
+    let profiles = CatalogV2Repository::list_accounting_profiles(state.database(), Some(id))
+        .await
+        .unwrap();
+    assert_eq!(
+        items[0]["outcome"]["changes"]["versions"][0]["after"],
+        saved.current.id.to_string()
+    );
+    assert_eq!(
+        items[0]["outcome"]["changes"]["versions"][1]["after"],
+        profiles[0].current.id.to_string()
+    );
+    state
+        .admin()
+        .model
+        .import_models_audited(&actor, provider, request(&["Created"]))
+        .await
+        .unwrap();
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["result"], "SUCCESS");
+    let counts = RecordDetail::decode(rows[1]["detail"].to_string().as_bytes())
+        .unwrap()
+        .batch_counts()
+        .unwrap();
+    assert_eq!((counts.modified, counts.noop), (0, 1));
+    db.execute_batch("CREATE TRIGGER selected_import_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").await.unwrap();
+    state
+        .admin()
+        .model
+        .import_models_audited(&actor, provider, request(&["Still-created"]))
+        .await
+        .unwrap();
+    assert_eq!(records(db.database_url()).len(), 2);
+    assert_eq!(
+        CatalogV2Repository::list_models(state.database(), false)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    state.evidence_writer().close_and_drain().await;
+    db.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn selected_import_cancel_has_one_actual_created_item_and_one_known_not_executed_item() {
+    use super::super::{audit_tests::actor, record_tests::records};
+    let (db, state, provider) = fixture("selected-import-cancel.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let gate = state
+        .admin()
+        .model
+        .mutation_runner()
+        .pause_after_models_fence_for_test();
+    let captured = state.clone();
+    let response = tokio::spawn(async move {
+        captured
+            .admin()
+            .model
+            .import_models_audited(
+                &actor(UserOperation::ProviderManagement),
+                provider,
+                request(&["started", "not-started"]),
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_reached())
+        .await
+        .unwrap();
+    assert!(records(db.database_url()).is_empty());
+    response.abort();
+    assert!(response.await.unwrap_err().is_cancelled());
+    gate.resume();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while records(db.database_url()).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"], "PARTIAL");
+    let items = &rows[0]["detail"]["content"]["items"];
+    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert!(items[0]["target"]["id"].is_string());
+    assert_eq!(items[1]["outcome"]["reason"], "CANCELLED_BEFORE_EXECUTION");
+    assert!(items[1]["target"]["id"].is_null());
+    assert_eq!(items[1]["unresolved_public_name"], "not-started");
+    assert_eq!(
+        CatalogV2Repository::list_models(state.database(), false)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    state.evidence_writer().close_and_drain().await;
+    db.runtime().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn selected_import_committed_cache_failure_keeps_actual_identity_and_versions() {
+    use super::super::{audit_tests::actor, record_tests::records};
+    use crate::service::{
+        cache::{
+            repository::{InjectedCacheOperation, SwitchableCacheRepository},
+            types::CacheModelsCatalog,
+        },
+        catalog::CatalogService,
+    };
+    let (db, state, provider) = fixture("selected-import-committed-sync.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+    let mut catalog = CatalogService::new(db.runtime(), true).await;
+    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = Arc::new(catalog);
+    catalog.get_models_catalog().await.unwrap();
+    let service = ModelAdminService::new(Arc::new(AdminMutationRunner::new(catalog.clone())));
+    cache.fail(InjectedCacheOperation::Set);
+    let response = service
+        .import_models_audited(
+            &actor(UserOperation::ProviderManagement),
+            provider,
+            request(&["committed-selected"]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.results[0].status,
+        ImportModelStatus::CommittedSyncFailed
+    );
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"], "SUCCESS");
+    let item = &rows[0]["detail"]["content"]["items"][0];
+    assert_eq!(
+        item["outcome"]["post_commit_failure"],
+        "CACHE_SYNCHRONIZATION_FAILED"
+    );
+    assert_eq!(
+        item["target"]["id"],
+        response.results[0].model_id.unwrap().to_string()
+    );
+    assert_eq!(
+        item["outcome"]["changes"]["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let saved =
+        CatalogV2Repository::get_model(state.database(), response.results[0].model_id.unwrap())
+            .await
+            .unwrap();
+    assert_eq!(
+        item["outcome"]["changes"]["versions"][0]["after"],
+        saved.current.id.to_string()
+    );
+    cache.fail(InjectedCacheOperation::None);
+    catalog.get_models_catalog().await.unwrap();
+    service
+        .import_models_audited(
+            &actor(UserOperation::ProviderManagement),
+            provider,
+            request(&["committed-selected"]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(records(db.database_url()).len(), 2);
+    assert_eq!(
+        records(db.database_url())[1]["detail"]["content"]["items"][0]["outcome"]["outcome"],
+        "NOOP"
     );
     state.evidence_writer().close_and_drain().await;
     db.runtime().close_and_drain().await;

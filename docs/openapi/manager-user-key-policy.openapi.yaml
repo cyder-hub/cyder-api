@@ -10,11 +10,10 @@ security:
 x-cyder-default-cache-control: no-store
 x-cyder-roles: [admin]
 x-cyder-operation-audit:
-  actor: current verified admin session authorized for KeyPolicyManagement
-  transaction: lock the singleton with credential commands; append KEY_POLICY_UPDATE with the actual revision and max_keys in the same durable transaction
-  failure: initial audit failure rolls back the limit and revision; a stale CAS does not claim COMMITTED
-  runtime: the database policy is authoritative for later Key commands; after commit append the known synchronization stage
-  exclusion: ordinary reads and personal Key commands do not become global policy audit
+  actor: Current verified administrator authorized for KeyPolicyManagement.
+  result: A real limit change attempts one independent KEY_POLICY_UPDATE result with the actual before/after limit. Logging failure cannot roll back policy or revision.
+  ownership: The existing singleton transaction and database policy remain authoritative for credential commands.
+  exclusion: Unchanged mutation, ordinary reads and personal Key commands create no policy record.
 paths:
   /api/admin/user-key-policy:
     get:

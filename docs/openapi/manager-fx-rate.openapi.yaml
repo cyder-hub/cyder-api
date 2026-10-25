@@ -16,11 +16,11 @@ x-cyder-admin-errors:
   '403': authenticated User lacks the required operation permission or action approval
 x-cyder-roles: [admin, manager]
 x-cyder-operation-audit:
-  actor: current verified browser session and fixed PricingManagement route permission
-  transaction: business writes and initial COMMITTED append share one database transaction
-  failure: closed FAILED or DENIED attempts contain no input body, names, descriptions or reasons
-  noop: no fictitious COMMITTED for a manual FX replay or unchanged automatic source settings
-  history: retained price, FX and CostFact facts are not rewritten by operation audit
+  actor: Current verified browser session and fixed PricingManagement permission.
+  result: Selected mutations attempt one independent best-effort result after actual business completion; logging failure cannot roll back work or change the response.
+  content: Typed actual changes and exact immutable versions or financial references, with no copied money, private reason, whole DTO or arbitrary error.
+  exclusions: Ordinary queries, previews, explicit or automatic network FX refresh and ordinary unchanged mutations create no record. Manual FX replay creates no duplicate.
+  history: Retained pricing, FX and request financial facts are never rewritten by operation logging.
 paths:
   /api/admin/fx-rates/status:
     get:
@@ -83,7 +83,7 @@ paths:
   /api/admin/fx-rates/manual:
     post:
       operationId: recordManualFxRate
-      description: Accepts only a fixed USD to CNY rate and a required expected revision/fact pair. An already complete target returns unchanged before CAS; another change requires both expected values to match. It appends at most one immutable fact and disables automatic refresh in the same audited transaction. No client operation id or currency selector is accepted.
+      description: Accepts only a fixed USD to CNY rate and a required expected revision/fact pair. An already complete target returns unchanged before CAS; another change requires both expected values to match. It appends at most one immutable fact and disables automatic refresh in the same business transaction. No client operation id or currency selector is accepted.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1526]
       requestBody:
         required: true
@@ -100,7 +100,7 @@ paths:
   /api/admin/fx-rates/automatic-source:
     put:
       operationId: configureAutomaticFxSource
-      description: Changes the shared automatic flag using the complete expected setting revision/fact pair. Only a real flag change advances its revision; an unchanged complete target returns without fetching. Enabling owns one immediate single-flight refresh. Configuration COMMITTED and its runtime synchronization precede a separate durable FX_REFRESH STARTED barrier. If that barrier is unavailable, no refresh is dispatched and the saved configuration is returned as code 1527; do not replay it.
+      description: Changes the shared automatic flag using the complete expected setting revision/fact pair. Only a real flag change advances its revision; an unchanged complete target returns without fetching. Enabling owns one immediate single-flight refresh. The configuration commit and synchronization retain their business owner. An immediate follow-up failure can return saved configuration as code 1527; read current state before another command. No operation-log admission barrier exists.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1522, 1524, 1526, 1527]
       requestBody:
         required: true
@@ -123,7 +123,7 @@ paths:
   /api/admin/fx-rates/refresh:
     post:
       operationId: refreshFxRates
-      description: Attempts one immediate refresh after durable STARTED operation admission. Disabled sources return DISABLED without network access; an existing refresh returns a stable conflict. Known execution outcomes are appended; interruption or uncertain persistence stays UNKNOWN. Audit settlement never repeats the refresh.
+      description: Attempts one immediate refresh through the existing single-flight owner. Disabled sources return DISABLED without network access; an existing refresh returns a stable conflict. No management record, audit admission, startup settlement or automatic command replay is added. Retained effective facts remain authoritative.
       x-cyder-error-codes: [1100, 1410, 1411, 1414, 1525, 1526]
       responses:
         "200": { $ref: "#/components/responses/FxRefreshSuccess" }

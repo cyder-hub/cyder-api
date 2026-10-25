@@ -59,7 +59,6 @@ pub(crate) enum RecordingComponent {
     Cost,
     Governance,
     Transform,
-    Operations,
 }
 
 impl RecordingComponent {
@@ -72,7 +71,6 @@ impl RecordingComponent {
             Self::Cost => "cost",
             Self::Governance => "governance",
             Self::Transform => "transform",
-            Self::Operations => "operations",
         }
     }
 }

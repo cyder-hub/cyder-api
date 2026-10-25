@@ -17,7 +17,7 @@ use cyder_domain::{
     fx::{FxRatio, v2::FxFactCandidateV2},
     user::UserOperation,
 };
-use diesel::{QueryableByName, sql_types::Text};
+use diesel::{QueryableByName, sql_types::BigInt};
 use reqwest::Client;
 use std::sync::{
     Arc,
@@ -41,13 +41,19 @@ impl FxRateFetcher for BlockingFetcher {
     }
 }
 #[derive(QueryableByName)]
-struct Row {
-    #[diesel(sql_type=Text)]
-    phase: String,
+struct Count {
+    #[diesel(sql_type = BigInt)]
+    value: i64,
 }
-fn phases(url: &str, kind: &str) -> Vec<String> {
-    let mut c = cyder_database::test_support::SqliteFixtureConnection::connect(url).unwrap();
-    c.load_with_text::<Row>("SELECT s.phase FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.operation_kind=? AND json_extract(a.root_payload,'$.summary.kind')!='ATTEMPT' ORDER BY a.id,s.sequence",kind).unwrap().into_iter().map(|r|r.phase).collect()
+fn record_count(url: &str) -> i64 {
+    cyder_database::test_support::SqliteFixtureConnection::connect(url)
+        .unwrap()
+        .get_result::<Count>("SELECT COUNT(*) AS value FROM operation_audit")
+        .unwrap()
+        .value
+}
+async fn fail_log(db: &cyder_database::TestDatabase) {
+    db.execute_batch("CREATE TRIGGER fx_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic operation log failure'); END;").await.unwrap();
 }
 fn fetcher(fail: bool) -> Arc<BlockingFetcher> {
     let d = NaiveDate::from_ymd_opt(2026, 10, 21).unwrap();
@@ -68,17 +74,20 @@ fn fetcher(fail: bool) -> Arc<BlockingFetcher> {
         },
     })
 }
-async fn wait_finished(url: &str) {
+async fn wait_finished(fx: &FxRateService) {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if phases(url, "FX_REFRESH").len() == 2 {
+            let state = fx.state().await.unwrap();
+            if state.refresh.last_error_code().is_some()
+                || state.refresh.last_success_at().is_some()
+            {
                 return;
             }
             tokio::task::yield_now().await;
         }
     })
     .await
-    .expect("durable FX execution completion receipt")
+    .expect("actual FX refresh result becomes observable")
 }
 
 async fn contract(cancel: bool) {
@@ -88,6 +97,7 @@ async fn contract(cancel: bool) {
         "phase2-fx-audit-followup.sqlite"
     })
     .await;
+    fail_log(&db).await;
     let provider = fetcher(cancel);
     let fx = Arc::new(FxRateService::with_fetcher(
         db.runtime(),
@@ -136,16 +146,17 @@ async fn contract(cancel: bool) {
     )
     .await
     .unwrap();
-    assert_eq!(
-        phases(db.database_url(), "FX_SOURCE_CONFIGURE"),
-        ["COMMITTED", "RUNTIME_SYNCHRONIZED"]
-    );
-    assert_eq!(phases(db.database_url(), "FX_REFRESH"), ["STARTED"]);
+    let saved = fx.state().await.unwrap();
+    assert!(saved.control.automatic_enabled());
+    assert_eq!(saved.control.pair().revision(), expected + 1);
+    assert_eq!(saved.control.current().unwrap().id(), fact_id);
+    assert!(saved.refresh.last_attempt_at().is_some());
+    assert_eq!(record_count(db.database_url()), 0);
     if cancel {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         provider.release.add_permits(1);
-        wait_finished(db.database_url()).await;
+        wait_finished(&fx).await;
     } else {
         provider.release.add_permits(1);
         assert!(
@@ -173,11 +184,7 @@ async fn contract(cancel: bool) {
         }
     );
     assert!(state.refresh.last_success_at().is_none());
-    wait_finished(db.database_url()).await;
-    assert_eq!(
-        phases(db.database_url(), "FX_REFRESH"),
-        ["STARTED", if cancel { "FAILED" } else { "UNKNOWN" }]
-    );
+    wait_finished(&fx).await;
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     if !cancel {
         db.execute_batch("DROP TRIGGER fx_followup_fault;")
@@ -196,9 +203,11 @@ async fn cancelled_fx_configuration_finishes_its_owned_followup_and_preserves_sa
 }
 
 #[tokio::test]
-async fn unavailable_followup_start_keeps_configuration_saved_and_never_calls_fx_provider() {
-    let db = current_database("phase2-fx-followup-admission.sqlite").await;
+async fn unavailable_operation_log_does_not_block_fx_fetch_or_change_success() {
+    let db = current_database("phase3-fx-log-independent.sqlite").await;
+    fail_log(&db).await;
     let provider = fetcher(false);
+    provider.release.add_permits(1);
     let fx = Arc::new(FxRateService::with_fetcher(
         db.runtime(),
         Arc::new(Client::new()),
@@ -211,7 +220,6 @@ async fn unavailable_followup_start_keeps_configuration_saved_and_never_calls_fx
         CatalogService::new(db.runtime(), true).await,
     )));
     let service = FxRateAdminService::new(runner, fx.clone());
-    db.execute_batch("CREATE TRIGGER fx_admission_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.phase='STARTED' BEGIN SELECT RAISE(ABORT,'controlled FX admission failure'); END;").await.unwrap();
     let result = service
         .configure_automatic_source_audited(
             &actor(UserOperation::PricingManagement),
@@ -221,23 +229,22 @@ async fn unavailable_followup_start_keeps_configuration_saved_and_never_calls_fx
                 enabled: true,
             },
         )
-        .await;
-    assert!(
-        matches!(result,Err(FxRateAdminError::CommittedSourceUnavailable{pair}) if pair.revision()==2 && pair.current_fact_id().is_none())
+        .await
+        .unwrap();
+    assert_eq!(
+        result.outcome,
+        crate::service::admin::fx_rate::FxRefreshResultKind::Succeeded
     );
     let saved = fx.state().await.unwrap();
     assert!(saved.control.automatic_enabled());
     assert_eq!(saved.control.pair().revision(), 2);
-    assert!(saved.control.current().is_none());
-    assert_eq!(saved.refresh, Default::default());
-    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-    assert!(phases(db.database_url(), "FX_REFRESH").is_empty());
     assert_eq!(
-        phases(db.database_url(), "FX_SOURCE_CONFIGURE"),
-        ["COMMITTED", "RUNTIME_SYNCHRONIZED"]
+        saved.control.current().unwrap().candidate().source(),
+        cyder_domain::fx::v2::FxSourceV2::Ecb
     );
-    db.execute_batch("DROP TRIGGER fx_admission_fault;")
-        .await
-        .unwrap();
+    assert!(saved.refresh.last_success_at().is_some());
+    assert!(saved.refresh.last_error_code().is_none());
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(record_count(db.database_url()), 0);
     db.runtime().close_and_drain().await;
 }

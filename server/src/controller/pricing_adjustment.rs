@@ -285,7 +285,10 @@ mod tests {
         insert(&db, 25100, now - 60_000, now + 60_000).await;
         let held = state.catalog().begin_pricing_write().await;
         let service = state.admin().rate_card.clone();
-        let mut stop = Box::pin(service.stop_adjustment(25100));
+        let actor = crate::service::admin::model::audit_tests::actor(
+            cyder_domain::user::UserOperation::PricingManagement,
+        );
+        let mut stop = Box::pin(service.stop_adjustment_audited(&actor, 25100));
         assert!(futures::poll!(stop.as_mut()).is_pending());
         let observed = chrono::Utc::now().timestamp_millis();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {

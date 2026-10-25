@@ -2,7 +2,7 @@
 mod fixture;
 use cyder_database::{
     TestDatabase,
-    user::{CreateUserInput, UserRepository},
+    user::UserRepository,
     user_group::{GroupDraft, UserGroupRepository as Groups, UserGroupRepositoryError},
 };
 use cyder_domain::{
@@ -26,20 +26,15 @@ fn draft(name: &str, enabled: bool, rules: Vec<GroupModelRule>) -> GroupDraft {
     }
 }
 async fn user(db: &TestDatabase) -> i64 {
-    UserRepository::create_source28_with_account(
+    cyder_database::user_auth::UserAuthRepository::create_user(
         &db.runtime(),
-        CreateUserInput {
-            username: "group_owner".into(),
-            nickname: "Group Owner".into(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: NOW,
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
+            username:"group_owner".into(), nickname:"Group Owner".into(),currency:AccountCurrency::Usd,
+            opening_balance:ManagerAmountMicros::try_new(0).unwrap(),
+            password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+            credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:NOW,
         },
-    )
-    .await
-    .unwrap()
-    .user
-    .id()
+    ).await.unwrap().user_id
 }
 async fn concurrent_deltas(db: TestDatabase) {
     let runtime = db.runtime();
@@ -82,10 +77,9 @@ async fn concurrent_deltas(db: TestDatabase) {
         before
     );
     assert_eq!(
-        UserRepository::get_retiring_source28(&runtime, owner)
+        UserRepository::get_root(&runtime, owner)
             .await
             .unwrap()
-            .user
             .revision(),
         0
     );
@@ -303,17 +297,18 @@ macro_rules! paired {
     ($s:ident,$p:ident,$f:ident) => {
         #[tokio::test]
         async fn $s() {
-            $f(
-                TestDatabase::new_sqlite_phase1_for_test(concat!(stringify!($s), ".sqlite"), NOW)
-                    .await,
-            )
-            .await;
+            $f(TestDatabase::new_sqlite_default(concat!(stringify!($s), ".sqlite")).await).await;
         }
         #[tokio::test]
         #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
         async fn $p() {
             let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-            $f(TestDatabase::new_postgres_phase1_for_test(&url, NOW).await).await;
+            TestDatabase::reset_dedicated_postgres17_schema(
+                &url,
+                "cyder_database_refactor_phase1_test",
+                "postgres",
+            );
+            $f(TestDatabase::new_postgres(&url).await).await;
         }
     };
 }
@@ -339,7 +334,12 @@ paired!(sqlite_selector, postgres17_selector, selector_is_six_fields);
 async fn postgres17_rules_and_members_do_not_use_the_default_setting_as_a_global_lock() {
     use diesel::{Connection, connection::SimpleConnection};
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-    let db = TestDatabase::new_postgres_phase1_for_test(&url, NOW).await;
+    TestDatabase::reset_dedicated_postgres17_schema(
+        &url,
+        "cyder_database_refactor_phase1_test",
+        "postgres",
+    );
+    let db = TestDatabase::new_postgres(&url).await;
     let runtime = db.runtime();
     let owner = user(&db).await;
     let group = Groups::create(&runtime, draft("Independent", true, vec![]), NOW)
@@ -376,111 +376,203 @@ async fn postgres17_rules_and_members_do_not_use_the_default_setting_as_a_global
     runtime.close_and_drain().await;
 }
 
-async fn member_audit_is_atomic_and_has_no_global_revision(db: TestDatabase) {
-    use cyder_database::operation_audit::DatabaseMutationAudit;
-    use cyder_domain::operation_audit::*;
+async fn member_insert_fault(db: &TestDatabase, table: &str, enabled: bool) {
+    assert!(matches!(table, "operation_audit" | "user_group_member"));
+    let name = format!("phase3_fail_{table}");
+    let sql = match (db.backend(), enabled) {
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, true) => format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END;"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, false) => {
+            format!("DROP TRIGGER {name};")
+        }
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, true) => format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic insert failure'; END $$; CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}();"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, false) => {
+            format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();")
+        }
+    };
+    db.execute_batch(sql).await.unwrap();
+}
+async fn member_log_failure_and_business_rollback(db: TestDatabase) {
     let runtime = db.runtime();
     let owner = user(&db).await;
-    let group = Groups::create(&runtime, draft("Audited", true, vec![]), NOW)
+    let a = Groups::create(&runtime, draft("A", true, vec![]), NOW)
+        .await
+        .unwrap()
+        .state
+        .id;
+    let b = Groups::create(&runtime, draft("B", true, vec![]), NOW)
+        .await
+        .unwrap()
+        .state
+        .id;
+    let revisions = fixture::rows(
+        &db,
+        "SELECT setting_key||':'||CAST(revision AS TEXT) AS value FROM system_setting ORDER BY setting_key",
+    );
+    member_insert_fault(&db, "operation_audit", true).await;
+    Groups::patch_members(&runtime, owner, delta(vec![a], vec![]), NOW + 1)
         .await
         .unwrap();
-    let audit = || {
-        DatabaseMutationAudit::new(
-            AuditedOperation::new(
-                OperationId::new(901).unwrap(),
-                OperationActor::from_verified_identity(
-                    cyder_domain::user::UserIdentity::try_new(91, "synthetic_manager").unwrap(),
-                    cyder_domain::user::UserRole::Manager,
-                )
-                .unwrap(),
-                OperationKind::UserGroupMembersReplace,
-                OperationTarget::User { id: owner },
-                AuditSummary::Group {
-                    member_count: 1,
-                    rule_count: 0,
-                },
-                NOW + 1,
-                None,
-                OperationLinks::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
-    let fail = match db.backend() {
-        cyder_database::runtime::DatabaseBackendKind::Sqlite => {
-            "CREATE TRIGGER phase1_member_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END;"
-        }
-        cyder_database::runtime::DatabaseBackendKind::Postgres => {
-            "CREATE FUNCTION phase1_member_audit_fault_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER phase1_member_audit_fault BEFORE INSERT ON operation_audit_stage FOR EACH ROW EXECUTE FUNCTION phase1_member_audit_fault_fn();"
-        }
-    };
-    db.execute_batch(fail).await.unwrap();
-    assert!(
-        Groups::patch_members_audited(
-            &runtime,
-            owner,
-            delta(vec![group.state.id], vec![]),
-            NOW + 1,
-            audit()
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        Groups::membership(&runtime, owner)
-            .await
-            .unwrap()
-            .group_ids
-            .is_empty()
-    );
-    assert_eq!(
-        fixture::rows(
-            &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit WHERE id=901"
-        ),
-        ["0"]
-    );
-    let undo = match db.backend() {
-        cyder_database::runtime::DatabaseBackendKind::Sqlite => {
-            "DROP TRIGGER phase1_member_audit_fault;"
-        }
-        cyder_database::runtime::DatabaseBackendKind::Postgres => {
-            "DROP TRIGGER phase1_member_audit_fault ON operation_audit_stage; DROP FUNCTION phase1_member_audit_fault_fn();"
-        }
-    };
-    db.execute_batch(undo).await.unwrap();
-    Groups::patch_members_audited(
-        &runtime,
-        owner,
-        delta(vec![group.state.id], vec![]),
-        NOW + 1,
-        audit(),
-    )
-    .await
-    .unwrap();
     assert_eq!(
         Groups::membership(&runtime, owner).await.unwrap().group_ids,
-        [group.state.id]
+        [a]
+    );
+    member_insert_fault(&db, "user_group_member", true).await;
+    assert!(
+        Groups::patch_members(&runtime, owner, delta(vec![b], vec![a]), NOW + 2)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        Groups::membership(&runtime, owner).await.unwrap().group_ids,
+        [a]
+    );
+    member_insert_fault(&db, "user_group_member", false).await;
+    Groups::patch_members(&runtime, owner, delta(vec![b], vec![a]), NOW + 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        Groups::membership(&runtime, owner).await.unwrap().group_ids,
+        [b]
     );
     assert_eq!(
         fixture::rows(
             &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit WHERE id=901 AND revision IS NULL"
+            "SELECT setting_key||':'||CAST(revision AS TEXT) AS value FROM system_setting ORDER BY setting_key"
         ),
-        ["1"]
+        revisions
+    );
+    assert_eq!(
+        UserRepository::get_root(&runtime, owner)
+            .await
+            .unwrap()
+            .revision(),
+        0
     );
     assert_eq!(
         fixture::rows(
             &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit_stage WHERE operation_id=901"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
         ),
-        ["1"]
+        ["0"]
     );
     runtime.close_and_drain().await;
 }
 paired!(
-    sqlite_member_audit_atomic,
-    postgres17_member_audit_atomic,
-    member_audit_is_atomic_and_has_no_global_revision
+    sqlite_member_log_failure_business_rollback,
+    postgres17_member_log_failure_business_rollback,
+    member_log_failure_and_business_rollback
+);
+
+async fn selected_commit_values_and_setting_cascades(db: TestDatabase) {
+    let runtime = db.runtime();
+    let owner = user(&db).await;
+    let first = Groups::create(&runtime, draft("Selected", true, vec![]), NOW)
+        .await
+        .unwrap();
+    let initial = cyder_database::system_setting::SystemSettingRepository::get(
+        &runtime,
+        cyder_domain::system_setting::SystemSettingKey::UserDefaultGroupId,
+    )
+    .await
+    .unwrap();
+    let default =
+        Groups::set_default_committed(&runtime, initial.revision(), Some(first.state.id), NOW + 1)
+            .await
+            .unwrap();
+    assert_eq!(default.before.default_group_id, None);
+    assert_eq!(default.after.default_group_id, Some(first.state.id));
+    let noop = Groups::set_default_committed(
+        &runtime,
+        default.after.revision,
+        Some(first.state.id),
+        NOW + 2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(noop.before, noop.after);
+    let member = Groups::patch_members_committed(
+        &runtime,
+        owner,
+        delta(vec![first.state.id], vec![]),
+        NOW + 3,
+    )
+    .await
+    .unwrap();
+    assert!(member.before.group_ids.is_empty());
+    assert_eq!(member.after.group_ids, [first.state.id]);
+    let no_member = Groups::patch_members_committed(
+        &runtime,
+        owner,
+        delta(vec![first.state.id], vec![]),
+        NOW + 4,
+    )
+    .await
+    .unwrap();
+    assert_eq!(no_member.before, no_member.after);
+    let disabled = Groups::update_committed(
+        &runtime,
+        first.state.id,
+        0,
+        draft("Disabled", false, vec![]),
+        NOW + 5,
+    )
+    .await
+    .unwrap();
+    assert_eq!(disabled.before.as_ref(), Some(&first));
+    assert_eq!(disabled.after.state.name, "Disabled");
+    assert!(disabled.default_cleared);
+    let enabled = Groups::update_committed(
+        &runtime,
+        first.state.id,
+        disabled.after.state.revision,
+        draft("Enabled", true, vec![]),
+        NOW + 6,
+    )
+    .await
+    .unwrap();
+    assert_eq!(enabled.before.as_ref(), Some(&disabled.after));
+    assert!(!enabled.default_cleared);
+    let selected = Groups::set_default_committed(
+        &runtime,
+        default.after.revision + 1,
+        Some(first.state.id),
+        NOW + 7,
+    )
+    .await
+    .unwrap();
+    assert_eq!(selected.before.default_group_id, None);
+    let deleted = Groups::delete_committed(
+        &runtime,
+        first.state.id,
+        enabled.after.state.revision,
+        NOW + 8,
+    )
+    .await
+    .unwrap();
+    assert!(deleted.state.deleted_at.is_some());
+    assert!(deleted.default_cleared);
+    // Later state changes do not overwrite the command's adopted before/after values.
+    assert_eq!(default.after.default_group_id, Some(first.state.id));
+    assert_eq!(disabled.before.as_ref().unwrap().state.name, "Selected");
+    assert_eq!(disabled.after.state.name, "Disabled");
+    let removed = Groups::patch_members_committed(
+        &runtime,
+        owner,
+        delta(vec![], vec![first.state.id]),
+        NOW + 9,
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed.before.group_ids, [first.state.id]);
+    assert!(removed.after.group_ids.is_empty());
+    runtime.close_and_drain().await;
+}
+paired!(
+    sqlite_selected_commit_values,
+    postgres17_selected_commit_values,
+    selected_commit_values_and_setting_cascades
 );

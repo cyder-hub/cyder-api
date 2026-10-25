@@ -69,6 +69,7 @@ def validate_migration_files(backend: str) -> None:
         "2026-10-12-090000_facts_only_queries",
         "2026-10-14-120000_database_refactor_phase1",
         "2026-10-20-120000_database_refactor_phase2",
+        "2026-10-22-120000_database_refactor_phase3",
     ]
     assert actual == [folder for _, folder in MIGRATIONS] + current_tails
     for folder in current_tails:

@@ -254,12 +254,9 @@ paired!(
     lifecycle
 );
 
-async fn referenced_and_audit_rollback(db: TestDatabase) {
-    use cyder_database::{cost_v7::PreparedCostFactV7, operation_audit::DatabaseMutationAudit};
-    use cyder_domain::{
-        cost::rating::{v4::FrozenPricingAdjustmentV2, v7::*},
-        operation_audit::*,
-    };
+async fn referenced_and_independent_log(db: TestDatabase) {
+    use cyder_database::cost_v7::PreparedCostFactV7;
+    use cyder_domain::cost::rating::{v4::FrozenPricingAdjustmentV2, v7::*};
     let initial = cost_fixture::setup(&db, false).await;
     let mut component = initial.components()[0].clone();
     if let FrozenComponentPricingV2::Ready(price) = &mut component.pricing {
@@ -302,60 +299,28 @@ async fn referenced_and_audit_rollback(db: TestDatabase) {
     Repo::insert_adjustment(&db, adjustment(24201, NOW + 2000, NOW + 3000))
         .await
         .unwrap();
-    let audit = |id, kind, target, factor, time| {
-        DatabaseMutationAudit::new(
-            AuditedOperation::new(
-                OperationId::new(id).unwrap(),
-                OperationActor::from_verified_identity(
-                    cyder_domain::user::UserIdentity::try_new(91, "synthetic_manager").unwrap(),
-                    cyder_domain::user::UserRole::Manager,
-                )
-                .unwrap(),
-                kind,
-                OperationTarget::PricingAdjustment {
-                    model_id: 22,
-                    id: target,
-                },
-                AuditSummary::Pricing {
-                    version_id: None,
-                    factor_ppm: Some(factor),
-                    currency: None,
-                    effective_from: Some(time),
-                },
-                NOW,
-                None,
-                OperationLinks::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
-    let fault = match db.backend() {
+    let log_fault = match db.backend() {
         DatabaseBackendKind::Sqlite => {
-            "CREATE TRIGGER adjustment_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END;"
+            "CREATE TRIGGER adjustment_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;"
         }
         DatabaseBackendKind::Postgres => {
-            "CREATE FUNCTION adjustment_audit_fault_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER adjustment_audit_fault BEFORE INSERT ON operation_audit_stage FOR EACH ROW EXECUTE FUNCTION adjustment_audit_fault_fn();"
+            "CREATE FUNCTION adjustment_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER adjustment_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION adjustment_log_fault();"
         }
     };
-    db.execute_batch(fault).await.unwrap();
-    let failure = Repo::stop_adjustment_audited(
-        &db,
-        24200,
-        cost_fixture::AT,
-        audit(
-            24900,
-            OperationKind::PricingAdjustmentStop,
-            24200,
-            500_000,
-            cost_fixture::AT,
-        ),
-    )
-    .await
-    .unwrap_err();
+    db.execute_batch(log_fault).await.unwrap();
+    let business_fault = match db.backend() {
+        DatabaseBackendKind::Sqlite => {
+            "CREATE TRIGGER adjustment_stop_fault BEFORE UPDATE ON pricing_adjustment BEGIN SELECT RAISE(ABORT, 'synthetic stop failure'); END;"
+        }
+        DatabaseBackendKind::Postgres => {
+            "CREATE FUNCTION adjustment_stop_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic stop failure'; END $$; CREATE TRIGGER adjustment_stop_fault BEFORE UPDATE ON pricing_adjustment FOR EACH ROW EXECUTE FUNCTION adjustment_stop_fault();"
+        }
+    };
+    db.execute_batch(business_fault).await.unwrap();
     assert!(
-        format!("{failure:?}").contains("synthetic audit failure"),
-        "{failure:?}"
+        Repo::stop_adjustment(&db, 24200, cost_fixture::AT)
+            .await
+            .is_err()
     );
     assert_eq!(
         fixture::rows(
@@ -364,48 +329,42 @@ async fn referenced_and_audit_rollback(db: TestDatabase) {
         ),
         vec!["NULL"]
     );
-    let failure = Source28AdjustmentRepository::delete_adjustment_audited(
-        &db,
-        24201,
-        NOW,
-        audit(
-            24901,
-            OperationKind::PricingAdjustmentDelete,
-            24201,
-            500_000,
-            NOW + 2000,
+    let drop_fault = match db.backend() {
+        DatabaseBackendKind::Sqlite => "DROP TRIGGER adjustment_stop_fault;",
+        DatabaseBackendKind::Postgres => {
+            "DROP TRIGGER adjustment_stop_fault ON pricing_adjustment; DROP FUNCTION adjustment_stop_fault();"
+        }
+    };
+    db.execute_batch(drop_fault).await.unwrap();
+    Repo::stop_adjustment(&db, 24200, cost_fixture::AT)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture::rows(
+            &db,
+            "SELECT CAST(stopped_at AS TEXT) AS value FROM pricing_adjustment WHERE id=24200"
         ),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        format!("{failure:?}").contains("synthetic audit failure"),
-        "{failure:?}"
+        vec![cost_fixture::AT.to_string()]
     );
-    let new = adjustment(24202, NOW + 4000, NOW + 5000);
-    let failure = Repo::insert_adjustment_audited(
-        &db,
-        new,
-        audit(
-            24902,
-            OperationKind::PricingAdjustmentCreate,
-            24202,
-            500_000,
-            NOW + 4000,
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        format!("{failure:?}").contains("synthetic audit failure"),
-        "{failure:?}"
-    );
+    Source28AdjustmentRepository::delete_adjustment(&db, 24201, NOW)
+        .await
+        .unwrap();
+    Repo::insert_adjustment(&db, adjustment(24202, NOW + 4000, NOW + 5000))
+        .await
+        .unwrap();
     assert_eq!(
         fixture::rows(
             &db,
             "SELECT CAST(id AS TEXT) AS value FROM pricing_adjustment WHERE id IN (24201,24202) ORDER BY id"
         ),
-        vec!["24201"]
+        vec!["24202"]
+    );
+    assert_eq!(
+        fixture::rows(
+            &db,
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM cost_component WHERE pricing_adjustment_id=24200"
+        ),
+        vec!["1"]
     );
     assert_eq!(
         fixture::rows(
@@ -417,7 +376,7 @@ async fn referenced_and_audit_rollback(db: TestDatabase) {
     db.runtime().close_and_drain().await;
 }
 paired!(
-    sqlite_phase1_adjustment_references_audit,
-    postgres17_phase1_adjustment_references_audit,
-    referenced_and_audit_rollback
+    sqlite_phase1_adjustment_references_and_independent_logging,
+    postgres17_phase1_adjustment_references_and_independent_logging,
+    referenced_and_independent_log
 );

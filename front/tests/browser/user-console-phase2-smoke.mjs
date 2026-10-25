@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Current29 product/router/UI and real Chrome; source28 cutover identities are private fixtures.
+// Current30 product/router/UI and real Chrome; source28 cutover identities are private fixtures.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";

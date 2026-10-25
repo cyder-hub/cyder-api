@@ -14,8 +14,7 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
     };
     use bytes::Bytes;
     use cyder_domain::request_evidence::{
-        RequestRecordId,
-        v22::{RequestArtifactV22, TerminalRecordV22},
+        RequestRecordId, v22::RequestArtifactV22, v23::TerminalRecordV23,
     };
     let database =
         cyder_database::TestDatabase::new_sqlite_default("phase1-artifact-cleanup.sqlite").await;
@@ -65,13 +64,13 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
     // Native request facts use a controlled 100..110 clock. Object mtime and
     // the orphan-grace checks below use the actual storage clock independently.
     use cyder_database::{
-        terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
-        test_support::phase2_terminal,
+        terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
+        test_support::phase3_terminal,
     };
     use cyder_domain::cost::accounting::AccountingMode;
-    phase2_terminal::seed(&database, AccountingMode::CostOnly, false).await;
+    phase3_terminal::seed(&database, AccountingMode::CostOnly, false).await;
     let (referenced, reference_ownership) = captures.remove(1);
-    let value = phase2_terminal::input(1001, AccountingMode::CostOnly, None);
+    let value = phase3_terminal::input(1001, AccountingMode::CostOnly, None);
     let mut graph = value.terminal().input().clone();
     graph.artifacts = vec![
         RequestArtifactV22::from_capture(
@@ -81,13 +80,12 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
         )
         .unwrap(),
     ];
-    TerminalStoreV22::persist(
+    TerminalStoreV23::persist(
         &database,
-        TerminalRequestInputV22::new(
-            TerminalRecordV22::try_new(graph).unwrap(),
+        TerminalRequestInputV23::new(
+            TerminalRecordV23::try_new(graph).unwrap(),
             value.usage().clone(),
             value.pricing().cloned().map(Box::new),
-            None,
             None,
         ),
     )

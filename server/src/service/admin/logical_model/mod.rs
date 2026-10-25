@@ -1,8 +1,8 @@
-use super::audit::{MutationCommandActor, PreparedMutationAudit, audited_repository_write};
-use crate::service::operation_audit::VerifiedOperationActor;
-use cyder_domain::operation_audit::{
-    AuditSummary, OperationId, OperationKind, OperationLinks, OperationTarget,
+use crate::service::operation_audit::{
+    CommittedChanges, ResultFailure, ResultRecord, VerifiedOperationActor,
 };
+use cyder_domain::operation_audit::records::*;
+use cyder_domain::user::UserOperation;
 use std::sync::Arc;
 
 use cyder_database::{
@@ -29,6 +29,8 @@ use super::mutation::{AdminModelsCatalogWriter, AdminMutationRunner};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LogicalModelAdminError {
+    #[error("model management permission is required")]
+    PermissionDenied,
     #[error(transparent)]
     Contract(#[from] CapabilityLogicalModelError),
     #[error(transparent)]
@@ -102,11 +104,45 @@ pub struct LogicalModelAvailabilityView {
 #[derive(Clone)]
 pub struct LogicalModelAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
+    record: Option<CommittedChanges>,
 }
 
 impl LogicalModelAdminService {
     pub(crate) fn new(mutation_runner: Arc<AdminMutationRunner>) -> Self {
-        Self { mutation_runner }
+        Self {
+            mutation_runner,
+            record: None,
+        }
+    }
+    async fn recorded<T, F, Fut>(
+        &self,
+        actor: &VerifiedOperationActor,
+        kind: OperationKind,
+        target_id: Option<i64>,
+        operation: F,
+    ) -> Result<T, LogicalModelAdminError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, LogicalModelAdminError>> + Send + 'static,
+    {
+        let record = ResultRecord::new(
+            self.mutation_runner.operation_records(),
+            actor,
+            kind,
+            target_id,
+        );
+        let mut service = self.clone();
+        service.record = Some(record.committed.clone());
+        super::await_cancellation_safe(async move {
+            let result = operation(service).await;
+            record
+                .finish(result.as_ref().err().map(record::failure))
+                .await;
+            result
+        })
+        .await
+        .map_err(|_| LogicalModelAdminError::Internal)?
     }
     pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
         &self.mutation_runner
@@ -117,8 +153,7 @@ impl LogicalModelAdminService {
         &self,
         input: CreateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
-        self.create_with_actor(MutationCommandActor::HistoricalFixture, input)
-            .await
+        self.create_owned(input).await
     }
 
     pub(crate) async fn create_audited(
@@ -126,28 +161,20 @@ impl LogicalModelAdminService {
         actor: &VerifiedOperationActor,
         input: CreateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
-        actor.mark_command_started();
-        let evidence_actor = actor.clone();
-        let command_actor = MutationCommandActor::Verified(actor.clone());
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &evidence_actor,
-                OperationKind::LogicalModelCreate,
-                None,
-                service.create_with_actor(command_actor, input),
-                logical_failure,
-            )
-            .await
-        })
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(LogicalModelAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::LogicalModelCreate,
+            None,
+            move |service| async move { service.create_owned(input).await },
+        )
         .await
-        .map_err(|_| LogicalModelAdminError::Internal)?
     }
 
-    async fn create_with_actor(
+    async fn create_owned(
         &self,
-        actor: MutationCommandActor,
         input: CreateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
         let database = self.mutation_runner.database();
@@ -177,41 +204,22 @@ impl LogicalModelAdminService {
             },
         };
         aggregate.validate(&target)?;
-        let audit = actor
-            .prepare(
-                &self.mutation_runner,
-                OperationKind::LogicalModelCreate,
-                OperationTarget::LogicalModel { id },
-                AuditSummary::Model {
-                    is_enabled: Some(aggregate.current.is_enabled),
-                    billing_changed: false,
-                    public_names_changed: true,
-                    billing_scene: None,
-                    billing_profile_id: None,
-                },
-                Some(0),
-                OperationLinks::default(),
-            )
-            .map_err(|_| LogicalModelAdminError::Internal)?;
-        let persisted_audit = audit.clone();
         let returned = self.project(aggregate.clone(), target.clone())?;
         let persisted_target = target.clone();
+        let record = self.record.clone();
         self.run_write(
             AdminModelsCatalogWriter::LogicalModelCreate,
             async move {
-                audited_repository_write!(
-                    persisted_audit,
-                    CatalogV2Repository,
-                    insert_logical_model,
-                    insert_logical_model_audited,
-                    (&database, aggregate, &persisted_target)
-                )?;
+                CatalogV2Repository::insert_logical_model(&database, aggregate, &persisted_target)
+                    .await?;
+                if let Some(record) = &record {
+                    record.applied(Some(id), || record::changes(None, &returned));
+                }
                 Ok(returned)
             },
             id,
             0,
             true,
-            audit,
         )
         .await
     }
@@ -241,8 +249,7 @@ impl LogicalModelAdminService {
         id: i64,
         input: UpdateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
-        self.update_with_actor(MutationCommandActor::HistoricalFixture, id, input)
-            .await
+        self.update_owned(id, input).await
     }
 
     pub(crate) async fn update_audited(
@@ -251,28 +258,20 @@ impl LogicalModelAdminService {
         id: i64,
         input: UpdateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
-        actor.mark_command_started();
-        let evidence_actor = actor.clone();
-        let command_actor = MutationCommandActor::Verified(actor.clone());
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &evidence_actor,
-                OperationKind::LogicalModelUpdate,
-                Some(id),
-                service.update_with_actor(command_actor, id, input),
-                logical_failure,
-            )
-            .await
-        })
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(LogicalModelAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::LogicalModelUpdate,
+            Some(id),
+            move |service| async move { service.update_owned(id, input).await },
+        )
         .await
-        .map_err(|_| LogicalModelAdminError::Internal)?
     }
 
-    async fn update_with_actor(
+    async fn update_owned(
         &self,
-        actor: MutationCommandActor,
         id: i64,
         input: UpdateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
@@ -319,44 +318,27 @@ impl LogicalModelAdminService {
             plan,
             cyder_domain::logical_model::capability::CapabilityLogicalModelMutationPlan::Noop
         );
-        let audit = actor
-            .prepare(
-                &self.mutation_runner,
-                OperationKind::LogicalModelUpdate,
-                OperationTarget::LogicalModel { id },
-                AuditSummary::Model {
-                    is_enabled: Some(projected.current.is_enabled),
-                    billing_changed: false,
-                    public_names_changed: projected.current.public_name
-                        != existing.current.public_name,
-                    billing_scene: None,
-                    billing_profile_id: None,
-                },
-                Some(projected.root.revision),
-                OperationLinks::default(),
-            )
-            .map_err(|_| LogicalModelAdminError::Internal)?;
-        let persisted_audit = audit.clone();
         let returned = self.project(projected.clone(), target.clone())?;
         let revision = projected.root.revision;
+        let record = self.record.clone();
         self.run_write(
             AdminModelsCatalogWriter::LogicalModel {
                 logical_model_id: id,
             },
             async move {
-                audited_repository_write!(
-                    persisted_audit,
-                    CatalogV2Repository,
-                    commit_logical_model,
-                    commit_logical_model_audited,
-                    (&database, id, plan, now)
-                )?;
+                CatalogV2Repository::commit_logical_model(&database, id, plan, now).await?;
+                if let Some(record) = &record {
+                    if changed {
+                        record.applied(Some(id), || record::changes(Some(&existing), &returned));
+                    } else {
+                        record.noop();
+                    }
+                }
                 Ok(returned)
             },
             id,
             revision,
             changed,
-            audit,
         )
         .await
     }
@@ -367,12 +349,7 @@ impl LogicalModelAdminService {
         id: i64,
         expected_revision: i64,
     ) -> Result<(), LogicalModelAdminError> {
-        self.delete_with_actor(
-            MutationCommandActor::HistoricalFixture,
-            id,
-            expected_revision,
-        )
-        .await
+        self.delete_owned(id, expected_revision).await
     }
 
     pub(crate) async fn delete_audited(
@@ -381,28 +358,20 @@ impl LogicalModelAdminService {
         id: i64,
         expected_revision: i64,
     ) -> Result<(), LogicalModelAdminError> {
-        actor.mark_command_started();
-        let evidence_actor = actor.clone();
-        let command_actor = MutationCommandActor::Verified(actor.clone());
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &evidence_actor,
-                OperationKind::LogicalModelDelete,
-                Some(id),
-                service.delete_with_actor(command_actor, id, expected_revision),
-                logical_failure,
-            )
-            .await
-        })
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(LogicalModelAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::LogicalModelDelete,
+            Some(id),
+            move |service| async move { service.delete_owned(id, expected_revision).await },
+        )
         .await
-        .map_err(|_| LogicalModelAdminError::Internal)?
     }
 
-    async fn delete_with_actor(
+    async fn delete_owned(
         &self,
-        actor: MutationCommandActor,
         id: i64,
         expected_revision: i64,
     ) -> Result<(), LogicalModelAdminError> {
@@ -410,42 +379,42 @@ impl LogicalModelAdminService {
         let revision = expected_revision
             .checked_add(1)
             .ok_or(LogicalModelAdminError::Internal)?;
-        let audit = actor
-            .prepare(
-                &self.mutation_runner,
-                OperationKind::LogicalModelDelete,
-                OperationTarget::LogicalModel { id },
-                AuditSummary::Model {
-                    is_enabled: None,
-                    billing_changed: false,
-                    public_names_changed: true,
-                    billing_scene: None,
-                    billing_profile_id: None,
-                },
-                Some(revision),
-                OperationLinks::default(),
-            )
-            .map_err(|_| LogicalModelAdminError::Internal)?;
-        let persisted_audit = audit.clone();
         let now = chrono::Utc::now().timestamp_millis().max(0);
+        let record = self.record.clone();
         self.run_write(
             AdminModelsCatalogWriter::LogicalModel {
                 logical_model_id: id,
             },
             async move {
-                audited_repository_write!(
-                    persisted_audit,
-                    CatalogV2Repository,
-                    delete_logical_model,
-                    delete_logical_model_audited,
-                    (&database, id, expected_revision, now)
-                )?;
+                let existing = CatalogV2Repository::get_logical_model(&database, id).await?;
+                let changed = CatalogV2Repository::delete_logical_model(
+                    &database,
+                    id,
+                    expected_revision,
+                    now,
+                )
+                .await?;
+                if let Some(record) = &record {
+                    if changed {
+                        record.applied(Some(id), || {
+                            Ok(Changes {
+                                versions: vec![VersionReference::Retained {
+                                    version_kind: VersionKind::LogicalModel,
+                                    id: EntityId::new(existing.current.id)?,
+                                }],
+                                lifecycle: vec![LifecycleChange::Deleted],
+                                ..Default::default()
+                            })
+                        });
+                    } else {
+                        record.noop();
+                    }
+                }
                 Ok(())
             },
             id,
             revision,
             true,
-            audit,
         )
         .await
     }
@@ -568,19 +537,17 @@ impl LogicalModelAdminService {
         id: i64,
         revision: i64,
         changed: bool,
-        audit: PreparedMutationAudit,
     ) -> Result<T, LogicalModelAdminError>
     where
         T: Send + 'static,
         F: std::future::Future<Output = Result<T, LogicalModelAdminError>> + Send + 'static,
     {
         self.mutation_runner
-            .run_models_catalog_write_audited(
+            .run_models_catalog_write(
                 writer,
                 operation,
                 move |_| changed,
                 move |_| ModelsCatalogCommittedResource::new("logical_model", id, Some(revision)),
-                move |_| audit,
             )
             .await
             .map_err(|error| match error {
@@ -599,19 +566,6 @@ impl LogicalModelAdminService {
     }
 }
 
-fn logical_failure(
-    error: &LogicalModelAdminError,
-) -> Option<cyder_domain::operation_audit::OperationResult> {
-    use cyder_domain::operation_audit::OperationResult;
-    match error {
-        LogicalModelAdminError::Contract(CapabilityLogicalModelError::RevisionConflict)
-        | LogicalModelAdminError::RevisionConflict { .. } => Some(OperationResult::Conflict),
-        LogicalModelAdminError::Contract(_) => Some(OperationResult::InvalidInput),
-        LogicalModelAdminError::Persistence(error) => super::audit::catalog_failure(error),
-        LogicalModelAdminError::PublicNameRepository(error) => {
-            super::audit::public_name_failure(error)
-        }
-        LogicalModelAdminError::Access(_) => Some(OperationResult::StorageUnavailable),
-        LogicalModelAdminError::RuntimeSync { .. } | LogicalModelAdminError::Internal => None,
-    }
-}
+mod record;
+#[cfg(test)]
+mod tests;

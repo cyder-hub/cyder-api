@@ -1330,8 +1330,21 @@ fn required_anthropic_token_limit_has_a_code_default_but_explicit_values_are_not
             .any(|fact| fact.phase == TransformPhase::RequestEncode
                 && fact.semantic_unit == TransformSemanticUnit::RequestEnvelope
                 && fact.action == TransformAction::Synthesize
-                && fact.reason_code == TransformReasonCode::SyntheticEnvelope)
+                && fact.reason_code == TransformReasonCode::SyntheticAnthropicMaxTokens)
     );
+    let native = supplied
+        .summary
+        .collector_v23(crate::TransformSideV23::Request)
+        .clone()
+        .finish();
+    let default = native
+        .diagnostic
+        .events
+        .iter()
+        .find(|event| event.reason_code == TransformReasonCode::SyntheticAnthropicMaxTokens)
+        .unwrap();
+    assert_eq!(default.parameters.default_max_tokens, Some(4096));
+    assert_eq!(default.occurrence_count.get(), 1);
     payload["max_tokens"] = json!(17);
     let explicit = assess(payload, DownstreamProtocol::Openai, target, false).unwrap();
     assert_eq!(explicit.value.payload()["max_tokens"], 17);

@@ -421,7 +421,8 @@ fn transform_result_with_usage_profile(
             source_usage,
         );
         let (projection_usage, observation_summary) = match observation {
-            Ok(decoded) => {
+            Ok(mut decoded) => {
+                decoded.summary.retain_response_observation_v23();
                 let projection_summary = usage_projection_omission_summary(
                     source_usage_present && decoded.value.usage.is_none(),
                     source_usage_issue,
@@ -524,6 +525,10 @@ fn transform_result_with_usage_profile(
     match result {
         Ok(mut success) => {
             success.summary = merge_transform_summaries([policy_summary, success.summary]);
+            success.summary.record_run_fact_v23(
+                crate::TransformSideV23::Response,
+                crate::TransformRunFactV23::ConversionCompleted,
+            );
             Ok(success)
         }
         Err(mut failure) => {

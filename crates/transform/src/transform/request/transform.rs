@@ -140,6 +140,13 @@ fn transform_request_data_profile(
                 is_stream,
                 profile,
             )
+            .map(|mut success| {
+                success.summary.record_run_fact_v23(
+                    crate::TransformSideV23::Request,
+                    crate::TransformRunFactV23::ConversionCompleted,
+                );
+                success
+            })
         };
 
         // OpenRouter returns usage automatically, so the old generic OpenAI

@@ -43,7 +43,7 @@ async fn r105_r109_platform_money_never_changes_flat_image_rating_or_credit() {
             assert_eq!(status, StatusCode::OK, "{channel_name}: {body}");
             assert_eq!(body["cost"], platform_amount);
             fixture
-                .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
                 fixture.database(),
@@ -181,7 +181,7 @@ async fn r105_r109_host_and_tool_keep_separate_rated_components() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
             fixture.database(),
@@ -473,7 +473,7 @@ async fn r105_r109_declared_image_tier_cannot_become_reported_terminal_price() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
             fixture.database(),
@@ -565,7 +565,7 @@ async fn r105_r109_newapi_stream_prices_only_deduplicated_final_images() {
         .unwrap();
     assert!(String::from_utf8_lossy(&bytes).contains("image_generation.completed"));
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
         fixture.database(),
@@ -691,7 +691,7 @@ async fn r105_r109_newapi_image_rating_uses_frozen_fx_for_credit() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
         fixture.database(),
@@ -765,7 +765,7 @@ async fn r105_r109_post_dispatch_bad_image_is_unknown_exposure_not_free() {
             .await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
             fixture.database(),

@@ -1,6 +1,5 @@
 //! Explicit Source27 relational pricing fixtures; never a Current runtime fallback.
 use super::*;
-use cyder_domain::operation_audit::OperationId;
 use cyder_domain::{
     cost::rate_card::v2::{
         PricingAdjustmentV2, RateCardAggregateV2, RateCardCancellationPlanV2, RateCardRootV2,
@@ -371,41 +370,10 @@ impl CatalogV2Repository {
             .await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_rate_card_v3(
         database: &DatabaseRuntime,
         aggregate: RateCardAggregateMixed,
         now: i64,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::insert_rate_card_v3_with_audit(
-            database,
-            aggregate,
-            now,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn insert_rate_card_v3_audited(
-        database: &DatabaseRuntime,
-        aggregate: RateCardAggregateMixed,
-        now: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::insert_rate_card_v3_with_audit(
-            database,
-            aggregate,
-            now,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn insert_rate_card_v3_with_audit(
-        database: &DatabaseRuntime,
-        aggregate: RateCardAggregateMixed,
-        now: i64,
-        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         aggregate
             .validate(now)
@@ -433,60 +401,21 @@ impl CatalogV2Repository {
                         let RateCardVersionAny::V3(value) = version else { return Err(CatalogV2PersistenceError::Inconsistent) };
                         insert_rate_version_v3(conn, aggregate.root.scene, value, &ids).await?;
                     }
-                    audit.require(OperationKind::RateCardCreate, OperationTarget::RateCard { id: aggregate.root.id }, Some(aggregate.root.revision))?;
-                    audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(aggregate.current_version_id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(aggregate.root.currency_code.clone()), effective_from: Some(aggregate.versions[0].effective_from()) }))?;
-                    append_mutation_audit!(conn, audit);
+
+
+
                     Ok(())
                 }).await
             })
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_rate_card_version_v3(
         database: &DatabaseRuntime,
         rate_card_id: i64,
         scene: BillingScene,
         plan: RateCardVersionPlanV3,
         now: i64,
-    ) -> Result<i64, CatalogV2PersistenceError> {
-        Self::commit_rate_card_version_v3_with_audit(
-            database,
-            rate_card_id,
-            scene,
-            plan,
-            now,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn commit_rate_card_version_v3_audited(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        scene: BillingScene,
-        plan: RateCardVersionPlanV3,
-        now: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<i64, CatalogV2PersistenceError> {
-        Self::commit_rate_card_version_v3_with_audit(
-            database,
-            rate_card_id,
-            scene,
-            plan,
-            now,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn commit_rate_card_version_v3_with_audit(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        scene: BillingScene,
-        plan: RateCardVersionPlanV3,
-        now: i64,
-        audit: MutationAudit,
     ) -> Result<i64, CatalogV2PersistenceError> {
         let RateCardVersionPlanV3::Create {
             expected_revision,
@@ -513,9 +442,9 @@ impl CatalogV2Repository {
                     if affected != 1 { return Err(CatalogV2PersistenceError::RevisionConflict); }
                     insert_rate_version_v3(conn, scene, &version, &ids).await?;
                     let written = load_rate_card_mixed(conn, rate_card_id, now).await?;
-                    audit.require(OperationKind::RateCardVersionCreate, OperationTarget::RateCard { id: rate_card_id }, Some(new_revision))?;
-                    audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version.id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(written.root.currency_code), effective_from: Some(version.effective_from) }))?;
-                    append_mutation_audit!(conn, audit);
+
+
+
 
                     Ok(version.id)
                 }).await
@@ -523,41 +452,10 @@ impl CatalogV2Repository {
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn cancel_rate_card_version_mixed(
         database: &DatabaseRuntime,
         rate_card_id: i64,
         plan: RateCardCancellationPlanMixed,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::cancel_rate_card_version_mixed_with_audit(
-            database,
-            rate_card_id,
-            plan,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn cancel_rate_card_version_mixed_audited(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        plan: RateCardCancellationPlanMixed,
-        audit: DatabaseMutationAudit,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::cancel_rate_card_version_mixed_with_audit(
-            database,
-            rate_card_id,
-            plan,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn cancel_rate_card_version_mixed_with_audit(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        plan: RateCardCancellationPlanMixed,
-        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         let RateCardCancellationPlanMixed::Cancel {
             expected_revision,
@@ -580,9 +478,9 @@ impl CatalogV2Repository {
                     if changed != 1 { return Err(CatalogV2PersistenceError::InvalidBinding); }
                     let written = load_rate_card_mixed(conn, rate_card_id, cancelled_at).await?;
                     let version = written.versions.iter().find(|value| value.id() == version_id).ok_or(CatalogV2PersistenceError::Inconsistent)?;
-                    audit.require(OperationKind::RateCardVersionCancel, OperationTarget::RateCard { id: rate_card_id }, Some(new_revision))?;
-                    audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version_id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(written.root.currency_code.clone()), effective_from: Some(version.effective_from()) }))?;
-                    append_mutation_audit!(conn, audit);
+
+
+
 
                     Ok(())
                 }).await

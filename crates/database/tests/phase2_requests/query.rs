@@ -4,7 +4,7 @@ use cyder_domain::{cost::rate_card::v2::PricingAdjustmentV2, statistics::operati
 
 async fn write(
     db: &TestDatabase,
-    value: TerminalRequestInputV22,
+    value: TerminalRequestInputV23,
     owner: bool,
     direct: bool,
     diagnostic: bool,
@@ -20,14 +20,17 @@ async fn write(
         graph.record.resolved_patch_suffix = Some("fast".into());
         graph.record.client_request_id = Some("quoted' OR 1=1 --".into());
     }
-    let record = graph.record.record_id.get();
-    TerminalStoreV22::persist(
+    graph.record.request_source = if diagnostic {
+        RequestSourceV23::AdminDiagnostic
+    } else {
+        RequestSourceV23::Standard
+    };
+    TerminalStoreV23::persist(
         db,
-        TerminalRequestInputV22::new(
-            TerminalRecordV22::try_new(graph).unwrap(),
+        TerminalRequestInputV23::new(
+            TerminalRecordV23::try_new(graph).unwrap(),
             value.usage().clone(),
             value.pricing().cloned().map(Box::new),
-            diagnostic.then(|| fixture::diagnostic(record)),
             None,
         ),
     )
@@ -50,11 +53,10 @@ async fn model_variants(db: TestDatabase) {
         graph.record.resolved_patch_suffix = suffix.map(str::to_owned);
         write(
             &db,
-            TerminalRequestInputV22::new(
-                TerminalRecordV22::try_new(graph).unwrap(),
+            TerminalRequestInputV23::new(
+                TerminalRecordV23::try_new(graph).unwrap(),
                 value.usage().clone(),
                 value.pricing().cloned().map(Box::new),
-                None,
                 None,
             ),
             false,

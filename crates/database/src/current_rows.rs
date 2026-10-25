@@ -1,4 +1,4 @@
-//! Native Current29 row mappings; no defaults, conversions or compatibility reads.
+//! Native Current30 row mappings; no defaults, conversions or compatibility reads.
 use diesel::prelude::*;
 
 macro_rules! current_rows {
@@ -45,6 +45,8 @@ macro_rules! current_rows {
             pub received_at: i64,
             pub persisted_at: i64,
             pub total_duration_ms: i64,
+            pub request_source: String,
+            pub upstream_request_sent_after_ms: Option<i64>,
         }
 
         #[derive(
@@ -63,7 +65,6 @@ macro_rules! current_rows {
         pub struct RequestRecordDataRow {
             pub request_record_id: i64,
             pub record_format_version: i64,
-            pub upstream_request_sent_after_ms: Option<i64>,
             pub first_response_body_after_ms: Option<i64>,
             pub first_token_after_ms: Option<i64>,
             pub usage_status: Option<String>,
@@ -89,6 +90,32 @@ macro_rules! current_rows {
             pub primary_pricing_issue_flags: i64,
             pub detail_json: String,
             pub billing_json: String,
+            pub request_transform_status: String,
+            pub response_transform_status: String,
+            pub diagnostic_json: Option<String>,
+        }
+
+        #[derive(
+            Queryable,
+            QueryableByName,
+            Selectable,
+            Insertable,
+            Identifiable,
+            Debug,
+            Clone,
+            PartialEq,
+            Eq,
+        )]
+        #[diesel(table_name=operation_audit)]
+        pub struct OperationAuditRow {
+            pub id: i64,
+            pub occurred_at: i64,
+            pub actor_user_id: i64,
+            pub operation_kind: String,
+            pub result: String,
+            pub target_kind: String,
+            pub target_id: Option<i64>,
+            pub detail_json: String,
         }
 
         #[derive(

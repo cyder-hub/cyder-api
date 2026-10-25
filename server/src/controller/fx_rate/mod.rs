@@ -99,9 +99,13 @@ impl From<FxRateAdminError> for FxRateHttpError {
                 message: "FX source configuration committed; read current state before retrying"
                     .into(),
             },
-            FxRateAdminError::AuditUnavailable(_) | FxRateAdminError::Persistence(_) => {
-                Self::internal()
-            }
+            FxRateAdminError::PermissionDenied => Self {
+                committed_pair: None,
+                status: StatusCode::FORBIDDEN,
+                code: 1006,
+                message: "Forbidden".into(),
+            },
+            FxRateAdminError::Persistence(_) => Self::internal(),
             FxRateAdminError::Validation(message) => Self::validation(message),
             FxRateAdminError::RefreshInProgress => {
                 Self::conflict(1525, "FX automatic refresh is already in progress")

@@ -1,19 +1,11 @@
-use crate::service::{
-    admin::audit::{MutationCommandActor, PreparedMutationAudit},
-    operation_audit::VerifiedOperationActor,
-};
+use crate::service::operation_audit::{ResultRecord, VerifiedOperationActor};
 use cyder_database::user_auth::{
     CreateAuthenticatedUserInput, CreatedAuthenticatedUser, UserAuthRepository,
     UserAuthRepositoryError,
 };
 use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
-use cyder_domain::{
-    operation_audit::{
-        AuditSummary, OperationKind, OperationLinks, OperationPhase, OperationResult,
-        OperationTarget,
-    },
-    user::UserRole,
-};
+use cyder_domain::operation_audit::records::OperationKind;
+use cyder_domain::user::UserOperation;
 use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -57,8 +49,8 @@ impl std::fmt::Debug for IssuedUserPassword {
 
 #[derive(Debug, Error)]
 pub(crate) enum CredentialMutationError {
-    #[error("operation audit preparation failed")]
-    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error("credential operation is forbidden")]
+    PermissionDenied,
     #[error("invalid credential creation input")]
     InvalidInput,
     #[error("password hashing is busy")]
@@ -90,30 +82,30 @@ impl AuthService {
         actor: &VerifiedOperationActor,
         command: CreateLoginUser,
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
-        actor.mark_command_started();
-        let actor = actor.clone();
-        let service = self.clone();
-        let requested_id = None;
+        if actor.permission() != UserOperation::UserManagement {
+            return Err(CredentialMutationError::PermissionDenied);
+        }
+        let record = self.record.is_none().then(|| {
+            ResultRecord::new(
+                self.operation_records.clone(),
+                actor,
+                OperationKind::UserCreate,
+                None,
+            )
+        });
+        let mut service = self.clone();
+        if let Some(record) = &record {
+            service.record = Some(record.committed.clone());
+        }
         let account = command.username.clone();
         tokio::spawn(async move {
-            let outcome = service
-                .create_user_owned(MutationCommandActor::Verified(actor.clone()), command)
-                .await;
-            if let Err(error) = &outcome {
-                if let Some(result) = credential_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserCreate,
-                            requested_id,
-                            OperationPhase::Failed,
-                            result,
-                        )
-                        .await;
-                }
+            let result = service.create_user_owned(command).await;
+            if let Some(record) = record {
+                record
+                    .finish(result.as_ref().err().map(super::record::credential_failure))
+                    .await;
             }
-            outcome
+            result
         })
         .await
         .unwrap_or(Err(CredentialMutationError::OutcomeUnknown { account }))
@@ -124,30 +116,30 @@ impl AuthService {
         actor: &VerifiedOperationActor,
         command: ResetUserPassword,
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
-        actor.mark_command_started();
-        let actor = actor.clone();
-        let service = self.clone();
-        let requested_id = Some(command.user_id);
+        if actor.permission() != UserOperation::UserManagement {
+            return Err(CredentialMutationError::PermissionDenied);
+        }
+        let record = self.record.is_none().then(|| {
+            ResultRecord::new(
+                self.operation_records.clone(),
+                actor,
+                OperationKind::UserPasswordReset,
+                Some(command.user_id),
+            )
+        });
+        let mut service = self.clone();
+        if let Some(record) = &record {
+            service.record = Some(record.committed.clone());
+        }
         let account = command.user_id.to_string();
         tokio::spawn(async move {
-            let outcome = service
-                .reset_user_password_owned(MutationCommandActor::Verified(actor.clone()), command)
-                .await;
-            if let Err(error) = &outcome {
-                if let Some(result) = credential_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserPasswordReset,
-                            requested_id,
-                            OperationPhase::Failed,
-                            result,
-                        )
-                        .await;
-                }
+            let result = service.reset_user_password_owned(command).await;
+            if let Some(record) = record {
+                record
+                    .finish(result.as_ref().err().map(super::record::credential_failure))
+                    .await;
             }
-            outcome
+            result
         })
         .await
         .unwrap_or(Err(CredentialMutationError::OutcomeUnknown { account }))
@@ -160,18 +152,13 @@ impl AuthService {
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
         let service = self.clone();
         let account = command.username.clone();
-        tokio::spawn(async move {
-            service
-                .create_user_owned(MutationCommandActor::HistoricalFixture, command)
-                .await
-        })
-        .await
-        .unwrap_or(Err(CredentialMutationError::OutcomeUnknown { account }))
+        tokio::spawn(async move { service.create_user_owned(command).await })
+            .await
+            .unwrap_or(Err(CredentialMutationError::OutcomeUnknown { account }))
     }
 
     async fn create_user_owned(
         &self,
-        actor: MutationCommandActor,
         command: CreateLoginUser,
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
         let now_ms = self
@@ -185,20 +172,6 @@ impl AuthService {
             .hash(Zeroizing::new(password.expose().to_owned()))
             .await
             .map_err(map_hash)?;
-        let user_id = self.database.id_generator().generate_id();
-        let audit = actor.prepare_with_service(
-            &self.operation_audit,
-            OperationKind::UserCreate,
-            OperationTarget::User { id: user_id },
-            AuditSummary::User {
-                is_enabled: Some(true),
-                role: Some(UserRole::User),
-                limits_changed: false,
-                credential_revision: Some(1),
-            },
-            Some(0),
-            OperationLinks::default(),
-        )?;
         let access_fence = match &self.user_model_access {
             Some(access) => Some(
                 access
@@ -217,21 +190,7 @@ impl AuthService {
             credential_epoch: Uuid::new_v4().to_string(),
             now_ms,
         };
-        let persisted = match &audit {
-            PreparedMutationAudit::Required(evidence) => {
-                UserAuthRepository::create_user_audited(
-                    &self.database,
-                    user_id,
-                    input,
-                    evidence.clone(),
-                )
-                .await
-            }
-            #[cfg(test)]
-            PreparedMutationAudit::HistoricalFixture => {
-                UserAuthRepository::create_user(&self.database, input).await
-            }
-        };
+        let persisted = UserAuthRepository::create_user(&self.database, input).await;
         let created: CreatedAuthenticatedUser = match persisted {
             Ok(created) => created,
             Err(error) => {
@@ -248,6 +207,9 @@ impl AuthService {
                 return Err(error.into());
             }
         };
+        if let Some(record) = &self.record {
+            record.applied(Some(created.user_id), || super::record::created(&created));
+        }
         let synchronized = async {
             if let (Some(access), Some(fence)) = (&self.user_model_access, access_fence) {
                 access.finish_committed(fence).await.map_err(|_| {
@@ -264,9 +226,6 @@ impl AuthService {
             Ok::<(), CredentialMutationError>(())
         }
         .await;
-        audit
-            .record_sync_with_service(&self.operation_audit, synchronized.is_ok())
-            .await;
         synchronized?;
         Ok(IssuedUserPassword {
             user_id: created.user_id,
@@ -282,18 +241,13 @@ impl AuthService {
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
         let service = self.clone();
         let account = command.user_id.to_string();
-        tokio::spawn(async move {
-            service
-                .reset_user_password_owned(MutationCommandActor::HistoricalFixture, command)
-                .await
-        })
-        .await
-        .unwrap_or(Err(CredentialMutationError::OutcomeUnknown { account }))
+        tokio::spawn(async move { service.reset_user_password_owned(command).await })
+            .await
+            .unwrap_or(Err(CredentialMutationError::OutcomeUnknown { account }))
     }
 
     async fn reset_user_password_owned(
         &self,
-        actor: MutationCommandActor,
         command: ResetUserPassword,
     ) -> Result<IssuedUserPassword, CredentialMutationError> {
         let now_ms = self
@@ -305,86 +259,26 @@ impl AuthService {
             .hash(Zeroizing::new(password.expose().to_owned()))
             .await
             .map_err(map_hash)?;
-        let revision = command.expected_credential_revision.saturating_add(1);
-        let audit = actor.prepare_with_service(
-            &self.operation_audit,
-            OperationKind::UserPasswordReset,
-            OperationTarget::User {
-                id: command.user_id,
-            },
-            AuditSummary::Security {
-                password_changed: true,
-                totp_changed: false,
-                sessions_invalidated: true,
-                credential_revision: Some(revision),
-            },
-            Some(revision),
-            OperationLinks::default(),
-        )?;
-        let revision = match &audit {
-            PreparedMutationAudit::Required(evidence) => {
-                UserAuthRepository::reset_user_password_audited(
-                    &self.database,
-                    command.user_id,
-                    command.expected_credential_revision,
-                    verifier.to_string(),
-                    Uuid::new_v4().to_string(),
-                    now_ms,
-                    evidence.clone(),
-                )
-                .await?
-            }
-            #[cfg(test)]
-            PreparedMutationAudit::HistoricalFixture => {
-                UserAuthRepository::reset_user_password(
-                    &self.database,
-                    command.user_id,
-                    command.expected_credential_revision,
-                    verifier.to_string(),
-                    Uuid::new_v4().to_string(),
-                    now_ms,
-                )
-                .await?
-            }
-        };
-        audit
-            .record_sync_with_service(&self.operation_audit, true)
-            .await;
+        let commit = UserAuthRepository::reset_user_password_with_commit(
+            &self.database,
+            command.user_id,
+            command.expected_credential_revision,
+            verifier.to_string(),
+            Uuid::new_v4().to_string(),
+            now_ms,
+        )
+        .await?;
+        if let Some(record) = &self.record {
+            record.applied(Some(command.user_id), || {
+                Ok(super::record::password_reset(
+                    commit.previously_had_password,
+                ))
+            });
+        }
         Ok(IssuedUserPassword {
             user_id: command.user_id,
-            credential_revision: revision,
+            credential_revision: commit.credential_revision,
             password,
         })
-    }
-}
-
-fn credential_failure(error: &CredentialMutationError) -> Option<OperationResult> {
-    match error {
-        CredentialMutationError::InvalidInput => Some(OperationResult::InvalidInput),
-        CredentialMutationError::Repository(UserAuthRepositoryError::Runtime(error)) => {
-            crate::service::admin::audit::persistence_failure(error)
-        }
-        CredentialMutationError::Repository(
-            UserAuthRepositoryError::UsernameConflict
-            | UserAuthRepositoryError::CredentialRevisionConflict
-            | UserAuthRepositoryError::UserRevisionConflict,
-        ) => Some(OperationResult::Conflict),
-        CredentialMutationError::Repository(UserAuthRepositoryError::NotFound(_)) => {
-            Some(OperationResult::NotFound)
-        }
-        CredentialMutationError::Repository(UserAuthRepositoryError::AdministratorTarget) => {
-            Some(OperationResult::Forbidden)
-        }
-        CredentialMutationError::Repository(
-            UserAuthRepositoryError::InvalidUser(_)
-            | UserAuthRepositoryError::InvalidAmount(_)
-            | UserAuthRepositoryError::InvalidCredential(_),
-        ) => Some(OperationResult::InvalidInput),
-        CredentialMutationError::AuditUnavailable(_)
-        | CredentialMutationError::Repository(_)
-        | CredentialMutationError::Busy
-        | CredentialMutationError::Unavailable => Some(OperationResult::StorageUnavailable),
-        CredentialMutationError::CommittedButUnpublished { .. }
-        | CredentialMutationError::OutcomeUnknown { .. } => None,
     }
 }

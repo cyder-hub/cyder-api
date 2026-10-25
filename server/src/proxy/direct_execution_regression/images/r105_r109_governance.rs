@@ -29,7 +29,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{name}: {body}");
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let expected_dispatches = if channel == ChannelType::Xai {
             let unsupported = fixture
@@ -70,7 +70,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             let (status, body) = consume(response).await;
             assert_eq!(status, StatusCode::OK, "{name}: {body}");
             fixture
-                .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+                .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
                 .await;
             assert_eq!(
                 upstream.requests().await[1].headers["x-r102-image-suffix"],
@@ -90,7 +90,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, request_id) = fixture
             .post_json(
@@ -100,7 +100,7 @@ async fn r105_r109_governance_direct_logical_suffix_and_acl_preserve_one_target(
             .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         assert_eq!(upstream.requests().await.len(), expected_dispatches);
         upstream.stop().await;
@@ -155,7 +155,7 @@ async fn r105_r109_xai_chat_suffix_uses_applicable_conversation_contract() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     assert_eq!(
@@ -228,7 +228,7 @@ async fn r105_r109_governance_disabled_expired_and_user_rpm_dispatch_zero_when_d
             .await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let (response, _) = fixture
             .post_json(
@@ -336,7 +336,7 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, _) = fixture
         .post_json(
@@ -389,14 +389,14 @@ async fn r105_r109_governance_rpm_and_stream_concurrency_are_pre_dispatch() {
     assert_eq!(upstream.requests().await.len(), 1);
     drop(first_response);
     fixture
-        .assert_v22(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v23(&first_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
 }
 
 #[tokio::test]
-async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executable() {
+async fn r105_r109_upgrade_keeps_retained_key_and_requires_diagnostic_reselection() {
     use argon2::{
         Algorithm, Argon2, Params, Version,
         password_hash::{PasswordHasher, SaltString},
@@ -435,6 +435,11 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
         .unwrap(),
     );
     let database = TestDatabase::from_existing_sqlite(temp_dir, db_url, 5, db_config).await;
+    assert_eq!(
+        crate::persistence_fixture::sqlite_diagnostic_default_key_id(database.database_url()),
+        990001,
+        "the authentic source must contain the old diagnostic selection"
+    );
     let upstream = MockUpstream::spawn(
         json!({"created":1,"data":[{"url":"https://images.example.invalid/final.png"}]}),
     )
@@ -510,14 +515,27 @@ async fn r105_r109_upgrade_keeps_retained_key_and_diagnostic_selection_executabl
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
+    let diagnostics = &fixture.app_state.admin().model_diagnostics;
+    let settings = diagnostics.get_settings().await.unwrap();
+    assert_eq!(settings.default_api_key_id, None);
+    assert_eq!(settings.revision, 0);
+    let selected = diagnostics
+        .update_settings(
+            crate::service::admin::model_diagnostics::UpdateDiagnosticSettingsInput {
+                expected_revision: settings.revision,
+                default_api_key_id: Some(990001),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(selected.default_api_key_id, Some(990001));
+    assert_eq!(selected.revision, 1);
     assert_eq!(
-        crate::persistence_fixture::sqlite_diagnostic_default_key_id(
-            fixture.database.database_url()
-        ),
-        990001
+        selected.availability,
+        crate::service::admin::model_diagnostics::DiagnosticApiKeyAvailability::Available
     );
     upstream.stop().await;
     fixture.close().await;

@@ -69,93 +69,18 @@ pub(crate) struct DiagnosticCaseExecutionResponse {
     pub(crate) failure_code: Option<String>,
 }
 
-#[cfg(test)]
 pub(crate) async fn execute_prepared_case(
     app_state: Arc<AppState>,
     credential: DiagnosticExecutionCredential,
     cancellation: DiagnosticRequestCancellation,
 ) -> DiagnosticCaseExecutionResponse {
-    execute_prepared_case_internal(app_state, credential, cancellation).await
-}
-
-pub(crate) enum DiagnosticAuditCommand {
-    Formal,
-    SavedProviderCheck,
-}
-
-pub(crate) async fn execute_prepared_case_audited(
-    app_state: Arc<AppState>,
-    actor: &crate::service::operation_audit::VerifiedOperationActor,
-    command: DiagnosticAuditCommand,
-    credential: DiagnosticExecutionCredential,
-    cancellation: DiagnosticRequestCancellation,
-) -> Result<
-    DiagnosticCaseExecutionResponse,
-    crate::service::operation_audit::OperationAuditServiceError,
-> {
-    use crate::service::operation_audit::execution::{ExecutionAudit, ExecutionOutcome};
-    use cyder_domain::{
-        operation_audit::{OperationKind, OperationLinks, OperationResult, OperationTarget},
-        request_evidence::RequestRecordId,
-    };
-    let (kind, target) = match command {
-        DiagnosticAuditCommand::Formal => (
-            OperationKind::DiagnosticExecute,
-            OperationTarget::Diagnostics {
-                provider_id: credential.provider_id,
-                model_id: credential.model_id,
-            },
-        ),
-        DiagnosticAuditCommand::SavedProviderCheck => (
-            OperationKind::ProviderCheck,
-            OperationTarget::Provider {
-                id: credential.provider_id,
-            },
-        ),
-    };
-    let guard = ExecutionAudit::start(
-        Arc::clone(app_state.operation_audit()),
-        actor,
-        kind,
-        target,
-        OperationLinks::default(),
-    )
-    .await?;
-    // Keep the existing request/sequence cancellation and evidence owners.
-    // The case executor contains every bounded native case. Keep its large
-    // future on the heap instead of embedding it in both management adapters.
-    let result = Box::pin(execute_prepared_case_internal(
+    // Native case futures are large; keep them on the heap for both HTTP adapters.
+    Box::pin(execute_prepared_case_internal(
         app_state,
         credential,
         cancellation,
     ))
-    .await;
-    let persistence_unknown = result.persistence_statuses.iter().any(|status| {
-        matches!(
-            status,
-            DiagnosticPersistenceStatus::Failed | DiagnosticPersistenceStatus::Unavailable
-        )
-    });
-    let outcome = if persistence_unknown {
-        ExecutionOutcome::Unknown
-    } else {
-        match result.status {
-            DiagnosticExecutionStatus::Succeeded => ExecutionOutcome::Succeeded,
-            DiagnosticExecutionStatus::Failed => {
-                ExecutionOutcome::Failed(OperationResult::TransportFailed)
-            }
-            DiagnosticExecutionStatus::NotExecuted | DiagnosticExecutionStatus::NotApplicable => {
-                ExecutionOutcome::Failed(OperationResult::InvalidInput)
-            }
-            _ => ExecutionOutcome::Unknown,
-        }
-    };
-    let request_id = result
-        .request_ids
-        .first()
-        .and_then(|id| RequestRecordId::parse(id).ok());
-    guard.finish(outcome, request_id).await;
-    Ok(result)
+    .await
 }
 
 async fn execute_prepared_case_internal(

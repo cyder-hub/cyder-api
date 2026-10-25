@@ -55,16 +55,10 @@ pub struct SecretPreparationSummary {
     pub provider: SecretRotationSummary,
     pub manager_totp: ManagerTotpPreparationSummary,
     pub sensitive_content: SecretRotationSummary,
-    pub operations_notifications: SecretRotationSummary,
 }
 
 #[derive(Error)]
 pub enum SecretPreparationError {
-    #[error("notification Secret preparation failed for field={field}, reason={reason}")]
-    OperationsNotification {
-        field: &'static str,
-        reason: &'static str,
-    },
     #[error("sensitive policy preparation failed for user_id={user_id}, reason={reason}")]
     SensitivePolicy { user_id: i64, reason: &'static str },
     #[error("Secret preparation failed: current key unavailable")]
@@ -175,7 +169,6 @@ impl fmt::Debug for KeyFingerprint {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretDomain {
-    OperationsNotification(cyder_database::operations::NotificationSecretField),
     DownstreamApiKey(i64),
     ProviderApiKey(i64),
     UserTotp(i64),
@@ -190,7 +183,6 @@ pub enum SecretDomain {
 impl SecretDomain {
     fn aad(self) -> Result<Zeroizing<Vec<u8>>, SecretEncryptionError> {
         match self {
-            Self::OperationsNotification(field) => Ok(Zeroizing::new(format!("cyder-secret:v1:operations-notification:1:{}",field.as_str()).into_bytes())),
             Self::DownstreamApiKey(id) => Ok(Zeroizing::new(
                 format!("cyder-secret:v1:downstream-api-key:{id}").into_bytes(),
             )),
@@ -892,33 +884,11 @@ fn prepare_secrets_in_transaction(
             previous_fingerprint.as_ref(),
         )?;
 
-        #[cfg(test)]
-        let operations_notifications = if transaction.operations_notifications_schema_present()? {
-            prepare_notification_secrets_in_transaction(
-                transaction,
-                &current_key,
-                &current_fingerprint,
-                previous_key.as_ref(),
-                previous_fingerprint.as_ref(),
-            )?
-        } else {
-            SecretRotationSummary::default()
-        };
-        #[cfg(not(test))]
-        let operations_notifications = prepare_notification_secrets_in_transaction(
-            transaction,
-            &current_key,
-            &current_fingerprint,
-            previous_key.as_ref(),
-            previous_fingerprint.as_ref(),
-        )?;
-
         Ok(SecretPreparationSummary {
             downstream,
             provider,
             manager_totp,
             sensitive_content,
-            operations_notifications,
         })
     });
     match result {
@@ -929,73 +899,6 @@ fn prepare_secrets_in_transaction(
         Err(StartupSecretTransactionError::Persistence(error)) => Err(error.into()),
         Err(StartupSecretTransactionError::Operation(error)) => Err(error),
     }
-}
-
-fn prepare_notification_secrets_in_transaction(
-    transaction: &mut cyder_database::startup::StartupSecretStore<'_>,
-    current_key: &SecretEncryptionKey,
-    current_fingerprint: &KeyFingerprint,
-    previous_key: Option<&SecretEncryptionKey>,
-    previous_fingerprint: Option<&KeyFingerprint>,
-) -> Result<SecretRotationSummary, SecretTransactionError> {
-    use cyder_database::operations::NotificationSecretField;
-    let stored = transaction.load_notification_secrets()?;
-    let mut replacement = stored.secrets.clone();
-    let mut summary = SecretRotationSummary::default();
-    for field in NotificationSecretField::ALL {
-        let Some(envelope) = stored.secrets.get(field) else {
-            continue;
-        };
-        let fail = |reason| {
-            StartupSecretTransactionError::Operation(
-                SecretPreparationError::OperationsNotification {
-                    field: field.as_str(),
-                    reason,
-                },
-            )
-        };
-        let encrypted = EncryptedSecret::from_stored_envelope(envelope.clone())
-            .map_err(|_| fail("invalid_format"))?;
-        let (key, rotate) = if envelope
-            .key_fingerprint()
-            .eq_ignore_ascii_case(current_fingerprint.as_str())
-        {
-            (current_key, false)
-        } else if let Some(previous) = previous_key.filter(|_| {
-            previous_fingerprint
-                .is_some_and(|fp| envelope.key_fingerprint().eq_ignore_ascii_case(fp.as_str()))
-        }) {
-            (previous, true)
-        } else {
-            return Err(fail("unknown_key"));
-        };
-        let plaintext =
-            decrypt_with_key(key, SecretDomain::OperationsNotification(field), &encrypted)
-                .map_err(|_| fail("decrypt_failed"))?;
-        crate::service::operations::settings::validate_secret(field, plaintext.expose())
-            .map_err(|_| fail("invalid_secret"))?;
-        if rotate {
-            let encrypted = encrypt_with_key(
-                current_key,
-                SecretDomain::OperationsNotification(field),
-                &plaintext,
-            )
-            .map_err(|_| fail("encrypt_failed"))?;
-            replacement.set(field, Some(encrypted.to_stored_envelope()));
-            summary.rotated += 1;
-        } else {
-            summary.current += 1;
-        }
-    }
-    if summary.rotated > 0 && transaction.rotate_notification_secrets(&stored, &replacement)? != 1 {
-        return Err(StartupSecretTransactionError::Operation(
-            SecretPreparationError::OperationsNotification {
-                field: "settings",
-                reason: "concurrent_change",
-            },
-        ));
-    }
-    Ok(summary)
 }
 
 fn prepare_sensitive_content_in_transaction(

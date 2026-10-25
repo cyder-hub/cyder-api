@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { productionConsole, database, delay, root } from "./helpers/productionConsole.mjs";
 
+import { operationRecord } from "./helpers/operationRecord.mjs";
+
 const app = await productionConsole();
 const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
 try {
@@ -29,10 +31,14 @@ c=sqlite3.connect(sys.argv[1]); uid=int(sys.argv[2]); c.executescript(f"CREATE T
   await delay(150);
   await page.wait("!document.querySelector('#wallet-amount')", "committed wallet form closes after its transition");
   assert.equal(page.requests.slice(before).filter(({ method, url }) => method === "POST" && new URL(url).pathname === `/api/admin/user/${uid}/wallet/adjustments`).length, 1);
-  const wallet = database(app.dbPath, String.raw`import sqlite3,json,sys
-c=sqlite3.connect(sys.argv[1]); uid=int(sys.argv[2]); rows=c.execute("SELECT id,root_payload FROM operation_audit WHERE operation_kind='USER_WALLET_ADJUST'").fetchall(); assert len(rows)==1; oid,payload=rows[0]; root=json.loads(payload); print(json.dumps({'root':root,'phases':[r[0] for r in c.execute('SELECT phase FROM operation_audit_stage WHERE operation_id=? ORDER BY sequence',(oid,))],'receipts':c.execute('SELECT COUNT(*) FROM credit_adjustment_receipt WHERE user_id=?',(root['target']['user_id'],)).fetchone()[0]})); c.close()`, [String(uid)]);
-  assert.deepEqual(wallet.phases, ["COMMITTED", "COMMITTED_SYNC_FAILED"]); assert.equal(wallet.receipts, 1); assert.equal(wallet.root.summary.amount_picos, 10_000_000);
-  assert.ok(!JSON.stringify(wallet.root).includes("Private browser"));
+  const wallet = operationRecord(app, "USER_WALLET_ADJUST");
+  assert.equal(wallet.target_id, String(uid));
+  assert.equal(wallet.detail.content.post_commit_failure, "RESULT_READ_FAILED");
+  const reference = wallet.detail.content.changes.financial[0];
+  assert.equal(reference.kind, "WALLET_ADJUSTMENT");
+  assert.equal(database(app.dbPath, String.raw`import sqlite3,json,sys
+c=sqlite3.connect(sys.argv[1]);uid=int(sys.argv[2]);receipt=c.execute('SELECT r.operation_id,t.id FROM credit_adjustment_receipt r JOIN credit_transaction t ON t.adjustment_operation_id=r.operation_id WHERE r.user_id=?',(uid,)).fetchall(); assert len(receipt)==1; assert receipt[0][0]==sys.argv[3]; assert str(receipt[0][1])==sys.argv[4]; print(json.dumps(c.execute('SELECT amount_picos FROM credit_transaction WHERE id=?',(receipt[0][1],)).fetchone()[0]));c.close()`, [String(uid), reference.adjustment_receipt_id, reference.transaction_id]), 10_000_000);
+  assert.ok(!JSON.stringify(wallet).includes("Private browser"));
   database(app.dbPath, String.raw`import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1]); c.execute('DROP TRIGGER browser_wallet_fault'); c.execute('INSERT INTO user_admission_policy VALUES(?,?,?,?,?,?)',json.loads(sys.argv[2])); c.commit(); c.close()`, [JSON.stringify(policy)]);
   await page.click("button", messages.userPage.checkAgain);
@@ -47,9 +53,10 @@ c=sqlite3.connect(sys.argv[1]); uid=int(sys.argv[2]); c.executescript(f"CREATE T
   const planBefore = page.requests.length;
   await page.eval("document.querySelector('#user-plan-form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))");
   await page.wait(`document.body.textContent.includes(${JSON.stringify(messages.userPage.childSavedReadFailed)})`, "saved plan and failed read-back");
-  const plan = database(app.dbPath, String.raw`import sqlite3,json,sys
-c=sqlite3.connect(sys.argv[1]); rows=c.execute("SELECT id,root_payload FROM operation_audit WHERE operation_kind='USER_PLAN_REPLACE'").fetchall(); assert len(rows)==1; oid,payload=rows[0]; root=json.loads(payload); print(json.dumps({'root':root,'phases':[r[0] for r in c.execute('SELECT phase FROM operation_audit_stage WHERE operation_id=? ORDER BY sequence',(oid,))]})); c.close()`);
-  assert.deepEqual(plan.phases, ["COMMITTED", "RUNTIME_SYNCHRONIZED"]);
+  const plan = operationRecord(app, "USER_PLAN_REPLACE");
+  assert.equal(plan.target_id, String(uid));
+  assert.equal(Object.hasOwn(plan.detail.content, "post_commit_failure"), false);
+  assert.equal(plan.detail.content.changes.versions.length, 1);
   assert.equal(page.requests.slice(planBefore).filter(({ method, url }) => method === "PUT" && new URL(url).pathname === `/api/admin/user/${uid}/plan`).length, 1);
   database(app.dbPath, String.raw`import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1]); c.execute('DROP TRIGGER browser_plan_fault'); c.execute('INSERT INTO user_admission_policy VALUES(?,?,?,?,?,?)',json.loads(sys.argv[2])); c.commit(); c.close()`, [JSON.stringify(policy)]);
@@ -64,7 +71,8 @@ c=sqlite3.connect(sys.argv[1]); c.execute('DROP TRIGGER browser_plan_fault'); c.
   await page.wait("document.body.textContent.includes('Browser audited Key') && !document.querySelector('#user-key-name')", "Key result");
   assert.equal(page.requests.slice(keyBefore).filter(({ method, url }) => method === "POST" && new URL(url).pathname === `/api/admin/user/${uid}/keys`).length, 1);
   await page.click("button", messages.userPage.secretAcknowledge);
+  await page.wait("!document.querySelector('[role=dialog]')", "acknowledged secret dialog has closed");
   await page.viewport(390, 844); await page.screenshot("key-wallet-audit-mobile");
   assert.equal(await page.eval("document.documentElement.scrollWidth<=innerWidth+1"), true); assert.equal(page.errors.length, 0);
-  console.log(JSON.stringify({ result: "passed", chrome: app.version, walletRequests: 1, planRequests: 1, keyRequests: 1, walletStages: wallet.phases, planStages: plan.phases, artifactDir: app.artifactDir }));
+  console.log(JSON.stringify({ result: "passed", chrome: app.version, walletRequests: 1, planRequests: 1, keyRequests: 1, walletResult: wallet.result, planResult: plan.result, artifactDir: app.artifactDir }));
 } finally { await app.close(); }

@@ -18,7 +18,6 @@ try {
     ["/app/account/credit","[data-self-refresh]",2],
     ["/app/admin/dashboard","[data-statistics-refresh]",1],
     ["/app/admin/usage-statistics","[data-statistics-refresh]",1],
-    ["/app/operations/events","[data-events-refresh]",1],
   ];
   async function virtualTime() {
     await page.send("Emulation.setVirtualTimePolicy",{policy:"pause"});

@@ -27,10 +27,7 @@
           <Field v-if="record.first_token_after_ms != null" label="TTFT" :value="formatMilliseconds(record.first_token_after_ms)" mono />
           <Field :label="t('recordV2.visibility')" :value="label(record.visibility)" />
           <template v-if="record.request_source === 'ADMIN_DIAGNOSTIC'">
-            <Field :label="t('recordV2.diagnosticCase')" :value="label(record.diagnostic_case_id)" />
-            <Field :label="t('recordV2.diagnosticEntry')" :value="label(record.diagnostic_entry_kind)" />
             <Field :label="t('recordV2.selectedChannelApi')" :value="`${label(record.channel_type)} · ${label(record.api_id)}`" mono />
-            <Field :label="t('recordV2.diagnosticStep')" :value="String(record.diagnostic_step_ordinal)" mono />
           </template>
           <Field v-if="record.usage_status !== null" :label="t('recordV22.usageStatus')" :value="t(`recordV22.usageStatuses.${record.usage_status}`)" />
           <Field :label="t('recordV22.upstreamReportedModel')" :value="record.upstream_reported_model ?? '—'" />

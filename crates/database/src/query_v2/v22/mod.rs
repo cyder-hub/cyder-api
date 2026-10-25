@@ -1,10 +1,17 @@
 //! Native request reads. One root owns its ordinary data, optional tool and
 //! separately requested detail. No retired Usage/Cost/Settlement tables are read.
 mod context;
+mod diagnostics;
 pub(crate) mod filter;
+#[cfg(test)]
+mod filter_tests;
 mod options;
 mod rows;
 pub use context::{HistoricalOwnerV22, HistoricalRequestContextV22};
+pub use diagnostics::{
+    DiagnosticAvailability, DiagnosticEventView, DiagnosticParametersView, DiagnosticReadReason,
+    DiagnosticSideView, RequestDiagnosticFacts, RequestTransformDiagnostics,
+};
 pub use filter::RequestFiltersV22;
 pub use options::{RequestFilterOptionV22, RequestFilterOptionsV22};
 pub use rows::*;
@@ -16,7 +23,10 @@ use crate::{
 };
 use cyder_domain::{
     canonical::{CanonicalJsonCodec, MAX_CANONICAL_JSON_DEPTH},
-    request_evidence::v22::*,
+    request_evidence::{
+        v22::*,
+        v23::{RequestSourceV23, TerminalRecordV23, TransformStatusV23},
+    },
 };
 use diesel::{
     QueryableByName,
@@ -35,7 +45,7 @@ fn parameter(reason: &str) -> PersistenceError {
 // Credential generations and immutable Model/Logical Model versions are joined
 // by the saved IDs and their owners. No current version can replace a missing
 // historical association. The scalar display joins cannot multiply root rows.
-pub(crate) const JOINS: &str = "FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN request_record_tool t ON t.request_record_id=r.record_id LEFT JOIN model_version tmv ON tmv.id=t.tool_model_version_id LEFT JOIN users u ON u.id=r.user_id LEFT JOIN api_key k ON k.id=r.api_key_id AND k.user_id=r.user_id LEFT JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id LEFT JOIN provider p ON p.id=r.provider_id LEFT JOIN provider_version pv ON pv.id=r.provider_version_id AND pv.provider_id=r.provider_id LEFT JOIN provider_credential pc ON pc.id=r.provider_credential_id AND pc.provider_id=r.provider_id LEFT JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id AND mv.provider_id=r.provider_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN request_diagnostic_context dc ON dc.request_record_id=r.record_id LEFT JOIN credit_transaction ct ON ct.request_record_id=r.record_id AND ct.kind='COST_DEBIT' LEFT JOIN credit_account ca ON ca.user_id=r.user_id";
+pub(crate) const JOINS: &str = "FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN request_record_tool t ON t.request_record_id=r.record_id LEFT JOIN model_version tmv ON tmv.id=t.tool_model_version_id LEFT JOIN users u ON u.id=r.user_id LEFT JOIN api_key k ON k.id=r.api_key_id AND k.user_id=r.user_id LEFT JOIN api_key_credential kc ON kc.id=r.api_key_credential_id AND kc.api_key_id=r.api_key_id LEFT JOIN provider p ON p.id=r.provider_id LEFT JOIN provider_version pv ON pv.id=r.provider_version_id AND pv.provider_id=r.provider_id LEFT JOIN provider_credential pc ON pc.id=r.provider_credential_id AND pc.provider_id=r.provider_id LEFT JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id AND mv.provider_id=r.provider_id LEFT JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id LEFT JOIN credit_transaction ct ON ct.request_record_id=r.record_id AND ct.kind='COST_DEBIT' LEFT JOIN credit_account ca ON ca.user_id=r.user_id";
 pub(crate) const SUMMARY_COLUMNS: &str = rows::COLUMNS;
 const ORDER: &str = "ORDER BY r.received_at DESC,r.record_id DESC";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, QueryableByName)]
@@ -85,8 +95,19 @@ struct CountRow {
 }
 
 pub(crate) fn check_summary(row: &RequestSummaryV22) -> Result<(), PersistenceError> {
-    if row.data.record_format_version != 22 {
+    if !matches!(row.data.record_format_version, 22 | 23) {
         return Err(invalid("unsupported record format"));
+    }
+    serde_json::from_value::<RequestSourceV23>(serde_json::Value::String(
+        row.record.request_source.clone(),
+    ))
+    .map_err(|_| invalid("unsupported request source"))?;
+    for status in [
+        &row.data.request_transform_status,
+        &row.data.response_transform_status,
+    ] {
+        serde_json::from_value::<TransformStatusV23>(serde_json::Value::String(status.clone()))
+            .map_err(|_| invalid("unsupported transform status"))?;
     }
     let debit = row.data.wallet_amount_picos;
     if debit < 0
@@ -147,7 +168,7 @@ impl DetailRow {
         let billing = codec
             .decode(self.billing_json.as_bytes())
             .map_err(|_| invalid("invalid closed billing JSON"))?;
-        let root =
+        let mut root =
             serde_json::to_value(&self.summary.record).map_err(|_| invalid("root encoding"))?;
         let mut data =
             serde_json::to_value(&self.summary.data).map_err(|_| invalid("data encoding"))?;
@@ -162,17 +183,46 @@ impl DetailRow {
         } else {
             serde_json::Value::Null
         };
+        let format = self.summary.data.record_format_version;
+        if format == 22 {
+            // Saved V22 keeps its original JSON and validation contract. The
+            // migrated root offset is projected back solely for that decoder.
+            let sent = root
+                .as_object_mut()
+                .expect("encoded root object")
+                .remove("upstream_request_sent_after_ms")
+                .expect("saved send column");
+            root.as_object_mut()
+                .expect("encoded root object")
+                .remove("request_source");
+            data["upstream_request_sent_after_ms"] = sent;
+            for field in ["request_transform_status", "response_transform_status"] {
+                data.as_object_mut()
+                    .expect("encoded data object")
+                    .remove(field);
+            }
+        }
         let raw = serde_json::to_vec(
             &serde_json::json!({"record":root,"data":data,"tool":tool,"artifacts":[]}),
         )
         .map_err(|_| invalid("terminal encoding"))?;
-        let facts = TerminalRecordV22::decode(&raw)
-            .map_err(|_| invalid("inconsistent request detail"))?
-            .into_input();
+        // This base detail reads the two shared bodies and ordinary columns.
+        // Diagnostic JSON and Artifact bodies keep their independent read paths.
+        let (detail, billing) = if format == 22 {
+            let facts = TerminalRecordV22::decode(&raw)
+                .map_err(|_| invalid("inconsistent V22 request detail"))?
+                .into_input();
+            (facts.data.detail_json, facts.data.billing_json)
+        } else {
+            let facts = TerminalRecordV23::decode(&raw)
+                .map_err(|_| invalid("inconsistent V23 request detail"))?
+                .into_input();
+            (facts.data.detail_json, facts.data.billing_json)
+        };
         Ok(RequestDetailV22 {
             summary: self.summary,
-            detail: facts.data.detail_json,
-            billing: facts.data.billing_json,
+            detail,
+            billing,
             history: HistoricalRequestContextV22::default(),
         })
     }

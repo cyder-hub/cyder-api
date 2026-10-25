@@ -634,14 +634,6 @@ fn audit_target_request_profile(
         );
     }
 
-    if request.max_tokens.is_none() && target == UpstreamProtocol::Anthropic {
-        record_synthesis(
-            TransformPhase::RequestEncode,
-            TransformSemanticUnit::RequestEnvelope,
-            TransformReasonCode::SyntheticAnthropicMaxTokens,
-        );
-    }
-
     if let Some(effort) = request.reasoning_effort {
         if target == UpstreamProtocol::Anthropic {
             record_minor_reasoning_mapping(TransformPhase::RequestEncode);

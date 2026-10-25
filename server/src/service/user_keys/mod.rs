@@ -3,24 +3,24 @@
 use std::sync::Arc;
 
 use crate::service::{
-    admin::audit::PreparedMutationAudit,
-    operation_audit::{OperationAuditService, OperationAuditServiceError, VerifiedOperationActor},
+    operation_audit::{
+        CommittedChanges, OperationAuditService, ResultFailure, ResultRecord,
+        VerifiedOperationActor,
+    },
     self_account::SelfSubject,
 };
-use cyder_database::operation_audit::UserKeyAudit;
+mod record;
 use cyder_database::{
     api_key::{ApiKeyIssuance, ApiKeyRepository},
     error::PersistenceError,
     runtime::DatabaseRuntime,
     user::{
-        CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository, UserKeySnapshot,
-        UserRepositoryError,
+        CreateUserKeyInput, PersonalKeySession, UpdateUserKeyInput, UserKeyRepository,
+        UserKeySnapshot, UserRepositoryError,
     },
     user_key_policy::{UserKeyPolicyRepository, UserKeyPolicyRepositoryError},
 };
-use cyder_domain::operation_audit::{
-    AuditSummary, OperationKind, OperationLinks, OperationPhase, OperationResult, OperationTarget,
-};
+use cyder_domain::operation_audit::records::OperationKind;
 use cyder_domain::user_key_policy::UserKeyPolicy;
 
 #[derive(Clone)]
@@ -53,8 +53,8 @@ use crate::service::catalog::{ApiKeySnapshotMutationFence, CatalogService};
 
 #[derive(Debug, Error)]
 pub enum UserKeyCommandError {
-    #[error(transparent)]
-    Audit(#[from] OperationAuditServiceError),
+    #[error("the authorized operation does not permit this Key command")]
+    PermissionDenied,
     #[error(transparent)]
     Repository(#[from] UserRepositoryError),
     #[error(transparent)]
@@ -74,20 +74,34 @@ pub enum UserKeyCommandError {
 pub struct UserKeyCommandService {
     database: Arc<DatabaseRuntime>,
     catalog: Arc<CatalogService>,
-    operation_audit: Arc<OperationAuditService>,
+    record: Option<CommittedChanges>,
+    operation_records: Arc<OperationAuditService>,
 }
 
 impl UserKeyCommandService {
-    pub(crate) fn new(
-        database: Arc<DatabaseRuntime>,
-        catalog: Arc<CatalogService>,
-        operation_audit: Arc<OperationAuditService>,
-    ) -> Self {
+    pub(crate) fn new(database: Arc<DatabaseRuntime>, catalog: Arc<CatalogService>) -> Self {
         Self {
+            operation_records: Arc::new(OperationAuditService::new(Arc::clone(&database))),
             database,
             catalog,
-            operation_audit,
+            record: None,
         }
+    }
+
+    pub(crate) fn with_operation_records(mut self, records: Arc<OperationAuditService>) -> Self {
+        self.operation_records = records;
+        self
+    }
+
+    pub(crate) fn with_committed_changes(mut self, record: Option<CommittedChanges>) -> Self {
+        self.record = record;
+        self
+    }
+
+    fn management_record(&self, source: &KeyCommandSource) -> Option<&CommittedChanges> {
+        matches!(source, KeyCommandSource::Management { .. })
+            .then_some(self.record.as_ref())
+            .flatten()
     }
 
     pub async fn policy(&self) -> Result<UserKeyPolicy, UserKeyCommandError> {
@@ -101,67 +115,47 @@ impl UserKeyCommandService {
         max_keys_per_user: i64,
         now_ms: i64,
     ) -> Result<UserKeyPolicy, UserKeyCommandError> {
-        actor.mark_command_started();
-        let service = self.clone();
+        if actor.permission() != cyder_domain::user::UserOperation::KeyPolicyManagement {
+            return Err(UserKeyCommandError::PermissionDenied);
+        }
+        let database = Arc::clone(&self.database);
+        let record = ResultRecord::new(
+            Arc::clone(&self.operation_records),
+            &actor,
+            OperationKind::KeyPolicyUpdate,
+            None,
+        );
         tokio::spawn(async move {
-            let result = async {
-                let requested = UserKeyPolicy::try_new(max_keys_per_user, expected_revision)
-                    .map_err(UserKeyPolicyRepositoryError::from)?;
-                let current = UserKeyPolicyRepository::get(&service.database).await?;
-                if current.revision() != expected_revision {
-                    return Err(UserKeyPolicyRepositoryError::RevisionConflict.into());
-                }
-                let changed = current.max_keys_per_user() != requested.max_keys_per_user();
-                let next = if changed {
-                    expected_revision
-                        .checked_add(1)
-                        .ok_or(UserKeyPolicyRepositoryError::RevisionConflict)?
-                } else {
-                    expected_revision
-                };
-                let root = service.operation_audit.prepare(
-                    &actor,
-                    OperationKind::KeyPolicyUpdate,
-                    OperationTarget::KeyPolicy {},
-                    AuditSummary::KeyPolicy {
-                        max_keys: requested.max_keys_per_user() as u32,
-                    },
-                    Some(next),
-                    OperationLinks::default(),
-                )?;
-                let audit = cyder_database::operation_audit::DatabaseMutationAudit::new(root)
-                    .map_err(OperationAuditServiceError::from)?;
-                let policy = UserKeyPolicyRepository::update_audited(
-                    &service.database,
-                    expected_revision,
-                    max_keys_per_user,
-                    now_ms,
-                    audit.clone(),
-                )
-                .await?;
-                if changed {
-                    PreparedMutationAudit::Required(audit)
-                        .record_sync_with_service(&service.operation_audit, true)
-                        .await;
-                }
-                Ok(policy)
-            }
+            let result = UserKeyPolicyRepository::update_with_commit(
+                &database,
+                expected_revision,
+                max_keys_per_user,
+                now_ms,
+            )
             .await;
-            if let Err(error) = &result {
-                if let Some(failure) = key_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::KeyPolicyUpdate,
-                            None,
-                            OperationPhase::Failed,
-                            failure,
-                        )
-                        .await;
+            if let Ok(commit) = &result {
+                if commit.before == commit.after {
+                    record.committed.noop();
+                } else {
+                    record.committed.applied(None, || {
+                        Ok(cyder_domain::operation_audit::records::Changes {
+                            fields: vec![
+                                cyder_domain::operation_audit::records::FieldChange::MaxKeys(
+                                    cyder_domain::operation_audit::records::ValueChange {
+                                        before: Some(commit.before.max_keys_per_user() as u32),
+                                        after: Some(commit.after.max_keys_per_user() as u32),
+                                    },
+                                ),
+                            ],
+                            ..Default::default()
+                        })
+                    });
                 }
             }
-            result
+            record
+                .finish(result.as_ref().err().map(record::policy_failure))
+                .await;
+            Ok(result?.after)
         })
         .await
         .map_err(|_| PersistenceError::ResultChannelClosed)?
@@ -208,25 +202,22 @@ impl UserKeyCommandService {
         input: CreateUserKeyInput,
         issuance: &ApiKeyIssuance,
     ) -> Result<UserKeySnapshot, UserKeyCommandError> {
-        let audit = self.prepare_source(
+        let personal = self.authorize_source(
             &source,
             input.user_id,
-            issuance.id(),
-            0,
-            AuditSummary::Key {
-                is_enabled: Some(input.is_enabled),
-                credential_changed: true,
-            },
+            &[OperationKind::UserKeyCreate],
+            true,
         )?;
-        let key = UserKeyRepository::issue_with_audit_source(
-            &self.database,
-            input,
-            issuance,
-            audit.clone(),
-        )
-        .await?;
+        let key = if let Some(session) = personal {
+            UserKeyRepository::issue_personal(&self.database, input, issuance, session).await?
+        } else {
+            UserKeyRepository::issue(&self.database, input, issuance).await?
+        };
+        if let Some(record) = self.management_record(&source) {
+            record.applied(Some(key.id), || record::metadata(None, &key));
+        }
         let synchronized = self.catalog.invalidate_api_key_id(key.id).await;
-        self.record_sync(&audit, synchronized.is_ok()).await;
+
         synchronized.map_err(|error| UserKeyCommandError::CommittedButUnpublished {
             user_id: key.user_id,
             key_id: key.id,
@@ -282,35 +273,18 @@ impl UserKeyCommandService {
         let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
             .await?
             .api_key_hash;
-        let audit = self.prepare_source(
-            &source,
-            user_id,
-            key_id,
-            if changed {
-                input
-                    .expected_revision
-                    .checked_add(1)
-                    .ok_or(UserRepositoryError::RevisionConflict)?
-            } else {
-                input.expected_revision
-            },
-            AuditSummary::Key {
-                is_enabled: Some(input.is_enabled),
-                credential_changed: false,
-            },
-        )?;
+        self.authorize_source(&source, user_id, &[OperationKind::UserKeyUpdate], false)?;
         let fence = self
             .catalog
             .begin_api_key_snapshot_mutation(key_id, &old_hash)
             .await;
         let updated_at = input.updated_at;
 
-        let key = match UserKeyRepository::update_metadata_for_user_with_audit_source(
+        let key = match UserKeyRepository::update_metadata_for_user(
             &self.database,
             user_id,
             key_id,
             input,
-            audit.clone(),
         )
         .await
         {
@@ -320,6 +294,13 @@ impl UserKeyCommandService {
                 return Err(error.into());
             }
         };
+        if let Some(record) = self.management_record(&source) {
+            if record::metadata_changed(&current, &key) {
+                record.applied(Some(key.id), || record::metadata(Some(&current), &key));
+            } else {
+                record.noop();
+            }
+        }
         if !changed {
             self.catalog
                 .finish_api_key_snapshot_mutation_noop(fence)
@@ -330,9 +311,7 @@ impl UserKeyCommandService {
             .catalog
             .finish_api_key_snapshot_mutation_committed(fence, updated_at)
             .await;
-        if changed {
-            self.record_sync(&audit, synchronized.is_ok()).await;
-        }
+        if changed {}
         synchronized.map_err(|error| UserKeyCommandError::CommittedButUnpublished {
             user_id,
             key_id,
@@ -389,40 +368,52 @@ impl UserKeyCommandService {
         let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
             .await?
             .api_key_hash;
-        let audit = self.prepare_source(
+        let personal = self.authorize_source(
             &source,
             user_id,
-            key_id,
-            expected_revision
-                .checked_add(1)
-                .ok_or(UserRepositoryError::RevisionConflict)?,
-            AuditSummary::Key {
-                is_enabled: None,
-                credential_changed: true,
-            },
+            &[
+                OperationKind::UserKeyRotate,
+                OperationKind::UserKeySecretReplace,
+            ],
+            true,
         )?;
         let fence = self
             .catalog
             .begin_api_key_snapshot_mutation(key_id, &old_hash)
             .await;
 
-        let key = match UserKeyRepository::rotate_credential_for_user_with_audit_source(
-            &self.database,
-            user_id,
-            key_id,
-            expected_revision,
-            issuance,
-            now_ms,
-            audit.clone(),
-        )
-        .await
-        {
+        let persisted = if let Some(session) = personal {
+            UserKeyRepository::rotate_credential_for_user_personal(
+                &self.database,
+                user_id,
+                key_id,
+                expected_revision,
+                issuance,
+                now_ms,
+                session,
+            )
+            .await
+        } else {
+            UserKeyRepository::rotate_credential_for_user(
+                &self.database,
+                user_id,
+                key_id,
+                expected_revision,
+                issuance,
+                now_ms,
+            )
+            .await
+        };
+        let key = match persisted {
             Ok(key) => key,
             Err(error) => {
                 self.recover_uncommitted(key_id, fence).await;
                 return Err(error.into());
             }
         };
+        if let Some(record) = self.management_record(&source) {
+            record.applied(Some(key.id), || record::secret(key.user_id, false));
+        }
         let synchronized = async {
             self.catalog
                 .finish_api_key_snapshot_mutation_committed(fence, now_ms)
@@ -444,7 +435,7 @@ impl UserKeyCommandService {
                 })
         }
         .await;
-        self.record_sync(&audit, synchronized.is_ok()).await;
+
         synchronized?;
         Ok(key)
     }
@@ -492,34 +483,31 @@ impl UserKeyCommandService {
         let old_hash = ApiKeyRepository::get_by_id(&self.database, key_id)
             .await?
             .api_key_hash;
-        let audit = self.prepare_source(
-            &source,
-            user_id,
-            key_id,
-            expected_revision
-                .checked_add(1)
-                .ok_or(UserRepositoryError::RevisionConflict)?,
-            AuditSummary::Key {
-                is_enabled: Some(false),
-                credential_changed: true,
-            },
-        )?;
+        let personal =
+            self.authorize_source(&source, user_id, &[OperationKind::UserKeyRevoke], true)?;
         let fence = self
             .catalog
             .begin_api_key_snapshot_mutation(key_id, &old_hash)
             .await;
 
-        if let Err(error) = UserKeyRepository::revoke_with_audit_source(
-            &self.database,
-            key_id,
-            expected_revision,
-            now_ms,
-            audit.clone(),
-        )
-        .await
-        {
+        let persisted = if let Some(session) = personal {
+            UserKeyRepository::revoke_personal(
+                &self.database,
+                key_id,
+                expected_revision,
+                now_ms,
+                session,
+            )
+            .await
+        } else {
+            UserKeyRepository::revoke(&self.database, key_id, expected_revision, now_ms).await
+        };
+        if let Err(error) = persisted {
             self.recover_uncommitted(key_id, fence).await;
             return Err(error.into());
+        }
+        if let Some(record) = self.management_record(&source) {
+            record.applied(Some(key_id), || record::secret(user_id, true));
         }
         let synchronized = async {
             self.catalog
@@ -542,56 +530,35 @@ impl UserKeyCommandService {
                 })
         }
         .await;
-        self.record_sync(&audit, synchronized.is_ok()).await;
+
         synchronized
     }
 
-    fn prepare_source(
+    fn authorize_source(
         &self,
         source: &KeyCommandSource,
         user_id: i64,
-        key_id: i64,
-        revision: i64,
-        summary: AuditSummary,
-    ) -> Result<UserKeyAudit, UserKeyCommandError> {
+        kinds: &[OperationKind],
+        personal_allowed: bool,
+    ) -> Result<Option<PersonalKeySession>, UserKeyCommandError> {
         match source {
-            KeyCommandSource::Management { actor, kind } => {
-                let root = self.operation_audit.prepare(
-                    actor,
-                    *kind,
-                    OperationTarget::UserKey {
-                        user_id,
-                        id: key_id,
-                    },
-                    summary,
-                    Some(revision),
-                    OperationLinks::default(),
-                )?;
-                Ok(UserKeyAudit::Management(
-                    cyder_database::operation_audit::DatabaseMutationAudit::new(root)
-                        .map_err(OperationAuditServiceError::from)?,
-                ))
+            KeyCommandSource::Management { actor, kind }
+                if kinds.contains(kind) && actor.permission() == kind.permission() =>
+            {
+                Ok(None)
             }
             KeyCommandSource::Personal {
                 user_id: actual,
                 session_id,
                 credential_epoch,
-            } if *actual == user_id => Ok(UserKeyAudit::Personal {
+            } if personal_allowed && *actual == user_id => Ok(Some(PersonalKeySession {
                 user_id,
                 session_id: *session_id,
                 credential_epoch: credential_epoch.clone(),
-            }),
+            })),
             #[cfg(test)]
-            KeyCommandSource::HistoricalFixture => Ok(UserKeyAudit::HistoricalFixture),
-            _ => Err(UserRepositoryError::InvalidKey("personal Key owner mismatch".into()).into()),
-        }
-    }
-
-    async fn record_sync(&self, source: &UserKeyAudit, synchronized: bool) {
-        if let UserKeyAudit::Management(audit) = source {
-            PreparedMutationAudit::Required(audit.clone())
-                .record_sync_with_service(&self.operation_audit, synchronized)
-                .await;
+            KeyCommandSource::HistoricalFixture => Ok(None),
+            _ => Err(UserKeyCommandError::PermissionDenied),
         }
     }
 
@@ -607,38 +574,6 @@ impl UserKeyCommandService {
                 failure_stage = error.stage.as_str(),
             );
         }
-    }
-}
-
-pub(crate) fn key_failure(error: &UserKeyCommandError) -> Option<OperationResult> {
-    use crate::service::admin::audit::persistence_failure;
-    match error {
-        UserKeyCommandError::CommittedButUnpublished { .. } => None,
-        UserKeyCommandError::Persistence(error) => persistence_failure(error),
-        UserKeyCommandError::Repository(UserRepositoryError::Runtime(error)) => {
-            persistence_failure(error)
-        }
-        UserKeyCommandError::Repository(UserRepositoryError::NotFound(_)) => {
-            Some(OperationResult::NotFound)
-        }
-        UserKeyCommandError::Repository(
-            UserRepositoryError::RevisionConflict
-            | UserRepositoryError::KeyConflict
-            | UserRepositoryError::KeyLimitExceeded { .. },
-        ) => Some(OperationResult::Conflict),
-        UserKeyCommandError::Repository(UserRepositoryError::InvalidKey(_)) => {
-            Some(OperationResult::InvalidInput)
-        }
-        UserKeyCommandError::Policy(UserKeyPolicyRepositoryError::Invalid(_)) => {
-            Some(OperationResult::InvalidInput)
-        }
-        UserKeyCommandError::Policy(UserKeyPolicyRepositoryError::RevisionConflict) => {
-            Some(OperationResult::Conflict)
-        }
-        UserKeyCommandError::Policy(UserKeyPolicyRepositoryError::Runtime(error)) => {
-            persistence_failure(error)
-        }
-        _ => Some(OperationResult::StorageUnavailable),
     }
 }
 
@@ -684,11 +619,7 @@ mod tests {
         .await
         .unwrap();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
-        let service = UserKeyCommandService::new(
-            Arc::clone(&runtime),
-            Arc::clone(&catalog),
-            Arc::new(OperationAuditService::new(Arc::clone(&runtime))),
-        );
+        let service = UserKeyCommandService::new(Arc::clone(&runtime), Arc::clone(&catalog));
         let mut keys = Vec::new();
         for index in 0..5 {
             let id = runtime.id_generator().generate_id();

@@ -10,8 +10,8 @@ mod totp;
 pub use credential::CreateFailurePoint;
 pub use credential::{
     BootstrapAdminInput, BootstrappedAdmin, ChangedPasswordSession, CreateAuthenticatedUserInput,
-    CreatedAuthenticatedUser, NewUserSession, UserAuthRepository, UserAuthRepositoryError,
-    UserCredentialSummary,
+    CreatedAuthenticatedUser, NewUserSession, PasswordResetCommit, UserAuthRepository,
+    UserAuthRepositoryError, UserCredentialSummary,
 };
 #[cfg(feature = "test-support")]
 pub use recovery::RecoveryFailurePoint;

@@ -4,18 +4,10 @@ use cyder_database::{
         WalletAdjustmentInputV2 as Input, WalletRepositoryErrorV2 as Error,
         WalletRepositoryV2 as Wallets,
     },
-    operation_audit::DatabaseWalletAdjustmentAudit,
     test_support::phase2_source28_postgres as pg,
 };
-use cyder_domain::{
-    credit::{
-        AccountCurrency, CreditAdjustmentOperation as Op, ManagerAmountMicros, v2::CreditErrorV2,
-    },
-    operation_audit::{
-        AuditSummary, AuditedOperation, OperationActor, OperationId, OperationKind, OperationLinks,
-        OperationTarget,
-    },
-    user::{UserIdentity, UserRole},
+use cyder_domain::credit::{
+    AccountCurrency, CreditAdjustmentOperation as Op, ManagerAmountMicros, v2::CreditErrorV2,
 };
 use std::sync::Arc;
 use tokio::sync::Barrier;
@@ -46,41 +38,13 @@ fn input(user_id: i64, id: u128, operation: Op, amount: i64) -> Input {
         created_at: NOW + 1,
     }
 }
-fn audit(id: i64, input: &Input) -> DatabaseWalletAdjustmentAudit {
-    DatabaseWalletAdjustmentAudit::new(
-        AuditedOperation::new(
-            OperationId::new(id).unwrap(),
-            OperationActor::from_verified_identity(
-                UserIdentity::try_new(7, "phase2_wallet_admin").unwrap(),
-                UserRole::Admin,
-            )
-            .unwrap(),
-            OperationKind::UserWalletAdjust,
-            OperationTarget::UserWallet {
-                user_id: input.user_id,
-                id: None,
-            },
-            AuditSummary::Wallet {
-                operation_id: input.operation_id,
-                operation: input.operation,
-                requested_amount_picos: input.amount.to_picos().unwrap(),
-                amount_picos: 0,
-                currency: AccountCurrency::Usd,
-            },
-            input.created_at,
-            None,
-            OperationLinks::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
-}
 async fn retry_history_and_zero(db: TestDatabase) {
     seed(&db, 101, 7_000_000).await;
     seed_currency(&db, 102, 0, "CNY").await;
     let add = input(101, 1, Op::Add, 3);
     let first = Wallets::adjust(&db, add.clone()).await.unwrap();
     assert_eq!(first.applied_delta_picos, 3_000_000);
+    assert!(first.transaction_id.is_some_and(|id| id > 0));
     assert_eq!(first.receipt.resulting_available_amount_picos(), 10_000_000);
     assert_eq!(first.receipt.input().reason(), "调整说明");
     let deduct = Wallets::adjust(&db, input(101, 2, Op::Deduct, 12))
@@ -102,6 +66,7 @@ async fn retry_history_and_zero(db: TestDatabase) {
     assert!(!retry.created);
     assert_eq!(retry.receipt, first.receipt);
     assert_eq!(retry.applied_delta_picos, first.applied_delta_picos);
+    assert_eq!(retry.transaction_id, first.transaction_id);
     for bad in [
         Input {
             user_id: 102,
@@ -137,6 +102,7 @@ async fn retry_history_and_zero(db: TestDatabase) {
     let zero = Wallets::adjust(&db, no_op.clone()).await.unwrap();
     assert!(zero.created);
     assert_eq!(zero.applied_delta_picos, 0);
+    assert_eq!(zero.transaction_id, None);
     assert_eq!(zero.receipt.balance_revision(), before.revision());
     assert_eq!(Wallets::get(&db, 101).await.unwrap(), before);
     Wallets::adjust(&db, input(101, 5, Op::Add, 8))
@@ -145,6 +111,7 @@ async fn retry_history_and_zero(db: TestDatabase) {
     let replay = Wallets::adjust(&db, no_op).await.unwrap();
     assert_eq!(replay.receipt, zero.receipt);
     assert_eq!(replay.applied_delta_picos, 0);
+    assert_eq!(replay.transaction_id, None);
     assert_eq!(
         Wallets::get(&db, 101).await.unwrap().amounts().available(),
         8_000_000
@@ -212,50 +179,81 @@ async fn concurrency(db: TestDatabase) {
     db.runtime().close_and_drain().await;
 }
 async fn audit_atomicity(db: TestDatabase) {
+    use cyder_database::operation_audit::{
+        OperationRecordRepository as Records, OperationRecordWriteError,
+    };
+    use cyder_domain::operation_audit::records::*;
     seed(&db, 101, 7_000_000).await;
+    let pg = db.database_url().starts_with("postgres");
+    db.execute_batch(if pg {
+        "CREATE FUNCTION phase3_wallet_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER phase3_wallet_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION phase3_wallet_log_fault();"
+    } else {
+        "CREATE TRIGGER phase3_wallet_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;"
+    }).await.unwrap();
     let add = input(101, 30, Op::Add, 2);
-    let first = Wallets::adjust_audited(&db, add.clone(), audit(5001, &add))
-        .await
-        .unwrap();
-    let committed = first.committed_audit.unwrap();
-    assert!(matches!(
-        committed.operation().summary(),
-        AuditSummary::Wallet {
-            amount_picos: 2_000_000,
-            ..
-        }
-    ));
-    let set = input(101, 31, Op::SetTo, 1);
-    let before = Wallets::get(&db, 101).await.unwrap();
-    assert!(
-        Wallets::adjust_audited(&db, set.clone(), audit(5001, &set))
-            .await
-            .is_err()
+    let first = Wallets::adjust(&db, add.clone()).await.unwrap();
+    assert!(first.created);
+    assert_eq!(first.applied_delta_picos, 2_000_000);
+    let record = RecordContext {
+        id: EntityId::new(5001).unwrap(),
+        occurred_at: NOW + 1,
+        actor_user_id: EntityId::new(7).unwrap(),
+        operation_kind: OperationKind::UserWalletAdjust,
+        target: RecordTarget {
+            kind: TargetKind::UserWallet,
+            id: Some(EntityId::new(101).unwrap()),
+        },
+    }
+    .finish(SingleOutcome::Applied {
+        changes: Changes {
+            financial: vec![FinancialReference::WalletAdjustment {
+                adjustment_receipt_id: first.receipt.input().operation_id(),
+                transaction_id: first.transaction_id.map(EntityId::new).transpose().unwrap(),
+            }],
+            ..Default::default()
+        },
+        post_commit_failure: None,
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        Records::insert(&db, record).await,
+        Err(OperationRecordWriteError::Storage)
     );
+    let before = Wallets::get(&db, 101).await.unwrap();
+    assert_eq!(before.amounts().available(), 9_000_000);
+    assert_eq!(before.revision(), 1);
+    let replay = Wallets::adjust(&db, add).await.unwrap();
+    assert!(!replay.created);
+    assert_eq!(replay.applied_delta_picos, 2_000_000);
     assert_eq!(Wallets::get(&db, 101).await.unwrap(), before);
-    let saved = Wallets::adjust_audited(&db, set.clone(), audit(5002, &set))
+    assert!(!Wallets::audit(&db, 101, NOW + 2).await.unwrap().changed);
+
+    // A genuine financial failure still rolls back the receipt, ledger and
+    // wallet together, and does not poison the operation ID for a later retry.
+    db.execute_batch(if pg {
+        "CREATE FUNCTION phase3_wallet_ledger_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic financial failure'; END $$; CREATE TRIGGER phase3_wallet_ledger_fault BEFORE INSERT ON credit_transaction FOR EACH ROW EXECUTE FUNCTION phase3_wallet_ledger_fault();"
+    } else {
+        "CREATE TRIGGER phase3_wallet_ledger_fault BEFORE INSERT ON credit_transaction BEGIN SELECT RAISE(ABORT,'synthetic financial failure'); END;"
+    }).await.unwrap();
+    let set = input(101, 31, Op::SetTo, 1);
+    assert!(Wallets::adjust(&db, set.clone()).await.is_err());
+    assert_eq!(Wallets::get(&db, 101).await.unwrap(), before);
+    assert!(!Wallets::audit(&db, 101, NOW + 2).await.unwrap().changed);
+    db.execute_batch(if pg {
+        "DROP TRIGGER phase3_wallet_ledger_fault ON credit_transaction; DROP FUNCTION phase3_wallet_ledger_fault();"
+    } else {"DROP TRIGGER phase3_wallet_ledger_fault;"}).await.unwrap();
+    let saved = Wallets::adjust(&db, set.clone()).await.unwrap();
+    assert!(saved.created);
+    assert_eq!(saved.applied_delta_picos, -8_000_000);
+    let replay = Wallets::adjust(&db, set).await.unwrap();
+    assert!(!replay.created);
+    assert_eq!(replay.applied_delta_picos, -8_000_000);
+    let no_delta = Wallets::adjust(&db, input(101, 32, Op::SetTo, 1))
         .await
         .unwrap();
-    assert!(saved.adjustment.created);
-    assert_eq!(saved.adjustment.applied_delta_picos, -8_000_000);
-    assert!(matches!(
-        saved.committed_audit.unwrap().operation().summary(),
-        AuditSummary::Wallet {
-            amount_picos: -8_000_000,
-            ..
-        }
-    ));
-    let replay = Wallets::adjust_audited(&db, set.clone(), audit(5003, &set))
-        .await
-        .unwrap();
-    assert!(!replay.adjustment.created && replay.committed_audit.is_none());
-    assert_eq!(replay.adjustment.applied_delta_picos, -8_000_000);
-    let zero = input(101, 32, Op::SetTo, 1);
-    let no_delta = Wallets::adjust_audited(&db, zero.clone(), audit(5004, &zero))
-        .await
-        .unwrap();
-    assert!(no_delta.committed_audit.is_some());
-    assert_eq!(no_delta.adjustment.applied_delta_picos, 0);
+    assert!(no_delta.created);
+    assert_eq!(no_delta.applied_delta_picos, 0);
     assert_eq!(Wallets::get(&db, 101).await.unwrap().revision(), 2);
     assert!(!Wallets::audit(&db, 101, NOW + 2).await.unwrap().changed);
     db.runtime().close_and_drain().await;
@@ -426,7 +424,7 @@ async fn key(db: &TestDatabase) {
 }
 async fn request(db: &TestDatabase, id: i64, status: &str, amount: i64, debit: bool) {
     let mut sql = format!(
-        "INSERT INTO request_record(record_id,request_id,user_id,api_key_id,api_key_credential_id,operation,downstream_protocol,status,visibility,upstream_outcome,actual_response_mode,received_at,persisted_at,total_duration_ms) VALUES({id},'00000000-0000-0000-0000-{id:012}',101,201,202,'CONVERSATION','OPENAI','ERROR','not_visible','FAILED','NON_STREAMING',{NOW},{},{NOW}-{NOW}); INSERT INTO request_record_data(request_record_id,record_format_version,upstream_request_sent_after_ms,wallet_currency_code,wallet_amount_picos,pricing_status,cost_status,wallet_settlement_status,has_pricing_adjustment,primary_pricing_issue_flags,detail_json,billing_json) VALUES({id},22,0,'USD',{amount},'UNRATED','UNRATED','{status}',FALSE,0,'{{}}','{{}}');",
+        "INSERT INTO request_record(record_id,request_id,user_id,api_key_id,api_key_credential_id,operation,downstream_protocol,status,visibility,upstream_outcome,actual_response_mode,received_at,persisted_at,total_duration_ms,request_source,upstream_request_sent_after_ms) VALUES({id},'00000000-0000-0000-0000-{id:012}',101,201,202,'CONVERSATION','OPENAI','ERROR','not_visible','FAILED','NON_STREAMING',{NOW},{},{NOW}-{NOW},'STANDARD',0); INSERT INTO request_record_data(request_record_id,record_format_version,wallet_currency_code,wallet_amount_picos,pricing_status,cost_status,wallet_settlement_status,has_pricing_adjustment,primary_pricing_issue_flags,detail_json,billing_json,request_transform_status,response_transform_status,diagnostic_json) VALUES({id},23,'USD',{amount},'UNRATED','UNRATED','{status}',FALSE,0,'{{}}','{{}}','UNKNOWN','UNKNOWN',NULL);",
         NOW + 1
     );
     if debit {
@@ -528,8 +526,8 @@ both!(
 );
 both!(sqlite_concurrency, postgres17_concurrency, concurrency);
 both!(
-    sqlite_audit_atomicity,
-    postgres17_audit_atomicity,
+    sqlite_log_failure_is_independent_and_financial_failure_rolls_back,
+    postgres17_log_failure_is_independent_and_financial_failure_rolls_back,
     audit_atomicity
 );
 both!(sqlite_boundaries, postgres17_boundaries, boundaries);

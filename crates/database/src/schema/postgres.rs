@@ -1,4 +1,4 @@
-// Registered migration29 schema: 55 business tables, 489 columns.
+// Registered migration30 schema: 43 business tables, 389 columns.
 
 diesel::table! {
     api_key (id) {
@@ -103,15 +103,6 @@ diesel::table! {
         request_record_id -> Nullable<BigInt>,
         replenishment_cycle_id -> Nullable<BigInt>,
         created_at -> BigInt,
-    }
-}
-
-diesel::table! {
-    diagnostic_settings (id) {
-        id -> SmallInt,
-        default_api_key_id -> Nullable<BigInt>,
-        revision -> BigInt,
-        updated_at -> BigInt,
     }
 }
 
@@ -221,121 +212,13 @@ diesel::table! {
 diesel::table! {
     operation_audit (id) {
         id -> BigInt,
+        occurred_at -> BigInt,
         actor_user_id -> BigInt,
-        actor_role -> Text,
-        actor_username -> Text,
         operation_kind -> Text,
-        permission -> Text,
-        boundary -> Text,
-        target_kind -> Text,
-        target_key -> Text,
-        occurred_at -> BigInt,
-        revision -> Nullable<BigInt>,
-        parent_operation_id -> Nullable<BigInt>,
-        request_id -> Nullable<Text>,
-        schema_version -> BigInt,
-        denied -> Bool,
-        root_payload -> Text,
-        first_stage_sequence -> BigInt,
-    }
-}
-
-diesel::table! {
-    operation_audit_stage (operation_id, sequence) {
-        operation_id -> BigInt,
-        sequence -> BigInt,
-        phase -> Text,
         result -> Text,
-        occurred_at -> BigInt,
-        request_id -> Nullable<Text>,
-        stage_payload -> Text,
-    }
-}
-
-diesel::table! {
-    operations_event (id) {
-        id -> BigInt,
-        event_key -> Text,
-        version -> BigInt,
-        row_revision -> BigInt,
-        lifecycle -> Text,
-        observation -> Text,
-        occurred_at -> BigInt,
-        last_seen -> BigInt,
-        terminal_at -> Nullable<BigInt>,
-        event_payload -> Text,
-        next_notification_sequence -> BigInt,
-    }
-}
-
-diesel::table! {
-    operations_event_stage (event_id, sequence) {
-        event_id -> BigInt,
-        sequence -> BigInt,
-        lifecycle -> Text,
-        occurred_at -> BigInt,
-    }
-}
-
-diesel::table! {
-    operations_notification_admission (id) {
-        id -> BigInt,
-        event_id -> Nullable<BigInt>,
-        event_version -> Nullable<BigInt>,
-        phase -> Text,
-        notice_sequence -> BigInt,
-        settings_revision -> BigInt,
-        destination_key -> Text,
-        decision -> Text,
-        occurred_at -> BigInt,
-    }
-}
-
-diesel::table! {
-    operations_notification_attempt (id) {
-        id -> BigInt,
-        notification_id -> BigInt,
-        attempt_number -> BigInt,
-        started_at -> BigInt,
-        finished_at -> Nullable<BigInt>,
-        outcome -> Nullable<Text>,
-        result_payload -> Nullable<Text>,
-    }
-}
-
-diesel::table! {
-    operations_notification_gate (id) {
-        id -> BigInt,
-        pending_count -> BigInt,
-        dispatching_count -> BigInt,
-        scan_due_at -> BigInt,
-        scan_id -> BigInt,
-    }
-}
-
-diesel::table! {
-    operations_notification_outbox (id) {
-        id -> BigInt,
-        event_id -> Nullable<BigInt>,
-        settings_revision -> BigInt,
-        state -> Text,
-        created_at -> BigInt,
-        expires_at -> BigInt,
-        next_attempt_at -> BigInt,
-        lease_token -> Nullable<BigInt>,
-        lease_until -> Nullable<BigInt>,
-        terminal_at -> Nullable<BigInt>,
-        job_payload -> Text,
-    }
-}
-
-diesel::table! {
-    operations_notification_settings (id) {
-        id -> BigInt,
-        revision -> BigInt,
-        settings_payload -> Text,
-        secrets_payload -> Text,
-        updated_at -> BigInt,
+        target_kind -> Text,
+        target_id -> Nullable<BigInt>,
+        detail_json -> Text,
     }
 }
 
@@ -475,32 +358,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    request_diagnostic_context (request_record_id) {
-        request_record_id -> BigInt,
-        schema_version -> BigInt,
-        source -> Text,
-        entry_kind -> Text,
-        case_id -> Text,
-        template_version -> BigInt,
-        step_ordinal -> BigInt,
-        provider_id -> BigInt,
-        provider_version_id -> BigInt,
-        model_id -> BigInt,
-        model_version_id -> BigInt,
-        channel_type -> Text,
-        api_id -> Text,
-        request_contract -> Text,
-        operation -> Text,
-        is_stream -> Bool,
-        provider_credential_id -> BigInt,
-        credential_form -> Text,
-        context_payload -> Text,
-        context_sha256 -> Binary,
-        created_at -> BigInt,
-    }
-}
-
-diesel::table! {
     request_patch_variant (id) {
         id -> BigInt,
         provider_id -> BigInt,
@@ -559,6 +416,8 @@ diesel::table! {
         received_at -> BigInt,
         persisted_at -> BigInt,
         total_duration_ms -> BigInt,
+        request_source -> Text,
+        upstream_request_sent_after_ms -> Nullable<BigInt>,
     }
 }
 
@@ -566,7 +425,6 @@ diesel::table! {
     request_record_data (request_record_id) {
         request_record_id -> BigInt,
         record_format_version -> BigInt,
-        upstream_request_sent_after_ms -> Nullable<BigInt>,
         first_response_body_after_ms -> Nullable<BigInt>,
         first_token_after_ms -> Nullable<BigInt>,
         usage_status -> Nullable<Text>,
@@ -592,6 +450,9 @@ diesel::table! {
         primary_pricing_issue_flags -> BigInt,
         detail_json -> Text,
         billing_json -> Text,
+        request_transform_status -> Text,
+        response_transform_status -> Text,
+        diagnostic_json -> Nullable<Text>,
     }
 }
 
@@ -618,27 +479,6 @@ diesel::table! {
         schema_version -> Integer,
         summary_payload -> Text,
         summary_sha256 -> Binary,
-    }
-}
-
-diesel::table! {
-    request_transform_issue_projection (request_record_id, segment, issue_ordinal) {
-        request_record_id -> BigInt,
-        segment -> Text,
-        issue_ordinal -> BigInt,
-        outcome -> Text,
-        action -> Text,
-        reason_code -> Text,
-        failure_origin -> Nullable<Text>,
-        occurrence_count -> BigInt,
-    }
-}
-
-diesel::table! {
-    request_transform_segment_projection (request_record_id, segment) {
-        request_record_id -> BigInt,
-        segment -> Text,
-        highest_outcome -> Text,
     }
 }
 
@@ -764,21 +604,6 @@ diesel::table! {
     }
 }
 
-diesel::joinable!(credit_account -> users (user_id));
-diesel::joinable!(credit_adjustment_receipt -> credit_account (user_id));
-diesel::joinable!(credit_replenishment_cycle -> credit_replenishment_plan (user_id));
-diesel::joinable!(credit_replenishment_plan -> credit_account (user_id));
-diesel::joinable!(credit_replenishment_plan_version -> credit_replenishment_plan (user_id));
-diesel::joinable!(credit_transaction -> credit_account (user_id));
-diesel::joinable!(credit_transaction -> credit_adjustment_receipt (adjustment_operation_id));
-diesel::joinable!(credit_transaction -> request_record (request_record_id));
-diesel::joinable!(credit_transaction -> credit_replenishment_cycle (replenishment_cycle_id));
-diesel::joinable!(request_artifact -> request_record (request_record_id));
-diesel::joinable!(request_record -> users (user_id));
-diesel::joinable!(request_record_data -> request_record (request_record_id));
-diesel::joinable!(request_record_tool -> request_record (request_record_id));
-diesel::joinable!(request_record_tool -> model_version (tool_model_version_id));
-
 diesel::allow_tables_to_appear_in_same_query!(
     api_key,
     api_key_credential,
@@ -788,7 +613,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     credit_replenishment_plan,
     credit_replenishment_plan_version,
     credit_transaction,
-    diagnostic_settings,
     fx_rate_fact,
     logical_model,
     logical_model_version,
@@ -799,14 +623,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     model_version,
     model_version_capability,
     operation_audit,
-    operation_audit_stage,
-    operations_event,
-    operations_event_stage,
-    operations_notification_admission,
-    operations_notification_attempt,
-    operations_notification_gate,
-    operations_notification_outbox,
-    operations_notification_settings,
     pricing_adjustment,
     pricing_schedule,
     pricing_schedule_version,
@@ -816,15 +632,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     rate_card,
     rate_card_version,
     request_artifact,
-    request_diagnostic_context,
     request_patch_variant,
     request_patch_variant_version,
     request_record,
     request_record_data,
     request_record_tool,
     request_sensitive_content_summary,
-    request_transform_issue_projection,
-    request_transform_segment_projection,
     system_setting,
     user_admission_policy,
     user_auth_session,

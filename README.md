@@ -45,7 +45,7 @@ Current code already provides:
 - single-target Logical Model management with renameable base names, dynamically inherited suffix families, strict public-name uniqueness, group-based Logical and physical authorization, four-protocol directory/execution, and one frozen physical target per request
 - User governance: shared RPM, concurrency, wallet and replenishment; Key expiry and credential state
 - admin/manager-managed User Groups and an optional default group for new Users; an admin-governed global per-User Key limit (default 5)
-- immutable native Evidence V22 for supported billable operations, binding the actual User and subordinate Key/Credential
+- immutable native Evidence V23 with retained V22 reads for supported billable operations, binding the actual User and subordinate Key/Credential
 - Pricing V5 with fixed units and USD/CNY, shared exact FX history, immutable saved usage/pricing/money facts, cost analysis and User-wallet governance
 - provider runtime aggregation and operational status views
 - optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`
@@ -284,7 +284,7 @@ A resolved request freezes the full public name, Logical identity, physical
 Provider and Model, selected Channel API, request contract, capability plan,
 credential identity, and evaluated Request Patch plan before dispatch. The
 runtime dispatches at most once. Responses keep the requested public identity,
-while immutable Evidence V22 records the owning User and the actual primary and optional tool
+while immutable Evidence V23 records the owning User and the actual primary and optional tool
 components that executed.
 
 Availability Explain reads the same Catalog and trusted User Group snapshot as
@@ -335,37 +335,38 @@ strict event schemas, terminal levels, data-minimization rules, Manager event
 semantics, and troubleshooting workflow are documented in the
 [Observability Contract](docs/observability.md).
 
-### Management operation records and notifications
+### Management operation results and external monitoring
 
-Management mutations have durable, append-only [operation records](docs/operation-audit.md). Business changes and COMMITTED records share one transaction; sensitive reads persist their start before releasing a Secret or saved body. Ordinary logs remain best effort. Current business permissions constrain audit queries and historical associations.
+Selected management actions have append-only [operation result records](docs/operation-audit.md). One independent best-effort insert captures the actual result and typed changes. Logging failure cannot roll back business work or block authorized Secret/Artifact release. Current permissions constrain queries and exact historical associations. Personal self-service, diagnostics and ordinary reads do not create these records.
 
-[Operations notifications](docs/operations-notifications.md) use saved admin-owned HTTPS Webhook and TLS SMTP destinations. Admin and manager inspect events and deliveries and issue bounded silence/resend commands; ordinary Users receive no management access. Twelve supervised tasks include the always-resident evaluation and delivery owners. SMTP acceptance is relay acceptance, and UNKNOWN may cause duplicate delivery after retry. External [Grafana/Prometheus examples](deploy/observability/README.md) complement these records without deploying monitoring or adding probes.
+[Operations notifications are retired](docs/operations-notifications.md), including settings, Secrets, events, queues, APIs, pages and both owners. The fixed catalog has ten tasks. A standalone internal TLS SMTP transport retains local tests and has no current business consumer. External [Grafana/Prometheus examples](deploy/observability/README.md) remain available without deploying monitoring or adding probes.
 
-Million-scale tests, the prior capacity matrix and ignored-test sweeps are **SKIPPED_NOT_REQUIRED**. Focused correctness, integration and bounded-resource checks remain; older capacity results are retained as historical evidence.
+Million-scale tests and the prior capacity matrix are **SKIPPED_NOT_REQUIRED**. Required ignored PostgreSQL/Redis cases are explicitly discovered and executed; ignored cases alone are not passes. Focused correctness, integration and bounded-resource checks remain; older capacity results are retained as historical evidence.
 
 ### RequestRecord evidence and operations
 
-The current paired SQLite/PostgreSQL chain has **29 steps, 55 business tables
-and 489 columns, with a maximum of 28 columns per table**. Frozen step 27 retained
-85 tables/766 columns; historical step 28 reached 73/667 and performed its
-phase-one conversion/reset. Step 29 atomically clears the approved 26-table old
-request/financial history, retires 20 tables, zeros User wallets, disables
-retained plans and revokes every old browser session. Source28 calendars,
-adjustments, model modes/card bindings, identity, credentials and audit/notification
-history retain their specified ownership. Repeated Current 29 startup validates
-without repeating the reset. Empty databases and supported contiguous 16–28
-prefixes run the pending chain in one outer transaction.
+The current paired SQLite/PostgreSQL chain has **30 steps,43 business tables
+and 389 columns, with a maximum of30 columns per table**. Frozen steps 27/28/29
+retain their original 85/766,73/667 and 55/489 boundaries and resets. Step 30
+preserves Source 29 requests, JSON bytes, wallet facts, enabled plans, sessions,
+Secrets and bodies. It removes the approved diagnostic/audit/notification
+state and requires explicit diagnostic consumer-Key reselection. Current 30
+startup validates without repeating cleanup. Earlier prefixes still cross the
+frozen step 28/29 resets.
 
-Read [phase-two upgrade and recovery](docs/database-refactor-phase2-upgrade.md)
-before starting a new process: preserve a matched old program/UI/config/Secret,
-DB and Local/S3 object set first. PostgreSQL exact catalog recovery uses the
-verified physical backup/WAL path; `pg_dump` is not an equivalent restore at this
-boundary. An old program rejects 29, and restoring an old snapshot discards new
-facts. [Phase one](docs/database-refactor-phase1-upgrade.md) and
-[R10.2 cutover](docs/r10.2-operator-cutover.md) describe their historical boundaries.
-Historical statistics read saved facts directly, with no result cache, rebuild
-worker or later USD backfill. See [performance logs](docs/performance-logs.md)
-and [usage accounting](docs/home-usage-accounting.md).
+Read [phase-three upgrade and recovery](docs/database-refactor-phase3-upgrade.md)
+before replacing a program: stop/join the old process and preserve a matched
+old program/UI/config/Secret, DB and Local/S3 object set. Interrupted sends may
+already be accepted remotely; the new program does not resume old notification
+work. PostgreSQL exact catalog recovery uses verified physical backup/WAL;
+`pg_dump` is not equivalent. The old program rejects30; restoring its old set
+discards post-switch facts and can revive old notification behavior. Historical
+[phase one](docs/database-refactor-phase1-upgrade.md),
+[phase two](docs/database-refactor-phase2-upgrade.md) and
+[R10.2 cutover](docs/r10.2-operator-cutover.md) keep their historical meaning.
+Statistics read saved22/23 facts directly, with no result cache, rebuild worker
+or later USD backfill. See [performance logs](docs/performance-logs.md) and
+[usage accounting](docs/home-usage-accounting.md).
 
 The R10.6/R10.8 increment adds CLIProxyAPI, SiliconFlow, and Rules V4, and the
 R10.4/R10.7 increment adds OpenRouter and OpenCode Zen under Rules V5 while
@@ -397,14 +398,13 @@ Channel API definitions publish the complete operation set they implement.
 Local model-directory routes remain outside this billable Evidence boundary.
 
 Every authenticated registered operation freezes at most one terminal
-**Evidence V22**. Its core tables are `request_record`(28 columns),
-`request_record_data`(28),`request_record_tool`(12) and `request_artifact`(14).
+**Evidence V23**. Its core tables are `request_record`(30 columns),
+`request_record_data`(30),`request_record_tool`(12) and `request_artifact`(14).
 The request root binds the actual User, subordinate Key/Credential and retained
 model/Provider versions. Ordinary data columns hold timing, usage and valuation,
 cost and wallet summaries; `detail_json` and `billing_json` retain the saved
 explanation. A hosted tool owns a share, not an extra primary request or TPS.
-Diagnostic Event V5/Timeline V3 and four-stage Artifact capture keep their
-existing contracts.
+Reliable request/response transform states and optional safe grouped events are independent of transport outcome. Retained V22 JSON remains byte-identical and is not upgraded into invented conversion facts. Four-stage Artifact capture keeps its existing contract.
 
 Transform-owned observations pass through the native normalizer and frozen
 Pricing V5 calculator. The finalizer resolves owned captures in canonical

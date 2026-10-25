@@ -51,6 +51,9 @@
       :detail-loading="detail.loading.value"
       :detail-error="detail.error.value"
       :record="detail.record.value"
+      :diagnostics="diagnostics.facts.value"
+      :diagnostics-loading="diagnostics.loading.value"
+      :diagnostics-error="diagnostics.error.value"
       :payload-metadata-loading="payload.metadataLoading.value"
       :payload-metadata-error="payload.metadataError.value"
       :payload-metadata-loaded="payload.metadataLoaded.value"
@@ -69,6 +72,7 @@
       @close="closeRecord"
       @update-tab="changeRecordTab"
       @retry-detail="detail.retry"
+      @retry-diagnostics="diagnostics.retry"
       @retry-payload-metadata="payload.retryMetadata"
       @update-payload-stage="changePayloadStage"
       @update-payload-mode="changePayloadMode"
@@ -102,6 +106,7 @@ import { useAuthStore } from "@/store/authStore";
 import RecordDetailDrawer from "./components/RecordDetailDrawer.vue";
 import RecordFilters from "./components/RecordFilters.vue";
 import RecordTable from "./components/RecordTable.vue";
+import { useRecordDiagnostics } from "./composables/useRecordDiagnostics";
 import { useRecordDetail } from "./composables/useRecordDetail";
 import { useRecordList } from "./composables/useRecordList";
 import { useRecordPayload } from "./composables/useRecordPayload";
@@ -144,6 +149,7 @@ const activeRecordTab = ref<RecordTab>("overview");
 const activePayloadStage = ref<PayloadRouteStage>(DEFAULT_PAYLOAD_ROUTE_STAGE);
 const activePayloadMode = ref<PayloadAnalysisMode>(DEFAULT_PAYLOAD_ROUTE_MODE);
 const ready = ref(false);
+let disposed = false;
 const draftFilters = reactive<RecordFilterState>({ ...DEFAULT_RECORD_FILTERS });
 const dirtyInputFilters = new Set<keyof RecordFilterState>();
 const filterOptions = reactive({
@@ -157,6 +163,7 @@ const userSearch = ref("");
 const userNextOffset = ref<number | null>(null);
 let userOptionRequest: AbortController | null = null;
 async function fetchUserOptions(reset: boolean) {
+  if (disposed) return;
   userOptionRequest?.abort();
   const controller = new AbortController();
   userOptionRequest = controller;
@@ -189,6 +196,7 @@ const loadFilterOptions = async () => {
     modelService.getModelSummaryList(),
     logicalModelService.getLogicalModelList(),
   ]);
+  if (disposed) return;
   const providerItems = providers.status === "fulfilled" ? providers.value : [];
   filterOptions.providers = providerItems.map(({ provider }) => ({
     value: String(provider.id),
@@ -204,6 +212,7 @@ const loadFilterOptions = async () => {
     label: logical.public_name,
   }));
   await fetchUserOptions(true);
+  if (disposed) return;
   filterOptions.credentials = providerItems.flatMap(({ provider, provider_credentials: credentials }) =>
     credentials.map((credential) => ({
       value: String(credential.id),
@@ -212,6 +221,7 @@ const loadFilterOptions = async () => {
   );
 };
 const detail = useRecordDetail(t, recordService);
+const diagnostics = useRecordDiagnostics(t, recordService);
 const payload = useRecordPayload(t, recordService);
 const payloadAnalysis = useRecordPayloadAnalysis({
   createClient: (onProgress) => createBrowserPayloadAnalysisWorkerClient(onProgress),
@@ -237,7 +247,7 @@ const changePayloadContext = (reason: "superseded" | "tab-exit") => {
 };
 const restoreScroll = async () => {
   await nextTick();
-  listScrollElement.value?.scrollTo({ top: store.scrollPosition });
+  if (!disposed) listScrollElement.value?.scrollTo({ top: store.scrollPosition });
 };
 const rememberScroll = () => {
   if (!selectedRequestId.value && listScrollElement.value) store.rememberScroll(listScrollElement.value.scrollTop);
@@ -262,6 +272,7 @@ const normalizeRoute = async () => {
 };
 
 const applyRouteState = async (forceList = false) => {
+  if (disposed) return;
   const parsed = parseRecordRouteState(route.query);
   if (parsed.retiredFilterKeys.length) {
     list.rejectFilters(t("recordV22.retiredFilters"));
@@ -281,18 +292,26 @@ const applyRouteState = async (forceList = false) => {
 
   const pending: Promise<unknown>[] = [];
   if (parsed.selectedRequestId && parsed.selectedRequestId !== previousRequest) {
+    detail.reset();
+    diagnostics.reset();
     payload.reset();
     payloadOutput.reset();
     payloadAnalysis.beginRequest(parsed.selectedRequestId);
-    pending.push(detail.load(parsed.selectedRequestId));
   } else if (!parsed.selectedRequestId && previousRequest) {
     detail.reset();
+    diagnostics.reset();
     payload.reset();
     payloadOutput.reset();
     payloadAnalysis.reset("drawer-close");
     pending.push(restoreScroll());
   } else if (parsed.selectedRequestId && (previousStage !== parsed.payloadStage || previousMode !== parsed.payloadMode || (previousTab === "payload" && parsed.recordTab !== "payload"))) {
     changePayloadContext(parsed.recordTab !== "payload" ? "tab-exit" : "superseded");
+  }
+  if (previousTab === "diagnostics" && parsed.recordTab !== "diagnostics") diagnostics.cancel();
+  if (parsed.selectedRequestId && parsed.recordTab === "diagnostics") {
+    if (!diagnostics.facts.value && !diagnostics.loading.value) pending.push(diagnostics.load(parsed.selectedRequestId));
+  } else if (parsed.selectedRequestId && !detail.record.value && !detail.loading.value) {
+    pending.push(detail.load(parsed.selectedRequestId));
   }
   if (forceList || !list.matchesCache(parsed.filters, parsed.cursor, parsed.limit)) {
     pending.push(loadFirst(parsed.filters, parsed.cursor, parsed.limit));
@@ -344,6 +363,8 @@ const openRecord = async (requestId: string) => {
   await router.push(buildOpenRecordLocation(route.query, requestId, (globalThis.history?.state || {}) as Record<string, unknown>));
 };
 const closeRecord = async () => {
+  detail.reset();
+  diagnostics.reset();
   payload.reset();
   payloadOutput.reset();
   payloadAnalysis.reset("drawer-close");
@@ -397,14 +418,18 @@ const retryList = () => {
 };
 
 watch(() => route.query, async () => {
-  if (!ready.value) return;
+  if (!ready.value || disposed) return;
   await normalizeRoute();
-  await applyRouteState();
+  if (!disposed) await applyRouteState();
 });
 watch(()=>JSON.stringify(recordHistoryScope.value),()=>{void fetchUserOptions(true);});
 watch(() => payload.metadata.value, (metadata) => { if (metadata) payloadAnalysis.reconcileMetadata(metadata); });
 watch(() => authStore.lifecycle, (lifecycle) => {
   if (lifecycle === "anonymous") {
+    detail.reset();
+    diagnostics.reset();
+    list.cancelPending();
+    store.clearSession();
     payloadAnalysis.reset("auth-revoked");
     payload.reset();
     payloadOutput.reset();
@@ -417,11 +442,17 @@ watch([selectedRequestId, activeRecordTab, () => detail.record.value?.operation]
 onMounted(async () => {
   void loadFilterOptions();
   await normalizeRoute();
+  if (disposed) return;
   await applyRouteState(true);
+  if (disposed) return;
   ready.value = true;
   await restoreScroll();
 });
 onBeforeUnmount(() => {
+  disposed = true;
+  detail.dispose();
+  diagnostics.dispose();
+  list.cancelPending();
   userOptionRequest?.abort();
   payload.reset();
   payloadAnalysis.dispose();

@@ -7,9 +7,9 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use cyder_database::test_support::phase2_terminal as fixture;
+use cyder_database::test_support::phase3_terminal as fixture;
 use cyder_database::{
-    TestDatabase, query_v2::v22::RequestQueryRepositoryV22, terminal_v22::TerminalStoreV22,
+    TestDatabase, query_v2::v22::RequestQueryRepositoryV22, terminal_v23::TerminalStoreV23,
 };
 use serde_json::Value;
 use tower::ServiceExt;
@@ -54,7 +54,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         .to_owned();
     let owner_id = 7;
     let provider_credential_id = 3;
-    TerminalStoreV22::persist(&db, input).await.unwrap();
+    TerminalStoreV23::persist(&db, input).await.unwrap();
     let old_mask = RequestQueryRepositoryV22::get_request(&db, request_id.clone())
         .await
         .unwrap()
@@ -115,6 +115,28 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         provider_credential_id.to_string()
     );
     assert_eq!(manager["billing"]["rate_card_version_id"], "101");
+    assert_eq!(manager["record_format_version"], 23);
+    let facts = serde_json::to_value(
+        state
+            .admin()
+            .request_record
+            .diagnostics(&request_id)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(facts["record_format_version"], 23);
+    let artifacts = serde_json::to_value(
+        state
+            .admin()
+            .request_record
+            .artifacts(&request_id)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(artifacts["record_format_version"], 23);
+
     let manager_router =
         crate::controller::request_record::create_request_record_router().with_state(state.clone());
     for (path, expected) in [
@@ -138,7 +160,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         )
         .unwrap();
         if path == "/request-evidence/runtime" {
-            assert_eq!(body["data"]["evidence_schema_version"], 22);
+            assert_eq!(body["data"]["evidence_schema_version"], 23);
         } else if expected == StatusCode::OK {
             assert_eq!(body["data"]["api_key_mask"], old_mask);
             assert_eq!(

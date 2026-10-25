@@ -123,13 +123,13 @@ pub(super) async fn contract(
     );
     execute(
         url,
-        "CREATE TRIGGER key_wallet_audit_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.sequence=0 BEGIN SELECT RAISE(ABORT,'controlled audit failure'); END;",
+        "CREATE TRIGGER key_wallet_business_fault BEFORE INSERT ON api_key_credential BEGIN SELECT RAISE(ABORT,'synthetic credential failure'); END;",
     );
     let rejected = key_command(router, admin, Method::POST, &key_path, key_body.clone()).await;
     assert_ne!(rejected.0, StatusCode::OK);
     assert!(rejected.1["data"]["api_key"].is_null());
     assert_eq!(count(url, "api_key", &format!("user_id={uid}")), 0);
-    execute(url, "DROP TRIGGER key_wallet_audit_fault;");
+    execute(url, "DROP TRIGGER key_wallet_business_fault;");
     let (status, issued) =
         key_command(router, admin, Method::POST, &key_path, key_body.clone()).await;
     assert_eq!(status, StatusCode::OK, "{issued}");
@@ -183,16 +183,12 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(invalid.0, StatusCode::BAD_REQUEST);
-    let failures = provider::records(url)
-        .into_iter()
-        .filter(|(root, stages)| root["kind"] == "USER_KEY_SECRET_REPLACE" && stages == &["FAILED"])
-        .collect::<Vec<_>>();
     assert_eq!(
-        failures.len(),
-        1,
-        "the whole owner captures a pre-writer failure exactly once"
+        proxy_directory(router, rotated_secret).await,
+        StatusCode::OK,
+        "invalid replacement does not alter the credential"
     );
-    assert_eq!(failures[0].0["target"]["requested_id"], kid);
+    provider::assert_no_logs(url);
     let replacement = "private-fixed-key-secret";
     let (status, replaced) = key_command(
         router,
@@ -225,7 +221,7 @@ pub(super) async fn contract(
         StatusCode::UNAUTHORIZED
     );
     // Each role uses its session-bound personal writer without global records.
-    let before_personal = provider::records(url).len();
+    provider::assert_no_logs(url);
     for token in [admin, manager, ordinary] {
         let personal = call(
             router,
@@ -277,7 +273,7 @@ pub(super) async fn contract(
             StatusCode::NOT_FOUND
         );
     }
-    assert_eq!(provider::records(url).len(), before_personal);
+    provider::assert_no_logs(url);
     state.take_operation_actors_for_test();
     let policy = send(
         router,
@@ -310,7 +306,7 @@ pub(super) async fn contract(
     .await;
     assert_eq!(committed["created"], true);
     assert_eq!(committed["applied_delta_picos"], "10000000");
-    let before_replay = provider::records(url).len();
+    let before_replay = count(url, "credit_adjustment_receipt", &format!("user_id={uid}"));
     let replay = call(
         router,
         admin,
@@ -320,7 +316,10 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(replay["created"], false);
-    assert_eq!(provider::records(url).len(), before_replay);
+    assert_eq!(
+        count(url, "credit_adjustment_receipt", &format!("user_id={uid}")),
+        before_replay
+    );
     let mut zero = adjustment.clone();
     zero["operation_id"] = json!(uuid::Uuid::new_v4().to_string());
     zero["operation"] = json!("SET_TO");
@@ -390,59 +389,19 @@ pub(super) async fn contract(
     assert!(saved["resource"].get("id").is_none());
     execute(url, "DROP TRIGGER wallet_saved_fault;");
     execute(url, &restore_policy);
-    let committed = provider::records(url)
-        .into_iter()
-        .filter(|(root, stages)| {
-            root["kind"].as_str().is_some_and(|kind| {
-                kind.starts_with("USER_KEY_")
-                    || kind == "KEY_POLICY_UPDATE"
-                    || kind == "USER_WALLET_ADJUST"
-                    || kind.starts_with("USER_PLAN_")
-            }) && stages.first().is_some_and(|stage| stage == "COMMITTED")
-        })
-        .collect::<Vec<_>>();
-    for kind in [
-        "USER_KEY_CREATE",
-        "USER_KEY_UPDATE",
-        "USER_KEY_ROTATE",
-        "USER_KEY_SECRET_REPLACE",
-        "USER_KEY_REVOKE",
-        "KEY_POLICY_UPDATE",
-        "USER_WALLET_ADJUST",
-        "USER_PLAN_REPLACE",
-        "USER_PLAN_DISABLE",
-    ] {
-        assert!(
-            committed.iter().any(|(root, _)| root["kind"] == kind),
-            "missing production {kind}"
-        );
-    }
-    for (root, stages) in &committed {
-        assert_eq!(stages.len(), 2);
-        let body = root.to_string();
-        for secret in [
-            "private-key",
-            "private-personal",
-            "private-wallet",
-            replacement,
-            old.as_str(),
-            rotated_secret,
-        ] {
-            assert!(!body.contains(secret));
-        }
-    }
-    assert!(
-        committed
-            .iter()
-            .any(|(root, stages)| root["kind"] == "USER_WALLET_ADJUST"
-                && root["summary"]["amount_picos"] == 0
-                && stages == &["COMMITTED", "RUNTIME_SYNCHRONIZED"])
+    assert_eq!(
+        cyder_database::user::UserRepository::get(_database, uid)
+            .await
+            .unwrap()
+            .wallet
+            .amounts()
+            .available(),
+        110_000_000
     );
-    assert!(
-        committed
-            .iter()
-            .any(|(root, stages)| root["kind"] == "USER_WALLET_ADJUST"
-                && stages == &["COMMITTED", "COMMITTED_SYNC_FAILED"])
+    assert_eq!(
+        count(url, "credit_adjustment_receipt", &format!("user_id={uid}")),
+        3
     );
+    provider::assert_no_logs(url);
     state.take_operation_actors_for_test();
 }

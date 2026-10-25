@@ -72,10 +72,6 @@ fn security_error(error: crate::service::auth::UserSecurityMutationError) -> Res
         UserSecurityMutationError::Authorization(error) => {
             return super::web_auth::session_error(error);
         }
-        UserSecurityMutationError::AuditUnavailable(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({"code":1546,"symbol":"USER_SECURITY_UNAVAILABLE","msg":"User security command unavailable"}),
-        ),
         UserSecurityMutationError::InvalidInput => (
             StatusCode::BAD_REQUEST,
             json!({"code":1540,"symbol":"USER_SECURITY_INVALID_INPUT","msg":"invalid User security command"}),
@@ -556,8 +552,8 @@ async fn set_key_secret(
 
 async fn reveal_key(
     State(state): State<Arc<AppState>>,
-    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth): Extension<ManagerAuthContext>,
+    Extension(actor): Extension<VerifiedOperationActor>,
     Path((user_id, key_id)): Path<(i64, i64)>,
 ) -> Result<Response, Response> {
     authorize_secret_governance_command(&state, &auth)?;
@@ -566,11 +562,7 @@ async fn reveal_key(
         .user
         .reveal_key_audited(&actor, user_id, key_id)
         .await
-        .map(|access| {
-            access
-                .guard
-                .protect(HttpResult::new(access.value).into_response())
-        })
+        .map(|value| HttpResult::new(value).into_response())
         .map_err(|error| ManagerApiError::from(error).into_response())
 }
 

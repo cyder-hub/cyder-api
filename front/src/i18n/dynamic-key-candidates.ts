@@ -16,6 +16,94 @@ export interface DynamicI18nFallbackException {
 
 export const DYNAMIC_I18N_KEY_SOURCES = [
   {
+    "id": "record-v23-diagnostics",
+    "keyTemplates": [
+      "recordV23.availability.{availability}",
+      "recordV23.availabilityHelp.{availability}",
+      "recordV23.reasons.{reason}",
+      "recordV23.actions.{action}",
+      "recordV23.impacts.{impact}",
+      "recordV23.parameters.{key}"
+    ],
+    "values": [
+      "HISTORICAL_NOT_COLLECTED",
+      "COMPLETE",
+      "PARTIAL",
+      "UNAVAILABLE",
+      "COLLECTION_FAILED",
+      "OBSERVATION_FAILED",
+      "ENCODING_FAILED",
+      "MISSING_SAVED_DIAGNOSTIC",
+      "INVALID_SAVED_DIAGNOSTIC",
+      "SUPPLEMENT",
+      "DROP",
+      "APPROXIMATE",
+      "MERGE",
+      "REJECT",
+      "ERROR",
+      "OBSERVATION_LIMIT",
+      "EQUIVALENT",
+      "SEMANTIC_LOSS",
+      "REJECTED",
+      "OBSERVATION_ONLY",
+      "source_protocol",
+      "target_protocol",
+      "default_max_tokens",
+      "input_count",
+      "output_count",
+      "observed_bytes"
+    ],
+    "placeholders": {
+      "availability": [
+        "HISTORICAL_NOT_COLLECTED",
+        "COMPLETE",
+        "PARTIAL",
+        "UNAVAILABLE"
+      ],
+      "reason": [
+        "COLLECTION_FAILED",
+        "OBSERVATION_FAILED",
+        "ENCODING_FAILED",
+        "MISSING_SAVED_DIAGNOSTIC",
+        "INVALID_SAVED_DIAGNOSTIC"
+      ],
+      "action": [
+        "SUPPLEMENT",
+        "DROP",
+        "APPROXIMATE",
+        "MERGE",
+        "REJECT",
+        "ERROR",
+        "OBSERVATION_LIMIT"
+      ],
+      "impact": [
+        "EQUIVALENT",
+        "SEMANTIC_LOSS",
+        "REJECTED",
+        "ERROR",
+        "OBSERVATION_ONLY"
+      ],
+      "key": [
+        "source_protocol",
+        "target_protocol",
+        "default_max_tokens",
+        "input_count",
+        "output_count",
+        "observed_bytes"
+      ]
+    },
+    "valueSource": "front/src/services/types/records.ts TransformDiagnosticSide and TransformDiagnosticEvent"
+  },
+
+  {
+    id: "record-v23-statuses",
+    keyTemplates: ["recordV23.statuses.{value}"],
+    values: ["NOT_EXECUTED", "PASSTHROUGH", "CONVERTED", "LOSSY", "REJECTED", "ERROR", "UNKNOWN"],
+    placeholders: { value: ["NOT_EXECUTED", "PASSTHROUGH", "CONVERTED", "LOSSY", "REJECTED", "ERROR", "UNKNOWN"] },
+    valueSource: "front/src/services/types/records.ts REQUEST_TRANSFORM_STATUSES",
+  },
+
+  {
     id: "route-title",
     keyTemplates: ["{route.meta.titleKey}"],
     values: [],

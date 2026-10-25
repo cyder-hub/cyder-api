@@ -62,6 +62,7 @@ export function useLibraryModelDiagnostics() {
   let previewController: AbortController | null = null;
   let previewGeneration = 0;
   let advancedGeneration = 0;
+  let disposed = false;
 
   const selection = (model: ModelSummaryItem, hostId: number | null) => ({
     entry_kind: "MODEL_QUICK" as const,
@@ -74,7 +75,7 @@ export function useLibraryModelDiagnostics() {
     hostId: number | null = null,
     preview?: ModelDiagnosticPlan,
   ) => {
-    if (states[model.id]?.status === "queued" || states[model.id]?.status === "checking") return;
+    if (disposed || states[model.id]?.status === "queued" || states[model.id]?.status === "checking") return;
     const groupId = `library-model:${model.id}`;
     bindings.supersede("model", model.id);
     states[model.id] = { status: "queued" };
@@ -113,7 +114,11 @@ export function useLibraryModelDiagnostics() {
         }));
       }
     } catch (error) {
-      if (error instanceof DOMException && error.name === "AbortError") return;
+      if (disposed) return;
+      if (error instanceof DOMException && error.name === "AbortError") {
+        if (states[model.id]?.status === "queued") states[model.id] = undefined;
+        return;
+      }
       const message = error instanceof Error ? error.message : t("common.unknownError");
       states[model.id] = { status: "error", message };
       toastController.error(t("providerEditPage.diagnostics.startFailed"), message);
@@ -121,7 +126,7 @@ export function useLibraryModelDiagnostics() {
   };
 
   const startQuick = async (model: ModelSummaryItem) => {
-    if (preparingModels.has(model.id) || states[model.id]?.status === "queued" || states[model.id]?.status === "checking") return;
+    if (disposed || preparingModels.has(model.id) || states[model.id]?.status === "queued" || states[model.id]?.status === "checking") return;
     if (!model.capabilities.includes("HOSTED_IMAGE_TOOL")) {
       void runQuick(model);
       return;
@@ -130,6 +135,7 @@ export function useLibraryModelDiagnostics() {
     states[model.id] = { status: "queued" };
     try {
       const detail = await getProviderDetail(model.provider_id);
+      if (disposed) return;
       const candidates = detail.models.filter((item) => item.is_enabled
         && item.capabilities.includes("CONVERSATION")
         && item.capabilities.includes("CONVERSATION_IMAGE_OUTPUT"));
@@ -148,6 +154,7 @@ export function useLibraryModelDiagnostics() {
         states[model.id] = { status: "skipped", message: t("providerEditPage.diagnostics.notApplicable") };
       }
     } catch (error) {
+      if (disposed) return;
       const message = error instanceof Error ? error.message : t("common.unknownError");
       states[model.id] = { status: "error", message };
       toastController.error(t("providerEditPage.diagnostics.startFailed"), message);
@@ -158,15 +165,15 @@ export function useLibraryModelDiagnostics() {
 
   const refreshQuickPreview = async () => {
     previewController?.abort();
+    const generation = ++previewGeneration;
     const model = quickTarget.value;
-    if (!quickDialogOpen.value || !model || hostModelId.value === null) {
+    if (disposed || !quickDialogOpen.value || !model || hostModelId.value === null) {
       quickPreview.value = null;
       quickPreviewLoading.value = false;
       return;
     }
     const controller = new AbortController();
     previewController = controller;
-    const generation = ++previewGeneration;
     quickPreviewLoading.value = true;
     quickPreviewError.value = null;
     try {
@@ -194,13 +201,14 @@ export function useLibraryModelDiagnostics() {
   };
 
   const openAdvanced = async (model: ModelSummaryItem) => {
+    if (disposed) return;
     const generation = ++advancedGeneration;
     try {
       const [detail, definitions] = await Promise.all([
         getProviderDetail(model.provider_id),
         definitionStore.fetchDefinitions(),
       ]);
-      if (generation !== advancedGeneration) return;
+      if (disposed || generation !== advancedGeneration) return;
       const definition = definitions.find((item) => item.channel_type === detail.provider.channel_type);
       if (!definition) throw new Error(t("providerEditPage.alert.channelDefinitionsFailed"));
       const models = detail.models.map(toEditableModel);
@@ -218,6 +226,7 @@ export function useLibraryModelDiagnostics() {
       };
       advancedOpen.value = true;
     } catch (error) {
+      if (disposed || generation !== advancedGeneration) return;
       const message = error instanceof Error ? error.message : t("common.unknownError");
       toastController.error(t("providerEditPage.diagnostics.startFailed"), message);
     }
@@ -241,7 +250,12 @@ export function useLibraryModelDiagnostics() {
     }
   });
 
-  onBeforeUnmount(() => previewController?.abort());
+  onBeforeUnmount(() => {
+    disposed = true;
+    previewGeneration += 1;
+    advancedGeneration += 1;
+    previewController?.abort();
+  });
   return {
     controller,
     states,

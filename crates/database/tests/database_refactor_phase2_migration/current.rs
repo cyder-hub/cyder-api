@@ -1,9 +1,12 @@
 //! Product Current entry and historical boundary separation, on real schemas.
-use super::{preparation, target};
+use super::preparation;
 use cyder_database::{
     TestDatabase, current_rows,
     startup::StartupDatabaseConnection,
-    test_support::{phase2_preparation as prep, phase2_source28_postgres as pg},
+    test_support::{
+        phase2_preparation as prep, phase2_source28_postgres as pg, phase3_preparation as phase3,
+        source29,
+    },
 };
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
@@ -13,7 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, time::Duration};
 const AT: i64 = 1_900_000_000_000;
-const VERSION: &str = "20261020120000";
+const VERSION: &str = "20261022120000";
 
 #[derive(QueryableByName)]
 struct TextRow {
@@ -114,27 +117,27 @@ fn fresh_pg() -> (String, PgConnection) {
     let c = PgConnection::establish(&url).unwrap();
     (url, c)
 }
-fn assert_sqlite29(c: &mut SqliteConnection) {
+fn assert_sqlite30(c: &mut SqliteConnection) {
     let versions = sqlite_text(
         c,
         "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version",
     );
-    assert_eq!(versions.len(), 29);
+    assert_eq!(versions.len(), 30);
     assert_eq!(versions.last().unwrap(), VERSION);
-    prep::validate_target_sqlite(c).unwrap();
+    phase3::validate_target_sqlite(c).unwrap();
 }
-fn assert_pg29(c: &mut PgConnection) {
+fn assert_pg30(c: &mut PgConnection) {
     let versions = pg_text(
         c,
         "SELECT version AS value FROM __diesel_schema_migrations ORDER BY version",
     );
-    assert_eq!(versions.len(), 29);
+    assert_eq!(versions.len(), 30);
     assert_eq!(versions.last().unwrap(), VERSION);
-    prep::validate_target_postgres(c).unwrap();
+    phase3::validate_target_postgres(c).unwrap();
 }
 
 #[test]
-fn current29_diesel_schemas_match_all_manifest_columns_types_and_primary_keys() {
+fn current30_diesel_schemas_match_all_manifest_columns_types_and_primary_keys() {
     for (backend, schema) in [
         ("sqlite", include_str!("../../src/schema/sqlite.rs")),
         ("postgres", include_str!("../../src/schema/postgres.rs")),
@@ -158,39 +161,61 @@ fn current29_diesel_schemas_match_all_manifest_columns_types_and_primary_keys() 
                 .collect::<Vec<_>>();
             actual.insert(name, (columns, pk));
         }
-        assert_eq!(actual.len(), 55);
-        let m = target();
-        for (name, t) in m["tables"].as_object().unwrap() {
-            let cols = t["columns"].as_array().unwrap();
+        assert_eq!(actual.len(), 43);
+        let source: Value = serde_json::from_str(source29::SCHEMA_MANIFEST).unwrap();
+        let manifest: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(phase3::TARGET_MANIFEST).unwrap();
+        for (name, cols) in &manifest {
+            let prior = source["tables"][name]["columns"].as_array().unwrap();
             let expected = cols
                 .iter()
-                .map(|c| {
-                    let base = match c["diesel_type"].as_str().unwrap() {
-                        "Int8" => "BigInt",
-                        "Int4" => "Integer",
-                        "Int2" => "SmallInt",
-                        "Bytea" if backend == "sqlite" => "Binary",
-                        s => s,
-                    };
-                    (
-                        c["name"].as_str().unwrap().to_owned(),
-                        if c["nullable"].as_bool().unwrap() {
-                            format!("Nullable<{base}>")
-                        } else {
-                            base.to_owned()
-                        },
-                    )
+                .map(|name| {
+                    if let Some(c) = prior.iter().find(|c| c["name"] == name.as_str()) {
+                        let base = match c["diesel_type"].as_str().unwrap() {
+                            "Int8" => "BigInt",
+                            "Int4" => "Integer",
+                            "Int2" => "SmallInt",
+                            "Bytea" if backend == "sqlite" => "Binary",
+                            s => s,
+                        };
+                        (
+                            name.clone(),
+                            if c["nullable"] == true {
+                                format!("Nullable<{base}>")
+                            } else {
+                                base.to_string()
+                            },
+                        )
+                    } else {
+                        (
+                            name.clone(),
+                            match name.as_str() {
+                                "upstream_request_sent_after_ms" | "target_id" => {
+                                    "Nullable<BigInt>"
+                                }
+                                "diagnostic_json" => "Nullable<Text>",
+                                "request_source"
+                                | "request_transform_status"
+                                | "response_transform_status"
+                                | "result"
+                                | "detail_json" => "Text",
+                                other => panic!("unreviewed new Current column {other}"),
+                            }
+                            .to_string(),
+                        )
+                    }
                 })
                 .collect::<Vec<_>>();
-            let mut pk = cols
+            assert_eq!(actual[name.as_str()].0, expected, "{backend}.{name}");
+            let mut primary = prior
                 .iter()
                 .filter(|c| c["pk_position"].as_u64().unwrap() > 0)
                 .collect::<Vec<_>>();
-            pk.sort_by_key(|c| c["pk_position"].as_u64().unwrap());
-            assert_eq!(actual[name.as_str()].0, expected, "{backend}.{name}");
+            primary.sort_by_key(|c| c["pk_position"].as_u64().unwrap());
             assert_eq!(
                 actual[name.as_str()].1,
-                pk.iter()
+                primary
+                    .iter()
                     .map(|c| c["name"].as_str().unwrap())
                     .collect::<Vec<_>>(),
                 "{backend}.{name} PK"
@@ -200,10 +225,10 @@ fn current29_diesel_schemas_match_all_manifest_columns_types_and_primary_keys() 
 }
 
 #[tokio::test]
-async fn current29_sqlite_default_fixture_and_real_empty_startup_use29_while_source16_is_pinned() {
-    let db = TestDatabase::new_sqlite_default("current29-default.sqlite").await;
+async fn current30_sqlite_default_fixture_and_real_empty_startup_use30_while_source16_is_pinned() {
+    let db = TestDatabase::new_sqlite_default("current30-default.sqlite").await;
     let mut c = SqliteConnection::establish(db.database_url()).unwrap();
-    assert_sqlite29(&mut c);
+    assert_sqlite30(&mut c);
     let before = sqlite_snapshot(&mut c);
     drop(StartupDatabaseConnection::establish(db.database_url(), Duration::from_secs(5)).unwrap());
     assert_eq!(sqlite_snapshot(&mut c), before);
@@ -221,8 +246,8 @@ async fn current29_sqlite_default_fixture_and_real_empty_startup_use29_while_sou
 }
 
 #[test]
-fn current29_sqlite_all_thirteen_supported_prefixes_reach29_and_restart_without_writes() {
-    for steps in 16..=28 {
+fn current30_sqlite_all_fourteen_supported_prefixes_reach30_and_restart_without_writes() {
+    for steps in 16..=29 {
         let (_dir, url, mut c) = sqlite_prefix(steps);
         assert_eq!(
             sqlite_text(
@@ -232,7 +257,7 @@ fn current29_sqlite_all_thirteen_supported_prefixes_reach29_and_restart_without_
             [steps.to_string()]
         );
         drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
-        assert_sqlite29(&mut c);
+        assert_sqlite30(&mut c);
         let before = sqlite_snapshot(&mut c);
         drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
         assert_eq!(sqlite_snapshot(&mut c), before, "prefix{steps}");
@@ -240,7 +265,7 @@ fn current29_sqlite_all_thirteen_supported_prefixes_reach29_and_restart_without_
 }
 
 #[test]
-fn current29_sqlite_all_five_faults_roll_back_the_entire_original16_prefix_and_empty_database() {
+fn current30_sqlite_all_five_faults_roll_back_the_entire_original16_prefix_and_empty_database() {
     let faults = [
         prep::FailurePoint::AfterPreparation,
         prep::FailurePoint::AfterHistoryClear,
@@ -271,20 +296,32 @@ fn current29_sqlite_all_five_faults_roll_back_the_entire_original16_prefix_and_e
             assert!(sqlite_text(&mut c, "SELECT name AS value FROM sqlite_temp_master").is_empty());
         }
         prep::current_sqlite(&mut c, AT, prep::FailurePoint::None).unwrap();
-        assert_sqlite29(&mut c);
+        assert_sqlite30(&mut c);
     }
 }
 
 #[tokio::test]
-async fn current29_sqlite_nonempty_owner_equals_explicit29_and_typed_wallet_reads_are_native() {
-    let expected = preparation::valid_source28("current29-oracle.sqlite").await;
+async fn current30_sqlite_nonempty_owner_equals_explicit30_and_typed_wallet_reads_are_native() {
+    let expected = preparation::valid_source28("current30-oracle.sqlite").await;
     let mut a = super::sqlite::connect(&expected);
     prep::migrate_sqlite(&mut a, AT, prep::FailurePoint::None).unwrap();
-    let expected_rows = super::sqlite::target_fingerprints(&mut a);
-    let db = preparation::valid_source28("current29-nonempty.sqlite").await;
+    phase3::migrate_sqlite(&mut a, AT, phase3::FailurePoint::None).unwrap();
+    let expected_rows = sqlite_snapshot(&mut a)
+        .1
+        .into_iter()
+        .filter(|(t, _)| t != "__diesel_schema_migrations")
+        .collect::<BTreeMap<_, _>>();
+    let db = preparation::valid_source28("current30-nonempty.sqlite").await;
     let mut c = super::sqlite::connect(&db);
     prep::current_sqlite(&mut c, AT, prep::FailurePoint::None).unwrap();
-    assert_eq!(super::sqlite::target_fingerprints(&mut c), expected_rows);
+    assert_eq!(
+        sqlite_snapshot(&mut c)
+            .1
+            .into_iter()
+            .filter(|(t, _)| t != "__diesel_schema_migrations")
+            .collect::<BTreeMap<_, _>>(),
+        expected_rows
+    );
     let wallets = diesel::sql_query("SELECT * FROM credit_account ORDER BY user_id")
         .load::<current_rows::sqlite::CreditAccountRow>(&mut c)
         .unwrap();
@@ -303,7 +340,7 @@ async fn current29_sqlite_nonempty_owner_equals_explicit29_and_typed_wallet_read
 }
 
 #[test]
-fn current29_sqlite_invalid_markers_caller_state_and_drift_are_rejected_atomically() {
+fn current30_sqlite_invalid_markers_caller_state_and_drift_are_rejected_atomically() {
     let (_dir, url, mut c) = sqlite_prefix(16);
     c.batch_execute(
         "CREATE TEMP TABLE caller_owned(value INTEGER); INSERT INTO caller_owned VALUES(73)",
@@ -373,7 +410,7 @@ fn current29_sqlite_invalid_markers_caller_state_and_drift_are_rejected_atomical
 }
 
 #[test]
-fn current29_sqlite_frozen28_startup_adapter_preserves_its_boundary_and_refuses29() {
+fn current30_sqlite_frozen28_startup_adapter_preserves_its_boundary_and_refuses_current30() {
     use cyder_domain::{credit::AccountCurrency, id::IdGenerator};
     let (_dir, url, mut c) = sqlite_prefix(16);
     let generator = IdGenerator::new(0);
@@ -404,7 +441,7 @@ fn current29_sqlite_frozen28_startup_adapter_preserves_its_boundary_and_refuses2
     drop(start().unwrap());
     assert_eq!(sqlite_snapshot(&mut c), before);
     drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
-    assert_sqlite29(&mut c);
+    assert_sqlite30(&mut c);
     let before = sqlite_snapshot(&mut c);
     assert!(start().is_err());
     assert_eq!(sqlite_snapshot(&mut c), before);
@@ -412,7 +449,7 @@ fn current29_sqlite_frozen28_startup_adapter_preserves_its_boundary_and_refuses2
 
 #[test]
 #[ignore = "requires dedicated loopback PostgreSQL17 fixture"]
-fn postgres17_current29_frozen28_startup_adapter_preserves_its_boundary_and_refuses29() {
+fn postgres17_current30_frozen28_startup_adapter_preserves_its_boundary_and_refuses_current30() {
     use cyder_domain::{credit::AccountCurrency, id::IdGenerator};
     let (url, mut c) = fresh_pg();
     prep::historical_postgres(&mut c, 16).unwrap();
@@ -444,7 +481,7 @@ fn postgres17_current29_frozen28_startup_adapter_preserves_its_boundary_and_refu
     drop(start().unwrap());
     assert_eq!(pg_snapshot(&mut c), before);
     drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
-    assert_pg29(&mut c);
+    assert_pg30(&mut c);
     let before = pg_snapshot(&mut c);
     assert!(start().is_err());
     assert_eq!(pg_snapshot(&mut c), before);
@@ -452,14 +489,14 @@ fn postgres17_current29_frozen28_startup_adapter_preserves_its_boundary_and_refu
 
 #[test]
 #[ignore = "requires dedicated loopback PostgreSQL17 fixture"]
-fn postgres17_current29_real_empty_startup_all_prefixes_and_read_only_restart() {
-    for steps in std::iter::once(0).chain(16..=28) {
+fn postgres17_current30_real_empty_startup_all_prefixes_and_read_only_restart() {
+    for steps in std::iter::once(0).chain(16..=29) {
         let (url, mut c) = fresh_pg();
         if steps != 0 {
             prep::historical_postgres(&mut c, steps).unwrap();
         }
         drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
-        assert_pg29(&mut c);
+        assert_pg30(&mut c);
         let before = pg_snapshot(&mut c);
         drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
         assert_eq!(pg_snapshot(&mut c), before, "prefix{steps}");
@@ -468,7 +505,7 @@ fn postgres17_current29_real_empty_startup_all_prefixes_and_read_only_restart() 
 
 #[test]
 #[ignore = "requires dedicated loopback PostgreSQL17 fixture"]
-fn postgres17_current29_five_faults_restore_the_complete_original16_and_empty_prefix() {
+fn postgres17_current30_five_faults_restore_the_complete_original16_and_empty_prefix() {
     let faults = [
         prep::FailurePoint::AfterPreparation,
         prep::FailurePoint::AfterHistoryClear,
@@ -487,17 +524,17 @@ fn postgres17_current29_five_faults_restore_the_complete_original16_and_empty_pr
             assert_eq!(pg_snapshot(&mut c), before, "prefix{steps} {fault:?}");
         }
         prep::current_postgres(&mut c, AT, prep::FailurePoint::None).unwrap();
-        assert_pg29(&mut c);
+        assert_pg30(&mut c);
     }
 }
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 fixture"]
-async fn postgres17_current29_nonempty_native_rows_and_normal_fixture_survive_restart() {
+async fn postgres17_current30_nonempty_native_rows_and_normal_fixture_survive_restart() {
     let db = super::postgres::valid_source().await;
     let mut c = PgConnection::establish(db.database_url()).unwrap();
     prep::current_postgres(&mut c, AT, prep::FailurePoint::None).unwrap();
-    assert_pg29(&mut c);
+    assert_pg30(&mut c);
     let wallets = diesel::sql_query("SELECT * FROM credit_account ORDER BY user_id")
         .load::<current_rows::postgres::CreditAccountRow>(&mut c)
         .unwrap();
@@ -520,7 +557,7 @@ async fn postgres17_current29_nonempty_native_rows_and_normal_fixture_survive_re
 
 #[test]
 #[ignore = "requires dedicated loopback PostgreSQL17 fixture"]
-fn postgres17_current29_rejects_invalid_markers_caller_state_and_catalog_drift() {
+fn postgres17_current30_rejects_invalid_markers_caller_state_and_catalog_drift() {
     let (url, mut c) = fresh_pg();
     prep::historical_postgres(&mut c, 16).unwrap();
     c.batch_execute(
@@ -583,7 +620,7 @@ fn postgres17_current29_rejects_invalid_markers_caller_state_and_catalog_drift()
 
 #[test]
 #[ignore = "requires dedicated loopback PostgreSQL17 fixture"]
-fn postgres17_current29_competing_empty_and16_startups_wait_before_any_registration_and_reset_once()
+fn postgres17_current30_competing_empty_and16_startups_wait_before_any_registration_and_reset_once()
 {
     use diesel::connection::InstrumentationEvent;
     use std::sync::{
@@ -599,11 +636,11 @@ fn postgres17_current29_competing_empty_and16_startups_wait_before_any_registrat
             .parse::<i64>()
             .unwrap();
         owner
-            .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(731702201,29)")
+            .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(731702201,30)")
             .unwrap();
         let barrier = Arc::new(Barrier::new(3));
         let mut jobs = vec![];
-        for label in ["cyder_current29_a", "cyder_current29_b"] {
+        for label in ["cyder_current30_a", "cyder_current30_b"] {
             let url = url.clone();
             let barrier = barrier.clone();
             jobs.push(std::thread::spawn(move || {
@@ -633,7 +670,7 @@ fn postgres17_current29_competing_empty_and16_startups_wait_before_any_registrat
         let mut observer = PgConnection::establish(&url).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let observed = loop {
-            let count=pg_text(&mut observer,&format!("SELECT count(*)::text AS value FROM pg_stat_activity a WHERE a.datname=current_database() AND a.application_name IN ('cyder_current29_a','cyder_current29_b') AND a.wait_event_type='Lock' AND {pid}=ANY(pg_blocking_pids(a.pid))"))[0].parse::<usize>().unwrap();
+            let count=pg_text(&mut observer,&format!("SELECT count(*)::text AS value FROM pg_stat_activity a WHERE a.datname=current_database() AND a.application_name IN ('cyder_current30_a','cyder_current30_b') AND a.wait_event_type='Lock' AND {pid}=ANY(pg_blocking_pids(a.pid))"))[0].parse::<usize>().unwrap();
             if count == 2 {
                 break true;
             }
@@ -657,6 +694,6 @@ fn postgres17_current29_competing_empty_and16_startups_wait_before_any_registrat
             [0, 2],
             "one startup performs the frozen28 and new29 resets; the other only validates"
         );
-        assert_pg29(&mut owner);
+        assert_pg30(&mut owner);
     }
 }

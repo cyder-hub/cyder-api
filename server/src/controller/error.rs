@@ -192,9 +192,7 @@ impl From<crate::service::user_keys::UserKeyCommandError> for ManagerApiError {
     fn from(error: crate::service::user_keys::UserKeyCommandError) -> Self {
         use crate::service::user_keys::UserKeyCommandError;
         match error {
-            UserKeyCommandError::Audit(_) => {
-                Self::StoreError(Some("operation evidence unavailable".into()))
-            }
+            UserKeyCommandError::PermissionDenied => Self::Forbidden(None),
             UserKeyCommandError::Policy(error) => error.into(),
             UserKeyCommandError::Repository(error) => Self::from(
                 crate::service::admin::user::UserAdminError::Repository(error),
@@ -222,7 +220,7 @@ impl From<crate::service::admin::user_group::UserGroupAdminError> for ManagerApi
         use cyder_database::user_group::UserGroupRepositoryError;
 
         match error {
-            UserGroupAdminError::AuditUnavailable(_) => Self::StoreError(None),
+            UserGroupAdminError::PermissionDenied => Self::Forbidden(None),
             UserGroupAdminError::Repository(error) => match error {
                 UserGroupRepositoryError::InvalidGroup(error) => {
                     Self::ParamInvalid(Some(error.to_string()))
@@ -406,15 +404,16 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             }
         }
         match error {
-            UserAdminError::AuditUnavailable(_) => Self::StoreError(None),
-            UserAdminError::SavedUser { user_id, revision } => {
-                Self::UserSavedResultUnavailable { user_id, revision }
-            }
+            UserAdminError::PermissionDenied => Self::Forbidden(None),
+            UserAdminError::SavedUser {
+                user_id, revision, ..
+            } => Self::UserSavedResultUnavailable { user_id, revision },
             UserAdminError::SavedCommand {
                 user_id,
                 resource,
                 id,
                 revision,
+                ..
             } => Self::UserCommandSavedResultUnavailable {
                 user_id,
                 resource,
@@ -425,7 +424,7 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             UserAdminError::Credential(error) => {
                 use crate::service::auth::CredentialMutationError;
                 match error {
-                    CredentialMutationError::AuditUnavailable(_) => Self::StoreError(None),
+                    CredentialMutationError::PermissionDenied => Self::Forbidden(None),
                     CredentialMutationError::InvalidInput => {
                         Self::ParamInvalid(Some("invalid User creation input".into()))
                     }
@@ -488,6 +487,7 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                 user_id,
                 revision,
                 cause,
+                ..
             }) => Self::StoreError(Some(format!(
                 "User {user_id} revision {revision} committed without runtime policy: {cause}"
             ))),
@@ -514,7 +514,7 @@ impl From<crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError>
     fn from(error: crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError) -> Self {
         use crate::service::admin::model_diagnostics::ModelDiagnosticsAdminError;
         match error {
-            ModelDiagnosticsAdminError::AuditUnavailable(_) => Self::StoreError(None),
+            ModelDiagnosticsAdminError::PermissionDenied => Self::Forbidden(None),
             ModelDiagnosticsAdminError::SavedSettings { revision } => {
                 Self::DiagnosticSettingsSaved { revision }
             }
@@ -539,7 +539,7 @@ impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiEr
         use crate::service::admin::rate_card::RateCardAdminError;
 
         match error {
-            RateCardAdminError::AuditUnavailable(_) => Self::StoreError(None),
+            RateCardAdminError::PermissionDenied => Self::Forbidden(None),
             RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RateCardAdminError::NotFound(message) => Self::NotFound(message),
             RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
@@ -563,7 +563,7 @@ impl From<crate::service::admin::pricing_schedule::PricingScheduleAdminError> fo
         use crate::service::admin::pricing_schedule::PricingScheduleAdminError;
         use cyder_database::pricing_schedule::PricingSchedulePersistenceError;
         match error {
-            PricingScheduleAdminError::AuditUnavailable(_) => Self::StoreError(None),
+            PricingScheduleAdminError::PermissionDenied => Self::Forbidden(None),
             PricingScheduleAdminError::Contract(
                 cyder_domain::cost::pricing_schedule::PricingScheduleError::RevisionConflict,
             ) => Self::PricingScheduleRevisionConflict,
@@ -613,6 +613,7 @@ impl From<crate::service::admin::logical_model::LogicalModelAdminError> for Mana
     fn from(error: crate::service::admin::logical_model::LogicalModelAdminError) -> Self {
         use crate::service::admin::logical_model::LogicalModelAdminError;
         match error {
+            LogicalModelAdminError::PermissionDenied => Self::Forbidden(None),
             LogicalModelAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
             LogicalModelAdminError::Persistence(
                 cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
@@ -720,6 +721,7 @@ impl From<crate::service::admin::model::ModelAdminError> for ManagerApiError {
         use crate::service::admin::model::ModelAdminError;
 
         match error {
+            ModelAdminError::PermissionDenied => Self::Forbidden(None),
             ModelAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
             ModelAdminError::Persistence(
                 cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
@@ -743,7 +745,7 @@ impl From<crate::service::admin::provider::ProviderAdminError> for ManagerApiErr
 
         match error {
             ProviderAdminError::Persistence(error) => error.into(),
-            ProviderAdminError::AuditUnavailable(_) => Self::StoreError(None),
+            ProviderAdminError::PermissionDenied => Self::Forbidden(None),
             ProviderAdminError::LogicalModelReferences {
                 provider_id,
                 references,
@@ -793,6 +795,7 @@ impl From<crate::service::admin::request_patch::RequestPatchAdminError> for Mana
         use crate::service::admin::request_patch::RequestPatchAdminError;
 
         match error {
+            RequestPatchAdminError::PermissionDenied => Self::Forbidden(None),
             RequestPatchAdminError::Persistence(error) => error.into(),
             RequestPatchAdminError::Mutation(error) => match error {
                 cyder_database::request_patch::RequestPatchMutationError::Persistence(error) => {
@@ -834,30 +837,6 @@ impl From<crate::service::admin::request_record::RequestRecordReadError> for Man
             RequestRecordReadError::QueryTimeout => {
                 Self::DatabaseFatal(Some("record query timed out".into()))
             }
-        }
-    }
-}
-
-impl From<crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError>
-    for ManagerApiError
-{
-    fn from(
-        error: crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError,
-    ) -> Self {
-        use crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError;
-        use cyder_database::error::PersistenceError;
-
-        match error {
-            TransformDiagnosticsAdminError::InvalidWindowBoundary => Self::ParamInvalid(Some(
-                "Transform diagnostics window boundary is invalid".to_string(),
-            )),
-            TransformDiagnosticsAdminError::Persistence(PersistenceError::InternalServerError(
-                _,
-            )) => {
-                crate::error_event!("transform_diagnostics.manager_persisted_data_invalid");
-                Self::InternalServerError(None)
-            }
-            TransformDiagnosticsAdminError::Persistence(error) => error.into(),
         }
     }
 }
@@ -1466,7 +1445,7 @@ mod tests {
 
     #[tokio::test]
     async fn saved_user_children_preserve_real_key_ids_and_user_owned_wallet_plan_identity() {
-        use crate::service::admin::user::{UserAdminError, UserSavedResource};
+        use crate::service::admin::user::{UserAdminError, UserSavedFailure, UserSavedResource};
         for (kind, id, code) in [
             (UserSavedResource::Wallet, None, 1548),
             (UserSavedResource::Plan, None, 1549),
@@ -1477,6 +1456,7 @@ mod tests {
                 resource: kind,
                 id,
                 revision: 3,
+                failure: UserSavedFailure::Publication,
             })
             .into_response();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -1484,6 +1464,7 @@ mod tests {
             let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(json["code"], code);
             assert_eq!(json["committed"], true);
+            assert!(json.get("failure").is_none());
             assert_eq!(json["resource"]["user_id"], 7);
             assert_eq!(json["resource"]["revision"], 3);
             assert_eq!(
@@ -1652,51 +1633,6 @@ mod tests {
                     .unwrap()
                     .contains("private SQL detail")
             );
-        }
-    }
-
-    #[tokio::test]
-    async fn transform_diagnostics_errors_use_existing_safe_manager_categories() {
-        use crate::service::admin::transform_diagnostics::TransformDiagnosticsAdminError;
-
-        let cases = [
-            (
-                TransformDiagnosticsAdminError::InvalidWindowBoundary,
-                StatusCode::BAD_REQUEST,
-                1001,
-                "Transform diagnostics window boundary is invalid",
-                None,
-            ),
-            (
-                TransformDiagnosticsAdminError::Persistence(PersistenceError::DatabaseFatal(Some(
-                    "private SQL and connection detail".to_string(),
-                ))),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                1100,
-                "database operation failed",
-                Some("private SQL and connection detail"),
-            ),
-            (
-                TransformDiagnosticsAdminError::Persistence(PersistenceError::InternalServerError(
-                    Some("corrupt persisted Issue tuple".to_string()),
-                )),
-                StatusCode::INTERNAL_SERVER_ERROR,
-                0,
-                "internal server error",
-                Some("corrupt persisted Issue tuple"),
-            ),
-        ];
-
-        for (error, status, code, message, forbidden) in cases {
-            let response = ManagerApiError::from(error).into_response();
-            assert_eq!(response.status(), status);
-            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(body["code"], code);
-            assert_eq!(body["msg"], message);
-            if let Some(forbidden) = forbidden {
-                assert!(!serde_json::to_string(&body).unwrap().contains(forbidden));
-            }
         }
     }
 
@@ -1975,9 +1911,10 @@ impl From<crate::service::admin::model::ModelCommandError> for ManagerApiError {
             crate::service::admin::model::ModelCommandError::InvalidInput(message) => {
                 Self::ParamInvalid(Some(message.into()))
             }
-            crate::service::admin::model::ModelCommandError::AuditUnavailable => {
-                Self::InternalServerError(Some("operation audit unavailable".into()))
+            crate::service::admin::model::ModelCommandError::PermissionDenied => {
+                Self::Forbidden(None)
             }
+            crate::service::admin::model::ModelCommandError::CompletionLost => Self::StoreError(Some("Model command completion is unavailable; inspect the saved models before retrying".into())),
         }
     }
 }

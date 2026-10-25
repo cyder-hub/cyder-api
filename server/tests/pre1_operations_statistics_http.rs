@@ -372,7 +372,6 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
     // The router owns no periodic supervisor, and current startup physically
     // removes every disposable table. Management reads use diagnostic facts.
     state.disable_unstarted_workers_for_test();
-    wait_for_artifact_audit_completion(&db_url).await;
     use diesel::RunQueryDsl;
     #[derive(diesel::QueryableByName)]
     struct TableName {
@@ -383,19 +382,20 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
     let names=diesel::sql_query("SELECT name AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='__diesel_schema_migrations'")
         .load::<TableName>(&mut connection).unwrap().into_iter().map(|r|r.value).collect::<std::collections::BTreeSet<_>>();
     let target: serde_json::Value = serde_json::from_str(include_str!(
-        "../../crates/database/tests/fixtures/database_refactor_phase2/target-manifest.json"
+        "../../crates/database/tests/fixtures/database_refactor_phase3/preservation-plan.json"
     ))
     .unwrap();
-    assert_eq!(names.len(), 55);
+    assert_eq!(names.len(), 43);
     assert_eq!(
         names,
         target["tables"]
             .as_object()
             .unwrap()
-            .keys()
-            .cloned()
+            .iter()
+            .filter(|(_, action)| action.as_str() != Some("remove"))
+            .map(|(table, _)| table.clone())
             .collect::<std::collections::BTreeSet<_>>(),
-        "the production router uses the complete Current inventory"
+        "the production router uses the complete Current30 inventory"
     );
     let original: serde_json::Value = serde_json::from_str(include_str!(
         "../../task/evidence/database-facts-only/baseline/source-inventory.json"
@@ -417,30 +417,10 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
         assert!(!names.contains(name), "retired table remains: {name}");
     }
     drop(connection);
-    // The diagnostic helper consumes an audited Artifact body. Its owned
-    // READ_COMPLETED append must finish before the read-only baseline begins.
-    wait_for_artifact_audit_completion(&db_url).await;
+    // Artifact reads have no audit barrier or deferred stage append.
     verify_operations_reads(&router, &db_url, &admin_access, manager, user).await;
     state.shutdown_persistence().await;
     database.close_and_drain().await;
-}
-
-async fn wait_for_artifact_audit_completion(db: &str) {
-    use diesel::{RunQueryDsl, sql_types::BigInt};
-    #[derive(diesel::QueryableByName)]
-    struct Count {
-        #[diesel(sql_type=BigInt)]
-        value: i64,
-    }
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let mut connection=diesel::SqliteConnection::establish(db).unwrap();
-            let pending=diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit_stage s WHERE s.phase='READ_STARTED' AND NOT EXISTS (SELECT 1 FROM operation_audit_stage t WHERE t.operation_id=s.operation_id AND t.sequence>s.sequence)").get_result::<Count>(&mut connection).unwrap().value;
-            drop(connection);
-            if pending==0 { break; }
-            tokio::task::yield_now().await;
-        }
-    }).await.expect("owned Artifact audit completion must settle before read-only verification");
 }
 
 fn business_snapshot(url: &str) -> Vec<String> {
@@ -515,7 +495,7 @@ async fn verify_operations_reads(
         model_name: String,
     }
     let mut conn = diesel::SqliteConnection::establish(db).unwrap();
-    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,r.model_id,r.provider_id,r.request_id,kv.name AS key_name,m.public_name AS model_name FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_version m ON m.id=r.model_version_id JOIN api_key kv ON kv.id=r.api_key_id WHERE d.record_format_version=22 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
+    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,r.model_id,r.provider_id,r.request_id,kv.name AS key_name,m.public_name AS model_name FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_version m ON m.id=r.model_version_id JOIN api_key kv ON kv.id=r.api_key_id WHERE d.record_format_version=23 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
     assert!(
         !roots.is_empty(),
         "production diagnostic supplied real V22 evidence"
@@ -537,6 +517,10 @@ async fn verify_operations_reads(
                 send(router, request(Method::GET, path, Some(actor), None)).await;
             assert_eq!(status, StatusCode::OK, "{path}: {response}");
             assert!(response["data"].get("projection").is_none());
+            assert!(
+                response["data"].get("transform_diagnostics").is_none(),
+                "retired global Transform summary must not be projected"
+            );
             if path.ends_with("usage_stats") {
                 for item in response["data"].as_array().unwrap() {
                     assert!(item["known_quantity_sum"].is_string());

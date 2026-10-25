@@ -194,7 +194,7 @@ test("self and administrator details use the same component without policy or Ar
   );
   assert.match(
     admin,
-    /<SensitiveContentSummary :summary="record.sensitive_content"/,
+    /<SensitiveContentSummary :summary="facts.sensitive_content"/,
   );
   assert.doesNotMatch(
     component,

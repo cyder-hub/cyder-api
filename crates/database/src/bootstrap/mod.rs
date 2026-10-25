@@ -19,6 +19,7 @@ use diesel_migrations::{EmbeddedMigrations, MigrationHarness, embed_migrations};
 pub(crate) mod current;
 pub(crate) mod database_refactor_phase1;
 pub(crate) mod database_refactor_phase2;
+pub(crate) mod database_refactor_phase3;
 pub(crate) mod facts_only;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod historical_fixture;
@@ -104,6 +105,7 @@ enum MigrationState {
     Summary,
     FactsOnly27,
     Source28,
+    Source29,
     Current,
 }
 
@@ -117,7 +119,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration ({} steps); expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration ({} steps); expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions.len(),
             R101_BASELINE_VERSION,
@@ -148,7 +150,8 @@ impl fmt::Display for MigrationRegistrationError {
             statistics_summary::VERSION,
             facts_only::VERSION,
             database_refactor_phase1::sqlite::VERSION,
-            database_refactor_phase2::VERSION
+            database_refactor_phase2::VERSION,
+            database_refactor_phase3::VERSION
         )
     }
 }
@@ -218,7 +221,8 @@ fn classify_versions(
             database_refactor_phase1::sqlite::VERSION,
             MigrationState::Source28,
         ),
-        (database_refactor_phase2::VERSION, MigrationState::Current),
+        (database_refactor_phase2::VERSION, MigrationState::Source29),
+        (database_refactor_phase3::VERSION, MigrationState::Current),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -318,11 +322,12 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::Summary
             | MigrationState::FactsOnly27
             | MigrationState::Source28
+            | MigrationState::Source29
             | MigrationState::Current
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, or 29-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, 29-, or 30-step registration").into())
     }
 }
 
@@ -1336,9 +1341,14 @@ mod tests {
             registered28.push(database_refactor_phase2::VERSION.to_string());
             assert_eq!(
                 classify_versions(backend, registered28.clone()).unwrap(),
+                MigrationState::Source29
+            );
+            registered28.push(database_refactor_phase3::VERSION.to_string());
+            assert_eq!(
+                classify_versions(backend, registered28.clone()).unwrap(),
                 MigrationState::Current
             );
-            for count in 0..=29 {
+            for count in 0..=30 {
                 let state = classify_versions(backend, registered28[..count].to_vec()).unwrap();
                 assert_eq!(
                     require_supported_origin(state).is_ok(),

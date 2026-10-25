@@ -60,12 +60,12 @@ test("Manager OpenAPI and frontend DTOs expose current image and User management
   assert.match(rateDoc, /pricing_schema_version: \{ type: integer, const: 5 \}/);
   assert.match(rateDoc, /pricing_schema_version: \{ type: integer, enum: \[5\] \}/);
 
-  // Native documents and DTOs share the saved format-22 contract.
+  // Current writes23 and retained reads22 share exact saved monetary facts.
   for (const field of ["requested_model_name", "logical_model_name", "physical_model_name", "upstream_model_name", "record_format_version"]) {
     assert.match(recordDoc, new RegExp(`\\b${field}\\b`));
     assert.match(recordTypes, new RegExp(`\\b${field}\\b`));
   }
-  assert.match(recordDoc, /record_format_version: \{ type: integer, const: 22 \}/);
+  assert.match(recordDoc, /record_format_version: \{ type: integer, enum: \[22, 23\] \}/);
   for (const field of ["billing", "pricing_amount_picos", "cost_amount_picos", "wallet_amount_picos", "pricing_usd_amount_picos", "cost_usd_amount_picos", "wallet_usd_amount_picos", "wallet_settlement_status", "tool_pricing", "has_pricing_adjustment"]) assert.match(recordTypes, new RegExp(`\\b${field}\\b`));
   for (const field of ["billing", "pricing_amount_picos", "cost_amount_picos", "wallet_amount_picos", "pricing_usd_amount_picos", "cost_usd_amount_picos", "wallet_usd_amount_picos", "wallet_settlement_status", "tool_pricing", "has_pricing_adjustment"]) assert.match(recordDoc, new RegExp(`\\b${field}\\b`));
   for (const retired of ["usage_quantities", "image_results", "cost_components", "cost_lines", "credit_settlement", "valuation_usd", "wallet_usd", "breakdown_complete", "diagnostics_schema_version"]) assert.doesNotMatch(recordTypes + recordDoc, new RegExp(`\\b${retired}\\b`));

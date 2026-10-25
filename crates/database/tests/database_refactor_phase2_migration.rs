@@ -363,8 +363,9 @@ async fn sqlite_source28_nonempty_graph_is_valid_complete_and_restart_preserved(
     );
     assert_eq!(payloads.len(), 8);
     for (payload, admission) in payloads.iter().zip(admissions) {
-        let job: cyder_domain::operations::DeliveryJob = serde_json::from_str(payload)
-            .expect("synthetic notification must satisfy real domain invariants");
+        let job: cyder_domain::test_support::operations::DeliveryJob =
+            serde_json::from_str(payload)
+                .expect("synthetic notification must satisfy real domain invariants");
         let phase = serde_json::to_value(job.key().phase).unwrap();
         assert_eq!(
             admission,

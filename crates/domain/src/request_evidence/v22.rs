@@ -8,6 +8,7 @@ mod projection;
 mod rows;
 mod scalar;
 mod validate;
+pub(crate) use validate::terminal_core;
 
 pub use billing::*;
 pub use fields::*;
@@ -40,37 +41,46 @@ fn codec() -> CanonicalJsonCodec {
 }
 
 fn decode_object(input: &[u8]) -> Result<serde_json::Value, EvidenceV22Error> {
+    decode_object_with_arrays(input, &[])
+}
+
+pub(crate) fn decode_object_with_arrays(
+    input: &[u8],
+    extra_arrays: &[&str],
+) -> Result<serde_json::Value, EvidenceV22Error> {
     let value: serde_json::Value = codec()
         .decode(input)
         .map_err(|_| invalid("terminal", "invalid closed JSON, duplicate key or bounds"))?;
     // Serde struct visitors also accept positional arrays. Stored bodies
     // and references are objects; arrays are only the named collections.
-    fn arrays(value: &serde_json::Value, field: Option<&str>) -> bool {
+    fn arrays(value: &serde_json::Value, field: Option<&str>, extra_arrays: &[&str]) -> bool {
         match value {
             serde_json::Value::Array(items) => {
-                matches!(
-                    field,
-                    Some(
-                        "usage"
-                            | "images"
-                            | "issues"
-                            | "fx"
-                            | "uses"
-                            | "version_ids"
-                            | "planned_rules"
-                            | "overrides"
-                            | "conflicts"
-                            | "artifacts"
-                    )
-                ) && items.iter().all(|item| arrays(item, None))
+                (field.is_some_and(|name| extra_arrays.contains(&name))
+                    || matches!(
+                        field,
+                        Some(
+                            "usage"
+                                | "images"
+                                | "issues"
+                                | "fx"
+                                | "uses"
+                                | "version_ids"
+                                | "planned_rules"
+                                | "overrides"
+                                | "conflicts"
+                                | "artifacts"
+                        )
+                    ))
+                    && items.iter().all(|item| arrays(item, None, extra_arrays))
             }
-            serde_json::Value::Object(fields) => {
-                fields.iter().all(|(name, value)| arrays(value, Some(name)))
-            }
+            serde_json::Value::Object(fields) => fields
+                .iter()
+                .all(|(name, value)| arrays(value, Some(name), extra_arrays)),
             _ => true,
         }
     }
-    if !value.is_object() || !arrays(&value, None) {
+    if !value.is_object() || !arrays(&value, None, extra_arrays) {
         return Err(invalid(
             "terminal",
             "bodies and historical references require object shapes",
@@ -145,34 +155,7 @@ impl TerminalRecordV22 {
     }
     /// Batch lookup plan only, never a persisted generic reference table.
     pub fn historical_references(&self) -> HistoricalReferencesV22 {
-        let b = &self.0.data.billing_json;
-        HistoricalReferencesV22 {
-            primary: OwnerHistoricalReferencesV22 {
-                model_version_id: self.0.record.model_version_id,
-                billing_profile_version_id: b.billing_profile_version_id,
-                rate_card_version_id: b.rate_card_version_id,
-                schedule_version_id: b.schedule.as_ref().map(|s| s.schedule_version_id),
-                pricing_adjustment_id: b.pricing_adjustment_id,
-            },
-            tool: b.tool.as_ref().zip(self.0.tool.as_ref()).map(|(b, row)| {
-                OwnerHistoricalReferencesV22 {
-                    model_version_id: Some(row.tool_model_version_id),
-                    billing_profile_version_id: b.billing_profile_version_id,
-                    rate_card_version_id: b.rate_card_version_id,
-                    schedule_version_id: b.schedule.as_ref().map(|s| s.schedule_version_id),
-                    pricing_adjustment_id: b.pricing_adjustment_id,
-                }
-            }),
-            patch_version_ids: self
-                .0
-                .data
-                .detail_json
-                .patch
-                .as_ref()
-                .map(|p| p.version_ids.clone())
-                .unwrap_or_default(),
-            fx_rate_fact_ids: b.fx.iter().map(|r| r.fx_rate_fact_id).collect(),
-        }
+        super::terminal_core::historical_references(&(&self.0).into())
     }
 }
 

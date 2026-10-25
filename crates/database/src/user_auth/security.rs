@@ -1,11 +1,5 @@
 //! User identity commands share the User-row lock with password/TOTP writes.
 
-use crate::operation_audit::{
-    DatabaseMutationAudit,
-    mutation::{MutationAudit, append_mutation_audit},
-};
-use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
-
 use super::{UserAuthRepository, UserAuthRepositoryError};
 use crate::runtime::{
     DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
@@ -34,6 +28,7 @@ pub struct UserSecurityMutationInput {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct UserSecurityMutationResult {
+    pub previous_role: UserRole,
     pub user_id: i64,
     pub role: UserRole,
     pub changed: bool,
@@ -133,7 +128,6 @@ fn inject(
 }
 
 impl UserAuthRepository {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn change_user_role(
         database: &DatabaseRuntime,
         input: UserSecurityMutationInput,
@@ -144,11 +138,9 @@ impl UserAuthRepository {
             input,
             Command::Role(role),
             UserSecurityFailurePoint::None,
-            MutationAudit::HistoricalFixture,
         )
         .await
     }
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn clear_user_totp(
         database: &DatabaseRuntime,
         input: UserSecurityMutationInput,
@@ -158,39 +150,10 @@ impl UserAuthRepository {
             input,
             Command::ClearTotp,
             UserSecurityFailurePoint::None,
-            MutationAudit::HistoricalFixture,
         )
         .await
     }
-    pub async fn change_user_role_audited(
-        database: &DatabaseRuntime,
-        input: UserSecurityMutationInput,
-        role: UserRole,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserSecurityMutationResult, UserAuthRepositoryError> {
-        security_mutation(
-            database,
-            input,
-            Command::Role(role),
-            UserSecurityFailurePoint::None,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-    pub async fn clear_user_totp_audited(
-        database: &DatabaseRuntime,
-        input: UserSecurityMutationInput,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserSecurityMutationResult, UserAuthRepositoryError> {
-        security_mutation(
-            database,
-            input,
-            Command::ClearTotp,
-            UserSecurityFailurePoint::None,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
+
     #[cfg(feature = "test-support")]
     pub async fn change_user_role_with_failure(
         database: &DatabaseRuntime,
@@ -198,14 +161,7 @@ impl UserAuthRepository {
         role: UserRole,
         failure: UserSecurityFailurePoint,
     ) -> Result<UserSecurityMutationResult, UserAuthRepositoryError> {
-        security_mutation(
-            database,
-            input,
-            Command::Role(role),
-            failure,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        security_mutation(database, input, Command::Role(role), failure).await
     }
     #[cfg(feature = "test-support")]
     pub async fn clear_user_totp_with_failure(
@@ -213,14 +169,7 @@ impl UserAuthRepository {
         input: UserSecurityMutationInput,
         failure: UserSecurityFailurePoint,
     ) -> Result<UserSecurityMutationResult, UserAuthRepositoryError> {
-        security_mutation(
-            database,
-            input,
-            Command::ClearTotp,
-            failure,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        security_mutation(database, input, Command::ClearTotp, failure).await
     }
 }
 
@@ -229,7 +178,6 @@ async fn security_mutation(
     input: UserSecurityMutationInput,
     command: Command,
     failure: UserSecurityFailurePoint,
-    audit: MutationAudit,
 ) -> Result<UserSecurityMutationResult, UserAuthRepositoryError> {
     if input.user_id <= 0 || input.now_ms < 0 {
         return Err(UserAuthRepositoryError::Inconsistent);
@@ -250,7 +198,7 @@ async fn security_mutation(
             if input.expected.revision!=user.revision() { return Err(UserAuthRepositoryError::UserRevisionConflict); }
             if input.expected.credential_revision!=credential.credential_revision() { return Err(UserAuthRepositoryError::CredentialRevisionConflict); }
             if input.now_ms<row.updated_at { return Err(UserAuthRepositoryError::Inconsistent); }
-            let mut result=UserSecurityMutationResult { user_id:row.id, role, changed:false, revision:row.revision, credential_revision:row.credential_revision, revoked_sessions:0, replaced_credential_epoch:None };
+            let mut result=UserSecurityMutationResult { previous_role:role, user_id:row.id, role, changed:false, revision:row.revision, credential_revision:row.credential_revision, revoked_sessions:0, replaced_credential_epoch:None };
             let (next_role, next_revision, next_credential_revision, reason)=match command {
                 Command::Role(target)=> match user.plan_role_change(&credential, input.expected, target, input.now_ms).map_err(domain_error)? {
                     UserRoleChangePlan::Noop=>return Ok(result),
@@ -280,19 +228,8 @@ async fn security_mutation(
             result.credential_revision=next_credential_revision;
             result.changed=true;
             result.replaced_credential_epoch=Some(credential.credential_epoch().to_owned());
-            match command {
-                Command::Role(_) => {
-                    audit.require(OperationKind::UserRoleChange, OperationTarget::User { id: input.user_id }, Some(result.revision))?;
-                    audit.require_summary(&AuditSummary::User { is_enabled: None, role: Some(result.role), limits_changed: false,
-                        credential_revision: Some(result.credential_revision) })?;
-                },
-                Command::ClearTotp => {
-                    audit.require(OperationKind::UserTotpClear, OperationTarget::User { id: input.user_id }, Some(result.revision))?;
-                    audit.require_summary(&AuditSummary::Security { password_changed: false, totp_changed: true, sessions_invalidated: true,
-                        credential_revision: Some(result.credential_revision) })?;
-                },
-            }
-            append_mutation_audit!(conn, audit);
+
+
             Ok(result)
         })
     })).await

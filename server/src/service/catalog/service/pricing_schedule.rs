@@ -245,6 +245,12 @@ impl CatalogService {
         );
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn fail_pricing_schedule_sync_once_for_test(&self) {
+        self.pricing_schedule_sync_failure_once
+            .store(true, Ordering::SeqCst);
+    }
+
     pub(crate) async fn finish_pricing_schedule_mutation_committed(
         &self,
         fence: PricingScheduleMutationFence,
@@ -252,6 +258,20 @@ impl CatalogService {
     ) -> Result<u64, PricingScheduleCatalogError> {
         let schedule_id = fence.schedule_id;
         let loaded = PricingScheduleRepository::get(&self.database, schedule_id, now).await;
+        #[cfg(feature = "test-support")]
+        let loaded = if self
+            .pricing_schedule_sync_failure_once
+            .swap(false, Ordering::SeqCst)
+        {
+            Err(PricingSchedulePersistenceError::Persistence(
+                PersistenceError::DatabaseFatal(Some(
+                    "synthetic schedule publication read failure".into(),
+                )),
+            ))
+        } else {
+            loaded
+        };
+
         let mut states = self.pricing_schedule_runtime.lock().await;
         let entry = states
             .get_mut(&schedule_id)

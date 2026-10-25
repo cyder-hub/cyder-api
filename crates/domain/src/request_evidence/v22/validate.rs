@@ -35,13 +35,22 @@ fn status(
 }
 
 pub(super) fn terminal(input: &TerminalRecordInputV22) -> Result<(), EvidenceV22Error> {
+    if input.data.record_format_version != RECORD_FORMAT_VERSION_V22 {
+        return Err(invalid("data", "record identity/format mismatch"));
+    }
+    terminal_core(&input.into())
+}
+
+pub(crate) fn terminal_core(
+    input: &super::super::terminal_core::TerminalCore<'_>,
+) -> Result<(), EvidenceV22Error> {
     let r = &input.record;
     let d = &input.data;
     let b = &d.billing_json;
     let detail = &d.detail_json;
     RequestRecordId::parse(r.request_id.as_str())
         .map_err(|_| invalid("request_id", "invalid UUID"))?;
-    if d.record_format_version != RECORD_FORMAT_VERSION_V22 || d.request_record_id != r.record_id {
+    if d.request_record_id != r.record_id {
         return Err(invalid("data", "record identity/format mismatch"));
     }
     if r.logical_model_id.is_some() != r.logical_model_version_id.is_some()
@@ -430,7 +439,7 @@ pub(super) fn terminal(input: &TerminalRecordInputV22) -> Result<(), EvidenceV22
         return Err(invalid("artifacts", "at most four kinds"));
     }
     let mut kinds = BTreeSet::new();
-    for row in &input.artifacts {
+    for row in input.artifacts.iter() {
         if row.request_record_id != r.record_id || !kinds.insert(row.artifact_kind.as_str()) {
             return Err(invalid("artifact", "duplicate kind or wrong request"));
         }
@@ -841,7 +850,9 @@ fn validate_issues(issues: &[PricingIssueV22], nested: bool) -> Result<(), Evide
     }
     Ok(())
 }
-fn validate_fx(input: &TerminalRecordInputV22) -> Result<(), EvidenceV22Error> {
+fn validate_fx(
+    input: &super::super::terminal_core::TerminalCore<'_>,
+) -> Result<(), EvidenceV22Error> {
     let d = &input.data;
     let b = &d.billing_json;
     if b.fx.len() > 1 {

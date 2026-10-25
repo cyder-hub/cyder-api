@@ -105,7 +105,7 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
                 "{path} must persist {protocol} identity"
             );
             fixture
-                .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
+                .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
                 .await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed semantic JSON: {api:?}");
@@ -204,7 +204,7 @@ async fn downstream_api_execution_utility_and_image_aliases_keep_operation_and_f
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             bodies.push(json_body(response).await);
             assert_eq!(upstream.requests().await.len(), call + 1);
-            fixture.assert_v22(&request_id, operation, "SUCCESS", true).await;
+            fixture.assert_v23(&request_id, operation, "SUCCESS", true).await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed utility/Image JSON: {operation}");
         let requests = upstream.requests().await;
@@ -248,7 +248,7 @@ async fn downstream_api_execution_multipart_edit_aliases_preserve_attachment_byt
         bodies.push(json_body(response).await);
         assert_eq!(upstream.requests().await.len(), call + 1);
         fixture
-            .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+            .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
             .await;
     }
     assert_eq!(bodies[0], bodies[1]);
@@ -381,7 +381,7 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
         1
     );
     fixture
-        .assert_v22(&first_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v23(&first_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let limited_summary = fixture.request_summary(&limited_id).await;
     assert_eq!(limited_summary.record.request_id, limited_id);

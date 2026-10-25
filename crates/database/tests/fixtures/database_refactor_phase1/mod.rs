@@ -2,14 +2,7 @@
 #[path = "../operations_statistics/mod.rs"]
 mod previous;
 
-use cyder_database::{TestDatabase, operations::*, runtime::DatabaseBackendKind};
-use cyder_domain::{
-    channel::ChannelApiId,
-    enums::{ActualResponseMode, RequestOperation},
-    operation_audit::*,
-    operations::*,
-    user::{UserIdentity, UserRole},
-};
+use cyder_database::{TestDatabase, runtime::DatabaseBackendKind};
 pub use previous::baseline::accounting::snapshot::rows;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -308,117 +301,64 @@ pub async fn seed_conversion_timeline(db: &TestDatabase) {
     }
 }
 
+// Historical rows captured with the original repository before its retirement.
+// This test fixture restores exact stored payloads, without an active M13 API.
 async fn seed_notifications(db: &TestDatabase) {
-    let mut settings = OperationsRepository::settings(&db.runtime()).await.unwrap();
-    settings.settings.webhook = WebhookSettings {
-        enabled: true,
-        endpoint_configured: true,
-        signing_key_configured: true,
-    };
-    let envelope =
-        cyder_database::StoredSecretEnvelope::new(vec![7; 32], vec![8; 24], 1, "a".repeat(64));
-    settings.secrets.webhook_url = Some(envelope.clone());
-    settings.secrets.webhook_signing_key = Some(envelope);
-    let root = AuditedOperation::new(
-        OperationId::new(9510).unwrap(),
-        OperationActor::from_verified_identity(
-            UserIdentity::try_new(1, "synthetic_admin").unwrap(),
-            UserRole::Admin,
-        )
-        .unwrap(),
-        OperationKind::NotificationSettingsUpdate,
-        OperationTarget::NotificationSettings {},
-        AuditSummary::NotificationSettings {
-            webhook_enabled: true,
-            email_enabled: false,
-            secret_changed: true,
-        },
-        0,
-        Some(2),
-        OperationLinks::default(),
-    )
-    .unwrap();
-    let settings = OperationsRepository::update_settings(
-        &db.runtime(),
-        settings.settings.revision,
-        settings,
-        cyder_database::operation_audit::DatabaseMutationAudit::new(root).unwrap(),
-    )
-    .await
-    .unwrap();
-    for (id, phase) in [
-        (9520, NotificationPhase::First),
-        (9521, NotificationPhase::First),
-        (9522, NotificationPhase::First),
+    let snapshot: Value =
+        serde_json::from_str(include_str!("retired-notification-source27.json")).unwrap();
+    let mut sql = String::from(
+        "BEGIN; DELETE FROM operations_notification_settings; DELETE FROM operations_notification_gate;",
+    );
+    for name in [
+        "operation_audit",
+        "operation_audit_stage",
+        "operations_notification_settings",
+        "operations_notification_gate",
+        "operations_event",
+        "operations_event_stage",
+        "operations_notification_admission",
+        "operations_notification_outbox",
+        "operations_notification_attempt",
     ] {
-        let event = OperationsEvent::active(
-            EventId::new(id).unwrap(),
-            EventKey {
-                rule: RuleKind::UpstreamAvailability,
-                scope: EventScope::Service {
-                    provider_id: 1,
-                    channel_api: ChannelApiId::ChatCompletions,
-                    operation: RequestOperation::Conversation,
-                    response_mode: ActualResponseMode::NonStreaming,
-                },
-            },
-            EventEvidence {
-                affected_count: 3,
-                window_start_ms: 0,
-                window_end_ms: 0,
-                sample_requests: vec![],
-            },
-            false,
-            0,
-        )
-        .unwrap();
-        // Each event uses a different provider scope so all remain active.
-        let mut key = event.key().clone();
-        if let EventScope::Service {
-            ref mut provider_id,
-            ..
-        } = key.scope
-        {
-            *provider_id = id;
+        let table = &snapshot[name];
+        let columns = table["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| format!("\"{}\"", v.as_str().unwrap()))
+            .collect::<Vec<_>>()
+            .join(",");
+        for row in table["rows"].as_array().unwrap() {
+            let values = row
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(index, value)| match value {
+                    Value::Null => "NULL".into(),
+                    // The captured SQLite BOOL is integer; PG requires a BOOL literal.
+                    Value::Number(n)
+                        if db.backend() == DatabaseBackendKind::Postgres
+                            && name == "operation_audit"
+                            && table["columns"][index] == "denied" =>
+                    {
+                        match n.as_i64() {
+                            Some(0) => "FALSE".into(),
+                            Some(1) => "TRUE".into(),
+                            _ => panic!("invalid frozen boolean"),
+                        }
+                    }
+                    Value::Number(n) => n.to_string(),
+                    Value::String(text) => format!("'{}'", text.replace('\'', "''")),
+                    _ => panic!("unsupported frozen SQL value"),
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            sql.push_str(&format!("INSERT INTO {name}({columns}) VALUES({values});"));
         }
-        let event =
-            OperationsEvent::active(event.id(), key, event.evidence().clone(), false, 0).unwrap();
-        let request = NotificationRequest {
-            id: NotificationId::new(id + 100).unwrap(),
-            key: NotificationDedupKey {
-                subject: NotificationSubject::Event {
-                    id: event.id(),
-                    version: event.version(),
-                },
-                phase,
-                destination: NotificationDestination::Webhook {},
-                settings_revision: settings.settings.revision,
-                sequence: NotificationSequence::new(1).unwrap(),
-            },
-        };
-        OperationsRepository::apply_event(&db.runtime(), event, None, vec![request], None, 0)
-            .await
-            .unwrap();
     }
-    let accepted = OperationsRepository::claim(&db.runtime(), AttemptId::new(9530).unwrap(), 0)
-        .await
-        .unwrap()
-        .unwrap();
-    OperationsRepository::finish(
-        &db.runtime(),
-        accepted.job.id(),
-        accepted.attempt_id,
-        DeliveryOutcome::Accepted,
-        1,
-        0,
-        None,
-    )
-    .await
-    .unwrap();
-    OperationsRepository::claim(&db.runtime(), AttemptId::new(9531).unwrap(), 1)
-        .await
-        .unwrap()
-        .unwrap();
+    sql.push_str("COMMIT;");
+    db.execute_batch(sql).await.unwrap();
 }
 
 pub fn assert_seed_coverage(db: &TestDatabase) {

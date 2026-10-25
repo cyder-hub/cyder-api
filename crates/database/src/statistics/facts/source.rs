@@ -483,7 +483,7 @@ pub(super) fn assemble(fact: NativeFactV22) -> Result<FactSnapshot, PersistenceE
     } else {
         OperationsWalletTotals::observe(personal_wallet)
     });
-    let dispatched = d.upstream_request_sent_after_ms.is_some();
+    let dispatched = r.upstream_request_sent_after_ms.is_some();
     let failure = classify_quality_failure(QualityFailureEvidence {
         status,
         code: r.error_code.as_deref().map(closed).transpose()?,
@@ -516,7 +516,7 @@ pub(super) fn assemble(fact: NativeFactV22) -> Result<FactSnapshot, PersistenceE
         operation,
         status,
         response_mode: Some(mode),
-        source: match s.display.request_source.as_str() {
+        source: match r.request_source.as_str() {
             "STANDARD" => OperationsTrafficSource::Traffic,
             "ADMIN_DIAGNOSTIC" => OperationsTrafficSource::FormalDiagnostic,
             _ => OperationsTrafficSource::Unknown,
@@ -525,7 +525,7 @@ pub(super) fn assemble(fact: NativeFactV22) -> Result<FactSnapshot, PersistenceE
     };
     let timing = QualityTiming {
         total_duration_ms: Some(u64::try_from(r.total_duration_ms).map_err(integrity)?),
-        upstream_request_sent_after_ms: d
+        upstream_request_sent_after_ms: r
             .upstream_request_sent_after_ms
             .map(u64::try_from)
             .transpose()

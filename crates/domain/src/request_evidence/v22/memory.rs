@@ -72,65 +72,70 @@ impl OwnedBytesV22 {
 
 impl TerminalRecordV22 {
     pub fn owned_size_bytes(&self) -> Result<usize, EvidenceV22Error> {
-        let input = &self.0;
-        let mut size = OwnedBytesV22::new::<Self>();
-        let r = &input.record;
-        let d = &input.data.detail_json;
-        let b = &input.data.billing_json;
-        size.text(r.request_id.as_str())?;
-        for value in [
-            &r.client_request_id,
-            &r.requested_model_name,
-            &r.resolved_patch_suffix,
-            &r.upstream_reported_model,
-            &d.client_ip,
-            &d.error_summary,
-            &d.actual_upstream_method,
-        ]
+        terminal_owned_size::<Self>(&(&self.0).into())
+    }
+}
+
+pub(crate) fn terminal_owned_size<T>(
+    input: &super::super::terminal_core::TerminalCore<'_>,
+) -> Result<usize, EvidenceV22Error> {
+    let mut size = OwnedBytesV22::new::<T>();
+    let r = &input.record;
+    let d = &input.data.detail_json;
+    let b = &input.data.billing_json;
+    size.text(r.request_id.as_str())?;
+    for value in [
+        r.client_request_id,
+        r.requested_model_name,
+        r.resolved_patch_suffix,
+        r.upstream_reported_model,
+        &d.client_ip,
+        &d.error_summary,
+        &d.actual_upstream_method,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        size.string(value)?;
+    }
+    for url in [&d.downstream_url, &d.actual_upstream_url]
         .into_iter()
         .flatten()
-        {
-            size.string(value)?;
+    {
+        size.add(url.owned_capacity())?;
+    }
+    if let Some(p) = &d.patch {
+        size.vec(&p.version_ids)?;
+        if let Some(plan) = &p.planned_rules {
+            size.vec(plan)?;
         }
-        for url in [&d.downstream_url, &d.actual_upstream_url]
+        size.vec(&p.overrides)?;
+        size.vec(&p.conflicts)?;
+    }
+    size.usages(&b.usage)?;
+    size.images(&b.images)?;
+    size.issues(&b.issues)?;
+    if let Some(charge) = &b.request_charge {
+        size.issues(&charge.issues)?;
+    }
+    if let Some(tool) = &b.tool {
+        size.usages(&tool.usage)?;
+        size.images(&tool.images)?;
+        size.issues(&tool.issues)?;
+    }
+    size.vec(&b.fx)?;
+    for fx in &b.fx {
+        size.vec(&fx.uses)?;
+        size.vec(&fx.issues)?;
+    }
+    size.vec(&input.artifacts)?;
+    for artifact in input.artifacts.iter() {
+        for hash in [&artifact.content_sha256, &artifact.object_sha256]
             .into_iter()
             .flatten()
         {
-            size.add(url.owned_capacity())?;
+            size.string(hash)?;
         }
-        if let Some(p) = &d.patch {
-            size.vec(&p.version_ids)?;
-            if let Some(plan) = &p.planned_rules {
-                size.vec(plan)?;
-            }
-            size.vec(&p.overrides)?;
-            size.vec(&p.conflicts)?;
-        }
-        size.usages(&b.usage)?;
-        size.images(&b.images)?;
-        size.issues(&b.issues)?;
-        if let Some(charge) = &b.request_charge {
-            size.issues(&charge.issues)?;
-        }
-        if let Some(tool) = &b.tool {
-            size.usages(&tool.usage)?;
-            size.images(&tool.images)?;
-            size.issues(&tool.issues)?;
-        }
-        size.vec(&b.fx)?;
-        for fx in &b.fx {
-            size.vec(&fx.uses)?;
-            size.vec(&fx.issues)?;
-        }
-        size.vec(&input.artifacts)?;
-        for artifact in &input.artifacts {
-            for hash in [&artifact.content_sha256, &artifact.object_sha256]
-                .into_iter()
-                .flatten()
-            {
-                size.string(hash)?;
-            }
-        }
-        Ok(size.finish())
     }
+    Ok(size.finish())
 }

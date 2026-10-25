@@ -4,8 +4,8 @@ use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
     query_v2::v22::{
-        RequestCursorV22, RequestDetailV22, RequestFiltersV22, RequestNumberedPageV22,
-        RequestPageV22, RequestQueryRepositoryV22, RequestSummaryV22,
+        RequestCursorV22, RequestDetailV22, RequestDiagnosticFacts, RequestFiltersV22,
+        RequestNumberedPageV22, RequestPageV22, RequestQueryRepositoryV22, RequestSummaryV22,
     },
     request_artifact::v22::{PersistedRequestArtifactV22, RequestArtifactRepositoryV22},
     runtime::DatabaseRuntime,
@@ -19,8 +19,7 @@ use cyder_domain::{
     logical_model::{RequestedModelNamespace, RequestedModelVariant},
     request_evidence::{
         ArtifactKindV4, TransformAction, TransformFailureOrigin, TransformProjectionOutcome,
-        TransformReasonCode, TransformSegmentV3,
-        v22::{BillingV22, DetailV22, SavedPriceAmountsV22},
+        TransformReasonCode, TransformSegmentV3, v22::SavedPriceAmountsV22,
     },
     statistics::{operations::*, quality::QualityFailureCategory},
 };
@@ -28,7 +27,7 @@ use serde::Serialize;
 
 mod artifact;
 
-pub(crate) use artifact::{RequestArtifactAccessOpenError, RequestArtifactListView};
+pub(crate) use artifact::RequestArtifactListView;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RequestRecordReadError {
@@ -76,6 +75,8 @@ pub struct RequestRecordListFiltersInput {
     pub source: Option<OperationsTrafficSource>,
     pub failure_category: Option<QualityFailureCategory>,
     pub request_source: Option<RequestRecordSourceFilter>,
+    pub request_transform_status: Option<cyder_domain::request_evidence::v23::TransformStatusV23>,
+    pub response_transform_status: Option<cyder_domain::request_evidence::v23::TransformStatusV23>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
     pub user_id: Option<i64>,
@@ -150,6 +151,12 @@ impl RequestRecordListFiltersInput {
                 RequestRecordSourceFilter::Standard => "STANDARD".into(),
                 RequestRecordSourceFilter::AdminDiagnostic => "ADMIN_DIAGNOSTIC".into(),
             }),
+            request_transform_status: self
+                .request_transform_status
+                .map(|value| value.as_str().into()),
+            response_transform_status: self
+                .response_transform_status
+                .map(|value| value.as_str().into()),
             request_id: self.request_id,
             client_request_id: self.client_request_id,
             user_id: self.user_id.filter(|_| direct),
@@ -221,29 +228,19 @@ pub(crate) struct RequestRecordDetailView {
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
-pub(crate) struct RequestDiagnosticFactsV22 {
-    record_format_version: u32,
-    request_id: String,
-    status: String,
-    error_code: Option<String>,
-    detail: DetailV22,
-    billing: BillingV22,
+pub(crate) struct RequestDiagnosticsView {
+    #[serde(flatten)]
+    facts: RequestDiagnosticFacts,
+    sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
 }
 
 pub struct RequestRecordReadService {
     database: Arc<DatabaseRuntime>,
-    operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
 }
 
 impl RequestRecordReadService {
-    pub(crate) fn new(
-        database: Arc<DatabaseRuntime>,
-        operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
-    ) -> Self {
-        Self {
-            database,
-            operation_audit,
-        }
+    pub(crate) fn new(database: Arc<DatabaseRuntime>) -> Self {
+        Self { database }
     }
 
     pub(crate) async fn list(
@@ -397,16 +394,18 @@ impl RequestRecordReadService {
     pub(crate) async fn diagnostics(
         &self,
         request_id: &str,
-    ) -> Result<RequestDiagnosticFactsV22, RequestRecordReadError> {
-        let request =
-            RequestQueryRepositoryV22::get_detail(&self.database, request_id.to_owned()).await?;
-        Ok(RequestDiagnosticFactsV22 {
-            record_format_version: 22,
-            request_id: request.summary.record.request_id,
-            status: request.summary.record.status,
-            error_code: request.summary.record.error_code,
-            detail: request.detail,
-            billing: request.billing,
+    ) -> Result<RequestDiagnosticsView, RequestRecordReadError> {
+        let facts =
+            RequestQueryRepositoryV22::get_diagnostics(&self.database, request_id.to_owned())
+                .await?;
+        let sensitive_content = crate::service::request_evidence::sensitive_content::load_summary(
+            &self.database,
+            request_id.to_owned(),
+        )
+        .await?;
+        Ok(RequestDiagnosticsView {
+            facts,
+            sensitive_content,
         })
     }
     pub(crate) async fn artifacts(

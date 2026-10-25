@@ -1,15 +1,11 @@
 use super::{
-    audit::{MutationCommandActor, PreparedMutationAudit},
     await_cancellation_safe,
     event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{AdminMutationEffect, AdminMutationRunner},
 };
 use crate::service::{
     fx_rate::{FxRateService, FxRateServiceError, FxRateState, FxRefreshOutcome},
-    operation_audit::{
-        VerifiedOperationActor,
-        execution::{ExecutionAudit, ExecutionOutcome},
-    },
+    operation_audit::{CommittedChanges, ResultFailure, ResultRecord, VerifiedOperationActor},
 };
 use cyder_database::fx_rate::v2::{
     FxFactCursorV2, FxRateRepositoryErrorV2, FxRateRepositoryV2 as Repository,
@@ -22,10 +18,8 @@ use cyder_domain::{
             FxControlStateV2, FxErrorV2, FxFactCandidateV2, FxRateFactV2, FxSourceV2, FxStatePairV2,
         },
     },
-    operation_audit::{
-        AuditSummary, OperationKind, OperationLinks, OperationResult, OperationTarget,
-    },
     system_setting::SystemSettingError,
+    user::UserOperation,
 };
 use serde::Serialize;
 use std::sync::Arc;
@@ -53,8 +47,8 @@ impl FxRateMutationEventKind {
 }
 #[derive(Debug, Error)]
 pub enum FxRateAdminError {
-    #[error("operation audit preparation failed")]
-    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error("FX operation is forbidden")]
+    PermissionDenied,
     #[error("FX configuration was saved; read current state before retrying")]
     CommittedSourceUnavailable { pair: FxStatePairV2 },
     #[error(transparent)]
@@ -210,6 +204,7 @@ pub struct FxRefreshResult {
 pub struct FxRateAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
     fx_rate: Arc<FxRateService>,
+    record: Option<CommittedChanges>,
 }
 impl FxRateAdminService {
     pub(crate) fn new(
@@ -219,6 +214,7 @@ impl FxRateAdminService {
         Self {
             mutation_runner,
             fx_rate,
+            record: None,
         }
     }
     #[cfg(test)]
@@ -277,40 +273,40 @@ impl FxRateAdminService {
         actor: &VerifiedOperationActor,
         command: RecordManualFxRateCommand,
     ) -> Result<ManualFxRateResult, FxRateAdminError> {
-        actor.mark_command_started();
-        let service = self.clone();
-        let actor = actor.clone();
+        if actor.permission() != UserOperation::PricingManagement {
+            return Err(FxRateAdminError::PermissionDenied);
+        }
+        let record = ResultRecord::new(
+            self.mutation_runner.operation_records(),
+            actor,
+            cyder_domain::operation_audit::records::OperationKind::FxManualRecord,
+            None,
+        );
+        let mut service = self.clone();
+        service.record = Some(record.committed.clone());
         await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &actor,
-                OperationKind::FxManualRecord,
-                None,
-                service.record_manual_owned(MutationCommandActor::Verified(actor.clone()), command),
-                fx_failure,
-            )
-            .await
+            let result = service.record_manual_owned(command).await;
+            record
+                .finish(result.as_ref().err().map(record_failure))
+                .await;
+            result
         })
         .await
         .map_err(|_| FxRateAdminError::MutationTask)?
     }
+
     #[cfg(test)]
     pub async fn record_manual(
         &self,
         command: RecordManualFxRateCommand,
     ) -> Result<ManualFxRateResult, FxRateAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move {
-            service
-                .record_manual_owned(MutationCommandActor::HistoricalFixture, command)
-                .await
-        })
-        .await
-        .map_err(|_| FxRateAdminError::MutationTask)?
+        await_cancellation_safe(async move { service.record_manual_owned(command).await })
+            .await
+            .map_err(|_| FxRateAdminError::MutationTask)?
     }
     async fn record_manual_owned(
         &self,
-        actor: MutationCommandActor,
         command: RecordManualFxRateCommand,
     ) -> Result<ManualFxRateResult, FxRateAdminError> {
         let expected = FxStatePairV2::try_new(command.expected_revision, command.expected_fact_id)
@@ -319,33 +315,24 @@ impl FxRateAdminService {
             .map_err(|e| FxRateAdminError::Validation(e.to_string()))?;
         let candidate =
             FxFactCandidateV2::manual(ratio, command.reason.as_deref()).map_err(domain)?;
-        let audit = actor.prepare(
-            &self.mutation_runner,
-            OperationKind::FxManualRecord,
-            OperationTarget::Fx {},
-            AuditSummary::Fx {
-                base_currency: Some(CurrencyCode::parse("USD").expect("fixed currency")),
-                quote_currency: Some(CurrencyCode::parse("CNY").expect("fixed currency")),
-                rate_numerator: Some(ratio.numerator()),
-                rate_denominator: Some(ratio.denominator()),
-                automatic_enabled: None,
-            },
-            None,
-            OperationLinks::default(),
-        )?;
-        let result = match &audit {
-            PreparedMutationAudit::Required(evidence) => {
-                self.fx_rate
-                    .manual_audited(expected, candidate, evidence.clone())
-                    .await?
+        let result = self.fx_rate.manual(expected, candidate).await?;
+        if let Some(record) = &self.record {
+            if result.changed {
+                record.applied(None, || {
+                    use cyder_domain::operation_audit::records::*;
+                    let fact = result.state.current().ok_or(RecordError::InvalidDetail)?;
+                    Ok(Changes {
+                        financial: vec![FinancialReference::ManualFx {
+                            fact_id: EntityId::new(fact.id())?,
+                        }],
+                        ..Default::default()
+                    })
+                });
+            } else {
+                record.noop();
             }
-            #[cfg(test)]
-            PreparedMutationAudit::HistoricalFixture => {
-                self.fx_rate.manual(expected, candidate).await?
-            }
-        };
+        }
         if result.changed {
-            audit.record_sync(&self.mutation_runner, true).await;
             let fact = result.state.current().ok_or(FxRateAdminError::Internal)?;
             self.emit_mutation_event(
                 FxRateMutationEventKind::ManualRecorded,
@@ -370,95 +357,76 @@ impl FxRateAdminService {
         actor: &VerifiedOperationActor,
         command: ConfigureAutomaticFxSourceCommand,
     ) -> Result<FxRefreshResult, FxRateAdminError> {
-        actor.mark_command_started();
-        let service = self.clone();
-        let actor = actor.clone();
+        if actor.permission() != UserOperation::PricingManagement {
+            return Err(FxRateAdminError::PermissionDenied);
+        }
+        let record = ResultRecord::new(
+            self.mutation_runner.operation_records(),
+            actor,
+            cyder_domain::operation_audit::records::OperationKind::FxSourceConfigure,
+            None,
+        );
+        let mut service = self.clone();
+        service.record = Some(record.committed.clone());
         await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &actor,
-                OperationKind::FxSourceConfigure,
-                None,
-                service.configure_owned(MutationCommandActor::Verified(actor.clone()), command),
-                fx_failure,
-            )
-            .await
+            let result = service.configure_owned(command).await;
+            record
+                .finish(result.as_ref().err().map(record_failure))
+                .await;
+            result
         })
         .await
         .map_err(|_| FxRateAdminError::MutationTask)?
     }
+
     #[cfg(test)]
     pub async fn configure_automatic_source(
         &self,
         command: ConfigureAutomaticFxSourceCommand,
     ) -> Result<FxRefreshResult, FxRateAdminError> {
         let service = self.clone();
-        await_cancellation_safe(async move {
-            service
-                .configure_owned(MutationCommandActor::HistoricalFixture, command)
-                .await
-        })
-        .await
-        .map_err(|_| FxRateAdminError::MutationTask)?
+        await_cancellation_safe(async move { service.configure_owned(command).await })
+            .await
+            .map_err(|_| FxRateAdminError::MutationTask)?
     }
     async fn configure_owned(
         &self,
-        actor: MutationCommandActor,
         command: ConfigureAutomaticFxSourceCommand,
     ) -> Result<FxRefreshResult, FxRateAdminError> {
-        // A complete no-op has no prepared audit, but it still requires the
-        // same verified route permission as a mutating configuration command.
-        match &actor {
-            MutationCommandActor::Verified(principal) => {
-                if principal.permission() != OperationKind::FxSourceConfigure.permission() {
-                    return Err(FxRateAdminError::AuditUnavailable(
-                        cyder_domain::operation_audit::OperationAuditError::Forbidden.into(),
-                    ));
-                }
-            }
-            #[cfg(test)]
-            MutationCommandActor::HistoricalFixture => {}
-        }
         let expected = FxStatePairV2::try_new(command.expected_revision, command.expected_fact_id)
             .map_err(domain)?;
         // control() locks setting then reads fact in one transaction. A complete
         // target linearizes at that read. A change is checked again under the
-        // write lock; its audit uses the checked revision, without saturation.
+        // write lock before the setting and fact commit together.
         let state = self.fx_rate.state().await?;
         let preview = state
             .control
             .plan_toggle(expected, command.enabled, self.fx_rate.now_ms())
             .map_err(domain)?;
         if preview.setting() == state.control.setting() {
+            if let Some(record) = &self.record {
+                record.noop();
+            }
             return Ok(self.project_unchanged(state));
         }
-        let audit = actor.prepare(
-            &self.mutation_runner,
-            OperationKind::FxSourceConfigure,
-            OperationTarget::Fx {},
-            AuditSummary::Fx {
-                base_currency: None,
-                quote_currency: None,
-                rate_numerator: None,
-                rate_denominator: None,
-                automatic_enabled: Some(command.enabled),
-            },
-            Some(preview.setting().revision()),
-            OperationLinks::default(),
-        )?;
-        let configured = match &audit {
-            PreparedMutationAudit::Required(evidence) => {
-                self.fx_rate
-                    .toggle_audited(expected, command.enabled, evidence.clone())
-                    .await?
+        let configured = self.fx_rate.toggle(expected, command.enabled).await?;
+        if let Some(record) = &self.record {
+            if configured.changed {
+                record.applied(None, || {
+                    use cyder_domain::operation_audit::records::*;
+                    Ok(Changes {
+                        fields: vec![FieldChange::FxAutomaticEnabled(ValueChange {
+                            before: Some(state.control.automatic_enabled()),
+                            after: Some(configured.state.automatic_enabled()),
+                        })],
+                        ..Default::default()
+                    })
+                });
+            } else {
+                record.noop();
             }
-            #[cfg(test)]
-            PreparedMutationAudit::HistoricalFixture => {
-                self.fx_rate.toggle(expected, command.enabled).await?
-            }
-        };
+        }
         if configured.changed {
-            audit.record_sync(&self.mutation_runner, true).await;
             let mut fields = vec![
                 AdminMutationEventField::new("fx_rate_provider", "ecb"),
                 AdminMutationEventField::new("revision", configured.state.pair().revision()),
@@ -488,33 +456,22 @@ impl FxRateAdminService {
             return Ok(result);
         }
         let pair = configured.state.pair();
-        let followup = match actor {
-            MutationCommandActor::Verified(actor) => self.refresh_verified(&actor).await,
-            #[cfg(test)]
-            MutationCommandActor::HistoricalFixture => {
-                self.fx_rate.refresh().await.map_err(Into::into)
-            }
-        }
-        .map_err(|_| FxRateAdminError::CommittedSourceUnavailable { pair })?;
+        let followup = self
+            .fx_rate
+            .refresh()
+            .await
+            .map_err(|_| FxRateAdminError::CommittedSourceUnavailable { pair })?;
         Ok(self.project_refresh(followup))
     }
     pub(crate) async fn refresh_audited(
         &self,
         actor: &VerifiedOperationActor,
     ) -> Result<FxRefreshResult, FxRateAdminError> {
-        actor.mark_command_started();
-        let service = self.clone();
-        let actor = actor.clone();
-        await_cancellation_safe(async move {
-            let outcome = service.refresh_verified(&actor).await?;
-            let projected = service.project_refresh(outcome);
-            service.emit_refresh_event(&projected).await;
-            Ok(projected)
-        })
-        .await
-        .map_err(|_| FxRateAdminError::MutationTask)?
+        if actor.permission() != UserOperation::PricingManagement {
+            return Err(FxRateAdminError::PermissionDenied);
+        }
+        self.refresh().await
     }
-    #[cfg(test)]
     pub async fn refresh(&self) -> Result<FxRefreshResult, FxRateAdminError> {
         let service = self.clone();
         await_cancellation_safe(async move {
@@ -526,29 +483,7 @@ impl FxRateAdminService {
         .await
         .map_err(|_| FxRateAdminError::MutationTask)?
     }
-    async fn refresh_verified(
-        &self,
-        actor: &VerifiedOperationActor,
-    ) -> Result<FxRefreshOutcome, FxRateAdminError> {
-        let guard = ExecutionAudit::start(
-            Arc::clone(self.mutation_runner.operation_audit()),
-            actor,
-            OperationKind::FxRefresh,
-            OperationTarget::Fx {},
-            OperationLinks::default(),
-        )
-        .await?;
-        let outcome = self.fx_rate.refresh().await;
-        let execution = match &outcome {
-            Ok(FxRefreshOutcome::Failed { .. }) => {
-                ExecutionOutcome::Failed(OperationResult::TransportFailed)
-            }
-            Ok(_) => ExecutionOutcome::Succeeded,
-            Err(error) => fx_execution_failure(error),
-        };
-        guard.finish(execution, None).await;
-        Ok(outcome?)
-    }
+
     fn project_control(&self, control: FxControlStateV2) -> FxRateStatus {
         project_status(
             &FxRateState {
@@ -674,37 +609,22 @@ fn project_status(state: &FxRateState, now: i64) -> FxRateStatus {
         stale_age_ms,
     }
 }
-fn fx_failure(error: &FxRateAdminError) -> Option<OperationResult> {
-    match error {
-        FxRateAdminError::Validation(_) => Some(OperationResult::InvalidInput),
-        FxRateAdminError::SourceStateConflict | FxRateAdminError::RefreshInProgress => {
-            Some(OperationResult::Conflict)
-        }
-        FxRateAdminError::CursorNotFound => Some(OperationResult::NotFound),
-        FxRateAdminError::Persistence(error) => super::audit::persistence_failure(error),
-        FxRateAdminError::AuditUnavailable(_)
-        | FxRateAdminError::Unavailable
-        | FxRateAdminError::Internal => Some(OperationResult::StorageUnavailable),
-        FxRateAdminError::CommittedSourceUnavailable { .. } | FxRateAdminError::MutationTask => {
-            None
-        }
-    }
-}
-pub(in crate::service) fn fx_execution_failure(error: &FxRateServiceError) -> ExecutionOutcome {
-    match error {
-        FxRateServiceError::RefreshInProgress => {
-            ExecutionOutcome::Failed(OperationResult::Conflict)
-        }
-        FxRateServiceError::Repository(FxRateRepositoryErrorV2::Persistence(error)) => {
-            super::audit::persistence_failure(error)
-                .map_or(ExecutionOutcome::Unknown, ExecutionOutcome::Failed)
-        }
-        FxRateServiceError::Domain(_)
-        | FxRateServiceError::Repository(
-            FxRateRepositoryErrorV2::Domain(_) | FxRateRepositoryErrorV2::InvalidQuery,
-        ) => ExecutionOutcome::Failed(OperationResult::StorageUnavailable),
-        FxRateServiceError::Repository(_) => ExecutionOutcome::Unknown,
-    }
-}
 #[cfg(test)]
 mod tests;
+
+fn record_failure(error: &FxRateAdminError) -> ResultFailure {
+    use cyder_domain::operation_audit::records::*;
+    match error {
+        FxRateAdminError::SourceStateConflict => ResultFailure::Failed(FailureReason::Conflict),
+        FxRateAdminError::Validation(_) | FxRateAdminError::PermissionDenied => {
+            ResultFailure::Failed(FailureReason::BusinessRejected)
+        }
+        FxRateAdminError::CursorNotFound => ResultFailure::Failed(FailureReason::NotFound),
+        FxRateAdminError::Persistence(error) => ResultFailure::persistence(error),
+        FxRateAdminError::CommittedSourceUnavailable { .. } => {
+            ResultFailure::PostCommit(PostCommitFailure::ResultReadFailed)
+        }
+        FxRateAdminError::MutationTask => ResultFailure::Unknown(UnknownReason::CompletionLost),
+        _ => ResultFailure::Unknown(UnknownReason::CommitUnconfirmed),
+    }
+}

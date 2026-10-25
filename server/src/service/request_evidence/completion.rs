@@ -435,16 +435,16 @@ impl RequestCompletionNotifier {
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);
     }
 
-    pub(super) fn set_terminal_v22(
+    pub(super) fn set_terminal_v23(
         &mut self,
-        terminal: &cyder_domain::request_evidence::v22::TerminalRecordV22,
+        terminal: &cyder_domain::request_evidence::v23::TerminalRecordV23,
     ) {
         use cyder_domain::request_evidence::v22::{
             MoneyCurrencyV22, PricingStatusV22 as P, WalletSettlementStatusV22 as W,
         };
         let input = terminal.input();
         let data = &input.data;
-        self.cost = if data.upstream_request_sent_after_ms.is_none() {
+        self.cost = if input.record.upstream_request_sent_after_ms.is_none() {
             RequestCompletionCost::not_applicable()
         } else {
             let statuses = if let Some(tool) = &input.tool {

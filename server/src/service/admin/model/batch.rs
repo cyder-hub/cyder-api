@@ -1,5 +1,3 @@
-use super::super::audit::BatchAudit;
-use cyder_domain::operation_audit::OperationResult;
 use std::{collections::BTreeSet, sync::Mutex};
 
 use cyder_database::runtime::DatabaseRuntime;
@@ -197,6 +195,8 @@ struct Prepared {
     model_plan: Option<CapabilityModelMutationPlan>,
     profile_plan: Option<ModelAccountingProfileMutationPlan>,
     now: i64,
+    previous_model_version: i64,
+    previous_profile_version: Option<i64>,
 }
 
 fn persistence_reason(error: CatalogV2PersistenceError) -> BatchReason {
@@ -236,11 +236,17 @@ async fn prepare(
     database: &DatabaseRuntime,
     request: &BatchRequest,
     index: usize,
+    recording: Option<&super::batch_record::BatchRecording>,
 ) -> Result<Prepared, BatchReason> {
     let target = &request.targets()[index];
     let existing = CatalogV2Repository::get_model(database, target.model_id)
         .await
-        .map_err(persistence_reason)?;
+        .map_err(|error| {
+            if let Some(record) = recording {
+                record.fail(index, record::catalog_read_failure(&error));
+            }
+            persistence_reason(error)
+        })?;
     if existing.root.deleted_at.is_some() {
         return Err(BatchReason::ModelNotFound);
     }
@@ -257,6 +263,7 @@ async fn prepare(
     let mut after = before.clone();
     let mut model_plan = None;
     let mut profile_plan = None;
+    let mut previous_profile_version = None;
     match request {
         BatchRequest::ModelState { patch, .. } => {
             let draft = CapabilityModelDraft {
@@ -305,13 +312,19 @@ async fn prepare(
             let profile =
                 CatalogV2Repository::list_accounting_profiles(database, Some(target.model_id))
                     .await
-                    .map_err(persistence_reason)?
+                    .map_err(|error| {
+                        if let Some(record) = recording {
+                            record.fail(index, record::catalog_read_failure(&error));
+                        }
+                        persistence_reason(error)
+                    })?
                     .into_iter()
                     .find(|profile| profile.root.scene == *scene)
                     .ok_or(BatchReason::ProfileMissing)?;
             if profile.root.revision != targets[index].expected_profile_revision {
                 return Err(BatchReason::ProfileRevisionConflict);
             }
+            previous_profile_version = Some(profile.current.id);
             let mode = profile.current.accounting_mode;
             let draft = ModelAccountingProfileDraft {
                 accounting_mode: AccountingMode::from_switches(
@@ -356,6 +369,8 @@ async fn prepare(
         model_plan,
         profile_plan,
         now,
+        previous_model_version: existing.current.id,
+        previous_profile_version,
     })
 }
 
@@ -368,7 +383,7 @@ impl ModelAdminService {
         let database = self.mutation_runner.database();
         let mut results = Vec::new();
         for (index, target) in request.targets().into_iter().enumerate() {
-            results.push(match prepare(&database, &request, index).await {
+            results.push(match prepare(&database, &request, index, None).await {
                 Ok(value) => value.result,
                 Err(reason) => BatchResult::failed(target.model_id, reason),
             });
@@ -381,48 +396,51 @@ impl ModelAdminService {
         &self,
         request: BatchRequest,
     ) -> Result<BatchResponse, ModelCommandError> {
-        self.apply_batch_with_actor(MutationCommandActor::HistoricalFixture, request)
-            .await
+        self.apply_batch_owned(request).await
     }
     pub(crate) async fn apply_batch_audited(
         &self,
         actor: &VerifiedOperationActor,
         request: BatchRequest,
     ) -> Result<BatchResponse, ModelCommandError> {
-        actor.mark_command_started();
-        super::super::audit::record_failed_command(
-            &self.mutation_runner,
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(ModelCommandError::PermissionDenied);
+        }
+        request
+            .validate()
+            .map_err(ModelCommandError::InvalidInput)?;
+        let targets = request
+            .targets()
+            .into_iter()
+            .map(|target| (Some(target.model_id), None))
+            .collect();
+        self.recorded_batch(
             actor,
-            OperationKind::ModelBatchCommand,
+            OperationKind::ModelBatchUpdate,
             None,
-            self.apply_batch_with_actor(MutationCommandActor::Verified(actor.clone()), request),
-            command_failure,
+            targets,
+            move |service| async move { service.apply_batch_owned(request).await },
         )
         .await
     }
-    async fn apply_batch_with_actor(
+    async fn apply_batch_owned(
         &self,
-        actor: MutationCommandActor,
         request: BatchRequest,
     ) -> Result<BatchResponse, ModelCommandError> {
         request
             .validate()
             .map_err(ModelCommandError::InvalidInput)?;
-        let parent = BatchAudit::start(
-            &actor,
-            &self.mutation_runner,
-            OperationKind::ModelBatchCommand,
-            OperationTarget::ModelBatch {},
-            request.targets().len(),
-        )
-        .await
-        .map_err(|_| ModelCommandError::AuditUnavailable)?;
         let mut results = Vec::new();
         // The caller owns the loop, the existing writer owns each started item.
         for (index, target) in request.targets().into_iter().enumerate() {
-            let actor = actor.clone();
-            let links = parent.child_links();
-            let runner = self.mutation_runner.clone();
+            if self
+                .batch_record
+                .as_ref()
+                .is_some_and(|record| record.cancelled_from(index))
+            {
+                break;
+            }
+            let recording = self.batch_record.clone();
             let database = self.mutation_runner.database();
             let request = request.clone();
             let writer = match request {
@@ -440,82 +458,87 @@ impl ModelAdminService {
             let committed = receipt.clone();
             let outcome = self
                 .mutation_runner
-                .run_models_catalog_write_audited(
+                .run_models_catalog_write(
                     writer,
                     async move {
-                        let mut prepared = prepare(&database, &request, index).await?;
-                        let after = prepared
-                            .result
-                            .after
-                            .as_ref()
-                            .ok_or(BatchReason::Unavailable)?;
-                        let accounting = matches!(request, BatchRequest::Accounting { .. });
-                        let profile = if accounting {
-                            after.profile.as_ref()
-                        } else {
-                            None
-                        };
-                        let audit = actor
-                            .prepare(
-                                &runner,
-                                OperationKind::ModelBatchUpdate,
-                                OperationTarget::PhysicalModel {
-                                    provider_id: prepared
+                        let mut prepared =
+                            prepare(&database, &request, index, recording.as_ref()).await?;
+                        let model_version =
+                            prepared.model_plan.as_ref().and_then(|plan| match plan {
+                                CapabilityModelMutationPlan::AppendVersion { version, .. } => {
+                                    Some((prepared.previous_model_version, version.id))
+                                }
+                                _ => None,
+                            });
+                        let profile_version =
+                            prepared.profile_plan.as_ref().and_then(|plan| match plan {
+                                ModelAccountingProfileMutationPlan::AppendVersion {
+                                    version,
+                                    ..
+                                } => prepared.previous_profile_version.and_then(|before| {
+                                    prepared
                                         .result
-                                        .provider_id
-                                        .ok_or(BatchReason::Unavailable)?,
-                                    id: target.model_id,
-                                },
-                                AuditSummary::Model {
-                                    is_enabled: if accounting {
-                                        None
-                                    } else {
-                                        Some(after.is_enabled)
-                                    },
-                                    billing_changed: accounting,
-                                    public_names_changed: false,
-                                    billing_scene: profile.map(|value| value.scene),
-                                    billing_profile_id: profile
-                                        .map(|value| OperationId::new(value.id))
-                                        .transpose()
-                                        .map_err(|_| BatchReason::Unavailable)?,
-                                },
-                                Some(profile.map_or(after.model_revision, |value| value.revision)),
-                                links,
-                            )
-                            .map_err(|_| BatchReason::Persistence)?;
+                                        .before
+                                        .as_ref()?
+                                        .profile
+                                        .as_ref()
+                                        .map(|profile| (profile.scene, before, version.id))
+                                }),
+                                _ => None,
+                            });
                         if let Some(plan) = prepared.model_plan {
-                            audited_repository_write!(
-                                audit,
-                                CatalogV2Repository,
-                                commit_model_with_accounting_profiles,
-                                commit_model_with_accounting_profiles_audited,
-                                (&database, target.model_id, plan, vec![], prepared.now)
+                            CatalogV2Repository::commit_model_with_accounting_profiles(
+                                &database,
+                                target.model_id,
+                                plan,
+                                vec![],
+                                prepared.now,
                             )
-                            .map_err(persistence_reason)?;
+                            .await
+                            .map_err(|error| {
+                                if let Some(record) = &recording {
+                                    record.fail(index, record::catalog_failure(&error));
+                                }
+                                persistence_reason(error)
+                            })?;
                         }
                         if let Some(plan) = prepared.profile_plan {
-                            audited_repository_write!(
-                                audit,
-                                CatalogV2Repository,
-                                commit_accounting_profile,
-                                commit_accounting_profile_audited,
-                                (&database, plan, prepared.now)
+                            CatalogV2Repository::commit_accounting_profile(
+                                &database,
+                                plan,
+                                prepared.now,
                             )
-                            .map_err(|error| match error {
-                                CatalogV2PersistenceError::RevisionConflict => {
-                                    BatchReason::ProfileRevisionConflict
+                            .await
+                            .map_err(|error| {
+                                if let Some(record) = &recording {
+                                    record.fail(index, record::catalog_failure(&error));
                                 }
-                                _ => persistence_reason(error),
+                                match error {
+                                    CatalogV2PersistenceError::RevisionConflict => {
+                                        BatchReason::ProfileRevisionConflict
+                                    }
+                                    _ => persistence_reason(error),
+                                }
                             })?;
                         }
                         if prepared.result.status == BatchStatus::Ready {
+                            if let Some(record) = &recording {
+                                record.applied(index, target.model_id, || {
+                                    record::batch_changes(
+                                        &prepared.result,
+                                        model_version,
+                                        profile_version,
+                                    )
+                                });
+                            }
                             prepared.result.status = BatchStatus::Applied;
+                        } else if let Some(record) = &recording {
+                            record.noop(index, target.model_id);
                         }
-                        Ok::<_, BatchReason>((prepared.result, audit))
+                        Ok::<_, BatchReason>(prepared.result)
                     },
-                    |(result, _)| result.status == BatchStatus::Applied,
-                    move |(result, _)| {
+                    |result| result.status == BatchStatus::Applied,
+                    move |result| {
                         *committed.lock().expect("batch receipt lock") = Some(result.clone());
                         crate::service::catalog::ModelsCatalogCommittedResource::new(
                             "model",
@@ -523,11 +546,25 @@ impl ModelAdminService {
                             result.after.as_ref().map(|value| value.model_revision),
                         )
                     },
-                    |(_, audit)| audit.clone(),
                 )
                 .await;
+            if let Some(record) = &self.batch_record {
+                match &outcome {
+                    Err(AdminCatalogWriteError::Operation(reason)) => {
+                        record.fail(index, record::batch_failure(*reason))
+                    }
+                    Err(AdminCatalogWriteError::RuntimeSync { .. }) => record.fail(
+                        index,
+                        ResultFailure::PostCommit(PostCommitFailure::CacheSynchronizationFailed),
+                    ),
+                    Err(AdminCatalogWriteError::Internal(_)) => {
+                        record.fail(index, ResultFailure::Unknown(UnknownReason::CompletionLost))
+                    }
+                    Ok(_) => {}
+                }
+            }
             results.push(match outcome {
-                Ok((result, _)) => result,
+                Ok(result) => result,
                 Err(AdminCatalogWriteError::Operation(reason)) => {
                     BatchResult::failed(target.model_id, reason)
                 }
@@ -546,31 +583,6 @@ impl ModelAdminService {
                 }
             });
         }
-        let failure = if results
-            .iter()
-            .any(|value| value.status == BatchStatus::CommittedSyncFailed)
-        {
-            Some(OperationResult::RuntimeSyncFailed)
-        } else {
-            results
-                .iter()
-                .find(|value| value.status == BatchStatus::Failed)
-                .map(|value| match value.reason {
-                    Some(BatchReason::ModelNotFound | BatchReason::ProfileMissing) => {
-                        OperationResult::NotFound
-                    }
-                    Some(
-                        BatchReason::ModelRevisionConflict | BatchReason::ProfileRevisionConflict,
-                    ) => OperationResult::Conflict,
-                    Some(
-                        BatchReason::SceneUnsupported
-                        | BatchReason::WalletRequiresRateCard
-                        | BatchReason::InvalidConfiguration,
-                    ) => OperationResult::InvalidInput,
-                    _ => OperationResult::StorageUnavailable,
-                })
-        };
-        parent.finish(failure).await;
         Ok(BatchResponse { results })
     }
 }

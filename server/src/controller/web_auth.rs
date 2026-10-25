@@ -583,10 +583,7 @@ fn setup_response(setup: crate::service::auth::UserTotpSetupView) -> Response {
         })
         .into_response(),
     );
-    match setup.access_guard {
-        Some(guard) => guard.protect(response),
-        None => response,
-    }
+    response
 }
 
 async fn recovery_start(
@@ -1154,13 +1151,13 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+    #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase2_test"]
     async fn postgres17_web_auth_bootstrap_login_me_and_logout_use_user_identity() {
-        let url =
-            fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
+        let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL URL");
+        cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
         TestDatabase::reset_dedicated_postgres17_schema(
             &url,
-            fixture::POSTGRES_DATABASE,
+            cyder_database::test_support::phase2_source28_postgres::DATABASE,
             "postgres",
         );
         let database = TestDatabase::new_postgres_source16(&url).await;

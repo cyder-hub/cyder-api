@@ -19,6 +19,7 @@ export function useModelDiagnostics() {
   const itemStates = shallowReactive(new Map<string, DiagnosticRunItemState>());
   const planControllers = new Map<string, AbortController>();
   const generations = new Map<string, number>();
+  let disposed = false;
   const activeRunCount = ref(0);
   const isRunning = computed(() => activeRunCount.value > 0);
   const runner = new DiagnosticRunner({
@@ -28,14 +29,15 @@ export function useModelDiagnostics() {
       signal,
     ),
     onChange: (state) => itemStates.set(`${state.groupId}:${state.id}`, state),
+    onConnectionError: () => cancelAll(),
   });
 
   const start = (groupId: string, items: DiagnosticRunItem[]) =>
     runner.startGroup(groupId, items);
-  const cancel = (groupId: string) => {
+  const cancel = (groupId: string, { preserveSummary = false }: { preserveSummary?: boolean } = {}) => {
     planControllers.get(groupId)?.abort();
     planControllers.delete(groupId);
-    generations.set(groupId, (generations.get(groupId) ?? 0) + 1);
+    if (!preserveSummary) generations.set(groupId, (generations.get(groupId) ?? 0) + 1);
     runner.cancelGroup(groupId);
   };
 
@@ -45,6 +47,7 @@ export function useModelDiagnostics() {
     selection: Omit<ModelDiagnosticPlanRequest, "intent" | "preview_fingerprint">,
     options: PrepareAndStartOptions = {},
   ): Promise<{ preview: ModelDiagnosticPlan; prepared: ModelDiagnosticPlan; summary: DiagnosticRunSummary }> => {
+    if (disposed) throw new DOMException("Disposed", "AbortError");
     activeRunCount.value += 1;
     try {
       cancel(groupId);
@@ -52,6 +55,11 @@ export function useModelDiagnostics() {
       generations.set(groupId, generation);
       const controller = new AbortController();
       planControllers.set(groupId, controller);
+      const assertCurrent = () => {
+        if (disposed || controller.signal.aborted || generations.get(groupId) !== generation) {
+          throw new DOMException("Superseded", "AbortError");
+        }
+      };
       let preview: ModelDiagnosticPlan;
       let prepared: ModelDiagnosticPlan;
       try {
@@ -60,18 +68,23 @@ export function useModelDiagnostics() {
           { ...selection, intent: "PREVIEW" },
           controller.signal,
         );
-        if (generations.get(groupId) !== generation) throw new DOMException("Superseded", "AbortError");
+        assertCurrent();
         if (!options.preview) options.onPreview?.(preview);
+        assertCurrent();
         prepared = await planModelDiagnostics(
           providerId,
           { ...selection, intent: "PREPARE", preview_fingerprint: preview.fingerprint },
           controller.signal,
         );
-        if (generations.get(groupId) !== generation) throw new DOMException("Superseded", "AbortError");
+        assertCurrent();
+      } catch (error) {
+        assertCurrent();
+        throw error;
       } finally {
         if (planControllers.get(groupId) === controller) planControllers.delete(groupId);
       }
       options.onPrepared?.(prepared);
+      assertCurrent();
       const items = prepared.items
         .filter((item) => item.executable && item.execution_credential && item.provider_credential_id !== null)
         .map((item) => ({
@@ -81,19 +94,26 @@ export function useModelDiagnostics() {
           executionCredential: item.execution_credential as string,
         }));
       const summary = await runner.startGroup(groupId, items);
+      assertCurrent();
       return { preview, prepared, summary };
     } finally {
       activeRunCount.value -= 1;
     }
   };
 
-  const dispose = () => {
-    for (const controller of planControllers.values()) controller.abort();
-    planControllers.clear();
-    runner.dispose();
+  const cancelAll = () => {
+    for (const groupId of generations.keys()) cancel(groupId);
+    runner.cancelAll();
   };
+  const dispose = () => {
+    disposed = true;
+    cancelAll();
+    runner.dispose();
+    if (typeof window !== "undefined") window.removeEventListener("pagehide", cancelAll);
+  };
+  if (typeof window !== "undefined") window.addEventListener("pagehide", cancelAll);
   onBeforeUnmount(dispose);
-  return { itemStates, isRunning, start, cancel, prepareAndStart, dispose };
+  return { itemStates, isRunning, start, cancel, cancelAll, prepareAndStart, dispose };
 }
 
 export type ModelDiagnosticsController = ReturnType<typeof useModelDiagnostics>;

@@ -19,19 +19,22 @@ export {
 export function getRequestRecordList(
   params: RequestRecordListParams,
   parent?:string,
+  signal?: AbortSignal,
 ): Promise<RequestRecordListPage> {
   const query = buildRecordListQuery(params);
   return request.get(
     `/api/admin/request-records${query ? `?${query}` : ""}`,
-    { _cyderPerformanceParent:parent },
+    { _cyderPerformanceParent:parent, signal },
   );
 }
 
 export function getRequestRecordDetail(
   requestId: string,
+  signal?: AbortSignal,
 ): Promise<RequestRecordDetail> {
   return request.get(
     `/api/admin/request-records/${encodeURIComponent(requestId)}`,
+    { signal },
   );
 }
 
@@ -43,9 +46,11 @@ export function getRequestEvidenceRuntime(
 
 export function getRequestRecordDiagnostics(
   requestId: string,
+  signal?: AbortSignal,
 ): Promise<RequestDiagnosticFacts> {
   return request.get(
     `/api/admin/request-records/${encodeURIComponent(requestId)}/diagnostics`,
+    { signal },
   );
 }
 

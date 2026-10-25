@@ -333,3 +333,120 @@ async fn lease_guard_covers_long_stream_and_releases_on_finish_or_cancellation()
     .expect("cancelled stream lease should release promptly");
     database.runtime().close_and_drain().await;
 }
+
+#[tokio::test]
+async fn selected_user_update_keeps_committed_fields_when_policy_publication_fails() {
+    use crate::service::{
+        admin::user::{
+            CreateUserRequest, UpdateUserRequest, UserAdminError, UserAdminService,
+            UserSavedFailure,
+        },
+        catalog::CatalogService,
+        operation_audit::VerifiedOperationActor,
+        runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore},
+        secret_encryption::SecretEncryptionService,
+    };
+    use cyder_database::user_auth::AuthRequestContext;
+    use cyder_domain::user::{UserOperation, UserRole, Username};
+    let db = crate::service::admin::model::audit_tests::current_database(
+        "selected-user-policy-publish.sqlite",
+    )
+    .await;
+    let runtime = db.runtime();
+    let store = Arc::new(FailOnceStore {
+        inner: Arc::new(MemoryUserRuntimeStore::default()),
+        fail_next_publish: AtomicBool::new(false),
+    });
+    let governance = Arc::new(UserGovernanceService::new_with_store(
+        runtime.clone(),
+        store.clone(),
+    ));
+    let service = UserAdminService::new(
+        runtime.clone(),
+        Arc::new(CatalogService::new(runtime.clone(), true).await),
+        governance,
+        Arc::new(CreditRuntimeService::new(
+            runtime.clone(),
+            Arc::new(MemoryCreditRuntimeStore::default()),
+        )),
+        Arc::new(SecretEncryptionService::from_config(
+            &crate::config::SecretEncryptionConfig::default(),
+        )),
+        chrono_tz::UTC,
+    );
+    let user = service
+        .create_user(CreateUserRequest {
+            username: "selected_policy_commit".into(),
+            nickname: "Before".into(),
+            currency_code: AccountCurrency::Usd,
+            opening_balance_micros: 0,
+        })
+        .await
+        .unwrap();
+    store.fail_next_publish.store(true, Ordering::SeqCst);
+    let actor = VerifiedOperationActor::from_test_context(
+        &AuthRequestContext {
+            user_id: 7,
+            username: Username::parse("operator").unwrap(),
+            nickname: String::new(),
+            role: UserRole::Admin,
+            session_id: 8,
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+        },
+        UserOperation::UserManagement,
+    )
+    .unwrap();
+    assert!(matches!(
+        service
+            .update_user_audited(
+                &actor,
+                user.id,
+                UpdateUserRequest {
+                    expected_revision: user.revision,
+                    expected_policy_revision: user.policy_revision,
+                    nickname: "After".into(),
+                    is_enabled: false,
+                    rate_limit_rpm: Some(4),
+                    max_concurrent_requests: Some(2)
+                }
+            )
+            .await,
+        Err(UserAdminError::SavedUser {
+            failure: UserSavedFailure::Publication,
+            ..
+        })
+    ));
+    let saved = UserRepository::get(&runtime, user.id).await.unwrap();
+    assert_eq!(saved.user.nickname(), "After");
+    assert!(!saved.user.is_enabled());
+    assert_eq!(
+        saved.admission_policy.governance().rate_limit_rpm(),
+        Some(4)
+    );
+    use diesel::{QueryableByName, sql_types::Text};
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=Text)]
+        value: String,
+    }
+    let rows=cyder_database::test_support::SqliteFixtureConnection::connect(db.database_url()).unwrap().load::<Row>("SELECT json_object('result',result,'detail',json(detail_json)) AS value FROM operation_audit").unwrap();
+    assert_eq!(rows.len(), 1);
+    let value: serde_json::Value = serde_json::from_str(&rows[0].value).unwrap();
+    cyder_domain::operation_audit::records::RecordDetail::decode(
+        value["detail"].to_string().as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(value["result"], "SUCCESS");
+    assert_eq!(
+        value["detail"]["content"]["post_commit_failure"],
+        "CACHE_SYNCHRONIZATION_FAILED"
+    );
+    assert_eq!(
+        value["detail"]["content"]["changes"]["fields"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    runtime.close_and_drain().await;
+}

@@ -29,6 +29,7 @@ pub struct Behavior {
     pub security: Security,
     pub auth_status: u16,
     pub rcpt_status: u16,
+    pub data_status: u16,
     pub final_status: u16,
     pub drop_before_final: bool,
     pub close_after_final: bool,
@@ -41,6 +42,7 @@ impl Behavior {
             security,
             auth_status: 235,
             rcpt_status: 250,
+            data_status: 354,
             final_status: 250,
             drop_before_final: false,
             close_after_final: false,
@@ -191,8 +193,16 @@ pub async fn start(behavior: Behavior) -> Relay {
                     break;
                 }
             } else if command == "DATA" {
-                if !reply(&mut stream, b"354 send data\r\n").await {
+                if !reply(
+                    &mut stream,
+                    format!("{} PRIVATE_REMOTE_DATA_REPLY\r\n", behavior.data_status).as_bytes(),
+                )
+                .await
+                {
                     break;
+                }
+                if behavior.data_status != 354 {
+                    continue;
                 }
                 let mut body = Vec::new();
                 loop {

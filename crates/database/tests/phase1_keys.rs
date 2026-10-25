@@ -3,28 +3,23 @@ mod fixture;
 use cyder_database::{
     TestDatabase,
     api_key::{ApiKeyIssuance, ApiKeyRepository as AuthKeys},
-    user::{
-        CreateUserInput, CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository as Keys,
-        UserRepository,
-    },
+    user::{CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository as Keys},
 };
 use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
 const NOW: i64 = 1_800_000_000_000;
 async fn owner(db: &TestDatabase) -> i64 {
-    UserRepository::create_source28_with_account(
+    owner_named(db, "key_owner").await
+}
+async fn owner_named(db: &TestDatabase, name: &str) -> i64 {
+    cyder_database::user_auth::UserAuthRepository::create_user(
         &db.runtime(),
-        CreateUserInput {
-            username: "key_owner".into(),
-            nickname: "Key Owner".into(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: NOW,
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
+            username:name.into(), nickname:name.into(),currency:AccountCurrency::Usd,
+            opening_balance:ManagerAmountMicros::try_new(0).unwrap(),
+            password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+            credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:NOW,
         },
-    )
-    .await
-    .unwrap()
-    .user
-    .id()
+    ).await.unwrap().user_id
 }
 fn input(user: i64) -> CreateUserKeyInput {
     CreateUserKeyInput {
@@ -342,7 +337,7 @@ async fn reencrypt_compare_and_swap_preserves_key_identity(db: TestDatabase) {
         .await
         .unwrap()
         .unwrap();
-    let mut startup = cyder_database::startup::StartupDatabaseConnection::establish_phase1_with_currency_for_test(
+    let mut startup = cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
         db.database_url(), std::time::Duration::from_secs(5), runtime.id_generator().as_ref(), AccountCurrency::Usd,
     ).unwrap();
     assert_eq!(
@@ -431,7 +426,7 @@ async fn reencrypt_compare_and_swap_preserves_key_identity(db: TestDatabase) {
     runtime.close_and_drain().await;
 }
 async fn personal_key_writes_validate_millisecond_session_expiry(db: TestDatabase) {
-    use cyder_database::operation_audit::UserKeyAudit;
+    use cyder_database::user::PersonalKeySession;
     let runtime = db.runtime();
     let user = owner(&db).await;
     let epoch = fixture::rows(
@@ -441,12 +436,12 @@ async fn personal_key_writes_validate_millisecond_session_expiry(db: TestDatabas
     .clone();
     let session = runtime.id_generator().generate_id();
     db.execute_batch(format!("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at,revoked_at,revoked_reason) VALUES({session},{user},'synthetic-session-{session}',0,'fixture-signing-key','{epoch}',{NOW},{NOW},{},{},NULL,NULL)", NOW + 10, NOW + 100)).await.unwrap();
-    let source = || UserKeyAudit::Personal {
+    let source = || PersonalKeySession {
         user_id: user,
         session_id: session,
         credential_epoch: epoch.clone(),
     };
-    let key = Keys::issue_with_audit_source(
+    let key = Keys::issue_personal(
         &runtime,
         input(user),
         &ApiKeyIssuance::new(
@@ -462,7 +457,7 @@ async fn personal_key_writes_validate_millisecond_session_expiry(db: TestDatabas
     let mut expired_input = input(user);
     expired_input.created_at = NOW + 10;
     assert!(
-        Keys::issue_with_audit_source(
+        Keys::issue_personal(
             &runtime,
             expired_input,
             &ApiKeyIssuance::new(fresh_id, "synthetic-expired-session-key", None),
@@ -474,7 +469,7 @@ async fn personal_key_writes_validate_millisecond_session_expiry(db: TestDatabas
     );
     assert!(AuthKeys::get_by_id(&runtime, fresh_id).await.is_err());
     assert!(
-        Keys::rotate_credential_for_user_with_audit_source(
+        Keys::rotate_credential_for_user_personal(
             &runtime,
             user,
             key.id,
@@ -491,7 +486,7 @@ async fn personal_key_writes_validate_millisecond_session_expiry(db: TestDatabas
         .is_err()
     );
     assert!(
-        Keys::revoke_with_audit_source(&runtime, key.id, 0, NOW + 10, source())
+        Keys::revoke_personal(&runtime, key.id, 0, NOW + 10, source())
             .await
             .is_err()
     );
@@ -509,21 +504,173 @@ async fn personal_key_writes_validate_millisecond_session_expiry(db: TestDatabas
     );
     runtime.close_and_drain().await;
 }
+async fn personal_key_writes_keep_owner_epoch_and_revocation_checks(db: TestDatabase) {
+    use cyder_database::user::PersonalKeySession;
+    let runtime = db.runtime();
+    let user = owner(&db).await;
+    let other = owner_named(&db, "other_key_owner").await;
+    let epoch = fixture::rows(
+        &db,
+        &format!("SELECT credential_epoch AS value FROM users WHERE id={user}"),
+    )[0]
+    .clone();
+    let session = runtime.id_generator().generate_id();
+    db.execute_batch(format!("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at) VALUES({session},{user},'personal-binding-{session}',0,'fixture-signing-key','{epoch}',{NOW},{NOW},{},{})",NOW+100,NOW+200)).await.unwrap();
+    db.execute_batch(if db.database_url().starts_with("postgres") {
+        "CREATE FUNCTION phase3_personal_key_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER phase3_personal_key_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION phase3_personal_key_log_fault();"
+    } else {"CREATE TRIGGER phase3_personal_key_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;"}).await.unwrap();
+    let authority = || PersonalKeySession {
+        user_id: user,
+        session_id: session,
+        credential_epoch: epoch.clone(),
+    };
+    let key = Keys::issue_personal(
+        &runtime,
+        input(user),
+        &ApiKeyIssuance::new(
+            runtime.id_generator().generate_id(),
+            "personal-authorized",
+            None,
+        ),
+        authority(),
+    )
+    .await
+    .unwrap();
+    let theirs = Keys::issue(
+        &runtime,
+        input(other),
+        &ApiKeyIssuance::new(
+            runtime.id_generator().generate_id(),
+            "other-owner-key",
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    let before = Keys::get_for_user(&runtime, other, theirs.id)
+        .await
+        .unwrap();
+    assert!(
+        Keys::rotate_credential_for_user_personal(
+            &runtime,
+            other,
+            theirs.id,
+            0,
+            &ApiKeyIssuance::new(
+                runtime.id_generator().generate_id(),
+                "must-not-replace-other",
+                None
+            ),
+            NOW + 1,
+            authority()
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        Keys::revoke_personal(&runtime, theirs.id, 0, NOW + 1, authority())
+            .await
+            .is_err()
+    );
+    assert!(
+        Keys::issue_personal(
+            &runtime,
+            input(other),
+            &ApiKeyIssuance::new(
+                runtime.id_generator().generate_id(),
+                "must-not-issue-other",
+                None
+            ),
+            authority()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        Keys::get_for_user(&runtime, other, theirs.id)
+            .await
+            .unwrap(),
+        before
+    );
+    for invalid in [
+        PersonalKeySession {
+            session_id: session + 1,
+            ..authority()
+        },
+        PersonalKeySession {
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            ..authority()
+        },
+    ] {
+        assert!(
+            Keys::rotate_credential_for_user_personal(
+                &runtime,
+                user,
+                key.id,
+                0,
+                &ApiKeyIssuance::new(
+                    runtime.id_generator().generate_id(),
+                    "must-not-rotate-stale",
+                    None
+                ),
+                NOW + 1,
+                invalid
+            )
+            .await
+            .is_err()
+        );
+    }
+    let rotated = Keys::rotate_credential_for_user_personal(
+        &runtime,
+        user,
+        key.id,
+        0,
+        &ApiKeyIssuance::new(
+            runtime.id_generator().generate_id(),
+            "personal-rotated",
+            None,
+        ),
+        NOW + 1,
+        authority(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rotated.revision, 1);
+    db.execute_batch(format!(
+        "UPDATE user_auth_session SET revoked_at={},revoked_reason='logout-all' WHERE id={session}",
+        NOW + 2
+    ))
+    .await
+    .unwrap();
+    assert!(
+        Keys::revoke_personal(&runtime, key.id, 1, NOW + 3, authority())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        Keys::get_for_user(&runtime, user, key.id).await.unwrap(),
+        rotated
+    );
+    assert!(fixture::rows(&db, "SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
+    runtime.close_and_drain().await;
+}
+
 macro_rules! paired {
     ($s:ident,$p:ident,$f:ident) => {
         #[tokio::test]
         async fn $s() {
-            $f(
-                TestDatabase::new_sqlite_phase1_for_test(concat!(stringify!($s), ".sqlite"), NOW)
-                    .await,
-            )
-            .await;
+            $f(TestDatabase::new_sqlite_default(concat!(stringify!($s), ".sqlite")).await).await;
         }
         #[tokio::test]
         #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
         async fn $p() {
             let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-            $f(TestDatabase::new_postgres_phase1_for_test(&url, NOW).await).await;
+            TestDatabase::reset_dedicated_postgres17_schema(
+                &url,
+                "cyder_database_refactor_phase1_test",
+                "postgres",
+            );
+            $f(TestDatabase::new_postgres(&url).await).await;
         }
     };
 }
@@ -548,4 +695,10 @@ paired!(
     sqlite_personal_key_session_ms,
     postgres17_personal_key_session_ms,
     personal_key_writes_validate_millisecond_session_expiry
+);
+
+paired!(
+    sqlite_personal_key_owner_epoch_and_revocation,
+    postgres17_personal_key_owner_epoch_and_revocation,
+    personal_key_writes_keep_owner_epoch_and_revocation_checks
 );

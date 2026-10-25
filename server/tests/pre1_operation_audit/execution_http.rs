@@ -24,27 +24,6 @@ fn execute(url: &str, sql: &str) {
         .batch_execute(sql)
         .unwrap();
 }
-fn external(url: &str) -> Vec<(Value, Vec<String>)> {
-    provider::records(url)
-        .into_iter()
-        .filter(|(root, _)| root["id"] != 99901)
-        .filter(|(root, _)| root["summary"]["kind"] == "EXECUTION")
-        .filter(|(root, _)| {
-            matches!(
-                root["kind"].as_str(),
-                Some(
-                    "DIAGNOSTIC_EXECUTE"
-                        | "PROVIDER_CHECK"
-                        | "FX_REFRESH"
-                        | "STATISTICS_RECONCILE"
-                        | "STATISTICS_REPAIR"
-                        | "COST_RECONCILE"
-                        | "COST_USD_BACKFILL"
-                )
-            )
-        })
-        .collect()
-}
 // Full rows of the actual immutable source/financial tables, including nulls
 // and binary evidence. Only isolated fixture-derived projections are repaired.
 fn source_snapshot(url: &str) -> Vec<Vec<String>> {
@@ -59,20 +38,6 @@ async fn call(router: &Router, token: &str, method: Method, path: &str, body: Va
     let (status, value) = send(router, request(method, path, Some(token), Some(body))).await;
     assert_eq!(status, StatusCode::OK, "{path}: {value}");
     value["data"].clone()
-}
-async fn terminal(url: &str, id: &Value, phase: &str) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if external(url).iter().any(|(root, phases)| {
-                &root["id"] == id && phases.last().is_some_and(|last| last == phase)
-            }) {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
 }
 pub(super) async fn contract(
     router: &Router,
@@ -94,7 +59,7 @@ pub(super) async fn contract(
     let upstream=Router::new().fallback({
         let url=url.to_owned();let calls=Arc::clone(&calls);let reject=Arc::clone(&reject);let blocking=Arc::clone(&blocking);let reached=Arc::clone(&reached);let release=Arc::clone(&release);
         move |Json(_):Json<Value>| {let url=url.clone();let calls=calls.clone();let reject=reject.clone();let blocking=blocking.clone();let reached=reached.clone();let release=release.clone();async move {
-            assert!(external(&url).iter().any(|(_,phases)|phases==&["STARTED"]),"durable admission must precede network execution");
+            provider::assert_no_logs(&url);
             calls.fetch_add(1,Ordering::SeqCst);
             if blocking.load(Ordering::SeqCst) {reached.notify_one();release.notified().await;}
             if reject.load(Ordering::SeqCst) {(StatusCode::BAD_GATEWAY,Json(json!({"error":{"message":"private-upstream-failure","type":"upstream_error"}})))}
@@ -129,13 +94,43 @@ pub(super) async fn contract(
     .await;
     let kid = issued["key"]["id"].as_i64().unwrap();
     let settings_path = "/api/admin/model-diagnostics/settings";
-    let current = send(
+    let (settings_status, settings_response) = send(
         router,
         request(Method::GET, settings_path, Some(admin), None),
     )
-    .await
-    .1["data"]
-        .clone();
+    .await;
+    assert_eq!(settings_status, StatusCode::OK, "{settings_response}");
+    let current = settings_response["data"].clone();
+    let (manager_read, manager_settings) = send(
+        router,
+        request(Method::GET, settings_path, Some(manager), None),
+    )
+    .await;
+    assert_eq!(manager_read, StatusCode::OK, "{manager_settings}");
+    assert_eq!(manager_settings["data"], current);
+    assert_eq!(
+        send(
+            router,
+            request(Method::GET, settings_path, Some(ordinary), None)
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    for path in [
+        format!("/api/admin/user/{owner}/keys"),
+        format!("/api/admin/user/{owner}/keys/{kid}"),
+        format!("/api/admin/user/keys/{kid}/owner"),
+    ] {
+        assert_eq!(
+            send(router, request(Method::GET, &path, Some(manager), None))
+                .await
+                .0,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+    }
+
     let selector = json!({"expected_revision":current["revision"],"default_api_key_id":kid});
     assert_eq!(
         send(
@@ -151,10 +146,10 @@ pub(super) async fn contract(
         .0,
         StatusCode::FORBIDDEN
     );
-    let before_settings = provider::records(url).len();
+    provider::assert_no_logs(url);
     execute(
         url,
-        "CREATE TRIGGER diagnostic_settings_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.phase='COMMITTED' BEGIN SELECT RAISE(ABORT,'controlled settings audit fault'); END;",
+        "CREATE TRIGGER diagnostic_settings_insert_fault BEFORE INSERT ON system_setting WHEN NEW.setting_key='diagnostic.consumer_key_id' BEGIN SELECT RAISE(ABORT,'synthetic settings write failure'); END; CREATE TRIGGER diagnostic_settings_update_fault BEFORE UPDATE ON system_setting WHEN NEW.setting_key='diagnostic.consumer_key_id' BEGIN SELECT RAISE(ABORT,'synthetic settings write failure'); END;",
     );
     assert_ne!(
         send(
@@ -170,7 +165,10 @@ pub(super) async fn contract(
         .0,
         StatusCode::OK
     );
-    execute(url, "DROP TRIGGER diagnostic_settings_fault;");
+    execute(
+        url,
+        "DROP TRIGGER diagnostic_settings_insert_fault; DROP TRIGGER diagnostic_settings_update_fault;",
+    );
     assert_eq!(
         send(
             router,
@@ -180,35 +178,26 @@ pub(super) async fn contract(
         .1["data"],
         current
     );
-    assert!(
-        !provider::records(url)[before_settings..]
-            .iter()
-            .any(|(_, phases)| phases.first().is_some_and(|phase| phase == "COMMITTED"))
-    );
+    provider::assert_no_logs(url);
     let selected = call(router, admin, Method::PUT, settings_path, selector).await;
-    let settings_record = provider::records(url)
-        .into_iter()
-        .rev()
-        .find(|(root, phases)| {
-            root["kind"] == "DIAGNOSTIC_SETTINGS_UPDATE"
-                && phases.first().is_some_and(|phase| phase == "COMMITTED")
-        })
-        .unwrap();
-    assert_eq!(settings_record.1, ["COMMITTED", "RUNTIME_SYNCHRONIZED"]);
-    assert_eq!(settings_record.0["revision"], selected["revision"]);
-    assert_eq!(settings_record.0["summary"]["consumer_key_id"], kid);
+    assert_eq!(selected["default_api_key_id"], kid);
+    assert_eq!(
+        selected["revision"].as_i64().unwrap(),
+        current["revision"].as_i64().unwrap() + 1
+    );
     let plan_path = format!("/api/admin/provider/{pid}/diagnostics/plan");
     let mut plan_body = json!({"intent":"PREVIEW","entry_kind":"MODEL_QUICK","model_id":mid,"provider_credential_id":cid});
-    let before = provider::records(url).len();
+    let calls_before_prepare = calls.load(Ordering::SeqCst);
     let preview = call(router, manager, Method::POST, &plan_path, plan_body.clone()).await;
     plan_body["intent"] = json!("PREPARE");
     plan_body["preview_fingerprint"] = preview["fingerprint"].clone();
     let prepared = call(router, manager, Method::POST, &plan_path, plan_body).await;
     assert_eq!(
-        provider::records(url).len(),
-        before,
-        "preview and credential preparation do not execute commands"
+        calls.load(Ordering::SeqCst),
+        calls_before_prepare,
+        "preview and prepare do not execute"
     );
+    provider::assert_no_logs(url);
     let item = prepared["items"]
         .as_array()
         .unwrap()
@@ -220,64 +209,11 @@ pub(super) async fn contract(
     let check_path = format!("/api/admin/provider/{pid}/check");
     let saved_check = json!({"model_id":mid,"provider_credential_id":cid});
     let temporary = json!({"draft_model":{"upstream_model_name":"audit-execution-model"},"provider_credential":"private-temporary-credential"});
-    // Every command loses admission before any network, derived-data or billing
-    // effect when the durable STARTED append is unavailable.
+    // The ordinary authorization and real request/financial path remain active
+    // while independent operation log storage is unavailable.
     state.flush_request_records().await;
     let source_before = source_snapshot(url);
-    execute(
-        url,
-        "CREATE TRIGGER external_admission_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.phase='STARTED' BEGIN SELECT RAISE(ABORT,'controlled execution admission fault'); END;",
-    );
-    for (token, path, payload) in [
-        (manager, execute_path.as_str(), Some(formal.clone())),
-        (manager, check_path.as_str(), Some(saved_check.clone())),
-        (manager, check_path.as_str(), Some(temporary.clone())),
-        (manager, "/api/admin/fx-rates/refresh", None),
-    ] {
-        let (status, body) = send(router, request(Method::POST, path, Some(token), payload)).await;
-        assert!(
-            matches!(
-                status,
-                StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE
-            ),
-            "{path}: {body}"
-        );
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(source_snapshot(url), source_before);
-
-    assert!(external(url).is_empty());
-    let attempts = provider::records(url)
-        .into_iter()
-        .filter(|(root, phases)| {
-            root["summary"]["kind"] == "ATTEMPT"
-                && phases == &["FAILED"]
-                && matches!(
-                    root["kind"].as_str(),
-                    Some(
-                        "DIAGNOSTIC_EXECUTE"
-                            | "PROVIDER_CHECK"
-                            | "FX_REFRESH"
-                            | "STATISTICS_RECONCILE"
-                            | "STATISTICS_REPAIR"
-                            | "COST_RECONCILE"
-                            | "COST_USD_BACKFILL"
-                    )
-                )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        attempts.len(),
-        4,
-        "available failure storage records each admission refusal once"
-    );
-    assert!(
-        attempts
-            .iter()
-            .all(|(root, _)| root["target"]["kind"] == "UNRESOLVED")
-    );
-    execute(url, "DROP TRIGGER external_admission_fault;");
-
+    let before_requests=rows(url,&format!("SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE provider_id={pid} AND user_id={owner}"))[0].parse::<i64>().unwrap();
     assert_eq!(
         send(
             router,
@@ -297,34 +233,42 @@ pub(super) async fn contract(
     let saved = call(router, manager, Method::POST, &check_path, saved_check).await;
     assert_eq!(saved["success"], true, "{saved}");
     state.flush_request_records().await;
-    let formal_records = external(url);
-    assert_eq!(formal_records.len(), 2);
-    assert!(
-        formal_records
-            .iter()
-            .all(|(_, phases)| phases == &["STARTED", "SUCCEEDED"])
+    let saved_requests = rows(
+        url,
+        &format!(
+            "SELECT request_id AS value FROM request_record WHERE provider_id={pid} AND user_id={owner} ORDER BY record_id"
+        ),
     );
-    for (root, _) in &formal_records {
-        assert!(root["actor"]["identity"]["user_id"].as_i64().unwrap() != owner);
-        let id = root["id"].as_i64().unwrap();
-        let linked = rows(
+    assert_eq!(
+        saved_requests.len() as i64,
+        before_requests + 2,
+        "formal/check calls retain actual consumer-owned facts"
+    );
+    assert_eq!(
+        result["result"]["persistence_statuses"],
+        json!(["INSERTED"])
+    );
+    assert_eq!(result["result"]["billing_confirmed"], true);
+    assert_eq!(
+        rows(
             url,
             &format!(
-                "SELECT request_id AS value FROM operation_audit_stage WHERE operation_id={id} AND sequence=1"
-            ),
-        );
-        assert_eq!(linked.len(), 1);
-        assert_eq!(
-            rows(
-                url,
-                &format!(
-                    "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE request_id='{}' AND user_id={owner}",
-                    linked[0]
-                )
-            ),
-            ["1"]
-        );
-    }
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id={pid} AND r.user_id={owner} AND d.record_format_version=23 AND d.request_transform_status='PASSTHROUGH' AND d.response_transform_status='PASSTHROUGH'"
+            )
+        ),
+        ["2"],
+        "native formal HTTP observes actual independent sides and V23",
+    );
+    assert_eq!(
+        rows(
+            url,
+            &format!(
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record WHERE provider_id={pid} AND user_id={owner} AND request_source='ADMIN_DIAGNOSTIC'"
+            )
+        ),
+        ["2"]
+    );
+    provider::assert_no_logs(url);
     let source_after_formal = source_snapshot(url);
     assert_ne!(
         source_before, source_after_formal,
@@ -353,28 +297,14 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(failed.0, StatusCode::BAD_REQUEST, "{}", failed.1);
-    let failed_id = external(url).last().unwrap().0["id"].as_i64().unwrap();
-    assert_eq!(
-        rows(
-            url,
-            &format!(
-                "SELECT result AS value FROM operation_audit_stage WHERE operation_id={failed_id} AND sequence=1"
-            )
-        ),
-        ["TRANSPORT_FAILED"]
-    );
+    provider::assert_no_logs(url);
     reject.store(false, Ordering::SeqCst);
     assert_eq!(
         source_snapshot(url),
         source_after_formal,
         "temporary checks do not create request or financial evidence"
     );
-    // A lost terminal append preserves STARTED, while the successful call is
-    // returned once; no audit retry runs the business action again.
-    execute(
-        url,
-        "CREATE TRIGGER external_result_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.sequence>0 BEGIN SELECT RAISE(ABORT,'controlled terminal append failure'); END;",
-    );
+    // An unavailable result store must not re-execute or change the check result.
     let before_calls = calls.load(Ordering::SeqCst);
     assert_eq!(
         call(
@@ -388,8 +318,7 @@ pub(super) async fn contract(
         true
     );
     assert_eq!(calls.load(Ordering::SeqCst), before_calls + 1);
-    assert_eq!(external(url).last().unwrap().1, ["STARTED"]);
-    execute(url, "DROP TRIGGER external_result_fault;");
+    provider::assert_no_logs(url);
     blocking.store(true, Ordering::SeqCst);
     let req = request(Method::POST, &check_path, Some(manager), Some(temporary));
     let task_router = router.clone();
@@ -397,11 +326,12 @@ pub(super) async fn contract(
     tokio::time::timeout(Duration::from_secs(5), reached.notified())
         .await
         .unwrap();
-    let cancelled = external(url).last().unwrap().0["id"].clone();
+    let cancelled_calls = calls.load(Ordering::SeqCst);
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     release.notify_one();
-    terminal(url, &cancelled, "UNKNOWN").await;
+    assert_eq!(calls.load(Ordering::SeqCst), cancelled_calls);
+    provider::assert_no_logs(url);
     assert_eq!(source_snapshot(url), source_after_formal);
     let patch_path = format!("/api/admin/provider/{pid}/request-patches");
     let patch=call(router,manager,Method::POST,&patch_path,json!({"provider_id":pid,"request_contract":"CHAT_COMPLETIONS","model_id":null,"suffix":null,"enabled":true,"expose_in_models":false,"rules":[{"placement":"BODY","target":"/messages","operation":"SET","value_json":0}]})).await;
@@ -409,16 +339,7 @@ pub(super) async fn contract(
     let invalid=send(router,request(Method::POST,&check_path,Some(manager),Some(json!({"draft_model":{"upstream_model_name":"audit-execution-model"},"provider_credential":"private-temporary-credential"})))).await;
     assert_eq!(invalid.0, StatusCode::BAD_REQUEST, "{}", invalid.1);
     assert_eq!(calls.load(Ordering::SeqCst), before_calls);
-    let invalid_root = external(url).last().unwrap().0["id"].as_i64().unwrap();
-    assert_eq!(
-        rows(
-            url,
-            &format!(
-                "SELECT result AS value FROM operation_audit_stage WHERE operation_id={invalid_root} AND sequence=1"
-            )
-        ),
-        ["INVALID_INPUT"]
-    );
+    provider::assert_no_logs(url);
     assert_eq!(source_snapshot(url), source_after_formal);
     let patch_id = patch["variant"]["id"].as_i64().unwrap();
     let removal = call(
@@ -446,29 +367,7 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(source_snapshot(url), source_after_formal);
-    for kind in ["FX_REFRESH"] {
-        let (_, phases) = external(url)
-            .into_iter()
-            .rev()
-            .find(|(root, _)| root["kind"] == kind)
-            .unwrap();
-        assert_eq!(phases, ["STARTED", "SUCCEEDED"], "{kind}");
-    }
-    for (root, phases) in external(url) {
-        let safe = root.to_string();
-        assert!(
-            !safe.contains("private-")
-                && !safe.contains(&address.to_string())
-                && !safe.contains("DIAGNOSTIC_OK")
-        );
-        assert_eq!(root["summary"], json!({"kind":"EXECUTION"}));
-        assert!(
-            phases == ["STARTED"]
-                || phases == ["STARTED", "SUCCEEDED"]
-                || phases == ["STARTED", "FAILED"]
-                || phases == ["STARTED", "UNKNOWN"]
-        );
-    }
+    provider::assert_no_logs(url);
     state.take_operation_actors_for_test();
     upstream_task.abort();
     let _ = upstream_task.await;

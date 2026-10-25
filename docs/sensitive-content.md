@@ -255,17 +255,19 @@ Retired snapshots return their reservation only when the last reference drops.
 Capacity held by in-flight requests causes an explicit unavailable result rather
 than unbounded growth. Presets are compiled once; a warm cached disabled policy
 does not compile/decrypt or run a matcher per request. Cancellation and draining
-remain within the existing request-cleanup ownership and fixed 12-task supervisor.
+remain within the existing request-cleanup ownership and fixed 10-task supervisor.
 
 ## Storage, evidence, and charging
 
 Historical migration 20 added the encrypted policy and request-summary tables;
 21/22 later added roles/TOTP and rebuilt historical projections. Current startup
-runs the 28-step chain. Step 28 preserves encrypted policies but clears the
-approved old request graph, including summary rows. New summaries are hit-only;
+runs the30-step chain. Historical28/29 preserve encrypted policies but clear
+their approved old request graph, including summary rows. Step30 preserves
+Source29 summaries and policies; diagnostic-context retirement does not remove
+the sensitive-content summary table. New summaries are hit-only;
 normal restart does not clear them. Recovery requires the matching complete
 DB/configuration/Secret/Artifact set, not a destructive downgrade. See the
-[phase-one procedure](database-refactor-phase1-upgrade.md).
+[current procedure](database-refactor-phase3-upgrade.md).
 
 Policy format 1 uses the existing XChaCha20-Poly1305 Secret envelope, with AAD
 binding the User ID, logical revision, and payload format. The existing system
@@ -314,8 +316,8 @@ A saved summary contains frozen User/Provider, policy/catalog revision, safe rul
 IDs/actions and actual counts, never originals, target/marker text, affixes, restore
 maps or arbitrary text. Removing a current rule does not change its historical ID.
 Writer rejects zero-hit or fabricated summaries. Its digest and presence commit
-atomically with V21 and optional diagnostic context; the V21 auxiliary digest and
-idempotency comparison bind adjunct presence. Diagnostic context/timeline formats
+atomically with the native V23 graph; the independent adjunct digest and
+idempotency comparison bind its presence. Diagnostic context persistence is removed; retained request JSON and Artifact formats
 are unchanged. Diagnostics use the selected consumer User's policy.
 
 ## API and verification

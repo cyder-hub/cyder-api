@@ -31,7 +31,7 @@ async fn r105_r109_newapi_images_json_generation_and_edit_preserve_public_fields
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"].as_array().unwrap().len(), 2);
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, request_id) = fixture
         .post_json(
@@ -46,7 +46,7 @@ async fn r105_r109_newapi_images_json_generation_and_edit_preserve_public_fields
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let captured = upstream.requests().await;
     assert_eq!(captured.len(), 2);
@@ -107,7 +107,7 @@ async fn r105_r109_newapi_images_multipart_keeps_bytes_mask_and_false_zero_field
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v22(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let captured = upstream.requests().await;
     assert_eq!(captured.len(), 1);
@@ -223,7 +223,7 @@ async fn r105_r109_newapi_images_invalid_or_async_result_fails_after_one_dispatc
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(upstream.requests().await.len(), 1);
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         upstream.stop().await;
         fixture.close().await;
@@ -262,7 +262,7 @@ async fn r105_r109_newapi_images_native_sse_counts_final_not_preview() {
     assert!(raw.contains("\"usage\""), "{raw}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
@@ -302,7 +302,7 @@ async fn r105_r109_newapi_images_repeated_terminal_is_one_fact() {
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
     let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
@@ -348,7 +348,7 @@ async fn r105_r109_newapi_images_stream_error_and_early_eof_are_failed_dispatche
         let _ = axum::body::to_bytes(response.into_body(), usize::MAX).await;
         assert_eq!(upstream.requests().await.len(), 1);
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         upstream.stop().await;
         fixture.close().await;
@@ -381,7 +381,7 @@ async fn r105_r109_newapi_images_buffered_final_for_stream_becomes_terminal_sse(
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;

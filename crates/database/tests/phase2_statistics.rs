@@ -1,12 +1,12 @@
-//! Independent Current29 statistics oracles over facts committed by the native Store.
+//! Independent Current30 statistics oracles over facts committed by the native Store.
 use cyder_database::{
     TestDatabase,
     statistics::{
         StatisticsOperationsOrder, StatisticsOperationsPage, StatisticsOperationsQuery,
         StatisticsRepository, facts::FactOperationsSnapshot,
     },
-    terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
-    test_support::{phase2_source28_postgres as pg, phase2_terminal as fixture},
+    terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
+    test_support::{phase2_source28_postgres as pg, phase3_terminal as fixture},
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
@@ -60,14 +60,13 @@ async fn snapshot(
     .await
     .unwrap()
 }
-async fn persist(db: &TestDatabase, value: TerminalRequestInputV22) {
-    TerminalStoreV22::persist(
+async fn persist(db: &TestDatabase, value: TerminalRequestInputV23) {
+    TerminalStoreV23::persist(
         db,
-        TerminalRequestInputV22::new(
+        TerminalRequestInputV23::new(
             value.terminal().clone(),
             value.usage().clone(),
             value.pricing().cloned().map(Box::new),
-            None,
             None,
         ),
     )
@@ -122,39 +121,18 @@ async fn owner_shares(db: TestDatabase) {
             assert!(row.current.totals.wallet.is_none());
         }
     }
-    let diagnostics =
-        cyder_database::transform_diagnostics::TransformDiagnosticsRepository::global_summary(
-            &db.runtime(),
-            0,
-            1000,
-        )
-        .await
-        .unwrap();
-    assert_eq!(diagnostics.scope_request_count, 1);
-    assert_eq!(diagnostics.not_reached_request_count, 1);
-    let signals=cyder_database::transform_diagnostics::TransformDiagnosticsRepository::provider_api_signals(&db.runtime(),0,1000).await.unwrap();
-    assert_eq!(signals.len(), 1);
-    assert_eq!(signals[0].provider_id, 1);
-    assert_eq!(signals[0].scope_request_count, 1);
-    // Retained Transform projections still classify the actual native request.
-    db.execute_transactional_fixture_batch("INSERT INTO request_transform_segment_projection(request_record_id,segment,highest_outcome) VALUES(31000,'REQUEST','LOSSY'); INSERT INTO request_transform_issue_projection(request_record_id,segment,issue_ordinal,outcome,action,reason_code,failure_origin,occurrence_count) VALUES(31000,'REQUEST',0,'LOSSY','DROP','UNSUPPORTED_TOP_K',NULL,3)").await.unwrap();
-    let projected =
-        cyder_database::transform_diagnostics::TransformDiagnosticsRepository::global_summary(
-            &db.runtime(),
-            0,
-            1000,
-        )
-        .await
-        .unwrap();
-    assert_eq!(projected.classified_request_count, 1);
-    assert_eq!(projected.attention_request_count, 1);
-    assert_eq!(projected.top_issues.len(), 1);
-    assert_eq!(
-        projected.top_issues[0].upstream_protocol,
-        Some(cyder_domain::enums::UpstreamProtocol::Openai)
-    );
-    assert_eq!(projected.top_issues[0].affected_request_count, 1);
-    assert_eq!(projected.top_issues[0].occurrence_count, 3);
+    for table in [
+        "request_diagnostic_context",
+        "request_transform_segment_projection",
+        "request_transform_issue_projection",
+    ] {
+        assert!(
+            db.execute_transactional_fixture_batch(format!("SELECT 1 FROM {table} LIMIT 1"))
+                .await
+                .is_err(),
+            "retired table {table} must stay absent"
+        );
+    }
     // The explicit owner-output ranking is the only sort that needs selected billing.
     let detailed = snapshot(
         &db,
@@ -374,7 +352,7 @@ async fn rates_and_cache(db: TestDatabase) {
         } else {
             UpstreamOutcome::Failed
         };
-        graph.data.upstream_request_sent_after_ms = Some(s);
+        graph.record.upstream_request_sent_after_ms = Some(s);
         graph.data.first_response_body_after_ms = Some(s);
         graph.data.first_token_after_ms = t;
         graph.data.detail_json.upstream_request_sent_at = Some(100 + s);
@@ -505,7 +483,7 @@ async fn wide_money(db: TestDatabase) {
         },
         fx::FxRatio,
         model::BillingScene,
-        request_evidence::v22::*,
+        request_evidence::{v22::*, v23::*},
     };
     let payload = ValidatedPricingPayloadV5::try_new(
         BillingScene::Conversation,
@@ -612,7 +590,7 @@ async fn filters_and_options(db: TestDatabase) {
     graph.record.actual_response_mode = cyder_domain::enums::ActualResponseMode::NotFormed;
     graph.record.visibility = cyder_domain::enums::ResponseVisibility::NotVisible;
     graph.record.upstream_http_status = None;
-    graph.data.upstream_request_sent_after_ms = None;
+    graph.record.upstream_request_sent_after_ms = None;
     graph.data.first_response_body_after_ms = None;
     graph.data.detail_json =
         serde_json::from_value(serde_json::json!({"terminal_stage":"PRE_DISPATCH"})).unwrap();
@@ -744,23 +722,23 @@ async fn concurrent_snapshot(db: TestDatabase) {
     let entered = barrier.clone();
     let runtime = db.runtime();
     let read_query = q.clone();
-    let read = tokio::spawn(async move {
+    let mut read = tokio::spawn(async move {
         StatisticsRepository::operations_facts_snapshot_with_test_barrier(
             &runtime, read_query, entered,
         )
         .await
-        .unwrap()
     });
-    tokio::time::timeout(std::time::Duration::from_secs(10), barrier.entered())
-        .await
-        .unwrap();
+    tokio::select! {
+        entered = tokio::time::timeout(std::time::Duration::from_secs(10), barrier.entered()) => entered.unwrap(),
+        result = &mut read => panic!("statistics snapshot ended before its barrier: {result:?}"),
+    }
     persist(
         &db,
         fixture::input(31402, AccountingMode::WalletAndCost, None),
     )
     .await;
     barrier.release();
-    let old = read.await.unwrap();
+    let old = read.await.unwrap().unwrap();
     assert_eq!(old.current.totals.totals.requests.total().unwrap(), 2);
     assert_eq!(old.lifetime.request_count, 2);
     assert_eq!(old.current.totals.totals.wallet_usd.known_usd_picos, 21);

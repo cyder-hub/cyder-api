@@ -181,6 +181,68 @@ fn sigint_after_structured_startup_stops_accept_and_exits_zero() {
 }
 
 #[test]
+fn current30_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
+    let root = tempfile::tempdir().unwrap();
+    let port = reserve_port();
+    let paths = prepare_process_paths(root.path(), "current30-probes");
+    write_process_config(
+        &paths.config,
+        process_config(port, &paths.database, &paths.artifact_root, 0, 1, 30),
+    );
+    let mut process = ProcessFixture::spawn(root.path(), &paths.data, &paths.config);
+    process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
+    for path in ["/api/health", "/api/ready"] {
+        let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        socket
+            .write_all(
+                format!(
+                    "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut response = String::new();
+        socket
+            .take(64 * 1024)
+            .read_to_string(&mut response)
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+    }
+    assert_ten_live_tasks(port);
+    let started = Instant::now();
+    process.signal(15);
+    let (status, _, output) = process.finish(started, EXIT_WATCHDOG);
+    assert_eq!(status.code(), Some(0), "{output}");
+    for retired in [
+        "no such table",
+        "does not exist",
+        "operation_audit_stage",
+        "operations_notification_",
+    ] {
+        assert!(!output.contains(retired), "{retired}: {output}");
+    }
+    assert_no_secret_canary(&output, &[]);
+    use diesel::{Connection, QueryableByName, RunQueryDsl, sql_types::Text};
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=Text)]
+        value: String,
+    }
+    let mut c = diesel::SqliteConnection::establish(paths.database.to_str().unwrap()).unwrap();
+    let marker = diesel::sql_query(
+        "SELECT json_array(count(*),max(version)) AS value FROM __diesel_schema_migrations",
+    )
+    .get_result::<Row>(&mut c)
+    .unwrap();
+    assert_eq!(marker.value, "[30,\"20261022120000\"]");
+    let tables=diesel::sql_query("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'").get_result::<Row>(&mut c).unwrap();
+    assert_eq!(tables.value, "43");
+}
+
+#[test]
 fn partial_proxy_body_second_signal_forces_and_third_signal_is_audited_once() {
     let root = tempfile::tempdir().expect("process fixture root should create");
     let port = reserve_port();
@@ -272,7 +334,7 @@ fn assert_idle_signal_shutdown(signal: i32, signal_name: &str) {
     let mut process = ProcessFixture::spawn(root.path(), &paths.data, &paths.config);
     process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
 
-    assert_twelve_live_tasks(port);
+    assert_ten_live_tasks(port);
     let started_at = Instant::now();
     process.signal(signal);
     process.wait_for_log("event=shutdown.started", Duration::from_secs(5));
@@ -292,17 +354,13 @@ fn assert_idle_signal_shutdown(signal: i32, signal_name: &str) {
     assert!(output.contains("event=startup.server_shutdown_complete"));
     assert_log_has_safe_order(
         &output,
-        &[
-            "phase=operations_owners",
-            "phase=periodic_workers",
-            "phase=database_runtime",
-        ],
+        &["phase=periodic_workers", "phase=database_runtime"],
     );
     assert_log_has_safe_order(&output, &["phase=DRAINING", "phase=EXIT"]);
     assert_no_secret_canary(&output, &[]);
 }
 
-fn assert_twelve_live_tasks(port: u16) {
+fn assert_ten_live_tasks(port: u16) {
     let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -315,14 +373,9 @@ fn assert_twelve_live_tasks(port: u16) {
         .lines()
         .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
         .collect();
-    assert_eq!(states.len(), 12);
+    assert_eq!(states.len(), 10);
     for task in ["ops_event_evaluation", "ops_notification_delivery"] {
-        let line = states
-            .iter()
-            .find(|line| line.contains(&format!("task_id=\"{task}\"")))
-            .unwrap();
-        assert!(line.contains("policy=\"DEGRADABLE\""));
-        assert!(line.contains("state=\"RUNNING\""));
+        assert!(!text.contains(&format!("task_id=\"{task}\"")));
     }
 }
 
@@ -331,12 +384,19 @@ fn prepare_process_paths(root: &Path, suffix: &str) -> ProcessPaths {
     fs::create_dir_all(&data).expect("data directory should create");
     fs::set_permissions(&data, fs::Permissions::from_mode(0o700))
         .expect("data directory permissions should set");
-    ProcessPaths {
+    let paths = ProcessPaths {
         data,
         artifact_root: root.join(TEST_OBJECT_KEY_CANARY),
         database: root.join(format!("process-{suffix}.sqlite")),
         config: root.join(format!("config-{suffix}.yaml")),
-    }
+    };
+    // Exercise the production worker catalog without contacting the FX service.
+    let database_url = paths.database.to_string_lossy();
+    drop(StartupDatabaseConnection::establish(&database_url, Duration::from_secs(5)).unwrap());
+    use diesel::{Connection, connection::SimpleConnection};
+    let mut connection = diesel::SqliteConnection::establish(&database_url).unwrap();
+    connection.batch_execute("UPDATE system_setting SET value_json='false' WHERE setting_key='fx.automatic_enabled';").unwrap();
+    paths
 }
 
 fn reserve_port() -> u16 {

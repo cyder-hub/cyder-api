@@ -648,54 +648,43 @@ async fn postgres17_phase1_rate_migration() {
     migration_preservation(TestDatabase::new_postgres_source16(&url).await).await;
 }
 
-async fn atomic_audit(db: TestDatabase) {
-    use cyder_database::operation_audit::DatabaseMutationAudit;
-    use cyder_domain::operation_audit::*;
-    let rt = db.runtime();
-    let initial = card(10, "Audited card", 100, NOW, None);
-    let audit = |op: i64, kind: OperationKind, vid: i64, rev: i64, eff: i64, currency: &str| {
-        DatabaseMutationAudit::new(
-            AuditedOperation::new(
-                OperationId::new(op).unwrap(),
-                OperationActor::from_verified_identity(
-                    cyder_domain::user::UserIdentity::try_new(91, "synthetic_manager").unwrap(),
-                    cyder_domain::user::UserRole::Manager,
-                )
-                .unwrap(),
-                kind,
-                OperationTarget::RateCard { id: 10 },
-                AuditSummary::Pricing {
-                    version_id: Some(OperationId::new(vid).unwrap()),
-                    factor_ppm: None,
-                    currency: Some(CurrencyCode::parse(currency).unwrap()),
-                    effective_from: Some(eff),
-                },
-                NOW,
-                Some(rev),
-                OperationLinks::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
+async fn rate_business_fault(db: &TestDatabase, version: bool, enabled: bool) {
+    let (table, event, condition) = if version {
+        ("rate_card_version", "INSERT", "1=1")
+    } else {
+        ("rate_card", "UPDATE", "NEW.revision <> OLD.revision")
     };
+    let sql = match (db.backend(), enabled) {
+        (DatabaseBackendKind::Sqlite, true) => format!(
+            "CREATE TRIGGER rate_business_fault BEFORE {event} ON {table} WHEN {condition} BEGIN SELECT RAISE(ABORT, 'synthetic rate failure'); END;"
+        ),
+        (DatabaseBackendKind::Sqlite, false) => "DROP TRIGGER rate_business_fault;".into(),
+        (DatabaseBackendKind::Postgres, true) => format!(
+            "CREATE FUNCTION rate_business_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic rate failure'; END $$; CREATE TRIGGER rate_business_fault BEFORE {event} ON {table} FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION rate_business_fault();"
+        ),
+        (DatabaseBackendKind::Postgres, false) => format!(
+            "DROP TRIGGER rate_business_fault ON {table}; DROP FUNCTION rate_business_fault();"
+        ),
+    };
+    db.execute_batch(&sql).await.unwrap();
+}
+async fn independent_log_and_atomic_business(db: TestDatabase) {
+    let rt = db.runtime();
+    let initial = card(10, "Independent card", 100, NOW, None);
     let fault = match db.backend() {
         DatabaseBackendKind::Sqlite => {
-            "CREATE TRIGGER rate_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END;"
+            "CREATE TRIGGER rate_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;"
         }
         DatabaseBackendKind::Postgres => {
-            "CREATE FUNCTION rate_audit_fault_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER rate_audit_fault BEFORE INSERT ON operation_audit_stage FOR EACH ROW EXECUTE FUNCTION rate_audit_fault_fn();"
+            "CREATE FUNCTION rate_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER rate_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION rate_log_fault();"
         }
     };
     db.execute_batch(fault).await.unwrap();
+    rate_business_fault(&db, true, true).await;
     assert!(
-        Repo::insert_with_initial_version_audited(
-            &rt,
-            initial.clone(),
-            NOW,
-            audit(900, OperationKind::RateCardCreate, 100, 0, NOW, "USD")
-        )
-        .await
-        .is_err()
+        Repo::insert_with_initial_version(&rt, initial.clone(), NOW)
+            .await
+            .is_err()
     );
     assert!(
         fixture::rows(
@@ -704,119 +693,53 @@ async fn atomic_audit(db: TestDatabase) {
         )
         .is_empty()
     );
-    assert!(
-        fixture::rows(
-            &db,
-            "SELECT CAST(id AS TEXT) AS value FROM operation_audit WHERE id=900"
-        )
-        .is_empty()
-    );
-    let drop = match db.backend() {
-        DatabaseBackendKind::Sqlite => "DROP TRIGGER rate_audit_fault;",
-        DatabaseBackendKind::Postgres => {
-            "DROP TRIGGER rate_audit_fault ON operation_audit_stage; DROP FUNCTION rate_audit_fault_fn();"
-        }
-    };
-    db.execute_batch(drop).await.unwrap();
-    assert!(
-        Repo::insert_with_initial_version_audited(
-            &rt,
-            initial.clone(),
-            NOW,
-            audit(900, OperationKind::RateCardCreate, 100, 0, NOW, "CNY")
-        )
+    rate_business_fault(&db, true, false).await;
+    Repo::insert_with_initial_version(&rt, initial.clone(), NOW)
         .await
-        .is_err()
-    );
-    assert!(
-        fixture::rows(
-            &db,
-            "SELECT CAST(id AS TEXT) AS value FROM rate_card WHERE id=10"
-        )
-        .is_empty()
-    );
-    Repo::insert_with_initial_version_audited(
-        &rt,
-        initial.clone(),
-        NOW,
-        audit(900, OperationKind::RateCardCreate, 100, 0, NOW, "USD"),
-    )
-    .await
-    .unwrap();
+        .unwrap();
+    assert_eq!(Repo::get(&rt, 10, NOW).await.unwrap(), initial);
     let plan = initial
         .plan_version(0, 101, NOW + 1000, pricing(None), NOW + 1)
         .unwrap();
+    rate_business_fault(&db, true, true).await;
     assert!(
-        Repo::commit_version_audited(
-            &rt,
-            10,
-            plan.clone(),
-            NOW + 1,
-            audit(
-                901,
-                OperationKind::RateCardVersionCreate,
-                999,
-                1,
-                NOW + 1000,
-                "USD"
-            )
-        )
-        .await
-        .is_err()
+        Repo::commit_version(&rt, 10, plan.clone(), NOW + 1)
+            .await
+            .is_err()
     );
     assert_eq!(Repo::get(&rt, 10, NOW + 1).await.unwrap(), initial);
-    Repo::commit_version_audited(
-        &rt,
-        10,
-        plan,
-        NOW + 1,
-        audit(
-            901,
-            OperationKind::RateCardVersionCreate,
-            101,
-            1,
-            NOW + 1000,
-            "USD",
-        ),
-    )
-    .await
-    .unwrap();
-    let current = Repo::get(&rt, 10, NOW + 1).await.unwrap();
-    let plan = current.plan_cancel(1, 101, NOW + 2, "stop".into()).unwrap();
-    Repo::cancel_version_audited(
-        &rt,
-        10,
-        plan,
-        audit(
-            902,
-            OperationKind::RateCardVersionCancel,
-            101,
-            2,
-            NOW + 1000,
-            "USD",
-        ),
-    )
-    .await
-    .unwrap();
+    rate_business_fault(&db, true, false).await;
+    Repo::commit_version(&rt, 10, plan.clone(), NOW + 1)
+        .await
+        .unwrap();
+    assert!(matches!(
+        Repo::commit_version(&rt, 10, plan, NOW + 1).await,
+        Err(Error::RevisionConflict)
+    ));
+    let published = Repo::get(&rt, 10, NOW + 1).await.unwrap();
+    let cancel = published
+        .plan_cancel(1, 101, NOW + 2, "stop".into())
+        .unwrap();
+    rate_business_fault(&db, false, true).await;
+    assert!(Repo::cancel_version(&rt, 10, cancel.clone()).await.is_err());
+    assert_eq!(Repo::get(&rt, 10, NOW + 2).await.unwrap(), published);
+    rate_business_fault(&db, false, false).await;
+    Repo::cancel_version(&rt, 10, cancel).await.unwrap();
+    let cancelled = Repo::get(&rt, 10, NOW + 2).await.unwrap();
+    assert_eq!(cancelled.root.revision, 2);
+    assert_eq!(cancelled.versions[0], initial.versions[0]);
+    assert_eq!(cancelled.versions[1].cancelled_at, Some(NOW + 2));
     assert_eq!(
         fixture::rows(
             &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit WHERE id IN (900,901,902)"
+            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
         ),
-        vec!["3"]
+        vec!["0"]
     );
-    assert_eq!(
-        fixture::rows(
-            &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit_stage WHERE operation_id IN (900,901,902)"
-        ),
-        vec!["3"]
-    );
-    assert_eq!(Repo::get(&rt, 10, NOW + 2).await.unwrap().root.revision, 2);
     rt.close_and_drain().await;
 }
 paired!(
-    sqlite_phase1_rate_atomic_audit,
-    postgres17_phase1_rate_atomic_audit,
-    atomic_audit
+    sqlite_phase1_rate_logging_failure_and_business_rollback,
+    postgres17_phase1_rate_logging_failure_and_business_rollback,
+    independent_log_and_atomic_business
 );

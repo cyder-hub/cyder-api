@@ -12,6 +12,8 @@ export type RequestOperation =
 export const REQUEST_ERROR_CODES = ["authentication_error", "api_key_disabled_error", "api_key_expired_error", "invalid_request_error", "permission_error", "request_body_too_large_error", "unsupported_capability_error", "request_patch_conflict_error", "rate_limit_error", "concurrency_limit_error", "quota_exhausted_error", "credit_balance_exhausted", "service_unavailable", "configuration_restart_required", "client_cancelled_error", "gateway_shutdown_error", "server_error", "protocol_transform_error", "provider_configuration_error", "downstream_send_error", "upstream_invalid_request_error", "upstream_authentication_error", "upstream_rate_limit_error", "upstream_payload_too_large_error", "upstream_timeout_error", "upstream_service_error", "upstream_unexpected_status_error", "upstream_connect_error", "upstream_request_error", "upstream_response_error", "image_capacity_unavailable", "SENSITIVE_CONTENT_BLOCKED", "SENSITIVE_CONTENT_RULE_CONFLICT", "SENSITIVE_CONTENT_REPLACEMENT_COLLISION", "SENSITIVE_CONTENT_LIMIT_EXCEEDED", "SENSITIVE_CONTENT_POLICY_UNAVAILABLE", "SENSITIVE_CONTENT_BUSY", "SENSITIVE_CONTENT_PROCESSING_FAILED"] as const;
 export type RequestErrorCode = typeof REQUEST_ERROR_CODES[number];
 export type RequestRecordStatus = "SUCCESS" | "ERROR" | "CANCELLED";
+export const REQUEST_TRANSFORM_STATUSES = ["NOT_EXECUTED", "PASSTHROUGH", "CONVERTED", "LOSSY", "REJECTED", "ERROR", "UNKNOWN"] as const;
+export type RequestTransformStatus = (typeof REQUEST_TRANSFORM_STATUSES)[number];
 export type ActualResponseMode =
   | "NOT_FORMED"
   | "NON_STREAMING"
@@ -71,7 +73,9 @@ export interface RequestRecordListItem {
   received_at: number;
   persisted_at: number;
   total_duration_ms: number;
-  record_format_version: 22;
+  record_format_version: 22 | 23;
+  request_transform_status: RequestTransformStatus;
+  response_transform_status: RequestTransformStatus;
   upstream_request_sent_after_ms: number | null;
   first_response_body_after_ms: number | null;
   first_token_after_ms: number | null;
@@ -120,10 +124,7 @@ export interface RequestRecordListItem {
   tool_model_name: string | null;
   tool_upstream_model_name: string | null;
   request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
-  diagnostic_entry_kind: string | null;
-  diagnostic_case_id: string | null;
-  diagnostic_template_version: number | null;
-  diagnostic_step_ordinal: number | null;
+
 }
 export interface RequestRecordListPage {
   items: RequestRecordListItem[];
@@ -140,13 +141,40 @@ export interface RequestRecordDetail extends RequestRecordListItem {
   tool_pricing: SavedPriceAmounts | null;
   sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummaryV1 | null;
 }
+export type DiagnosticAvailability = "HISTORICAL_NOT_COLLECTED" | "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
+export type DiagnosticReadReason = "COLLECTION_FAILED" | "OBSERVATION_FAILED" | "ENCODING_FAILED" | "MISSING_SAVED_DIAGNOSTIC" | "INVALID_SAVED_DIAGNOSTIC";
+export interface TransformDiagnosticEvent {
+  phase: TransformPhase;
+  semantic_object: TransformSemanticUnit;
+  action: "SUPPLEMENT" | "DROP" | "APPROXIMATE" | "MERGE" | "REJECT" | "ERROR" | "OBSERVATION_LIMIT";
+  reason_code: TransformReasonCode;
+  impact: "EQUIVALENT" | "SEMANTIC_LOSS" | "REJECTED" | "ERROR" | "OBSERVATION_ONLY";
+  occurrence_count: string;
+  parameters: {
+    source_protocol?: DownstreamProtocol;
+    target_protocol?: DownstreamProtocol;
+    default_max_tokens?: number;
+    input_count?: string;
+    output_count?: string;
+    observed_bytes?: string;
+  };
+}
+export interface TransformDiagnosticSide {
+  availability: DiagnosticAvailability;
+  unavailable_reason: DiagnosticReadReason | null;
+  events: TransformDiagnosticEvent[];
+}
 export interface RequestDiagnosticFacts {
-  record_format_version: 22;
+  record_format_version: 22 | 23;
   request_id: string;
+  request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
   status: RequestRecordStatus;
   error_code: RequestErrorCode | null;
+  request_transform_status: RequestTransformStatus;
+  response_transform_status: RequestTransformStatus;
   detail: RequestTerminalDetail;
-  billing: RequestBilling;
+  transform: { request: TransformDiagnosticSide; response: TransformDiagnosticSide };
+  sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummaryV1 | null;
 }
 
 export type RequestEvidenceLifecycle = "OPEN" | "DRAINING" | "CLOSED" | "FAILED";
@@ -168,7 +196,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 22;
+  evidence_schema_version: 23;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -269,7 +297,7 @@ export interface RequestArtifactMetadata {
 }
 
 export interface RequestArtifactList {
-  record_format_version: 22;
+  record_format_version: 22 | 23;
   request_id: string;
   actual_response_mode: ActualResponseMode;
   downstream_http_status: number | null;
@@ -434,51 +462,6 @@ export const TRANSFORM_REASON_CODES = [
 ] as const;
 export type TransformReasonCode = (typeof TRANSFORM_REASON_CODES)[number];
 
-export type TransformDiagnosticsWindow = "15m" | "1h" | "6h" | "24h";
-
-export interface TransformDiagnosticsEvaluatedWindow {
-  window: TransformDiagnosticsWindow;
-  window_start: number;
-  window_end: number;
-}
-
-export interface TransformDiagnosticOutcomeBucket {
-  outcome: TransformDiagnosticOutcome;
-  request_count: number;
-}
-
-export interface TransformDiagnosticIssueAggregate {
-  downstream_protocol: DownstreamProtocol;
-  upstream_protocol: UpstreamProtocol | null;
-  outcome: TransformIssueOutcome;
-  action: TransformAction;
-  reason_code: TransformReasonCode;
-  failure_origin: TransformFailureOrigin | null;
-  affected_request_count: number;
-  occurrence_count: number;
-}
-
-export interface TransformDiagnosticsSummary
-  extends TransformDiagnosticsEvaluatedWindow {
-  scope_request_count: number;
-  classified_request_count: number;
-  not_reached_request_count: number;
-  attention_request_count: number;
-  outcomes: TransformDiagnosticOutcomeBucket[];
-  top_issues: TransformDiagnosticIssueAggregate[];
-}
-
-export interface TransformProviderApiDiagnosticsSignal {
-  provider_id: number;
-  channel_api: ChannelApiIdentity;
-  scope_request_count: number;
-  classified_request_count: number;
-  not_reached_request_count: number;
-  attention_request_count: number;
-  highest_attention_outcome: TransformDiagnosticOutcome | null;
-  highest_attention_request_count: number;
-}
-
 export interface RequestRecordListParams {
   money_metric?: RequestMoneyMetric;
   amount_picos_min?: string;
@@ -493,6 +476,8 @@ export interface RequestRecordListParams {
   source?: import("./operationsStatistics").OperationsTrafficSource;
   failure_category?: import("./operationsStatistics").OperationsFailureCategory;
   request_source?: "STANDARD" | "ADMIN_DIAGNOSTIC";
+  request_transform_status?: RequestTransformStatus;
+  response_transform_status?: RequestTransformStatus;
   request_id?: string;
   client_request_id?: string;
   user_id?: number | string;

@@ -308,7 +308,7 @@ mod tests {
                 .as_i64()
                 .is_some()
         );
-        let schedule=state.admin().pricing_schedule.create(CreatePricingScheduleInput{name:"Shared calendar".into(),description:None,effective_from:effective,payload:serde_json::from_value(json!({"timezone":"UTC","rules":[{"rule_key":"day","name":"Day","day_kind":"EVERY_DAY","intervals":[{"start_minute":0,"end_minute":1440}]}],"include_dates":[],"exclude_dates":[]})).unwrap()}).await.unwrap();
+        let schedule=state.admin().pricing_schedule.create_audited(&crate::service::admin::model::audit_tests::actor(cyder_domain::user::UserOperation::PricingManagement), CreatePricingScheduleInput{name:"Shared calendar".into(),description:None,effective_from:effective,payload:serde_json::from_value(json!({"timezone":"UTC","rules":[{"rule_key":"day","name":"Day","day_kind":"EVERY_DAY","intervals":[{"start_minute":0,"end_minute":1440}]}],"include_dates":[],"exclude_dates":[]})).unwrap()}).await.unwrap();
         body["name"] = json!("Scheduled card");
         body["schedule_id"] = json!(schedule.id);
         body["pricing"] = json!({"standard":null,"scheduled":{"default_profile":profile.clone(),"alternate_profile":profile.clone()}});

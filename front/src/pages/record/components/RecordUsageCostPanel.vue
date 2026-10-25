@@ -57,6 +57,7 @@ const price = (amount: string | null | undefined, currency: string | null) => cu
       <SavedUsageTable :owner="owner.billing" :request-charge="owner.requestCharge" :currency="owner.currency" />
       <ul v-if="owner.billing.issues?.length" class="flex flex-col gap-1 text-xs text-muted-foreground"><li v-for="(issue, index) in owner.billing.issues" :key="index">{{ t(`recordV22.issues.${issue.code}`) }}</li></ul>
     </section>
+    <template v-for="fx in record.billing.fx" :key="fx.fx_rate_fact_id"><p v-for="(issue, index) in fx.issues" :key="index" class="text-sm text-destructive">{{ t('recordV22.fxOverflow', { use: t(`recordV22.fxUses.${issue.use}`) }) }}</p></template>
     <p class="text-xs text-muted-foreground">{{ t('recordV22.savedOnly') }}</p>
   </section>
 </template>

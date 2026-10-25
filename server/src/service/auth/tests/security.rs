@@ -115,12 +115,6 @@ async fn commands(database: &TestDatabase) {
             None,
             Some(old_context.session_id),
             SOURCE,
-            super::super::self_security::SelfSecurityIdentity::from_context(
-                &old_context,
-                cyder_domain::operation_audit::OperationKind::SelfTotpEnroll,
-            )
-            .unwrap(),
-            cyder_domain::operation_audit::OperationKind::SelfTotpEnroll,
         )
         .unwrap();
     let recovery_challenge = service
@@ -131,12 +125,6 @@ async fn commands(database: &TestDatabase) {
             None,
             None,
             SOURCE,
-            super::super::self_security::SelfSecurityIdentity::from_context(
-                &old_context,
-                cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
-            )
-            .unwrap(),
-            cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
         )
         .unwrap();
     let wrong_scope = ticket(&service, &admin, UserReauthScope::UserTotpClear).await;
@@ -346,16 +334,6 @@ async fn epoch_completion(database: &TestDatabase) {
             None,
             None,
             SOURCE,
-            super::super::self_security::SelfSecurityIdentity::Management(
-                crate::service::operation_audit::VerifiedOperationActor::from_verified_identity(
-                    cyder_domain::user::UserIdentity::try_new(issued.user_id, "security_epoch")
-                        .unwrap(),
-                    intermediate.role(),
-                    cyder_domain::user::UserOperation::SelfTotp,
-                )
-                .unwrap(),
-            ),
-            cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
         )
         .unwrap();
     let second =
@@ -373,8 +351,6 @@ async fn epoch_completion(database: &TestDatabase) {
             None,
             None,
             SOURCE,
-            super::super::self_security::SelfSecurityIdentity::OrdinaryUser(issued.user_id),
-            cyder_domain::operation_audit::OperationKind::SelfTotpRecovery,
         )
         .unwrap();
     service
@@ -839,3 +815,127 @@ security_case!(
     postgres17_security_cancellation_and_lost_response,
     cancellation_boundaries
 );
+
+#[tokio::test]
+async fn selected_role_and_totp_commands_record_actual_commit_after_current_secondary_authorization()
+ {
+    use crate::service::operation_audit::VerifiedOperationActor;
+    use cyder_domain::user::UserOperation;
+    let database = TestDatabase::new_sqlite_source16_default("selected-auth-security.sqlite").await;
+    let (mut service, admin, _) = setup(&database).await;
+    let (issued, old) = target(&service, "selected_security_owner").await;
+    assert!(super::audit::selected_records(&database).is_empty());
+    let context = service.validate_access(&admin.access_token).await.unwrap();
+    let actor =
+        VerifiedOperationActor::from_test_context(&context, UserOperation::UserRoleChange).unwrap();
+    assert!(
+        service
+            .mutate_user_security_audited(
+                &actor,
+                &admin.access_token,
+                Uuid::new_v4(),
+                issued.user_id,
+                expected(0, 1),
+                UserSecurityCommand::ChangeRole(UserRole::Manager)
+            )
+            .await
+            .is_err()
+    );
+    assert!(super::audit::selected_records(&database).is_empty());
+    let approval = ticket(&service, &admin, UserReauthScope::UserRoleChange).await;
+    let result = service
+        .mutate_user_security_audited(
+            &actor,
+            &admin.access_token,
+            approval,
+            issued.user_id,
+            expected(0, 1),
+            UserSecurityCommand::ChangeRole(UserRole::Manager),
+        )
+        .await
+        .unwrap();
+    assert!(result.changed);
+    assert!(service.validate_access(&old.access_token).await.is_err());
+    let records = super::audit::selected_records(&database);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "USER_ROLE_CHANGE");
+    assert_eq!(
+        records[0]["detail"]["content"]["changes"]["fields"][0],
+        serde_json::json!({"field":"ROLE","change":{"before":"user","after":"manager"}})
+    );
+    let approval = ticket(&service, &admin, UserReauthScope::UserRoleChange).await;
+    let noop = service
+        .mutate_user_security_audited(
+            &actor,
+            &admin.access_token,
+            approval,
+            issued.user_id,
+            expected(1, 2),
+            UserSecurityCommand::ChangeRole(UserRole::Manager),
+        )
+        .await
+        .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(super::audit::selected_records(&database).len(), 1);
+    seed_totp(&database, issued.user_id).await;
+    let actor =
+        VerifiedOperationActor::from_test_context(&context, UserOperation::UserTotpClear).unwrap();
+    let approval = ticket(&service, &admin, UserReauthScope::UserTotpClear).await;
+    service.publish_user =
+        Arc::new(|_| Box::pin(async { Err("private user publication detail".into()) }));
+    assert!(matches!(
+        service
+            .mutate_user_security_audited(
+                &actor,
+                &admin.access_token,
+                approval,
+                issued.user_id,
+                expected(1, 2),
+                UserSecurityCommand::ClearTotp
+            )
+            .await,
+        Err(UserSecurityMutationError::CommittedButUnpublished { .. })
+    ));
+    let records = super::audit::selected_records(&database);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["kind"], "USER_TOTP_CLEAR");
+    assert_eq!(records[1]["result"], "SUCCESS");
+    assert_eq!(
+        records[1]["detail"]["content"]["post_commit_failure"],
+        "CACHE_SYNCHRONIZATION_FAILED"
+    );
+    assert_eq!(
+        rows(
+            &database,
+            &format!(
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM user_totp WHERE user_id={}",
+                issued.user_id
+            )
+        ),
+        ["0"]
+    );
+    let approval = ticket(&service, &admin, UserReauthScope::UserTotpClear).await;
+    assert!(
+        !service
+            .mutate_user_security_audited(
+                &actor,
+                &admin.access_token,
+                approval,
+                issued.user_id,
+                expected(2, 3),
+                UserSecurityCommand::ClearTotp
+            )
+            .await
+            .unwrap()
+            .changed
+    );
+    assert_eq!(super::audit::selected_records(&database).len(), 2);
+    let graph = fixture::source_graph(&database);
+    assert!(
+        !serde_json::to_string(&records)
+            .unwrap()
+            .contains("private user publication detail")
+    );
+    assert!(!graph.is_empty());
+    database.runtime().close_and_drain().await;
+}

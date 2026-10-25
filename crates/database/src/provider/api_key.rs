@@ -1,21 +1,13 @@
 use super::*;
 
 impl ProviderApiKeyRepository {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert(
         database: &DatabaseRuntime,
         input: &NewProviderApiKey,
     ) -> Result<ProviderCredentialSummary, ProviderCredentialRepositoryError> {
         ProviderCredentialRepository::create(database, input).await
     }
-    pub async fn insert_audited(
-        database: &DatabaseRuntime,
-        input: &NewProviderApiKey,
-        audit: DatabaseMutationAudit,
-    ) -> Result<ProviderCredentialSummary, ProviderCredentialRepositoryError> {
-        ProviderCredentialRepository::create_audited(database, input, audit).await
-    }
-    #[cfg(any(test, feature = "test-support"))]
+
     pub async fn update_metadata(
         database: &DatabaseRuntime,
         provider_id: i64,
@@ -24,16 +16,7 @@ impl ProviderApiKeyRepository {
     ) -> Result<ProviderCredentialSummary, ProviderCredentialRepositoryError> {
         ProviderCredentialRepository::update(database, provider_id, id, input).await
     }
-    pub async fn update_metadata_audited(
-        database: &DatabaseRuntime,
-        provider_id: i64,
-        id: i64,
-        input: &UpdateProviderApiKeyMetadata,
-        audit: DatabaseMutationAudit,
-    ) -> Result<ProviderCredentialSummary, ProviderCredentialRepositoryError> {
-        ProviderCredentialRepository::update_audited(database, provider_id, id, input, audit).await
-    }
-    #[cfg(any(test, feature = "test-support"))]
+
     pub async fn soft_delete(
         database: &DatabaseRuntime,
         provider_id: i64,
@@ -42,22 +25,7 @@ impl ProviderApiKeyRepository {
     ) -> Result<ProviderCredentialSummary, ProviderCredentialRepositoryError> {
         ProviderCredentialRepository::delete(database, provider_id, id, expected_revision).await
     }
-    pub async fn soft_delete_audited(
-        database: &DatabaseRuntime,
-        provider_id: i64,
-        id: i64,
-        expected_revision: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<ProviderCredentialSummary, ProviderCredentialRepositoryError> {
-        ProviderCredentialRepository::delete_audited(
-            database,
-            provider_id,
-            id,
-            expected_revision,
-            audit,
-        )
-        .await
-    }
+
     pub async fn get_summary_by_id(
         database: &DatabaseRuntime,
         provider_id: i64,

@@ -1,11 +1,5 @@
 //! Native Current29 V5 lifecycle persistence and bounded dispatch selection.
 
-use crate::operation_audit::{
-    DatabaseMutationAudit,
-    mutation::{MutationAudit, append_mutation_audit},
-};
-use cyder_domain::operation_audit::{AuditSummary, OperationId, OperationKind, OperationTarget};
-
 use cyder_domain::{
     canonical::ContentDigest,
     cost::rate_card::{CurrencyCode, v5::*},
@@ -185,41 +179,10 @@ impl PricingReadBarrierV5 {
 pub struct RateCardPricingRepositoryV5;
 
 impl RateCardPricingRepositoryV5 {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn insert_with_initial_version(
         database: &DatabaseRuntime,
         aggregate: RateCardAggregateV5,
         now: i64,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::insert_with_initial_version_with_audit(
-            database,
-            aggregate,
-            now,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn insert_with_initial_version_audited(
-        database: &DatabaseRuntime,
-        aggregate: RateCardAggregateV5,
-        now: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::insert_with_initial_version_with_audit(
-            database,
-            aggregate,
-            now,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn insert_with_initial_version_with_audit(
-        database: &DatabaseRuntime,
-        aggregate: RateCardAggregateV5,
-        now: i64,
-        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         aggregate
             .validate(now)
@@ -245,9 +208,9 @@ impl RateCardPricingRepositoryV5 {
                         .await.map_err(persistence_error)?;
                     insert_version(conn, &version, &payload).await?;
                     load_rate_card(conn, aggregate.root.id, now).await?;
-audit.require(OperationKind::RateCardCreate, OperationTarget::RateCard { id: aggregate.root.id }, Some(aggregate.root.revision))?;
-audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version.id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(aggregate.root.currency_code.clone()), effective_from: Some(version.effective_from) }))?;
-append_mutation_audit!(conn, audit);
+
+
+
 
                     Ok(())
                 })
@@ -460,46 +423,11 @@ append_mutation_audit!(conn, audit);
             .await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn commit_version(
         database: &DatabaseRuntime,
         rate_card_id: i64,
         plan: RateCardVersionPlanV5,
         now: i64,
-    ) -> Result<i64, CatalogV2PersistenceError> {
-        Self::commit_version_with_audit(
-            database,
-            rate_card_id,
-            plan,
-            now,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn commit_version_audited(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        plan: RateCardVersionPlanV5,
-        now: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<i64, CatalogV2PersistenceError> {
-        Self::commit_version_with_audit(
-            database,
-            rate_card_id,
-            plan,
-            now,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn commit_version_with_audit(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        plan: RateCardVersionPlanV5,
-        now: i64,
-        audit: MutationAudit,
     ) -> Result<i64, CatalogV2PersistenceError> {
         let RateCardVersionPlanV5::Create {
             expected_revision,
@@ -529,50 +457,19 @@ append_mutation_audit!(conn, audit);
                         .bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(rate_card_id),&mut *conn).await.map_err(persistence_error)?;
                     insert_version(conn, &version, &payload).await?;
                     load_rate_card(conn, rate_card_id, now).await?;
-audit.require(OperationKind::RateCardVersionCreate, OperationTarget::RateCard { id: rate_card_id }, Some(new_revision))?;
-audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version.id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(current.root.currency_code.clone()), effective_from: Some(version.effective_from) }))?;
-append_mutation_audit!(conn, audit);
+
+
+
 
                     Ok(version.id)
                 })
         })).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn cancel_version(
         database: &DatabaseRuntime,
         rate_card_id: i64,
         plan: RateCardCancellationPlanV5,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::cancel_version_with_audit(
-            database,
-            rate_card_id,
-            plan,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn cancel_version_audited(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        plan: RateCardCancellationPlanV5,
-        audit: DatabaseMutationAudit,
-    ) -> Result<(), CatalogV2PersistenceError> {
-        Self::cancel_version_with_audit(
-            database,
-            rate_card_id,
-            plan,
-            MutationAudit::Required(audit),
-        )
-        .await
-    }
-
-    async fn cancel_version_with_audit(
-        database: &DatabaseRuntime,
-        rate_card_id: i64,
-        plan: RateCardCancellationPlanV5,
-        audit: MutationAudit,
     ) -> Result<(), CatalogV2PersistenceError> {
         let RateCardCancellationPlanV5::Cancel {
             expected_revision,
@@ -612,9 +509,9 @@ append_mutation_audit!(conn, audit);
                         .bind::<BigInt,_>(new_revision).bind::<BigInt,_>(cancelled_at).bind::<BigInt,_>(rate_card_id),&mut *conn).await.map_err(persistence_error)?;
 let written = load_rate_card(conn, rate_card_id, cancelled_at).await?;
 let version = written.versions.iter().find(|version| version.id == version_id).ok_or(CatalogV2PersistenceError::Inconsistent)?;
-audit.require(OperationKind::RateCardVersionCancel, OperationTarget::RateCard { id: rate_card_id }, Some(new_revision))?;
-audit.require_summary(&(AuditSummary::Pricing { version_id: Some(OperationId::new(version_id).map_err(|_| CatalogV2PersistenceError::Inconsistent)?), factor_ppm: None, currency: Some(current.root.currency_code.clone()), effective_from: Some(version.effective_from) }))?;
-append_mutation_audit!(conn, audit);
+
+
+
                     Ok(())
                 })
         })).await

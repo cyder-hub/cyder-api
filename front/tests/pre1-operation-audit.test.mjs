@@ -3,21 +3,22 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { acceptAccountSubject, clearAccountSubject } from "../src/services/accountScope.ts";
 import { createOperationAuditState } from "../src/pages/operation-audit/operationAuditState.ts";
-import { auditRouteQuery, auditTimeRange, operationLabel, operationSummaryFields, operationTargetLocation, parseAuditRoute, phaseMeaning, targetLabel } from "../src/pages/operation-audit/operationAuditPresentation.ts";
-import { OPERATION_KINDS, OPERATION_PHASES, OPERATION_RESULTS, TARGET_KINDS } from "../src/services/types/operationAudit.ts";
+import { associationLabel, auditRouteQuery, auditTimeRange, batchCountLabel, FIELD_KEYS, SET_KEYS, financialRows, knownChanges, operationChangeRows, operationLabel, operationSetRows, operationTargetLocation, parseAuditRoute, resultMeaning, targetFilterLabel, targetLabel, versionRows } from "../src/pages/operation-audit/operationAuditPresentation.ts";
+import { OPERATION_KINDS, OPERATION_RESULTS, TARGET_KINDS, ITEM_OUTCOMES, FAILURE_REASONS, UNKNOWN_REASONS, POST_COMMIT_FAILURES, LIFECYCLE_CHANGES, SECRET_FIELDS, SECRET_ACTIONS, isAuditEntityId } from "../src/services/types/operationAudit.ts";
 import { mayEnterManagementRoute, permittedManagementItems } from "../src/router/management-permissions.ts";
 import { RouteName } from "../src/router/route-names.ts";
-
 const en = JSON.parse(readFileSync(new URL("../src/i18n/locales/en/messages.json", import.meta.url), "utf8"));
 const zh = JSON.parse(readFileSync(new URL("../src/i18n/locales/zh/messages.json", import.meta.url), "utf8"));
-const t = key => key.split(".").reduce((node, part) => node?.[part], en) ?? key;
+const t = (key, values = {}) => { let text = key.split(".").reduce((node, part) => node?.[part], en) ?? key; for (const [key, value] of Object.entries(values)) text = text.replaceAll(`{${key}}`, String(value)); return text; };
 const subject = (role = "admin", id = 1) => ({ user_id: id, username: "user_named_admin", nickname: "", role, is_enabled: true });
 const setup = (role = "admin", id = 1) => { clearAccountSubject(); acceptAccountSubject(subject(role, id)); };
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
-const choices = { actors: [{ user_id: 1, username: "frozen" }], actors_truncated: false, targets: [], targets_truncated: false, kinds: ["PROVIDER_CREATE"], phases: ["COMMITTED"], results: ["COMMITTED"] };
-const record = (id = 1) => ({ id, actor: { identity: { user_id: 1, username: "frozen" }, role: "admin" }, kind: "PROVIDER_CREATE", permission: "PROVIDER_MANAGEMENT", boundary: "DATABASE_MUTATION", target: { kind: "PROVIDER", id: 42 }, summary: { kind: "PROVIDER", is_enabled: true, channel: "OPENAI", credential_changed: false, balance_config_changed: false }, occurred_at: 100, revision: 1, links: { parent_operation_id: null, request_id: null }, schema_version: 1, denied: false, stages: [{ operation_id: id, sequence: 0, phase: "COMMITTED", result: "COMMITTED", occurred_at: 100, request_id: null }] });
-const page = (id = 1, cursor = null) => ({ items: [record(id)], total: 101, next_cursor: cursor });
-const dependencies = (overrides = {}) => ({ list: async () => page(), options: async () => choices, detail: async id => ({ record: record(id), children_count: 0 }), ...overrides });
+const association = (kind = "PROVIDER", id = "42", overrides = {}) => ({ target: { kind, id }, reference: { kind: "ROOT" }, name: "Current name", available: true, href: `/app/admin/provider/edit/${id}`, ...overrides });
+const choices = { actors: [{ user_id: "1", username: "Current operator" }], actors_truncated: false, targets: [], targets_truncated: false, kinds: ["PROVIDER_CREATE"], results: ["SUCCESS"] };
+const record = (id = "1") => ({ id: String(id), occurred_at: 100, actor_user_id: "1", actor_username: "Current operator", operation_kind: "PROVIDER_CREATE", result: "SUCCESS", target_kind: "PROVIDER", target_id: "42", target: association(), batch_counts: null, post_commit_failure_count: 0 });
+const detailPage = (id = "1") => ({ record: { ...record(id), detail_json: { schema_version: 1, content: { kind: "APPLIED", changes: { fields: [{ field: "NAME", change: { before: "before", after: "after" } }] } } } }, associations: [] });
+const page = (id = "1", cursor = null) => ({ items: [record(id)], total: 101, next_cursor: cursor });
+const dependencies = (overrides = {}) => ({ list: async () => page(), options: async () => choices, detail: async id => detailPage(id), ...overrides });
 
 test("operation audit entry uses fixed enabled roles even when a username says admin", () => {
   for (const role of ["admin", "manager", "user"]) {
@@ -32,15 +33,15 @@ test("ordinary and disabled accounts issue no operation requests", async () => {
   let count = 0;
   for (const enabled of [true, false]) {
     setup("user"); acceptAccountSubject({ ...subject("user"), is_enabled: enabled });
-    const state = createOperationAuditState(dependencies({ list: async () => { count++; return page(); }, options: async () => { count++; return choices; }, detail: async () => { count++; return { record: record(), children_count: 0 }; } }));
-    await state.refresh(); await state.openDetail(1); await state.applyFilters({ kind: "USER_CREATE" }); state.dispose();
+    const state = createOperationAuditState(dependencies({ list: async () => { count++; return page(); }, options: async () => { count++; return choices; }, detail: async () => { count++; return detailPage(); } }));
+    await state.refresh(); await state.openDetail("1"); await state.applyFilters({ kind: "USER_CREATE" }); state.dispose();
   }
   assert.equal(count, 0);
 });
 
 test("account conversion clears records, choices, detail, filters and cursor state synchronously", async () => {
-  setup(); const state = createOperationAuditState(dependencies({ list: async () => page(1, "opaque-next") }), { actor_user_id: 1, kind: "USER_CREATE" });
-  await state.refresh(); await state.openDetail(1); await state.nextPage();
+  setup(); const state = createOperationAuditState(dependencies({ list: async () => page(1, "opaque-next") }), { actor_user_id: "1", kind: "USER_CREATE" });
+  await state.refresh(); await state.openDetail("1"); await state.nextPage();
   assert.equal(state.pageIndex.value, 1);
   acceptAccountSubject(subject("manager", 1));
   assert.deepEqual(state.filters.value, {}); assert.deepEqual(state.page.value, { items: [], total: 0, next_cursor: null });
@@ -51,7 +52,7 @@ test("account conversion clears records, choices, detail, filters and cursor sta
 test("late successes and failures after account switching cannot refill any old page state", async () => {
   setup(); const list = deferred(), options = deferred(), detail = deferred(); const signals = [];
   const state = createOperationAuditState(dependencies({ list: (_q, s) => { signals.push(s); return list.promise; }, options: (_q, s) => { signals.push(s); return options.promise; }, detail: (_id, s) => { signals.push(s); return detail.promise; } }));
-  const pending = state.refresh(), pendingDetail = state.openDetail(1);
+  const pending = state.refresh(), pendingDetail = state.openDetail("1");
   acceptAccountSubject(subject("manager", 2)); assert.ok(signals.every(signal => signal.aborted));
   list.resolve(page()); options.resolve(choices); detail.reject(new Error("late detail transport failure"));
   await Promise.all([pending, pendingDetail]);
@@ -61,21 +62,21 @@ test("late successes and failures after account switching cannot refill any old 
 
 test("same account token refresh preserves filters and in-flight reads", async () => {
   setup("manager", 2); const response = deferred(); let signal;
-  const state = createOperationAuditState(dependencies({ list: (_q, s) => { signal = s; return response.promise; } }), { phase: "COMMITTED" });
+  const state = createOperationAuditState(dependencies({ list: (_q, s) => { signal = s; return response.promise; } }), { result: "SUCCESS" });
   const pending = state.loadList(); acceptAccountSubject({ ...subject("manager", 2), nickname: "new display name" });
   assert.equal(signal.aborted, false); response.resolve(page()); await pending;
-  assert.equal(state.page.value.items.length, 1); assert.equal(state.filters.value.phase, "COMMITTED"); state.dispose();
+  assert.equal(state.page.value.items.length, 1); assert.equal(state.filters.value.result, "SUCCESS"); state.dispose();
 });
 
 test("superseded filter and detail reads do not replace newer results or their loading state", async () => {
   setup(); const first = deferred(), second = deferred(), oldDetail = deferred(), newDetail = deferred(); let lists = 0, details = 0;
   const state = createOperationAuditState(dependencies({ list: () => (++lists === 1 ? first : second).promise, detail: () => (++details === 1 ? oldDetail : newDetail).promise }));
   const a = state.loadList(), b = state.applyFilters({ kind: "MODEL_CREATE" });
-  const c = state.openDetail(1), d = state.openDetail(2);
-  first.reject(new Error("old failure")); oldDetail.resolve({ record: record(1), children_count: 2 }); await Promise.all([a, c]);
+  const c = state.openDetail("1"), d = state.openDetail("2");
+  first.reject(new Error("old failure")); oldDetail.resolve(detailPage("1")); await Promise.all([a, c]);
   assert.equal(state.loading.value, true); assert.equal(state.error.value, false); assert.equal(state.detailLoading.value, true); assert.equal(state.detail.value, null);
-  second.resolve(page(2)); newDetail.resolve({ record: record(2), children_count: 0 }); await Promise.all([b, d]);
-  assert.equal(state.page.value.items[0].id, 2); assert.equal(state.detail.value.record.id, 2); state.dispose();
+  second.resolve(page(2)); newDetail.resolve(detailPage("2")); await Promise.all([b, d]);
+  assert.equal(state.page.value.items[0].id, "2"); assert.equal(state.detail.value.record.id, "2"); state.dispose();
 });
 
 test("cursor navigation uses returned opaque cursors and filters restart at the first page", async () => {
@@ -85,7 +86,7 @@ test("cursor navigation uses returned opaque cursors and filters restart at the 
   await state.previousPage(); assert.equal(queries.at(-1).cursor, "cursor-1");
   await state.applyFilters({ from_ms: 300, kind: "MODEL_CREATE" });
   assert.equal(queries.at(-1).cursor, undefined); assert.equal(queries.at(-1).limit, 50); assert.equal(state.pageIndex.value, 0);
-  assert.deepEqual(scopes.at(-1), { from_ms: 300, to_ms: undefined, parent_operation_id: undefined, request_id: undefined }); state.dispose();
+  assert.deepEqual(scopes.at(-1), { from_ms: 300, kind: "MODEL_CREATE" }); state.dispose();
 });
 
 test("empty and failed reads clear old records and can be retried without changing business state", async () => {
@@ -99,77 +100,113 @@ test("empty and failed reads clear old records and can be retried without changi
 test("closing or disposing the page prevents late detail and list callbacks", async () => {
   setup(); const detail = deferred(), list = deferred();
   const state = createOperationAuditState(dependencies({ detail: () => detail.promise, list: () => list.promise }));
-  const a = state.openDetail(1), b = state.loadList(); state.closeDetail(); state.dispose();
-  detail.resolve({ record: record(), children_count: 0 }); list.resolve(page()); await Promise.all([a, b]);
+  const a = state.openDetail("1"), b = state.loadList(); state.closeDetail(); state.dispose();
+  detail.resolve(detailPage()); list.resolve(page()); await Promise.all([a, b]);
   assert.equal(state.detail.value, null); assert.equal(state.page.value.items.length, 0); assert.equal(state.loading.value, false);
 });
 
-test("closed operation enums and stage meanings have labels in both locales", () => {
-  for (const locale of [en, zh]) {
-    for (const [category, values] of [["kinds", OPERATION_KINDS], ["targets", [...TARGET_KINDS, "UNRESOLVED"]], ["phases", OPERATION_PHASES], ["results", OPERATION_RESULTS], ["meanings", OPERATION_PHASES]]) {
-      for (const value of values) assert.equal(typeof locale.operationAudit[category][value], "string", `${category}.${value}`);
-    }
-  }
+
+test("closed result categories and selected changes have labels in both locales", () => {
+  const groups = { kinds: OPERATION_KINDS, targets: TARGET_KINDS, results: OPERATION_RESULTS, meanings: OPERATION_RESULTS, outcomes: ITEM_OUTCOMES, failures: FAILURE_REASONS, unknown: UNKNOWN_REASONS, postCommit: POST_COMMIT_FAILURES, lifecycle: LIFECYCLE_CHANGES, secretFields: SECRET_FIELDS, secretActions: SECRET_ACTIONS, fields: FIELD_KEYS, sets: SET_KEYS };
+  for (const locale of [en, zh]) for (const [category, values] of Object.entries(groups)) for (const value of values) assert.equal(typeof locale.operationAudit[category][value], "string", `${category}.${value}`);
   assert.equal(operationLabel("kinds", "SECRET_CUSTOM_TEXT", t), en.operationAudit.unavailable);
-  assert.equal(phaseMeaning("future_phase", t), en.operationAudit.unavailable);
-  assert.match(phaseMeaning("COMMITTED", t), /Runtime publication is recorded separately/);
-  assert.match(phaseMeaning("COMMITTED_SYNC_FAILED", t), /database change is saved/i);
-  assert.match(phaseMeaning("READ_STARTED", t), /Completion has not been recorded/);
-  assert.match(phaseMeaning("READ_COMPLETED", t), /does not prove client delivery/);
-  assert.match(phaseMeaning("UNKNOWN", t), /does not replay/);
+  assert.equal(resultMeaning("future-result", t), en.operationAudit.unavailable);
+  for (const obsolete of ["phases", "stages", "parent", "children", "artifacts"]) assert.equal(en.operationAudit[obsolete], undefined);
+  assert.ok(OPERATION_KINDS.includes("USER_PLAN_ENABLE"));
+  for (const excluded of ["PROVIDER_CHECK", "ARTIFACT_READ", "SELF_PASSWORD_CHANGE", "MODEL_BATCH_COMMAND", "FX_REFRESH"]) assert.ok(!OPERATION_KINDS.includes(excluded));
 });
 
-test("safe summaries retain exact large monetary and FX values and omit injected secret fields", () => {
-  const wallet = operationSummaryFields({ kind: "WALLET", operation_id: "ignored", operation: "DEDUCT", requested_amount_picos: "9223372036854775807", amount_picos: "-9223372036854775807", currency: "USD", api_key: "never-render", reason: "never-render" }, t, "en-US");
-  assert.equal(wallet.find(field => field.label === "Applied change").value, "USD -9223372.036854775807");
-  assert.ok(!JSON.stringify(wallet).includes("never-render"));
-  const provider = operationSummaryFields({ ...record().summary, channel: "UNKNOWN_FUTURE_CHANNEL" }, t, "en-US");
-  assert.equal(provider.find(field => field.label === "Channel").value, en.operationAudit.unavailable);
-  const fx = operationSummaryFields({ kind: "FX", base_currency: "USD", quote_currency: "CNY", rate_numerator: "9223372036854775807", rate_denominator: "9223372036854775806", automatic_enabled: null }, t, "en-US");
-  assert.equal(fx.find(field => field.label === "Exact rate").value, "9223372036854775807 / 9223372036854775806");
-  assert.deepEqual(operationSummaryFields({ kind: "EXECUTION", body: "never-render" }, t, "en-US"), []);
+test("result labels distinguish all Noop, partial, unknown and applied post-commit failures", () => {
+  assert.match(batchCountLabel({ modified: 0, noop: 7, failed: 0, unknown: 0 }, t), /Confirmed changes 0.*Unchanged 7/);
+  assert.match(batchCountLabel({ modified: 1, noop: 1, failed: 1, unknown: 1 }, t), /Confirmed changes 1.*Unchanged 1.*Failed 1.*Unknown 1/);
+  assert.doesNotMatch(batchCountLabel({ modified: 0, noop: 7, failed: 0, unknown: 0 }, t), /Failed|Unknown/);
+  assert.match(resultMeaning("PARTIAL", t), /including unchanged/);
+  assert.match(resultMeaning("UNKNOWN", t), /not counted as confirmed changes/);
+  assert.match(operationLabel("postCommit", "CACHE_SYNCHRONIZATION_FAILED", t), /Changes saved/);
+  assert.equal(knownChanges({ kind: "APPLIED", changes: { fields: [] } }).fields.length, 0);
+  assert.equal(knownChanges({ kind: "SECRET_RELEASED" }), null);
+  assert.deepEqual(knownChanges({ outcome: "UNKNOWN", known_changes: { lifecycle: ["CREATED"] } }), { lifecycle: ["CREATED"] });
 });
 
-test("resource links follow current route permissions and SELF ownership", () => {
-  const user = { ...record(), permission: "USER_MANAGEMENT", target: { kind: "USER", id: 2 } };
+test("selected old/new fields, lifecycle and secret actions omit injected secret or DTO properties", () => {
+  const changes = { fields: [
+    { field: "NAME", change: { before: "Old name", after: "New name" }, api_key: "never-render" },
+    { field: "ENABLED", change: { before: true, after: false } },
+    { field: "KEY_EXPIRES_AT", change: { before: 0, after: null } },
+    { field: "DESCRIPTION_EDITED", description: "never-render" },
+    { field: "PASSWORD_RAW", change: { before: "never-render", after: "never-render" } },
+  ], lifecycle: ["SESSIONS_INVALIDATED"], secrets: [{ field: "USER_PASSWORD", action: "REPLACED", password: "never-render" }], password: "never-render" };
+  const rows = operationChangeRows(changes, [], t, "en-US");
+  assert.deepEqual(rows[0], { label: "Name", before: "Old name", after: "New name" });
+  assert.deepEqual(rows[1], { label: "Enabled", before: "Yes", after: "No" });
+  assert.equal(rows[2].after, "None"); assert.ok(rows[2].before.includes("1970"));
+  assert.ok(rows.some(row => row.value === "Browser sessions invalidated"));
+  assert.ok(rows.some(row => row.label === "Password" && row.value === "Replaced"));
+  assert.ok(!JSON.stringify(rows).includes("never-render"));
+});
+
+test("set changes select only capabilities, Group IDs and explicit rule targets", () => {
+  const values = [association("USER_GROUP", "7", { name: "Current Group", href: "/app/admin/user-groups" })];
+  const rows = operationSetRows({ sets: [
+    { field: "MODEL_CAPABILITIES", change: { added: ["CONVERSATION"], removed: ["future-capability"] } },
+    { field: "USER_GROUPS", change: { added: ["7"], removed: ["8"] } },
+    { field: "GROUP_RULES", change: { added: [{ effect: "DENY", target: { kind: "PHYSICAL_MODEL", id: "10" } }], removed: [] } },
+    { field: "RAW_HEADERS", change: { added: ["never-render"], removed: [] } },
+  ] }, values, t);
+  assert.equal(rows.length, 3); assert.deepEqual(rows[0].added, ["Conversation"]); assert.deepEqual(rows[0].removed, ["Unavailable"]);
+  assert.ok(rows[1].added[0].includes("Current Group")); assert.ok(rows[1].removed[0].includes("#8") && rows[1].removed[0].includes("Unavailable"));
+  assert.ok(rows[2].added[0].includes("Deny") && rows[2].added[0].includes("#10")); assert.ok(!JSON.stringify(rows).includes("never-render"));
+});
+
+test("versions resolve exact ID, owner and billing scene without current-name fallback", () => {
+  const target = { kind: "PHYSICAL_MODEL", id: "10" }, kind = { kind: "PHYSICAL_MODEL" };
+  const values = [association("PHYSICAL_MODEL", "10", { name: "Current renamed model" }), association("PHYSICAL_MODEL", "10", { reference: { kind: "VERSION", version_kind: kind, id: "11" }, name: "Exact historical name", href: null }), association("PHYSICAL_MODEL", "99", { reference: { kind: "VERSION", version_kind: kind, id: "12" }, name: "Wrong owner", href: null }), association("PHYSICAL_MODEL", "10", { reference: { kind: "VERSION", version_kind: { kind: "MODEL_BILLING_PROFILE", scene: "EMBEDDING" }, id: "31" }, name: null, href: null })];
+  const rows = versionRows(target, [{ change: "ADVANCED", version_kind: kind, before: "12", after: "11" }, { change: "RETAINED", version_kind: { kind: "MODEL_BILLING_PROFILE", scene: "CONVERSATION" }, id: "31" }], values, t);
+  assert.equal(rows[0].before, "#12 · Unavailable"); assert.equal(rows[0].after, "#11 · Exact historical name"); assert.equal(rows[1].value, "#31 · Unavailable");
+  assert.ok(!JSON.stringify(rows).includes("Current renamed") && !JSON.stringify(rows).includes("Wrong owner"));
+});
+
+test("financial references retain exact IDs and unavailable markers without copied amounts or notes", () => {
+  const id = "9223372036854775807", target = { kind: "USER_WALLET", id: "7" };
+  const ref = { kind: "WALLET_ADJUSTMENT", adjustment_receipt_id: "00000000-0000-4000-8000-000000000111", transaction_id: id, amount_picos: "never-render", reason: "never-render" };
+  const rows = financialRows([ref], t, target, []);
+  assert.equal(rows[1].value, `#${id} · Unavailable`); assert.ok(rows[0].value.includes(ref.adjustment_receipt_id)); assert.ok(!JSON.stringify(rows).includes("never-render"));
+  assert.equal(financialRows([{ kind: "MANUAL_FX", fact_id: id }], t)[0].value, `#${id}`);
+  assert.equal(financialRows([{ kind: "PLAN_GRANT", cycle_id: id, transaction_id: null }], t).length, 1);
+});
+
+test("resource links require current permission, resolved availability and an exact fixed root route", () => {
+  const user = association("USER", "2", { href: "/app/admin/user/2" });
   assert.equal(operationTargetLocation(user, subject("manager", 2)), null);
-  assert.deepEqual(operationTargetLocation(user, subject()), { name: RouteName.UserDetail, params: { id: 2 } });
-  const self = { ...user, permission: "SELF_PASSWORD" };
-  assert.deepEqual(operationTargetLocation(self, subject("manager", 2)), { name: RouteName.AccountProfile });
-  assert.equal(operationTargetLocation(self, { ...subject("manager", 2), is_enabled: false }), null);
-  assert.equal(operationTargetLocation(self, subject("manager", 3)), null);
-  assert.deepEqual(operationTargetLocation(record(), subject("manager", 2)), { name: RouteName.ProviderEdit, params: { id: 42 } });
-  assert.equal(operationTargetLocation(record(), subject("user")), null);
-  assert.equal(operationTargetLocation({ ...record(), target: { kind: "UNRESOLVED", target_kind: "PROVIDER", requested_id: 42 } }, subject()), null);
-  assert.deepEqual(operationTargetLocation({ ...user, kind: "USER_GROUP_MEMBERS_REPLACE", permission: "GROUP_MANAGEMENT" }, subject("manager", 2)), { name: RouteName.UserGroups });
+  assert.equal(operationTargetLocation(user, subject()), "/admin/user/2");
+  assert.equal(operationTargetLocation(association(), subject("manager")), "/admin/provider/edit/42");
+  for (const identity of [subject("user"), { ...subject(), is_enabled: false }, null]) assert.equal(operationTargetLocation(association(), identity), null);
+  for (const href of ["https://attacker.invalid/", "/app/admin/user/2", "/app/admin/provider/edit/43", "/app/admin/provider/edit/42?secret=x"]) assert.equal(operationTargetLocation(association("PROVIDER", "42", { href }), subject()), null);
+  assert.equal(operationTargetLocation(association("PROVIDER", "42", { available: false }), subject()), null);
+  assert.equal(operationTargetLocation(association("PROVIDER", "42", { reference: { kind: "VERSION", version_kind: { kind: "PROVIDER" }, id: "11" } }), subject()), null);
+  assert.equal(operationTargetLocation(association("USER_KEY", "50", { href: "/app/admin/user/7" }), subject("manager")), null);
+  assert.equal(operationTargetLocation(association("USER_KEY", "50", { href: "/app/admin/user/7" }), subject()), "/admin/user/7");
+  assert.ok(associationLabel(association("USER", "7", { available: false, name: "must-not-be-used", href: null }), t).includes("#7 · Unavailable"));
 });
 
-test("shared route filters use absolute ranges and reject malformed identities and unclosed enums", () => {
-  const input = { from_ms: 100, to_ms: 200, actor_user_id: 2, kind: "MODEL_CREATE", parent_operation_id: 123, request_id: "df166ad4-d43d-4ae5-a0f9-a88edb7d494e" };
-  assert.deepEqual(parseAuditRoute(auditRouteQuery(input, 42)), { filters: input, selectedId: 42 });
-  assert.deepEqual(parseAuditRoute({ kind: "secret", actor_user_id: "9007199254740993", target: "https://secret", operation_id: "-1", request_id: "not-uuid", from_ms: "200", to_ms: "100" }), { filters: {}, selectedId: undefined });
-  assert.equal(auditTimeRange("bad-date", ""), null); assert.equal(auditTimeRange("2026-10-03T12:00", "2026-10-03T11:00"), null);
-  assert.deepEqual(auditTimeRange("", ""), { from_ms: undefined, to_ms: undefined });
+test("route and request identities preserve signed-i64 decimal strings above JavaScript precision", async () => {
+  const max = "9223372036854775807", unsafeNumber = "9007199254740993";
+  assert.ok(isAuditEntityId(max) && isAuditEntityId(unsafeNumber));
+  for (const invalid of [1, "0", "-1", "01", "1e3", "9223372036854775808", "never-render"]) assert.equal(isAuditEntityId(invalid), false);
+  const filters = { from_ms: 100, to_ms: 200, actor_user_id: unsafeNumber, kind: "MODEL_CREATE", result: "UNKNOWN" };
+  assert.deepEqual(parseAuditRoute(auditRouteQuery(filters, max)), { filters, selectedId: max });
+  assert.deepEqual(parseAuditRoute({ phase: "COMMITTED", parent_operation_id: "1", request_id: "ignored", actor_role: "admin", kind: "PROVIDER_CHECK", target: "https://secret", operation_id: "01" }), { filters: {}, selectedId: undefined });
+  setup(); let requested; const state = createOperationAuditState(dependencies({ detail: async id => { requested = id; return detailPage(id); } })); await state.openDetail(max); assert.equal(requested, max); assert.equal(state.detail.value.record.id, max); state.dispose();
+  assert.equal(auditTimeRange("bad-date", ""), null); assert.equal(auditTimeRange("2026-10-03T12:00", "2026-10-03T11:00"), null); assert.deepEqual(auditTimeRange("", ""), { from_ms: undefined, to_ms: undefined });
   assert.equal(auditTimeRange("2026-10-03T11:00", "2026-10-03T12:00").to_ms - auditTimeRange("2026-10-03T11:00", "2026-10-03T12:00").from_ms, 3_600_000);
 });
 
-
-test("wallet and plan histories keep old identities while current targets link by User", () => {
-  for (const kind of ["USER_WALLET", "USER_PLAN"]) {
-    for (const id of [undefined, 902]) {
-      const target = { kind, user_id: 42, ...(id === undefined ? {} : { id }) };
-      const label = targetLabel(target, t);
-      assert.ok(label.includes("#42"));
-      assert.equal(label.includes("#902"), id !== undefined);
-      assert.ok(!label.includes("undefined"));
-      const item = { ...record(), permission: "WALLET_MANAGEMENT", target };
-      assert.deepEqual(operationTargetLocation(item, subject()), { name: RouteName.UserDetail, params: { id: 42 } });
-      assert.equal(operationTargetLocation(item, subject("manager")), null);
-    }
+test("an active target filter stays identifiable with empty options and never displays encoded or retired payloads", () => {
+  const encoded = Buffer.from(JSON.stringify({ kind: "PHYSICAL_MODEL", id: "9223372036854775807" })).toString("base64url");
+  assert.equal(targetFilterLabel(encoded, [], t), "Physical model #9223372036854775807");
+  const value = association("PHYSICAL_MODEL", "9223372036854775807", { name: "Current model", href: null });
+  assert.ok(targetFilterLabel(encoded, [{ value: encoded, association: value }], t).includes("Current model"));
+  for (const bad of [{ kind: "PHYSICAL_MODEL", id: 42 }, { kind: "USER_WALLET", user_id: "7", id: "8" }, { kind: "FX", id: "8" }, { kind: "OPERATIONS_EVENT", id: "1" }]) {
+    assert.equal(targetFilterLabel(Buffer.from(JSON.stringify(bad)).toString("base64url"), [], t), "Unavailable");
   }
-  const oldFx = operationSummaryFields({ kind: "FX", base_currency: "EUR", quote_currency: "JPY", rate_numerator: "161", rate_denominator: "1", automatic_enabled: null }, t, "en-US");
-  assert.ok(oldFx.some(field => field.value === "EUR"));
-  assert.ok(oldFx.some(field => field.value === "JPY"));
-  const cleared = { ...record(), target: { kind: "REQUEST_ARTIFACT", request_id: "df166ad4-d43d-4ae5-a0f9-a88edb7d494e", artifact_kind: "UPSTREAM_RESPONSE" } };
-  assert.deepEqual(operationTargetLocation(cleared, subject("manager")), { name: RouteName.Record, query: { request_id: cleared.target.request_id, record_tab: "overview" } });
 });

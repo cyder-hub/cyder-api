@@ -198,10 +198,6 @@ name = "pre1_user_roles"
 path = "tests/pre1_user_roles.rs"
 
 [[test]]
-name = "pre1_operations_notifications"
-path = "tests/pre1_operations_notifications.rs"
-
-[[test]]
 name = "facts_only_baseline"
 path = "tests/facts_only_baseline.rs"
 
@@ -347,4 +343,19 @@ required-features = ["test-support"]
 [[test]]
 name = "phase2_compatibility"
 path = "tests/phase2_compatibility.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "database_refactor_phase3_migration"
+path = "tests/database_refactor_phase3_migration.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase3_operation_records"
+path = "tests/phase3_operation_records.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "phase3_requests"
+path = "tests/phase3_requests.rs"
 required-features = ["test-support"]

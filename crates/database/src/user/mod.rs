@@ -2,11 +2,6 @@
 
 use std::str::FromStr;
 
-use crate::operation_audit::{
-    DatabaseMutationAudit,
-    mutation::{MutationAudit, append_mutation_audit},
-};
-use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
 use cyder_domain::{
     credit::{
         AccountCurrency, CreditAmountError, CreditBalanceProjection, CreditLedgerError,
@@ -45,14 +40,12 @@ pub mod self_credit;
 pub mod v2;
 mod wallet;
 pub use key::{
-    CreateUserKeyInput, UpdateUserKeyInput, UserKeyPage, UserKeyRepository, UserKeySnapshot,
+    CreateUserKeyInput, PersonalKeySession, UpdateUserKeyInput, UserKeyPage, UserKeyRepository,
+    UserKeySnapshot,
 };
 pub use request::{UserRequestAttribution, UserResourceCounts};
 pub use search::{UserSearch, UserSearchPage};
-pub use wallet::{
-    AuditedUserWalletAdjustmentResult, UserWalletAdjustmentInput, UserWalletAdjustmentResult,
-    UserWalletRepository,
-};
+pub use wallet::{UserWalletAdjustmentInput, UserWalletAdjustmentResult, UserWalletRepository};
 
 pub struct UserRepository;
 
@@ -487,7 +480,6 @@ impl UserRepository {
             .await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn update(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -495,20 +487,11 @@ impl UserRepository {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(
-            database,
-            user_id,
-            expected_revision,
-            now,
-            draft,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::update_internal(database, user_id, expected_revision, now, draft).await
     }
 
     /// Use for production disable operations so the policy write, credential
     /// epoch rotation, and session revocation commit together.
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_with_auth_revocation(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -516,36 +499,7 @@ impl UserRepository {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(
-            database,
-            user_id,
-            expected_revision,
-            now,
-            draft,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn update_authenticated_audited(
-        database: &DatabaseRuntime,
-        user_id: i64,
-        expected_revision: i64,
-        now: i64,
-        draft: UserUpdateDraft,
-        server_timezone: chrono_tz::Tz,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal_in_timezone(
-            database,
-            user_id,
-            expected_revision,
-            now,
-            draft,
-            MutationAudit::Required(audit),
-            Some(server_timezone),
-        )
-        .await
+        Self::update_internal(database, user_id, expected_revision, now, draft).await
     }
 
     pub(crate) async fn update_internal(
@@ -554,20 +508,10 @@ impl UserRepository {
         expected_revision: i64,
         now_ms: i64,
         draft: UserUpdateDraft,
-        audit: MutationAudit,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal_in_timezone(
-            database,
-            user_id,
-            expected_revision,
-            now_ms,
-            draft,
-            audit,
-            None,
-        )
-        .await
+        Self::update_internal_in_timezone(database, user_id, expected_revision, now_ms, draft, None)
+            .await
     }
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn update_in_timezone(
         database: &DatabaseRuntime,
         user_id: i64,
@@ -582,7 +526,6 @@ impl UserRepository {
             expected_revision,
             now_ms,
             draft,
-            MutationAudit::HistoricalFixture,
             Some(timezone),
         )
         .await
@@ -593,7 +536,6 @@ impl UserRepository {
         expected_revision: i64,
         now_ms: i64,
         draft: UserUpdateDraft,
-        audit: MutationAudit,
         server_timezone: Option<chrono_tz::Tz>,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
         if user_id <= 0 {
@@ -643,10 +585,9 @@ impl UserRepository {
                 if user.is_enabled()!=state.is_enabled {
                     crate::credit_replenishment::v2::transaction::coordinate_user_state!(conn,backend,generator,user_id,state.is_enabled,now_ms,server_timezone)?;
                 }
-                audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
-                audit.require_summary(&AuditSummary::User { is_enabled: Some(state.is_enabled), role: None,
-                    limits_changed: prior_policy.governance() != policy.governance(), credential_revision: None })?;
-                append_mutation_audit!(conn, audit);
+
+
+
                 Ok(UserUpdateResult { user: next, admission_policy: policy, changed: true, reenabled })
             })
         })).await

@@ -47,6 +47,25 @@ pub struct UserMembership {
     pub group_ids: Vec<i64>,
 }
 
+/// Actual values adopted by one committed Group command, including its setting cascade.
+pub struct GroupUpdateCommit {
+    pub before: Option<UserGroup>,
+    pub after: UserGroup,
+    pub default_cleared: bool,
+}
+pub struct GroupDeleteCommit {
+    pub state: UserGroupState,
+    pub default_cleared: bool,
+}
+pub struct DefaultGroupCommit {
+    pub before: cyder_domain::system_setting::DefaultGroupSetting,
+    pub after: cyder_domain::system_setting::DefaultGroupSetting,
+}
+pub struct MembershipCommit {
+    pub before: UserMembership,
+    pub after: UserMembership,
+}
+
 #[derive(Debug, Error)]
 pub enum UserGroupRepositoryError {
     #[error("invalid group: {0}")]

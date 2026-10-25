@@ -67,6 +67,7 @@ async fn user_scheduler_startup_processes_only_current_cycle_for_both_modes() {
         user(&db, id, 0, true, at).await;
         plan(&db, id, mode, at + 1).await;
     }
+    assert_no_management_records(&db);
     let publisher = Arc::new(RecordingPublisher::default());
     let worker =
         UserCreditReplenishmentService::new(db.runtime(), chrono_tz::UTC, publisher.clone());
@@ -84,11 +85,13 @@ async fn user_scheduler_startup_processes_only_current_cycle_for_both_modes() {
         Wallets::get(&db, 102).await.unwrap().amounts().available(),
         1_000_000
     );
+    assert_no_management_records(&db);
     let restart = worker.recover_startup(now + 1).await.unwrap();
     assert_eq!(restart.due_plan_count, 0);
     assert_eq!(restart.cycle_count, 0);
     assert!(worker.tick(-1).await.is_err());
     assert!(worker.recover_startup(-1).await.is_err());
+    assert_no_management_records(&db);
     db.runtime().close_and_drain().await;
 }
 #[tokio::test]
@@ -437,52 +440,16 @@ async fn phase1_reset_plans_stay_disabled_until_manual_enable_and_keep_both_mode
 
 #[tokio::test]
 async fn configured_user_governance_restores_in_server_timezone_before_grant() {
-    use crate::service::{
-        operation_audit::{OperationAuditService, VerifiedOperationActor},
-        runtime::user_governance::UserGovernanceService,
-    };
-    use cyder_database::user_auth::AuthRequestContext;
-    use cyder_domain::{
-        operation_audit::{AuditSummary, OperationKind, OperationLinks, OperationTarget},
-        user::{UserOperation, UserRole, UserUpdateDraft, Username},
-    };
+    use crate::service::runtime::user_governance::UserGovernanceService;
+    use cyder_domain::user::UserUpdateDraft;
     let db = TestDatabase::new_sqlite_default("phase2-worker-governance-timezone.sqlite").await;
     let at = chrono::Utc::now().timestamp_millis() - 3 * 86_400_000;
     user(&db, 101, 0, false, at).await;
     plan(&db, 101, Mode::FixedGrant, at + 1).await;
     let governance =
         UserGovernanceService::new_memory(db.runtime()).with_timezone(chrono_tz::Asia::Shanghai);
-    let actor = VerifiedOperationActor::from_test_context(
-        &AuthRequestContext {
-            user_id: 7,
-            username: Username::parse("operator").unwrap(),
-            nickname: "Operator".into(),
-            role: UserRole::Admin,
-            session_id: 8,
-            credential_epoch: uuid::Uuid::new_v4().to_string(),
-        },
-        UserOperation::UserManagement,
-    )
-    .unwrap();
-    let audit_service = OperationAuditService::new(db.runtime());
-    let operation = audit_service
-        .prepare(
-            &actor,
-            OperationKind::UserUpdate,
-            OperationTarget::User { id: 101 },
-            AuditSummary::User {
-                is_enabled: Some(true),
-                role: None,
-                limits_changed: false,
-                credential_revision: None,
-            },
-            Some(1),
-            OperationLinks::default(),
-        )
-        .unwrap();
-    let audit = cyder_database::operation_audit::DatabaseMutationAudit::new(operation).unwrap();
     governance
-        .update_user_audited(
+        .update_user(
             101,
             0,
             at + 2,
@@ -493,7 +460,6 @@ async fn configured_user_governance_restores_in_server_timezone_before_grant() {
                 max_concurrent_requests: None,
                 expected_policy_revision: 0,
             },
-            audit,
         )
         .await
         .unwrap();
@@ -505,4 +471,21 @@ async fn configured_user_governance_restores_in_server_timezone_before_grant() {
     assert_eq!(wallet.amounts().available(), 0);
     assert_eq!(wallet.revision(), 0);
     db.runtime().close_and_drain().await;
+}
+
+fn assert_no_management_records(db: &TestDatabase) {
+    use diesel::{QueryableByName, sql_types::BigInt};
+    #[derive(QueryableByName)]
+    struct Count {
+        #[diesel(sql_type=BigInt)]
+        value: i64,
+    }
+    let rows = cyder_database::test_support::SqliteFixtureConnection::connect(db.database_url())
+        .unwrap()
+        .load::<Count>("SELECT COUNT(*) AS value FROM operation_audit")
+        .unwrap();
+    assert_eq!(
+        rows[0].value, 0,
+        "automatic startup/due posting is not a management command"
+    );
 }

@@ -713,7 +713,7 @@ mod tests {
         let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL URL");
         TestDatabase::reset_dedicated_postgres17_schema(
             &url,
-            "cyder_home_usage_accounting_test",
+            cyder_database::test_support::phase2_source28_postgres::DATABASE,
             "postgres",
         );
         let database = TestDatabase::new_postgres(&url).await;

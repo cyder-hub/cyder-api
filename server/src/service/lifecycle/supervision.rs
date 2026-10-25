@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::{Notify, watch};
 
-pub(crate) const TASK_COUNT: usize = 12;
+pub(crate) const TASK_COUNT: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskPolicy {
@@ -150,8 +150,6 @@ define_task_catalog! {
     CreditReplenishment => ("credit_replenishment", Degradable),
     CreditRuntimeReconciliation => ("credit_runtime_reconciliation", Degradable),
     ManagerSessionCleanup => ("manager_session_cleanup", Degradable),
-    OpsEventEvaluation => ("ops_event_evaluation", Degradable),
-    OpsNotificationDelivery => ("ops_notification_delivery", Degradable),
     PerformanceLogWriter => ("performance_log_writer", Degradable),
 }
 
@@ -1082,8 +1080,6 @@ mod tests {
             ("credit_replenishment", "DEGRADABLE"),
             ("credit_runtime_reconciliation", "DEGRADABLE"),
             ("manager_session_cleanup", "DEGRADABLE"),
-            ("ops_event_evaluation", "DEGRADABLE"),
-            ("ops_notification_delivery", "DEGRADABLE"),
             ("performance_log_writer", "DEGRADABLE"),
         ];
 
@@ -1206,7 +1202,7 @@ mod tests {
     #[test]
     fn serviceable_states_produce_a_conserved_summary() {
         let mut catalog = TaskRuntimeCatalog::new(|_| true);
-        let states = [
+        let states: [TaskState; TASK_COUNT] = [
             TaskState::Disabled,
             TaskState::Running,
             TaskState::Running,
@@ -1217,8 +1213,6 @@ mod tests {
             TaskState::Stopping,
             TaskState::Stopping,
             TaskState::Stopped,
-            TaskState::Stopped,
-            TaskState::Running,
         ];
         for (task_id, state) in TaskId::ALL.into_iter().zip(states) {
             catalog.task_mut(task_id).set_state(state);
@@ -1227,11 +1221,11 @@ mod tests {
         let summary = catalog.snapshot(10).summary.expect("no task is STARTING");
         assert_eq!(summary.total, TASK_COUNT);
         assert_eq!(summary.disabled, 1);
-        assert_eq!(summary.running, 3);
+        assert_eq!(summary.running, 2);
         assert_eq!(summary.degraded, 2);
         assert_eq!(summary.failed, 2);
         assert_eq!(summary.stopping, 2);
-        assert_eq!(summary.stopped, 2);
+        assert_eq!(summary.stopped, 1);
         assert_eq!(summary.classified(), TASK_COUNT);
     }
 
@@ -1659,8 +1653,6 @@ mod tests {
             TaskId::CreditReplenishment,
             TaskId::CreditRuntimeReconciliation,
             TaskId::ManagerSessionCleanup,
-            TaskId::OpsEventEvaluation,
-            TaskId::OpsNotificationDelivery,
         ];
         for task_id in task_ids {
             let supervisor = TaskSupervisor::with_clock(Arc::new(TestClock::new(50)));
@@ -1701,8 +1693,6 @@ mod tests {
             TaskId::CreditReplenishment,
             TaskId::CreditRuntimeReconciliation,
             TaskId::ManagerSessionCleanup,
-            TaskId::OpsEventEvaluation,
-            TaskId::OpsNotificationDelivery,
         ];
         for task_id in task_ids {
             for (category, spawn) in [

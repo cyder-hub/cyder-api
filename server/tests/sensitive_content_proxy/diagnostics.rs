@@ -84,10 +84,18 @@ pub(super) async fn verify(
     assert_eq!(summary.input().policy_revision, Some(*revision));
     assert_eq!(summary.input().replacements, 0);
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
-    let count = diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_record r JOIN request_diagnostic_context d ON d.request_record_id=r.record_id WHERE r.request_id='{}' AND r.user_id={user}", ids[0].as_str().unwrap()))
+    let count = diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.request_id='{}' AND r.user_id={user} AND r.api_key_id={key} AND r.request_source='ADMIN_DIAGNOSTIC' AND d.record_format_version=23", ids[0].as_str().unwrap()))
         .get_result::<CountRow>(&mut connection).unwrap().value;
     assert_eq!(
         count, 1,
-        "diagnostic context and protection must share one committed request"
+        "native diagnostic identity and protection must share one committed request"
+    );
+    assert_eq!(
+        diesel::sql_query("SELECT COUNT(*) AS value FROM sqlite_schema WHERE type='table' AND name='request_diagnostic_context'")
+            .get_result::<CountRow>(&mut connection)
+            .unwrap()
+            .value,
+        0,
+        "formal protection does not recreate persistent diagnostic context"
     );
 }

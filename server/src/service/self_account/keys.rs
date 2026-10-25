@@ -95,10 +95,12 @@ impl From<UserKeyCommandError> for SelfKeyError {
             UserKeyCommandError::Persistence(PersistenceError::NotFound(_)) => {
                 SelfAccountError::NotFound.into()
             }
+            UserKeyCommandError::PermissionDenied => {
+                SelfAccountError::Session(crate::service::auth::UserSessionError::Forbidden).into()
+            }
             UserKeyCommandError::Repository(_)
             | UserKeyCommandError::Policy(_)
-            | UserKeyCommandError::Persistence(_)
-            | UserKeyCommandError::Audit(_) => Self::Unavailable,
+            | UserKeyCommandError::Persistence(_) => Self::Unavailable,
         }
     }
 }

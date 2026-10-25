@@ -4,6 +4,7 @@ import type {
   DownstreamProtocol,
   RequestOperation,
   RequestRecordStatus,
+  RequestTransformStatus,
   RequestErrorCode,
   RequestMoneyMetric,
   ResponseVisibility,
@@ -28,6 +29,8 @@ export interface RecordFilters {
   source: AllValue | OperationsTrafficSource;
   failure_category: AllValue | OperationsFailureCategory;
   request_source: AllValue | "STANDARD" | "ADMIN_DIAGNOSTIC";
+  request_transform_status: AllValue | RequestTransformStatus;
+  response_transform_status: AllValue | RequestTransformStatus;
   request_id: string;
   client_request_id: string;
   user_id: string;

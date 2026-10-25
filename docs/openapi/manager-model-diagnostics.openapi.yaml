@@ -31,9 +31,13 @@ paths:
       operationId: updateModelDiagnosticSettings
       x-cyder-roles: [admin]
       description: >-
-        The selector, actual incremented revision and COMMITTED operation evidence
-        share the same transaction. Accepted repeated selections still increment
-        the revision. HTTP cancellation does not cancel the existing command owner.
+        The system_setting diagnostic.consumer_key_id selector and actual revision
+        share their business transaction. The value is a positive Key ID or null;
+        step30 initializes null/revision0 and requires admin reselection.
+        Accepted repeated selections still increment revision. A selected change
+        attempts one independent best-effort result after business completion.
+        Logging cannot block the command or change its result. HTTP cancellation
+        does not cancel the existing command owner.
         HTTP 503/code 1236 MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE
         includes committed=true and resource {type: DIAGNOSTIC_SETTINGS, revision}.
         Read current settings before another command; do not replay the saved write.
@@ -82,12 +86,13 @@ paths:
       description: >-
         Executes exactly one prepared case. The fourth simultaneous case is rejected immediately
         with MODEL_DIAGNOSTIC_BUSY; no server-side queue, job, polling, or retry is created.
-        Durable STARTED admission precedes execution and its request/financial evidence.
-        Audit admission failure prevents dispatch. Known results are appended with the
-        actual request ID; an interrupted or unconfirmed result remains UNKNOWN.
-        Previous-process STARTED records are settled as UNKNOWN on startup without
-        executing the command again. Existing templates, consumer identity, billing,
-        concurrency and cancellation behavior are preserved.
+        Plans, proofs, queues, assertions and results are ephemeral; no database,
+        Redis or browser-persistence diagnostic state is created or recovered.
+        Formal execution creates no management operation record or audit barrier.
+        Each actual call follows normal V23 request/financial ownership with
+        request_source ADMIN_DIAGNOSTIC. Closing results, leaving or connection
+        failure stops queued and cancels in-flight work; collapsing preview does
+        not cancel. Accepted remote work or charges cannot be undone.
       requestBody:
         required: true
         content:

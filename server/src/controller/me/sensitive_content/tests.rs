@@ -558,7 +558,6 @@ async fn sensitive_content_preview_uses_current_draft_without_any_persistent_req
         "request_record",
         "request_record_data",
         "request_record_tool",
-        "request_diagnostic_context",
         "request_sensitive_content_summary",
         "request_artifact",
     ] {
@@ -571,6 +570,16 @@ async fn sensitive_content_preview_uses_current_draft_without_any_persistent_req
             "{table}"
         );
     }
+    assert_eq!(
+        connection
+            .get_result::<Count>(
+                "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='table' AND name='request_diagnostic_context'",
+            )
+            .unwrap()
+            .count,
+        0,
+        "Current30 does not restore the retired diagnostic-context table"
+    );
     state.shutdown_persistence().await;
 }
 

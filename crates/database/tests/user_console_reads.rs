@@ -146,12 +146,12 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     let b_key = issue(b.user_id, "b-key").await;
     use cyder_database::{
         catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5,
-        terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
+        terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
     };
     use cyder_domain::{
         cost::{rate_card::v5::ValidatedPricingPayloadV5, rating::v22::*},
         fx::FxRatio,
-        request_evidence::v22::*,
+        request_evidence::{v22::*, v23::*},
         usage::{v2::*, v22::*},
     };
     use serde_json::json;
@@ -319,10 +319,11 @@ async fn assert_user_request_reads(database: &TestDatabase) {
             "visibility":if success {"body_started"} else {"not_visible"},"upstream_outcome":if success {"SUCCEEDED"} else {"FAILED"},
             "actual_response_mode":"NON_STREAMING","upstream_http_status":if success {200} else {502},
             "error_code":(!success).then_some("upstream_service_error"),
+            "request_source":"STANDARD","upstream_request_sent_after_ms":0,
             "received_at":received,"persisted_at":persisted,"total_duration_ms":persisted-received
         })).unwrap();
         let data = serde_json::from_value(json!({
-            "request_record_id":record.to_string(),"record_format_version":22,"upstream_request_sent_after_ms":0,
+            "request_record_id":record.to_string(),"record_format_version":23,"request_transform_status":"UNKNOWN","response_transform_status":"UNKNOWN","diagnostic_json":null,
             "first_response_body_after_ms":success.then_some(0),
             "usage_status":r.usage_summary.usage_status,"known_token_lower_bound":r.usage_summary.known_token_lower_bound,
             "known_input_tokens":r.usage_summary.known_input_tokens,"known_cache_read_input_tokens":r.usage_summary.known_cache_read_input_tokens,
@@ -339,16 +340,16 @@ async fn assert_user_request_reads(database: &TestDatabase) {
                 "request_contract":"CHAT_COMPLETIONS","rules_version":6,"producer_profile":UsageProducerProfileV2::OpenAiConversation,
                 "error_summary":(!success).then_some("SECRET_UPSTREAM_ERROR")},"billing_json":r.billing
         })).unwrap();
-        let terminal = TerminalRecordV22::try_new(TerminalRecordInputV22 {
+        let terminal = TerminalRecordV23::try_new(TerminalRecordInputV23 {
             record: record_row,
             data,
             tool: None,
             artifacts: vec![],
         })
         .unwrap();
-        TerminalStoreV22::persist(
+        TerminalStoreV23::persist(
             &runtime,
-            TerminalRequestInputV22::new(terminal, usage, Some(Box::new(pricing)), None, None),
+            TerminalRequestInputV23::new(terminal, usage, Some(Box::new(pricing)), None),
         )
         .await
         .unwrap();

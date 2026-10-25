@@ -471,7 +471,7 @@ async fn postgres17_formal_startup_prepares_user_totp_in_combined_transaction() 
         user_login_fixture::POSTGRES_DATABASE,
         "postgres",
     );
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_formal_startup_prepares_user_totp_in_combined_transaction(&database).await;
 }
 
@@ -492,7 +492,7 @@ async fn postgres17_user_totp_rebinds_legacy_and_rotates_keys_without_losing_ste
         user_login_fixture::POSTGRES_DATABASE,
         "postgres",
     );
-    let database = TestDatabase::new_postgres(&url).await;
+    let database = TestDatabase::new_postgres_source16(&url).await;
     assert_user_totp_legacy_rebinding_and_key_rotation(&database).await;
 }
 
@@ -709,6 +709,48 @@ async fn load_provider_secret(
     ProviderApiKeyRepository::get_stored_by_id(database, provider_id, id)
         .await
         .expect("stored provider secret should load")
+}
+
+#[tokio::test]
+async fn retired_notification_ciphertext_does_not_block_other_startup_secret_rotation() {
+    let context = TestDatabase::new_sqlite_phase1_for_test(
+        "retired-notification-secrets.sqlite",
+        1_700_000_000_000,
+    )
+    .await;
+    context.execute_batch("UPDATE operations_notification_settings SET secrets_payload='unreadable retired ciphertext' WHERE id=1;").await.unwrap();
+    let provider = create_test_provider(&context.runtime(), 41).await;
+    create_test_provider_secret(
+        &context.runtime(),
+        42,
+        provider.id,
+        &service_for_key(KEY_B),
+        "retained-provider-secret",
+    )
+    .await;
+    let config = rotation_config(DownstreamSecretMode::OneTime);
+    let summary = prepare_secrets_before_startup(&config, &mut phase1_startup(&context)).unwrap();
+    assert_eq!(summary.provider.rotated, 1);
+    assert!(!config.has_previous_encryption_key());
+    let rotated = load_provider_secret(&context.runtime(), provider.id, 42).await;
+    let plaintext = service_for_key(KEY_A)
+        .decrypt_current(
+            SecretDomain::ProviderApiKey(42),
+            &EncryptedSecret::from_stored_envelope(
+                rotated.stored_secret().unwrap().secret().clone(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(plaintext.expose(), "retained-provider-secret");
+    assert_eq!(
+        cyder_database::test_support::source29::rows(
+            &context,
+            "SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_master WHERE name='operations_notification_settings'"
+        ),
+        ["0"]
+    );
+    context.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
@@ -1373,7 +1415,7 @@ async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
     });
     TestDatabase::reset_dedicated_postgres_schema(&database_url, POSTGRES_SMOKE_DATABASE);
 
-    let context = TestDatabase::new_postgres(&database_url).await;
+    let context = TestDatabase::new_postgres_source16(&database_url).await;
     let database = context.runtime();
     let previous_service = service_for_key(KEY_B);
     let unknown_service = service_for_key(KEY_C);
@@ -1416,22 +1458,12 @@ async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
         load_encrypted_secret(&database, previous_id).await,
         previous
     );
-    let provider = create_test_provider(&database, 4_001).await;
-    create_test_provider_secret(
-        &database,
-        4_101,
-        provider.id,
-        &previous_service,
-        "postgres-provider-secret",
-    )
-    .await;
-
     let config = rotation_config(DownstreamSecretMode::Recoverable);
     let summary =
         prepare_with_context(&context, &config).expect("postgres startup rotation should succeed");
     assert_eq!(summary.downstream.rotated, 1);
     assert_eq!(summary.downstream.unavailable_preserved, 1);
-    assert_eq!(summary.provider.rotated, 1);
+    assert_eq!(summary.provider.rotated, 0);
     assert_eq!(
         summary.manager_totp.state,
         ManagerTotpPreparationState::Rotated
@@ -1444,21 +1476,6 @@ async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
         .expect("postgres rotated secret should use current key");
     assert_eq!(plaintext.expose(), "postgres-secret");
     assert_eq!(load_encrypted_secret(&database, unknown_id).await, unknown);
-    let provider_plaintext = current_service
-        .decrypt_current(
-            SecretDomain::ProviderApiKey(4_101),
-            &EncryptedSecret::from_stored_envelope(
-                load_provider_secret(&database, provider.id, 4_101)
-                    .await
-                    .stored_secret()
-                    .expect("postgres provider tuple should be complete")
-                    .secret()
-                    .clone(),
-            )
-            .expect("postgres provider tuple should load"),
-        )
-        .expect("postgres provider secret should rotate");
-    assert_eq!(provider_plaintext.expose(), "postgres-provider-secret");
 
     assert_eq!(
         current_service
@@ -1496,8 +1513,53 @@ async fn postgres_startup_rotation_reencrypts_previous_and_preserves_unknown() {
         Some(ManagerTotpPreparationFailure::UnknownKey)
     );
     assert_eq!(load_manager_totp_secret(&database).await, unknown_before);
+    context.runtime().close_and_drain().await;
     drop(context);
 
+    TestDatabase::reset_dedicated_postgres_schema(&database_url, POSTGRES_SMOKE_DATABASE);
+
+    // The legacy Manager credential and current Provider catalog belong to
+    // different schemas. Exercise each real boundary without mixing their rows.
+    let context = TestDatabase::new_postgres(&database_url).await;
+    let database = context.runtime();
+    let provider = create_test_provider(&database, 4_001).await;
+    create_test_provider_secret(
+        &database,
+        4_101,
+        provider.id,
+        &previous_service,
+        "postgres-provider-secret",
+    )
+    .await;
+
+    let mut startup = StartupDatabaseConnection::establish_with_id_generator(
+        context.database_url(),
+        std::time::Duration::from_secs(5),
+        database.id_generator(),
+    )
+    .unwrap();
+    let config = rotation_config(DownstreamSecretMode::Recoverable);
+    let summary = prepare_secrets_before_startup(&config, &mut startup)
+        .expect("current PostgreSQL Provider secret should rotate");
+    assert_eq!(summary.provider.rotated, 1);
+    let provider_plaintext = current_service
+        .decrypt_current(
+            SecretDomain::ProviderApiKey(4_101),
+            &EncryptedSecret::from_stored_envelope(
+                load_provider_secret(&database, provider.id, 4_101)
+                    .await
+                    .stored_secret()
+                    .expect("postgres provider tuple should be complete")
+                    .secret()
+                    .clone(),
+            )
+            .expect("postgres provider tuple should load"),
+        )
+        .expect("postgres provider secret should rotate");
+    assert_eq!(provider_plaintext.expose(), "postgres-provider-secret");
+    drop(startup);
+    context.runtime().close_and_drain().await;
+    drop(context);
     TestDatabase::reset_dedicated_postgres_schema(&database_url, POSTGRES_SMOKE_DATABASE);
 }
 

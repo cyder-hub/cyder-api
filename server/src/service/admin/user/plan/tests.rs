@@ -1,13 +1,8 @@
 use super::*;
 use crate::service::admin::model::audit_tests::actor as manager_actor;
 use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
-use cyder_database::{
-    TestDatabase, operation_audit::OperationAuditRepository, user_auth::AuthRequestContext,
-};
-use cyder_domain::{
-    operation_audit::OperationReadScope,
-    user::{UserOperation, UserRole, Username},
-};
+use cyder_database::{TestDatabase, user_auth::AuthRequestContext};
+use cyder_domain::user::{UserOperation, UserRole, Username};
 use serde_json::json;
 fn admin_actor() -> VerifiedOperationActor {
     VerifiedOperationActor::from_test_context(
@@ -40,7 +35,6 @@ async fn fixture(name: &str) -> (TestDatabase, UserAdminService) {
             &crate::config::SecretEncryptionConfig::default(),
         )),
         chrono_tz::UTC,
-        Arc::new(OperationAuditService::new(runtime)),
     );
     (db, service)
 }
@@ -50,12 +44,13 @@ fn save(enabled: bool) -> SaveUserPlanRequestV2 {
 #[tokio::test]
 async fn native_plan_permission_and_current_view_contract() {
     let (db, service) = fixture("phase2-plan-service-contract.sqlite").await;
+    db.execute_batch("CREATE TRIGGER fail_phase3_log BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
     let wrong = manager_actor(UserOperation::ProviderManagement);
     assert!(matches!(
         service
             .save_plan_audited(wrong.clone(), 101, save(false))
             .await,
-        Err(UserAdminError::AuditUnavailable(_))
+        Err(UserAdminError::PermissionDenied)
     ));
     assert!(service.get_plan(101).await.unwrap().is_none());
     let actor = admin_actor();
@@ -71,7 +66,7 @@ async fn native_plan_permission_and_current_view_contract() {
     assert!(
         matches!(
             service.set_plan_enabled_audited(wrong, 101, 0, false).await,
-            Err(UserAdminError::AuditUnavailable(_))
+            Err(UserAdminError::PermissionDenied)
         ),
         "a no-op still requires WalletManagement"
     );
@@ -131,67 +126,15 @@ async fn native_plan_permission_and_current_view_contract() {
         10_000_000,
         "configuration saves never post a difference"
     );
-    let scope = OperationReadScope::from_verified_actor(actor.actor().clone());
-    let records = OperationAuditRepository::list(&db, scope, Default::default(), None, 100)
-        .await
-        .unwrap();
-    let committed = records
-        .items
-        .iter()
-        .filter(|r| {
-            r.stages
-                .iter()
-                .any(|s| s.phase() == OperationPhase::Committed)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(committed.len(), 5);
-    for (revision, enabled) in [(0, false), (1, true), (2, true), (3, false), (4, false)] {
-        let item = committed
-            .iter()
-            .find(|r| r.revision == Some(revision))
-            .unwrap();
-        assert_eq!(
-            item.target,
-            OperationTarget::UserPlan {
-                user_id: 101,
-                id: None
-            }
-        );
-        assert_eq!(
-            serde_json::to_value(&item.summary).unwrap()["is_enabled"],
-            json!(enabled)
-        );
-        assert!(
-            item.stages
-                .iter()
-                .any(|s| s.phase() == OperationPhase::RuntimeSynchronized)
-        );
-    }
     let noop = service
         .set_plan_enabled_audited(actor.clone(), 101, 4, false)
         .await
         .unwrap();
     assert_eq!(noop.revision, 4);
-    let after = OperationAuditRepository::list(
-        &db,
-        OperationReadScope::from_verified_actor(actor.actor().clone()),
-        Default::default(),
-        None,
-        100,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        after
-            .items
-            .iter()
-            .filter(|r| r
-                .stages
-                .iter()
-                .any(|s| s.phase() == OperationPhase::Committed))
-            .count(),
-        5
-    );
+    let current = service.get_plan(101).await.unwrap().unwrap();
+    assert_eq!(current.revision, noop.revision);
+    assert_eq!(current.current_version_id, noop.current_version_id);
+    assert!(!current.enabled);
     db.runtime().close_and_drain().await;
 }
 #[test]

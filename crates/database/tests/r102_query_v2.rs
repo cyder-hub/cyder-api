@@ -7,7 +7,6 @@ use cyder_database::{
         QueryV2Repository, RequestCursorV2, RequestListFiltersV2, RequestReadBoundaryV2,
         UsdComponentInputV2, UsdProjectionInputV2, UsdWriteOutcome, source_currency_totals,
     },
-    transform_diagnostics::TransformDiagnosticsRepository,
 };
 use cyder_domain::{
     cost::rate_card::{
@@ -28,7 +27,7 @@ use cyder_domain::{
 const FIXTURE_SQL: &str = include_str!("fixtures/r102_query_v2.sql");
 
 #[tokio::test]
-async fn empty_current_database_supports_facts_and_retained_transform_diagnostics() {
+async fn empty_current_database_supports_facts_without_retired_transform_diagnostics() {
     use cyder_database::query_v2::QueryV2Repository;
     let database =
         TestDatabase::new_sqlite_source16_default("r102-empty-dashboard-stats.sqlite").await;
@@ -56,17 +55,19 @@ async fn empty_current_database_supports_facts_and_retained_transform_diagnostic
         .expect("empty request facts should produce an empty Provider runtime")
         .is_empty()
     );
-    let diagnostics = TransformDiagnosticsRepository::global_summary(&database, 0, 1)
-        .await
-        .expect("empty request facts should produce an empty Transform summary");
-    assert_eq!(diagnostics.scope_request_count, 0);
-    assert!(
-        diagnostics
-            .outcomes
-            .iter()
-            .all(|bucket| bucket.request_count == 0)
-    );
-    assert!(diagnostics.top_issues.is_empty());
+    for table in [
+        "request_diagnostic_context",
+        "request_transform_segment_projection",
+        "request_transform_issue_projection",
+    ] {
+        assert!(
+            database
+                .execute_batch(format!("SELECT 1 FROM {table} LIMIT 1"))
+                .await
+                .is_err(),
+            "retired table {table} must stay absent"
+        );
+    }
 
     database.runtime().close_and_drain().await;
 }

@@ -1,6 +1,5 @@
 mod entity;
 mod labels;
-mod operations;
 mod runtime;
 
 use std::{
@@ -23,7 +22,6 @@ use labels::{
 pub(crate) use labels::{
     EntityMetricFamily, RecordingComponent, RecordingFailureReason, ScrapeResult,
 };
-pub(crate) use operations::NotificationChannel;
 use prometheus_client::{
     encoding::text::encode,
     metrics::{counter::Counter, family::Family, gauge::Gauge, histogram::Histogram},
@@ -70,7 +68,6 @@ fn request_duration_histogram() -> Histogram {
 
 #[derive(Debug)]
 struct ProcessMetricsInner {
-    operations: operations::OperationsMetrics,
     process_start_time_seconds: Gauge,
     prometheus_scrapes: CounterFamily<ScrapeLabels>,
     entity_budget_exceeded: GaugeFamily<EntityBudgetLabels>,
@@ -101,7 +98,6 @@ impl ProcessMetricsInner {
             entity_budget_overflows.clone(),
         ));
         let inner = Self {
-            operations: operations::OperationsMetrics::default(),
             process_start_time_seconds: Gauge::default(),
             prometheus_scrapes: Family::default(),
             entity_budget_exceeded,
@@ -139,7 +135,6 @@ impl ProcessMetricsInner {
     }
 
     fn register(&self, registry: &mut Registry) {
-        self.operations.register(registry);
         registry.register_with_unit(
             "process_start_time",
             "Unix timestamp when this process metrics registry was created",
@@ -420,9 +415,9 @@ impl ProcessMetrics {
         );
     }
 
-    pub(crate) fn record_terminal_v22(
+    pub(crate) fn record_terminal_v23(
         &self,
-        terminal: &cyder_domain::request_evidence::v22::TerminalRecordV22,
+        terminal: &cyder_domain::request_evidence::v23::TerminalRecordV23,
         diagnostic_events: &[DiagnosticEventV5],
     ) {
         use cyder_domain::request_evidence::v22::{
@@ -432,9 +427,9 @@ impl ProcessMetrics {
         let data = &input.data;
         let no_wallet = data.wallet_settlement_status == W::NotRequired;
         self.record_best_effort(RecordingComponent::Usage, |inner| {
-            record_native_usage_v22(inner, input, no_wallet)
+            record_native_usage_v23(inner, input, no_wallet)
         });
-        if data.upstream_request_sent_after_ms.is_some() {
+        if input.record.upstream_request_sent_after_ms.is_some() {
             self.record_best_effort(RecordingComponent::Cost, |inner| {
                 let mut wallet = vec![data.wallet_settlement_status];
                 if let Some(tool) = &input.tool {
@@ -788,13 +783,13 @@ fn record_usage_fact_for_policy(
     }
 }
 
-fn record_native_usage_v22(
+fn record_native_usage_v23(
     inner: &ProcessMetricsInner,
-    input: &cyder_domain::request_evidence::v22::TerminalRecordInputV22,
+    input: &cyder_domain::request_evidence::v23::TerminalRecordInputV23,
     no_wallet: bool,
 ) {
     use cyder_domain::request_evidence::v22::UsageStatusV22;
-    let sent = input.data.upstream_request_sent_after_ms.is_some();
+    let sent = input.record.upstream_request_sent_after_ms.is_some();
     let billability = if !sent || no_wallet {
         "not_billable"
     } else {
@@ -1276,16 +1271,6 @@ mod tests {
     }
 
     fn observe_every_fixed_family(metrics: &ProcessMetrics) {
-        metrics.observe_operations_rule(
-            cyder_domain::operations::RuleKind::UpstreamAvailability,
-            cyder_domain::operations::RuleEvaluation {
-                observation: cyder_domain::operations::ObservationState::Fresh,
-                verdict: cyder_domain::operations::RuleVerdict::Healthy,
-                trigger_hold_ms: 0,
-                recovery_hold_ms: 0,
-                permanent_gap: false,
-            },
-        );
         let inner = metrics.inner.as_ref().expect("metrics should be enabled");
         inner
             .prometheus_scrapes
@@ -1443,21 +1428,6 @@ mod tests {
         observe_every_fixed_family(&metrics);
         let body = metrics.encode_for_test();
         let expected_types = [
-            ("operations_rule_evaluations", "counter"),
-            ("operations_notification_admissions", "counter"),
-            ("operations_notification_attempts", "counter"),
-            ("operations_delivery_senders_active", "gauge"),
-            ("operations_notification_queue_pending", "gauge"),
-            ("operations_notification_queue_dispatching", "gauge"),
-            ("operations_notification_queue_snapshot_known", "gauge"),
-            (
-                "operations_notification_queue_observed_timestamp_seconds",
-                "gauge",
-            ),
-            (
-                "operations_notification_oldest_pending_timestamp_seconds",
-                "gauge",
-            ),
             ("process_start_time_seconds", "gauge"),
             ("prometheus_scrapes", "counter"),
             ("prometheus_entity_budget_exceeded", "gauge"),
@@ -1577,8 +1547,18 @@ mod tests {
             body.lines()
                 .filter(|line| line.starts_with("# HELP "))
                 .count(),
-            27
+            18
         );
+        for retired in [
+            "operations_rule_",
+            "operations_notification_",
+            "operations_delivery_",
+        ] {
+            assert!(
+                !body.contains(retired),
+                "retired M13 metric family: {retired}"
+            );
+        }
         assert!(!body.contains("_created"));
         assert_eq!(body.matches("# EOF\n").count(), 1);
     }

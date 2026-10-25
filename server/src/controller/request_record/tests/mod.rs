@@ -99,7 +99,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     .expect("manager RequestRecord OpenAPI should parse");
     assert_eq!(
         document["info"]["version"].as_str(),
-        Some("2.0.0-record-format22")
+        Some("3.0.0-record-format23")
     );
     for path in [
         "/api/admin/request-evidence/runtime",
@@ -161,6 +161,8 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "page",
         "page_size",
         "snapshot_at",
+        "request_transform_status",
+        "response_transform_status",
     ] {
         assert!(
             parameter_names.contains(name),
@@ -170,7 +172,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     assert_eq!(
         schemas["RequestEvidenceRuntime"]["properties"]["evidence_schema_version"]["const"]
             .as_u64(),
-        Some(22)
+        Some(23)
     );
     for field in [
         "billing_profile_version_id",
@@ -197,14 +199,59 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     ] {
         assert!(!parameter_names.contains(name), "retired filter {name}");
     }
+    for schema in ["DiagnosticFacts", "ArtifactList"] {
+        assert_eq!(
+            schemas[schema]["properties"]["record_format_version"]["enum"],
+            serde_yaml::to_value([22, 23]).unwrap()
+        );
+        assert!(
+            schemas[schema]["properties"]["record_format_version"]
+                .get("const")
+                .is_none()
+        );
+    }
+    let diagnostic = &schemas["DiagnosticFacts"];
+    assert!(diagnostic["properties"].get("billing").is_none());
+    assert_eq!(diagnostic["additionalProperties"].as_bool(), Some(false));
+    for field in [
+        "request_transform_status",
+        "response_transform_status",
+        "transform",
+        "detail",
+    ] {
+        assert!(diagnostic["properties"][field].is_mapping());
+    }
+    for name in [
+        "TransformDiagnosticSide",
+        "TransformDiagnosticEvent",
+        "TransformDiagnosticParameters",
+    ] {
+        assert_eq!(schemas[name]["additionalProperties"].as_bool(), Some(false));
+    }
     assert_eq!(
-        schemas["DiagnosticFacts"]["properties"]["record_format_version"]["const"].as_u64(),
-        Some(22)
+        schemas["TransformDiagnosticEvent"]["properties"]["occurrence_count"]["type"].as_str(),
+        Some("string")
     );
     assert_eq!(
-        schemas["ArtifactList"]["properties"]["record_format_version"]["const"].as_u64(),
-        Some(22)
+        schemas["TransformDiagnosticSide"]["properties"]["availability"]["enum"],
+        serde_yaml::to_value([
+            "HISTORICAL_NOT_COLLECTED",
+            "COMPLETE",
+            "PARTIAL",
+            "UNAVAILABLE"
+        ])
+        .unwrap()
     );
+    for old in [
+        "diagnostic_case_id",
+        "diagnostic_entry_kind",
+        "diagnostic_template_version",
+        "diagnostic_step_ordinal",
+    ] {
+        for schema in ["RequestSummary", "RequestRecordDetail", "CostFact"] {
+            assert!(schemas[schema]["properties"].get(old).is_none());
+        }
+    }
     for field in [
         "detail",
         "billing",

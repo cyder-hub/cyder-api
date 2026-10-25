@@ -83,14 +83,16 @@ pub struct RequestRootV22 {
     pub persisted_at: i64,
     #[diesel(sql_type = BigInt)]
     pub total_duration_ms: i64,
+    #[diesel(sql_type = Text)]
+    pub request_source: String,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    pub upstream_request_sent_after_ms: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub struct RequestDataSummaryV22 {
     #[diesel(sql_type = BigInt)]
     pub record_format_version: i64,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    pub upstream_request_sent_after_ms: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
     pub first_response_body_after_ms: Option<i64>,
     #[diesel(sql_type = Nullable<BigInt>)]
@@ -150,6 +152,10 @@ pub struct RequestDataSummaryV22 {
     pub has_pricing_adjustment: bool,
     #[diesel(sql_type = BigInt)]
     pub primary_pricing_issue_flags: i64,
+    #[diesel(sql_type = Text)]
+    pub request_transform_status: String,
+    #[diesel(sql_type = Text)]
+    pub response_transform_status: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
@@ -209,16 +215,6 @@ pub struct RequestDisplayV22 {
     pub tool_model_name: Option<String>,
     #[diesel(sql_type = Nullable<Text>)]
     pub tool_upstream_model_name: Option<String>,
-    #[diesel(sql_type = Text)]
-    pub request_source: String,
-    #[diesel(sql_type = Nullable<Text>)]
-    pub diagnostic_entry_kind: Option<String>,
-    #[diesel(sql_type = Nullable<Text>)]
-    pub diagnostic_case_id: Option<String>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    pub diagnostic_template_version: Option<i64>,
-    #[diesel(sql_type = Nullable<BigInt>)]
-    pub diagnostic_step_ordinal: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
@@ -250,4 +246,4 @@ pub(crate) struct RequestIntegrityV22 {
     pub account_currency: Option<String>,
 }
 
-pub(super) const COLUMNS: &str = "r.record_id,r.request_id,r.client_request_id,r.user_id,r.api_key_id,r.api_key_credential_id,r.logical_model_id,r.logical_model_version_id,r.model_id,r.model_version_id,r.provider_id,r.provider_version_id,r.provider_credential_id,r.api_id,r.requested_model_name,r.resolved_patch_suffix,r.upstream_reported_model,r.operation,r.downstream_protocol,r.status,r.visibility,r.error_code,r.upstream_outcome,r.actual_response_mode,r.upstream_http_status,r.received_at,r.persisted_at,r.total_duration_ms,d.record_format_version,d.upstream_request_sent_after_ms,d.first_response_body_after_ms,d.first_token_after_ms,d.usage_status,d.known_token_lower_bound,d.known_input_tokens,d.known_cache_read_input_tokens,d.known_output_tokens,d.known_input_images,d.known_output_images,d.primary_output_tokens,d.pricing_currency_code,d.wallet_currency_code,d.pricing_amount_picos,d.cost_amount_picos,d.wallet_amount_picos,d.pricing_usd_amount_picos,d.cost_usd_amount_picos,d.wallet_usd_amount_picos,d.pricing_status,d.cost_status,d.wallet_settlement_status,d.has_pricing_adjustment,d.primary_pricing_issue_flags,t.tool_model_version_id,t.tool_pricing_usd_amount_picos,t.tool_cost_usd_amount_picos,t.tool_wallet_usd_amount_picos,t.primary_pricing_status,t.tool_pricing_status,t.primary_cost_status,t.tool_cost_status,t.primary_wallet_settlement_status,t.tool_wallet_settlement_status,t.tool_pricing_issue_flags,u.nickname AS user_name,k.name AS api_key_name,kc.key_mask AS api_key_mask,p.name AS provider_name,pc.key_mask AS provider_credential_mask,mv.public_name AS physical_model_name,mv.upstream_model_name AS upstream_model_name,lv.public_name AS logical_model_name,pv.channel_type AS channel_type,tmv.model_id AS tool_model_id,tmv.public_name AS tool_model_name,tmv.upstream_model_name AS tool_upstream_model_name,COALESCE(dc.source,'STANDARD') AS request_source,dc.entry_kind AS diagnostic_entry_kind,dc.case_id AS diagnostic_case_id,dc.template_version AS diagnostic_template_version,dc.step_ordinal AS diagnostic_step_ordinal,ct.amount_picos AS debit_amount_picos,ct.user_id AS debit_user_id,ca.currency_code AS account_currency";
+pub(super) const COLUMNS: &str = "r.record_id,r.request_id,r.client_request_id,r.user_id,r.api_key_id,r.api_key_credential_id,r.logical_model_id,r.logical_model_version_id,r.model_id,r.model_version_id,r.provider_id,r.provider_version_id,r.provider_credential_id,r.api_id,r.requested_model_name,r.resolved_patch_suffix,r.upstream_reported_model,r.operation,r.downstream_protocol,r.status,r.visibility,r.error_code,r.upstream_outcome,r.actual_response_mode,r.upstream_http_status,r.received_at,r.persisted_at,r.total_duration_ms,r.request_source,r.upstream_request_sent_after_ms,d.record_format_version,d.first_response_body_after_ms,d.first_token_after_ms,d.usage_status,d.known_token_lower_bound,d.known_input_tokens,d.known_cache_read_input_tokens,d.known_output_tokens,d.known_input_images,d.known_output_images,d.primary_output_tokens,d.pricing_currency_code,d.wallet_currency_code,d.pricing_amount_picos,d.cost_amount_picos,d.wallet_amount_picos,d.pricing_usd_amount_picos,d.cost_usd_amount_picos,d.wallet_usd_amount_picos,d.pricing_status,d.cost_status,d.wallet_settlement_status,d.has_pricing_adjustment,d.primary_pricing_issue_flags,d.request_transform_status,d.response_transform_status,t.tool_model_version_id,t.tool_pricing_usd_amount_picos,t.tool_cost_usd_amount_picos,t.tool_wallet_usd_amount_picos,t.primary_pricing_status,t.tool_pricing_status,t.primary_cost_status,t.tool_cost_status,t.primary_wallet_settlement_status,t.tool_wallet_settlement_status,t.tool_pricing_issue_flags,u.nickname AS user_name,k.name AS api_key_name,kc.key_mask AS api_key_mask,p.name AS provider_name,pc.key_mask AS provider_credential_mask,mv.public_name AS physical_model_name,mv.upstream_model_name AS upstream_model_name,lv.public_name AS logical_model_name,pv.channel_type AS channel_type,tmv.model_id AS tool_model_id,tmv.public_name AS tool_model_name,tmv.upstream_model_name AS tool_upstream_model_name,ct.amount_picos AS debit_amount_picos,ct.user_id AS debit_user_id,ca.currency_code AS account_currency";

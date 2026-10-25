@@ -1,27 +1,7 @@
 use super::*;
 use cyder_database::{
     api_key::ApiKeyIssuance, model_diagnostics::DiagnosticSettingsRepository as Settings,
-    operation_audit::DatabaseMutationAudit,
 };
-
-fn settings_audit(id: i64, revision: i64, key: Option<i64>) -> DatabaseMutationAudit {
-    DatabaseMutationAudit::new(
-        AuditedOperation::new(
-            OperationId::new(id).unwrap(),
-            actor(7, UserRole::Admin),
-            OperationKind::DiagnosticSettingsUpdate,
-            OperationTarget::DiagnosticSettings {},
-            AuditSummary::DiagnosticSettings {
-                consumer_key_id: key.map(|id| OperationId::new(id).unwrap()),
-            },
-            100,
-            Some(revision),
-            OperationLinks::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
-}
 
 async fn settings_contract(db: &TestDatabase) {
     current(db).await;
@@ -49,196 +29,119 @@ async fn settings_contract(db: &TestDatabase) {
     .unwrap()
     .id;
     let before = Settings::get(&rt).await.unwrap();
+    assert_eq!(before.default_api_key_id, None);
+    assert_eq!(before.revision, 0);
+    let at = before.updated_at.checked_add(1).unwrap();
     provider::fail_audit(db, true).await;
-    assert!(
-        Settings::update_audited(&rt, 0, Some(key), 100, settings_audit(99001, 1, Some(key)))
-            .await
-            .is_err()
-    );
-    provider::fail_audit(db, false).await;
-    assert_eq!(Settings::get(&rt).await.unwrap(), before);
-    assert_eq!(provider::count(db, "operation_audit", "id=99001"), 0);
-    // Binding uses the stored selector and actual revision, not a proposed DTO.
-    for evidence in [
-        settings_audit(99002, 1, None),
-        settings_audit(99003, 2, Some(key)),
-    ] {
-        assert!(
-            Settings::update_audited(&rt, 0, Some(key), 100, evidence)
-                .await
-                .is_err()
-        );
-        assert_eq!(Settings::get(&rt).await.unwrap(), before);
-    }
-    let selected =
-        Settings::update_audited(&rt, 0, Some(key), 100, settings_audit(99004, 1, Some(key)))
-            .await
-            .unwrap();
+    let selected = Settings::update(&rt, 0, Some(key), at).await.unwrap();
     assert_eq!(selected.default_api_key_id, Some(key));
     assert_eq!(selected.revision, 1);
-    let repeated =
-        Settings::update_audited(&rt, 1, Some(key), 101, settings_audit(99005, 2, Some(key)))
-            .await
-            .unwrap();
+    let repeated = Settings::update(&rt, 1, Some(key), at + 1).await.unwrap();
     assert_eq!(
-        repeated.revision, 2,
-        "repeated selections keep the existing revision contract"
+        repeated, selected,
+        "the closed setting does not revise an unchanged selection"
     );
-    assert!(
-        Settings::update_audited(&rt, 1, None, 102, settings_audit(99006, 2, None))
-            .await
-            .is_err()
-    );
-    assert_eq!(Settings::get(&rt).await.unwrap(), repeated);
+    assert!(Settings::update(&rt, 0, None, at + 2).await.is_err());
+    assert_eq!(Settings::get(&rt).await.unwrap(), selected);
     let (first, second) = tokio::join!(
-        Settings::update_audited(&rt, 2, None, 103, settings_audit(99007, 3, None)),
-        Settings::update_audited(&rt, 2, None, 104, settings_audit(99008, 3, None)),
+        Settings::update(&rt, 1, None, at + 3),
+        Settings::update(&rt, 1, None, at + 4),
     );
     assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
-    assert_eq!(Settings::get(&rt).await.unwrap().revision, 3);
-    assert_eq!(
-        provider::count(
-            db,
-            "operation_audit",
-            "operation_kind='DIAGNOSTIC_SETTINGS_UPDATE'"
-        ),
-        3
-    );
-    for id in [99004, 99005] {
-        let record = OperationAuditRepository::get(
-            &rt,
-            OperationId::new(id).unwrap(),
-            OperationReadScope::from_verified_actor(actor(7, UserRole::Admin)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(record.stages.len(), 1);
-        assert_eq!(record.stages[0].phase(), OperationPhase::Committed);
-        assert_eq!(
-            record.operation.summary(),
-            &AuditSummary::DiagnosticSettings {
-                consumer_key_id: Some(OperationId::new(key).unwrap())
-            }
-        );
-        assert!(
-            !serde_json::to_string(&record.operation)
-                .unwrap()
-                .contains("private-")
-        );
-    }
+    assert_eq!(Settings::get(&rt).await.unwrap().revision, 2);
+    assert_eq!(provider::count(db, "operation_audit", "1=1"), 0);
     db.runtime().close_and_drain().await;
 }
 
 async fn recovery_contract(db: &TestDatabase) {
+    use cyder_domain::operation_audit::records;
     current(db).await;
     let rt = db.runtime();
-    for id in 99100..99201 {
-        let operation = AuditedOperation::new(
-            OperationId::new(id).unwrap(),
-            actor(7, UserRole::Manager),
-            OperationKind::FxRefresh,
-            OperationTarget::Fx {},
-            AuditSummary::Execution {},
-            100,
-            None,
-            OperationLinks::default(),
-        )
-        .unwrap();
-        let started = OperationStage::first(
-            &operation,
-            OperationPhase::Started,
-            OperationResult::Accepted,
-            100,
-            None,
-        )
-        .unwrap();
-        OperationAuditRepository::record_stage(&rt, operation, started)
-            .await
-            .unwrap();
-    }
-    let operation = AuditedOperation::new(
-        OperationId::new(99300).unwrap(),
-        actor(7, UserRole::Manager),
-        OperationKind::ProviderCredentialReveal,
-        OperationTarget::ProviderCredential {
-            provider_id: 1,
-            id: 2,
+    let owner = cyder_database::user_auth::UserAuthRepository::create_user(&rt,
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
+            username: "restart_wallet_owner".into(), nickname: "Restart Owner".into(),
+            currency: AccountCurrency::Usd,
+            opening_balance: cyder_domain::credit::ManagerAmountMicros::try_new(9).unwrap(),
+            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: 1_900_000_000_000,
+        }).await.unwrap();
+    cyder_database::user::UserWalletRepository::adjust(
+        &rt,
+        cyder_database::user::UserWalletAdjustmentInput {
+            user_id: owner.user_id,
+            operation_id: uuid::Uuid::new_v4(),
+            operation: cyder_domain::credit::CreditAdjustmentOperation::Add,
+            amount: cyder_domain::credit::ManagerAmountMicros::try_new(1).unwrap(),
+            reason: "synthetic restart preservation".into(),
+            created_at: 1_900_000_000_001,
         },
-        AuditSummary::Access {},
-        100,
-        None,
-        OperationLinks::default(),
     )
+    .await
     .unwrap();
-    let started = OperationStage::first(
-        &operation,
-        OperationPhase::ReadStarted,
-        OperationResult::Accepted,
-        100,
-        None,
-    )
-    .unwrap();
-    OperationAuditRepository::record_stage(&rt, operation, started)
+    let outcomes = [
+        records::SingleOutcome::Applied {
+            changes: records::Changes {
+                fields: vec![records::FieldChange::Name(records::ValueChange {
+                    before: Some("before".into()),
+                    after: Some("after".into()),
+                })],
+                ..Default::default()
+            },
+            post_commit_failure: None,
+        },
+        records::SingleOutcome::Failed(records::FailureReason::Conflict),
+        records::SingleOutcome::Unknown {
+            reason: records::UnknownReason::CommitUnconfirmed,
+            known_changes: None,
+        },
+    ];
+    for (i, outcome) in outcomes.into_iter().enumerate() {
+        let context = records::RecordContext {
+            id: records::EntityId::new(99100 + i as i64).unwrap(),
+            occurred_at: 100,
+            actor_user_id: records::EntityId::new(7).unwrap(),
+            operation_kind: records::OperationKind::ProviderUpdate,
+            target: records::RecordTarget {
+                kind: records::TargetKind::Provider,
+                id: Some(records::EntityId::new(10001).unwrap()),
+            },
+        };
+        cyder_database::operation_audit::OperationRecordRepository::insert(
+            &rt,
+            context.finish(outcome).unwrap().unwrap(),
+        )
         .await
         .unwrap();
+    }
+    let logs_sql = "SELECT CAST(id AS TEXT)||':'||CAST(occurred_at AS TEXT)||':'||CAST(actor_user_id AS TEXT)||':'||operation_kind||':'||result||':'||target_kind||':'||COALESCE(CAST(target_id AS TEXT),'GLOBAL')||':'||detail_json AS value FROM operation_audit ORDER BY id";
     let source_sql = "SELECT CAST(r.record_id AS TEXT)||':'||r.request_id||':'||d.detail_json||':'||d.billing_json AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id ORDER BY r.record_id";
+    let money_sql = "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id";
+    let logs_before = previous::rows(db, logs_sql);
     let source_before = previous::rows(db, source_sql);
-    let money_before = previous::rows(
-        db,
-        "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id",
-    );
-    assert_eq!(
-        OperationAuditRepository::settle_interrupted_executions(&rt, 200)
-            .await
-            .unwrap(),
-        100
-    );
-    assert_eq!(
-        OperationAuditRepository::settle_interrupted_executions(&rt, 200)
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        OperationAuditRepository::settle_interrupted_executions(&rt, 201)
-            .await
-            .unwrap(),
-        0
-    );
-    let scope = OperationReadScope::from_verified_actor(actor(7, UserRole::Manager));
-    for id in 99100..99201 {
-        let record =
-            OperationAuditRepository::get(&rt, OperationId::new(id).unwrap(), scope.clone())
+    let money_before = previous::rows(db, money_sql);
+    assert_eq!(logs_before.len(), 3);
+    assert!(!money_before.is_empty());
+    for _ in 0..2 {
+        start(db).unwrap();
+        assert_eq!(previous::markers(db).len(), 30);
+        assert_eq!(previous::rows(db, logs_sql), logs_before);
+        assert_eq!(previous::rows(db, source_sql), source_before);
+        assert_eq!(previous::rows(db, money_sql), money_before);
+        assert_eq!(
+            cyder_database::user::UserRepository::get(db, owner.user_id)
                 .await
                 .unwrap()
-                .unwrap();
-        assert_eq!(record.stages.len(), 2);
-        assert_eq!(record.stages[1].phase(), OperationPhase::Unknown);
-        assert_eq!(record.stages[1].result(), OperationResult::Unknown);
+                .wallet
+                .amounts()
+                .available(),
+            10_000_000
+        );
     }
-    assert_eq!(
-        OperationAuditRepository::get(&rt, OperationId::new(99300).unwrap(), scope)
-            .await
-            .unwrap()
-            .unwrap()
-            .stages
-            .len(),
-        1
-    );
-    assert_eq!(source_before, previous::rows(db, source_sql));
-    assert_eq!(
-        money_before,
-        previous::rows(
-            db,
-            "SELECT CAST(id AS TEXT)||':'||CAST(amount_picos AS TEXT) AS value FROM credit_transaction ORDER BY id"
-        )
-    );
     db.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
-async fn sqlite_diagnostic_settings_commit_atomically_with_actual_revision_and_selector() {
+async fn sqlite_diagnostic_selection_cas_and_noop_are_independent_of_logging() {
     settings_contract(
         &TestDatabase::new_sqlite_source16_default("diagnostic-settings-audit.sqlite").await,
     )
@@ -246,11 +149,11 @@ async fn sqlite_diagnostic_settings_commit_atomically_with_actual_revision_and_s
 }
 #[tokio::test]
 #[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
-async fn postgres17_diagnostic_settings_commit_atomically_with_actual_revision_and_selector() {
+async fn postgres17_diagnostic_selection_cas_and_noop_are_independent_of_logging() {
     settings_contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }
 #[tokio::test]
-async fn sqlite_prior_started_commands_become_unknown_in_bounded_batches_without_reexecution() {
+async fn sqlite_restart_preserves_one_result_records_and_finance_without_stage_recovery() {
     recovery_contract(
         &TestDatabase::new_sqlite_source16_default("interrupted-execution-audit.sqlite").await,
     )
@@ -258,6 +161,6 @@ async fn sqlite_prior_started_commands_become_unknown_in_bounded_batches_without
 }
 #[tokio::test]
 #[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
-async fn postgres17_prior_started_commands_become_unknown_in_bounded_batches_without_reexecution() {
+async fn postgres17_restart_preserves_one_result_records_and_finance_without_stage_recovery() {
     recovery_contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

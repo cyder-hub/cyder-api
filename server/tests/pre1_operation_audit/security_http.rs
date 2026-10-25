@@ -7,18 +7,6 @@ fn execute(url: &str, sql: &str) {
         .batch_execute(sql)
         .unwrap();
 }
-fn records(url: &str) -> Vec<(Value, Vec<String>)> {
-    provider::records(url)
-        .into_iter()
-        .filter(|(root, _)| {
-            root["kind"].as_str().is_some_and(|kind| {
-                kind.starts_with("USER_")
-                    || kind.starts_with("SELF_")
-                    || kind == "DEFAULT_GROUP_SET"
-            })
-        })
-        .collect()
-}
 async fn call(
     router: &Router,
     token: Option<&str>,
@@ -128,23 +116,7 @@ pub(super) async fn contract(
         .0,
         StatusCode::FORBIDDEN
     );
-    let denials = records(url)
-        .into_iter()
-        .filter(|(root, _)| {
-            root["kind"] == "USER_CREATE" && root["actor"]["identity"]["user_id"] == manager_id
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(denials.len(), 1);
-    assert_eq!(denials[0].1, ["DENIED"]);
-    assert_eq!(denials[0].0["denied"], true);
-    assert_eq!(denials[0].0["actor"]["role"], "manager");
-    assert_eq!(denials[0].0["target"]["kind"], "UNRESOLVED");
-    assert!(
-        !denials[0]
-            .0
-            .to_string()
-            .contains("private-security-nickname")
-    );
+    provider::assert_no_logs(url);
     let mut forged = create.clone();
     forged["actor"] = json!({"user_id":admin_id,"role":"admin"});
     forged["approval_ticket"] = json!(approval(router, admin, ADMIN_PASSWORD, "user_create").await);
@@ -159,7 +131,7 @@ pub(super) async fn contract(
     );
     execute(
         url,
-        "CREATE TRIGGER security_audit_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.sequence=0 BEGIN SELECT RAISE(ABORT,'controlled audit failure'); END;",
+        "CREATE TRIGGER security_business_fault BEFORE INSERT ON user_admission_policy BEGIN SELECT RAISE(ABORT,'synthetic admission policy failure'); END;",
     );
     let mut rejected = create.clone();
     rejected["approval_ticket"] =
@@ -173,7 +145,7 @@ pub(super) async fn contract(
         .0,
         StatusCode::OK
     );
-    execute(url, "DROP TRIGGER security_audit_fault;");
+    execute(url, "DROP TRIGGER security_business_fault;");
     assert!(
         cyder_database::user::UserRepository::search(
             database,
@@ -202,41 +174,11 @@ pub(super) async fn contract(
     for (revision, rpm) in [(0, 7), (1, 0)] {
         assert_ne!(send(router,request(Method::PUT,&format!("/api/admin/user/{id}"),Some(admin),Some(json!({"expected_revision":revision,"expected_policy_revision":2,"nickname":"private-rejected-nickname","is_enabled":true,"rate_limit_rpm":rpm,"max_concurrent_requests":2})))).await.0,StatusCode::OK);
     }
-    let failures = records(url)
-        .into_iter()
-        .filter(|(root, phases)| {
-            root["kind"] == "USER_UPDATE"
-                && root["target"]["requested_id"] == id
-                && phases == &["FAILED"]
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(failures.len(), 2);
-    let mut failure_results = Vec::new();
-    for (root, _) in failures {
-        assert_eq!(root["summary"]["kind"], "ATTEMPT");
-        assert!(!root.to_string().contains("private-rejected-nickname"));
-        use cyder_domain::operation_audit::{OperationActor, OperationId, OperationReadScope};
-        let scope = OperationReadScope::from_verified_actor(
-            OperationActor::from_verified_identity(
-                cyder_domain::user::UserIdentity::try_new(admin_id, "admin").unwrap(),
-                UserRole::Admin,
-            )
-            .unwrap(),
-        );
-        let record = cyder_database::operation_audit::OperationAuditRepository::get(
-            database,
-            OperationId::new(root["id"].as_i64().unwrap()).unwrap(),
-            scope,
-        )
+    let unchanged = cyder_database::user::UserRepository::get(database, id)
         .await
-        .unwrap()
         .unwrap();
-        failure_results.push(record.stages[0].result());
-    }
-    assert!(failure_results.contains(&cyder_domain::operation_audit::OperationResult::Conflict));
-    assert!(
-        failure_results.contains(&cyder_domain::operation_audit::OperationResult::InvalidInput)
-    );
+    assert_eq!(unchanged.user.revision(), 1);
+    provider::assert_no_logs(url);
 
     let reset = command(
         router,
@@ -281,10 +223,6 @@ pub(super) async fn contract(
     access = changed["access_token"].as_str().unwrap().to_owned();
 
     let ticket = approval(router, &access, next, "totp_manage").await;
-    execute(
-        url,
-        "CREATE TRIGGER totp_issue_audit_fault BEFORE INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND EXISTS(SELECT 1 FROM operation_audit WHERE id=NEW.operation_id AND operation_kind='SELF_TOTP_SECRET_ISSUE') BEGIN SELECT RAISE(ABORT,'controlled issue audit failure'); END;",
-    );
     let (failed, body) = send(
         router,
         request(
@@ -295,45 +233,21 @@ pub(super) async fn contract(
         ),
     )
     .await;
-    assert_eq!(failed, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(!body.to_string().contains("manual_secret"));
-    assert!(!body.to_string().contains("otpauth"));
+    assert_eq!(failed, StatusCode::OK, "{body}");
+    let enrollment = body["data"].clone();
+    assert!(
+        enrollment["manual_secret"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty())
+    );
+    provider::assert_no_logs(url);
     assert!(
         cyder_database::user_auth::UserTotpRepository::load_enabled(database, id)
             .await
             .unwrap()
             .is_none()
     );
-    execute(url, "DROP TRIGGER totp_issue_audit_fault;");
-    let ticket = approval(router, &access, next, "totp_manage").await;
-    let enrollment = setup(router, &access, "enroll", &ticket).await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some((root, _phases)) = records(url).into_iter().find(|(root, phases)| {
-                root["kind"] == "SELF_TOTP_SECRET_ISSUE"
-                    && phases == &["READ_STARTED", "READ_COMPLETED"]
-            }) {
-                assert_eq!(root["actor"]["identity"]["user_id"], id);
-                assert_eq!(root["summary"]["kind"], "ACCESS");
-                assert!(
-                    !root
-                        .to_string()
-                        .contains(enrollment["manual_secret"].as_str().unwrap())
-                );
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert!(
-        !records(url)
-            .iter()
-            .any(|(root, phases)| root["kind"] == "SELF_TOTP_ENROLL"
-                && phases.contains(&"COMMITTED".to_owned())),
-        "issuing a seed cannot claim enrollment"
-    );
+    // Releasing a setup seed does not bind TOTP; only its explicit confirmation does.
     let enrolled = confirm(router, "totp/enroll", &enrollment).await;
     access = enrolled["access_token"].as_str().unwrap().to_owned();
     let ticket = totp_ticket(
@@ -487,7 +401,7 @@ pub(super) async fn contract(
         json!({"username":"audit_ordinary_self_http","password":ordinary_password}),
     )
     .await;
-    let before = records(url).len();
+    provider::assert_no_logs(url);
     let ordinary_next = "audit ordinary next password 12345";
     let changed = me_password(
         router,
@@ -506,11 +420,7 @@ pub(super) async fn contract(
         json!({"approval_ticket":ticket}),
     )
     .await;
-    assert_eq!(
-        records(url).len(),
-        before,
-        "ordinary User self work does not add global operation evidence"
-    );
+    provider::assert_no_logs(url);
     assert_eq!(
         cyder_database::user_auth::UserAuthRepository::load(database, ordinary_id)
             .await
@@ -523,7 +433,7 @@ pub(super) async fn contract(
     // saved identity. No historical financial or credential facts are altered.
     execute(
         url,
-        "CREATE TRIGGER user_saved_fault AFTER INSERT ON operation_audit_stage WHEN NEW.sequence=0 AND EXISTS(SELECT 1 FROM operation_audit WHERE id=NEW.operation_id AND operation_kind='USER_CREATE') BEGIN DELETE FROM user_admission_policy WHERE user_id=(SELECT json_extract(root_payload,'$.target.id') FROM operation_audit WHERE id=NEW.operation_id); END;",
+        "CREATE TRIGGER user_saved_fault AFTER INSERT ON user_admission_policy WHEN EXISTS(SELECT 1 FROM users WHERE id=NEW.user_id AND username='audit_user_saved_http') BEGIN DELETE FROM user_admission_policy WHERE user_id=NEW.user_id; END;",
     );
     let ticket = approval(router, admin, ADMIN_PASSWORD, "user_create").await;
     let (status,saved)=send(router,request(Method::POST,"/api/admin/user",Some(admin),Some(json!({"username":"audit_user_saved_http","nickname":"saved user","currency_code":"USD","opening_balance_micros":0,"approval_ticket":ticket})))).await;
@@ -552,66 +462,18 @@ pub(super) async fn contract(
         .0,
         StatusCode::OK
     );
-    let committed = records(url)
-        .into_iter()
-        .filter(|(_, phases)| phases.first().is_some_and(|phase| phase == "COMMITTED"))
-        .collect::<Vec<_>>();
-    for kind in [
-        "USER_CREATE",
-        "USER_UPDATE",
-        "USER_PASSWORD_RESET",
-        "USER_ROLE_CHANGE",
-        "USER_TOTP_CLEAR",
-        "USER_GROUP_CREATE",
-        "USER_GROUP_UPDATE",
-        "USER_GROUP_DELETE",
-        "USER_GROUP_MEMBERS_REPLACE",
-        "DEFAULT_GROUP_SET",
-        "SELF_PASSWORD_CHANGE",
-        "SELF_TOTP_ENROLL",
-        "SELF_TOTP_REPLACE",
-        "SELF_TOTP_DISABLE",
-        "SELF_TOTP_RECOVERY",
-        "SELF_LOGOUT_ALL",
-    ] {
-        assert!(
-            committed.iter().any(|(root, _)| root["kind"] == kind),
-            "missing production {kind}"
-        );
-    }
-    for (root, phases) in &committed {
-        assert_eq!(phases.len(), 2);
-        if root["kind"].as_str().unwrap().starts_with("SELF_") {
-            assert_eq!(root["actor"]["identity"]["user_id"], id);
-            assert_eq!(root["actor"]["role"], "manager");
-            assert_eq!(root["target"]["id"], id);
-        }
-        let body = root.to_string();
-        for forbidden in [
-            &password,
-            next,
-            "private-security-nickname",
-            "private-renamed-nickname",
-            "private-audit-group",
-            "private-audit-rule",
-            enrollment["manual_secret"].as_str().unwrap(),
-        ] {
-            assert!(!body.contains(forbidden));
-        }
-    }
     assert!(
-        committed
-            .iter()
-            .any(|(root, phases)| root["target"]["id"] == saved_id
-                && phases == &["COMMITTED", "COMMITTED_SYNC_FAILED"])
+        cyder_database::user_auth::UserTotpRepository::load_enabled(database, id)
+            .await
+            .unwrap()
+            .is_none()
     );
-    assert_eq!(
-        records(url)
-            .iter()
-            .filter(|(root, _)| root["kind"] == "USER_ROLE_CHANGE" && root["target"]["id"] == id)
-            .count(),
-        1,
-        "role NOOP has no second commit"
-    );
+    let final_user = cyder_database::user::UserRepository::get(database, id)
+        .await
+        .unwrap();
+    assert_eq!(final_user.user.identity().user_id(), id);
+    assert_eq!(final_user.wallet.amounts().available(), 25_000_000);
+    assert_eq!(provider::count(url, "users", &format!("id={saved_id}")), 1);
+    provider::assert_no_logs(url);
     state.take_operation_actors_for_test();
 }

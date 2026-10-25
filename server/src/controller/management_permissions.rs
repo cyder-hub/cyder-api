@@ -127,10 +127,6 @@ management_routes! {
         ("PUT", "/model-diagnostics/settings"),
     ],
     OperationsRead => [
-        ("GET", "/operations/events"),
-        ("GET", "/operations/events/{id}"),
-        ("GET", "/operations/deliveries"),
-        ("GET", "/operations/deliveries/{id}"),
         ("GET", "/provider/runtime/snapshot"),
         ("GET", "/request-evidence/runtime"),
         ("GET", "/request-artifacts/runtime"),
@@ -154,11 +150,6 @@ management_routes! {
         ("GET", "/operation-records"),
         ("GET", "/operation-records/options"),
         ("GET", "/operation-records/{id}"),
-    ],
-    OperationsEventManage => [
-        ("POST", "/operations/events/{id}/silence"),
-        ("POST", "/operations/events/{id}/unsilence"),
-        ("POST", "/operations/events/{id}/resend"),
     ],
     UserManagement => [
         ("GET", "/user"),
@@ -200,9 +191,6 @@ management_routes! {
     SystemGovernance => [
         ("GET", "/performance-logs/status"),
         ("POST", "/performance-logs/export"),
-        ("GET", "/operations/settings"),
-        ("PUT", "/operations/settings"),
-        ("POST", "/operations/settings/test"),
         ("GET", "/portable-config/status"),
         ("POST", "/portable-config/inspect"),
         ("POST", "/portable-config/export"),
@@ -250,6 +238,62 @@ pub(crate) fn operation(method: &Method, matched_path: Option<&str>) -> UserOper
 mod tests {
     use super::*;
     use cyder_domain::user::UserRole;
+
+    #[tokio::test]
+    async fn retired_notification_routes_do_not_match_any_handler() {
+        use axum::{
+            body::Body,
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+        let db =
+            cyder_database::TestDatabase::new_sqlite_default("retired-operations-routes.sqlite")
+                .await;
+        let app = std::sync::Arc::new(
+            crate::service::bootstrap::TestAppStateBuilder::new(db)
+                .build()
+                .await,
+        );
+        let resolver = std::sync::Arc::new(
+            crate::ingress::client_identity::ClientIdentityResolver::new(
+                &crate::config::ClientIdentityConfig::default(),
+            ),
+        );
+        let router =
+            crate::controller::create_application_router(std::sync::Arc::clone(&app), resolver)
+                .with_state(std::sync::Arc::clone(&app));
+        for (method, route) in [
+            ("GET", "/operations/settings"),
+            ("PUT", "/operations/settings"),
+            ("POST", "/operations/settings/test"),
+            ("GET", "/operations/events"),
+            ("GET", "/operations/events/1"),
+            ("POST", "/operations/events/1/silence"),
+            ("POST", "/operations/events/1/unsilence"),
+            ("POST", "/operations/events/1/resend"),
+            ("GET", "/operations/deliveries"),
+            ("GET", "/operations/deliveries/1"),
+        ] {
+            assert!(
+                !MANAGEMENT_ROUTES
+                    .iter()
+                    .any(|entry| same_matched_route(entry.path, route))
+            );
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(format!("/api/admin{route}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{method} {route}");
+        }
+        app.shutdown_persistence().await;
+    }
 
     #[test]
     fn openapi_operation_permissions_and_member_selector_are_closed() {

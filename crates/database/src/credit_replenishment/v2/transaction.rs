@@ -64,22 +64,23 @@ macro_rules! apply_transition {
             diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO credit_replenishment_plan(user_id,current_version_id,revision,enabled,last_processed_cycle_key,next_scheduled_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
                 .bind::<BigInt,_>(plan.user_id()).bind::<BigInt,_>(plan.current_version_id()).bind::<BigInt,_>(plan.revision()).bind::<Bool,_>(plan.enabled()).bind::<Nullable<Text>,_>(&key).bind::<Nullable<BigInt>,_>(plan.next_scheduled_at()).bind::<BigInt,_>(plan.created_at()).bind::<BigInt,_>(plan.updated_at()),&mut *$conn).await?;
         }
-        let mut next_wallet=wallet.clone();let mut cycle=None;let mut amount=0;
+        let mut next_wallet=wallet.clone();let mut cycle=None;let mut amount=0;let mut transaction_id=None;
         if let Some(intent)=transition.execution {
             let posting=intent.post(&wallet,Some($ids.generate_id()))?;
             if let (Some(fact),Some(entry))=(posting.cycle,posting.transaction) {
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO credit_replenishment_cycle(id,user_id,plan_version_id,local_cycle_key,balance_before_picos,execution_reason,executed_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
                     .bind::<BigInt,_>(fact.id()).bind::<BigInt,_>(fact.user_id()).bind::<BigInt,_>(fact.plan_version_id()).bind::<Text,_>(fact.local_cycle_key().to_string()).bind::<BigInt,_>(fact.balance_before_picos()).bind::<Text,_>(fact.execution_reason().as_str()).bind::<BigInt,_>(fact.executed_at()),&mut *$conn).await?;
+                let posted_id=$ids.generate_id();
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO credit_transaction(id,user_id,kind,amount_picos,replenishment_cycle_id,created_at) VALUES($1,$2,'PERIODIC_GRANT',$3,$4,$5)")
-                    .bind::<BigInt,_>($ids.generate_id()).bind::<BigInt,_>(entry.user_id()).bind::<BigInt,_>(entry.amount_picos()).bind::<BigInt,_>(fact.id()).bind::<BigInt,_>(entry.created_at()),&mut *$conn).await?;
+                    .bind::<BigInt,_>(posted_id).bind::<BigInt,_>(entry.user_id()).bind::<BigInt,_>(entry.amount_picos()).bind::<BigInt,_>(fact.id()).bind::<BigInt,_>(entry.created_at()),&mut *$conn).await?;
                 let affected=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE credit_account SET available_amount_picos=$1,revision=$2,updated_at=$3 WHERE user_id=$4 AND revision=$5")
                     .bind::<BigInt,_>(posting.wallet.amounts().available()).bind::<BigInt,_>(posting.wallet.revision()).bind::<BigInt,_>(posting.wallet.updated_at()).bind::<BigInt,_>(wallet.user_id()).bind::<BigInt,_>(wallet.revision()),&mut *$conn).await?;
                 if affected!=1 {return Err(cyder_domain::credit::v2::CreditErrorV2::Conflict.into());}
-                amount=entry.amount_picos();cycle=Some(fact);
+                amount=entry.amount_picos();cycle=Some(fact);transaction_id=Some(posted_id);
             }
             next_wallet=posting.wallet;
         }
-        crate::credit_replenishment::v2::PlanMutationV2{snapshot:crate::credit_replenishment::v2::PlanSnapshotV2{plan,version},wallet:next_wallet,cycle,granted_amount_picos:amount,changed,committed_audit:None}
+        crate::credit_replenishment::v2::PlanMutationV2{previous_version_id:prior.map(|p|p.current_version_id()),previous_enabled:prior.map(|p|p.enabled()),transaction_id,snapshot:crate::credit_replenishment::v2::PlanSnapshotV2{plan,version},wallet:next_wallet,cycle,granted_amount_picos:amount,changed}
     }};
 }
 pub(crate) use apply_transition;

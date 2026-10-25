@@ -27,7 +27,10 @@ test("V22 request projection reads native billing JSON and flat saved request su
   assert.match(table, /known_cache_read_input_tokens/);
   assert.match(table, /usageSummary\(record\)/);
   assert.match(table, /timingSummary\(record\)/);
-  assert.match(diagnostics, /record\.detail/);
+  assert.match(diagnostics, /facts\.detail/);
+  assert.doesNotMatch(diagnostics, /billing/);
+  assert.match(panel, /record\.billing\.fx/);
+  assert.match(panel, /recordV22\.fxOverflow/);
   for (const source of [panel, saved]) assert.doesNotMatch(source, /<img\b|https?:\/\/|fetch\(/i);
 });
 

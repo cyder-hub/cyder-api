@@ -1,0 +1,346 @@
+use super::rows::*;
+use super::write::enum_text;
+use super::*;
+use crate::runtime::statement::Statement;
+use cyder_domain::{
+    canonical::ContentDigest,
+    cost::{
+        pricing_schedule::v2::PricingScheduleVersionV2, rate_card::v5::ValidatedPricingPayloadV5,
+    },
+    request_patch::RequestPatchRulesPayload,
+};
+use diesel::{
+    backend::DieselReserveSpecialization,
+    deserialize::FromSql,
+    serialize::ToSql,
+    sql_types::{BigInt, Binary, Bool, HasSqlType, Integer, SmallInt, Text},
+};
+use diesel_async::{AsyncConnection, RunQueryDsl};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn ids(values: impl IntoIterator<Item = i64>) -> Result<String, TerminalStoreV23Error> {
+    serde_json::to_string(&values.into_iter().collect::<BTreeSet<_>>())
+        .map_err(|_| TerminalStoreV23Error::InvalidInput)
+}
+fn digest(bytes: &[u8]) -> Result<ContentDigest, TerminalStoreV23Error> {
+    ContentDigest::try_from_slice(bytes)
+        .map_err(|_| TerminalStoreV23Error::HistoricalReference("payload digest"))
+}
+
+/// A finite batch per entity, independent of usage, image and price-item count.
+/// Immutable version IDs are checked against their frozen owners, not current pointers.
+pub(super) async fn validate<C>(
+    conn: &mut C,
+    input: &TerminalRequestInputV23,
+    postgres: bool,
+    control: &TerminalWriteControlV23,
+) -> Result<(), TerminalStoreV23Error>
+where
+    C: AsyncConnection + Send,
+    for<'a> &'a mut C: RunQueryDsl<C>,
+    C::Backend: 'static
+        + DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Integer>
+        + HasSqlType<SmallInt>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend> + FromSql<BigInt, C::Backend>,
+    i32: ToSql<Integer, C::Backend> + FromSql<Integer, C::Backend>,
+    i16: ToSql<SmallInt, C::Backend> + FromSql<SmallInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend> + FromSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    String: FromSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend> + FromSql<Binary, C::Backend>,
+    ModelRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    ProfileRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    CardRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    ScheduleRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    AdjustmentRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    FxRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+    PatchRow: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
+{
+    let terminal = input.terminal.input();
+    let r = &terminal.record;
+    let refs = input.terminal.historical_references();
+    let owners = std::iter::once(&refs.primary)
+        .chain(refs.tool.iter())
+        .collect::<Vec<_>>();
+    let model_ids = ids(owners
+        .iter()
+        .filter_map(|o| o.model_version_id.map(|v| v.get())))?;
+    // Only these two fixed backend grammars differ. IDs are one bound JSON array.
+    let set = if postgres {
+        "SELECT CAST(value AS BIGINT) FROM jsonb_array_elements_text($1::jsonb)"
+    } else {
+        "SELECT CAST(value AS BIGINT) FROM json_each($1)"
+    };
+    let models = diesel::sql_query(format!(
+        "SELECT id,model_id,provider_id FROM model_version WHERE id IN ({set}) ORDER BY model_id,id"
+    ))
+    .bind::<Text, _>(model_ids)
+    .load::<ModelRow>(&mut *conn)
+    .await?;
+    let models = models
+        .into_iter()
+        .map(|m| (m.id, m))
+        .collect::<BTreeMap<_, _>>();
+    for o in &owners {
+        if o.model_version_id
+            .is_some_and(|id| !models.contains_key(&id.get()))
+        {
+            return Err(TerminalStoreV23Error::HistoricalReference("model version"));
+        }
+    }
+    if let Some(id) = r.model_version_id {
+        let m = &models[&id.get()];
+        if Some(m.model_id) != r.model_id.map(|v| v.get())
+            || Some(m.provider_id) != r.provider_id.map(|v| v.get())
+        {
+            return Err(TerminalStoreV23Error::OwnerMismatch);
+        }
+    }
+    // The exact same model row is written by adjustment deletion. Sorting avoids
+    // inversions when the primary and the hosted tool use different models.
+    for id in models.values().map(|m| m.model_id).collect::<BTreeSet<_>>() {
+        if Statement::new("UPDATE model SET revision=revision WHERE id=$1")
+            .bind::<BigInt, _>(id)
+            .execute(&mut *conn)
+            .await?
+            != 1
+        {
+            return Err(TerminalStoreV23Error::HistoricalReference("model root"));
+        }
+    }
+    control.after_model_locks().await;
+    let profiles = ids(owners
+        .iter()
+        .filter_map(|o| o.billing_profile_version_id.map(|v| v.get())))?;
+    let profiles=diesel::sql_query(format!("SELECT v.id,v.model_id,p.billing_scene,v.accounting_mode,v.rate_card_id,v.created_at FROM model_billing_profile_version v JOIN model_billing_profile p ON p.id=v.profile_id AND p.model_id=v.model_id WHERE v.id IN ({set})"))
+  .bind::<Text,_>(profiles).load::<ProfileRow>(&mut *conn).await?.into_iter().map(|v|(v.id,v)).collect::<BTreeMap<_,_>>();
+    // Card roots also serialize reference creation with future-version cancellation.
+    for id in profiles
+        .values()
+        .filter_map(|p| p.rate_card_id)
+        .collect::<BTreeSet<_>>()
+    {
+        if Statement::new("UPDATE rate_card SET revision=revision WHERE id=$1")
+            .bind::<BigInt, _>(id)
+            .execute(&mut *conn)
+            .await?
+            != 1
+        {
+            return Err(TerminalStoreV23Error::HistoricalReference("rate card root"));
+        }
+    }
+    let cards = ids(owners
+        .iter()
+        .filter_map(|o| o.rate_card_version_id.map(|v| v.get())))?;
+    let cards=diesel::sql_query(format!("SELECT v.id,v.rate_card_id,c.billing_scene,c.currency_code,v.effective_from,v.pricing_schema_version,v.pricing_payload,v.schedule_id,v.canonical_sha256,v.cancelled_at FROM rate_card_version v JOIN rate_card c ON c.id=v.rate_card_id WHERE v.id IN ({set})"))
+  .bind::<Text,_>(cards).load::<CardRow>(&mut *conn).await?.into_iter().map(|v|(v.id,v)).collect::<BTreeMap<_,_>>();
+    let schedules = ids(owners
+        .iter()
+        .filter_map(|o| o.schedule_version_id.map(|v| v.get())))?;
+    let schedules=diesel::sql_query(format!("SELECT id,schedule_id,effective_from,schema_version,schedule_payload,canonical_sha256,cancelled_at,cancellation_reason,created_at FROM pricing_schedule_version WHERE id IN ({set})"))
+  .bind::<Text,_>(schedules).load::<ScheduleRow>(&mut *conn).await?.into_iter().map(|v|(v.id,v)).collect::<BTreeMap<_,_>>();
+    let adjustments = ids(owners
+        .iter()
+        .filter_map(|o| o.pricing_adjustment_id.map(|v| v.get())))?;
+    let adjustments=diesel::sql_query(format!("SELECT id,model_id,factor_ppm,starts_at,ends_at,stopped_at FROM pricing_adjustment WHERE id IN ({set})"))
+  .bind::<Text,_>(adjustments).load::<AdjustmentRow>(&mut *conn).await?.into_iter().map(|v|(v.id,v)).collect::<BTreeMap<_,_>>();
+    if let Some(context) = input.pricing() {
+        for owner in std::iter::once(context.primary())
+            .chain(context.tool().filter(|_| terminal.tool.is_some()))
+        {
+            let o = owner.draft();
+            let model = models
+                .get(&o.model_version_id.get())
+                .ok_or(TerminalStoreV23Error::HistoricalReference("pricing model"))?;
+            let p = profiles.get(&o.billing_profile_version_id.get()).ok_or(
+                TerminalStoreV23Error::HistoricalReference("billing profile"),
+            )?;
+            if p.model_id != model.model_id
+                || p.billing_scene != enum_text(&o.scene)?
+                || p.accounting_mode != enum_text(&o.mode)?
+                || p.created_at > context.pricing_at()
+            {
+                return Err(TerminalStoreV23Error::HistoricalReference(
+                    "billing profile owner/mode/scene",
+                ));
+            }
+            if let Some(card) = &o.card {
+                let c = cards.get(&card.version_id().get()).ok_or(
+                    TerminalStoreV23Error::HistoricalReference("rate card version"),
+                )?;
+                if Some(c.rate_card_id) != p.rate_card_id
+                    || c.billing_scene != enum_text(&o.scene)?
+                    || c.currency_code != enum_text(&card.currency())?
+                    || c.effective_from > context.pricing_at()
+                    || c.cancelled_at.is_some()
+                {
+                    return Err(TerminalStoreV23Error::HistoricalReference(
+                        "rate card binding/time",
+                    ));
+                }
+                let pricing = ValidatedPricingPayloadV5::decode(
+                    o.scene,
+                    u32::try_from(c.pricing_schema_version).map_err(|_| {
+                        TerminalStoreV23Error::HistoricalReference("rate card schema")
+                    })?,
+                    c.schedule_id,
+                    &c.pricing_payload,
+                    digest(&c.canonical_sha256)?,
+                )
+                .map_err(|_| TerminalStoreV23Error::HistoricalReference("rate card payload"))?;
+                if &pricing != card.pricing() {
+                    return Err(TerminalStoreV23Error::HistoricalReference(
+                        "frozen rate card payload",
+                    ));
+                }
+                match (card.schedule(), c.schedule_id) {
+                    (None, None) => {}
+                    (Some(frozen), Some(schedule_id)) => {
+                        let s = schedules.get(&frozen.schedule_version_id.get()).ok_or(
+                            TerminalStoreV23Error::HistoricalReference("schedule version"),
+                        )?;
+                        if s.schedule_id != schedule_id
+                            || s.effective_from > context.pricing_at()
+                            || s.cancelled_at.is_some()
+                        {
+                            return Err(TerminalStoreV23Error::HistoricalReference(
+                                "schedule binding/time",
+                            ));
+                        }
+                        let version = PricingScheduleVersionV2 {
+                            id: s.id,
+                            schedule_id: s.schedule_id,
+                            effective_from: s.effective_from,
+                            created_at: s.created_at,
+                            cancelled_at: s.cancelled_at,
+                            cancellation_reason: s.cancellation_reason.clone(),
+                            schema_version: u32::try_from(s.schema_version).map_err(|_| {
+                                TerminalStoreV23Error::HistoricalReference("schedule schema")
+                            })?,
+                            canonical_payload: s.schedule_payload.clone(),
+                            payload_digest: digest(&s.canonical_sha256)?,
+                        };
+                        if version
+                            .preview_at(context.pricing_at())
+                            .map_err(|_| {
+                                TerminalStoreV23Error::HistoricalReference("schedule payload")
+                            })?
+                            .matched
+                            != frozen.matched
+                        {
+                            return Err(TerminalStoreV23Error::HistoricalReference(
+                                "frozen schedule match",
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(TerminalStoreV23Error::HistoricalReference(
+                            "frozen schedule binding",
+                        ));
+                    }
+                }
+            }
+            if let Some(a) = &o.adjustment {
+                let stored = adjustments
+                    .get(&a.id().get())
+                    .ok_or(TerminalStoreV23Error::HistoricalReference("adjustment"))?;
+                if stored.model_id != model.model_id
+                    || stored.factor_ppm != i64::from(a.factor_ppm())
+                    || stored.starts_at > context.pricing_at()
+                    || stored.ends_at <= context.pricing_at()
+                    || stored
+                        .stopped_at
+                        .is_some_and(|at| at <= context.pricing_at())
+                {
+                    return Err(TerminalStoreV23Error::HistoricalReference(
+                        "adjustment owner/factor/time",
+                    ));
+                }
+            }
+        }
+        let fx = context.fx();
+        // The pre-dispatch FX fact is required even when no cross-currency amount
+        // occurs in billing_json. No latest-rate query runs inside this transaction.
+        let facts=diesel::sql_query(format!("SELECT id,base_currency,quote_currency,rate_numerator,rate_denominator,effective_at FROM fx_rate_fact WHERE id IN ({set})"))
+   .bind::<Text,_>(ids([fx.fact_id().get()])?).load::<FxRow>(&mut *conn).await?;
+        let [f] = facts.as_slice() else {
+            return Err(TerminalStoreV23Error::HistoricalReference("FX fact"));
+        };
+        if f.id != fx.fact_id().get()
+            || f.base_currency != "USD"
+            || f.quote_currency != "CNY"
+            || f.rate_numerator != fx.ratio().numerator()
+            || f.rate_denominator != fx.ratio().denominator()
+            || f.effective_at != fx.effective_at()
+            || f.effective_at > context.pricing_at()
+            || refs.fx_rate_fact_ids.iter().any(|id| *id != fx.fact_id())
+        {
+            return Err(TerminalStoreV23Error::HistoricalReference(
+                "frozen FX fact/use",
+            ));
+        }
+    }
+    let patches = ids(refs.patch_version_ids.iter().map(|v| v.get()))?;
+    let patches=diesel::sql_query(format!("SELECT v.id,p.provider_id,p.model_id,p.request_contract,v.suffix,v.rules_schema_version,v.rules_payload,v.payload_hash FROM request_patch_variant_version v JOIN request_patch_variant p ON p.id=v.variant_id WHERE v.id IN ({set})"))
+  .bind::<Text,_>(patches).load::<PatchRow>(&mut *conn).await?;
+    if patches.len() != refs.patch_version_ids.len() {
+        return Err(TerminalStoreV23Error::HistoricalReference("Patch version"));
+    }
+    if let Some(patch) = &terminal.data.detail_json.patch {
+        for p in patches {
+            if Some(p.provider_id) != r.provider_id.map(|v| v.get())
+                || p.model_id
+                    .is_some_and(|id| Some(id) != r.model_id.map(|v| v.get()))
+                || Some(p.request_contract)
+                    != terminal
+                        .data
+                        .detail_json
+                        .request_contract
+                        .as_ref()
+                        .map(enum_text)
+                        .transpose()?
+                || p.suffix
+                    .as_ref()
+                    .is_some_and(|s| Some(s) != r.resolved_patch_suffix.as_ref())
+                || p.rules_schema_version != 1
+            {
+                return Err(TerminalStoreV23Error::HistoricalReference(
+                    "Patch owner/contract/suffix",
+                ));
+            }
+            let rules =
+                RequestPatchRulesPayload::decode(&p.rules_payload, digest(&p.payload_hash)?)
+                    .map_err(|_| TerminalStoreV23Error::HistoricalReference("Patch rules"))?;
+            let refs = patch
+                .planned_rules
+                .iter()
+                .flatten()
+                .chain(patch.failed_rule.iter())
+                .chain(
+                    patch
+                        .evaluation_issue
+                        .iter()
+                        .filter_map(|i| i.rule.as_ref()),
+                )
+                .chain(
+                    patch
+                        .overrides
+                        .iter()
+                        .chain(&patch.conflicts)
+                        .flat_map(|r| [&r.lower, &r.higher]),
+                );
+            if refs
+                .filter(|r| r.version_id.get() == p.id)
+                .any(|r| usize::from(r.rule_ordinal) > rules.rules().len())
+            {
+                return Err(TerminalStoreV23Error::HistoricalReference("Patch ordinal"));
+            }
+        }
+    }
+    Ok(())
+}

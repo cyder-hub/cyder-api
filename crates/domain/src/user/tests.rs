@@ -69,7 +69,6 @@ fn fixed_operation_matrix_separates_management_from_account_governance() {
         (PricingManagement, [true, true, false]),
         (GroupManagement, [true, true, false]),
         (OperationsRead, [true, true, false]),
-        (OperationsEventManage, [true, true, false]),
         (OperationAuditRead, [true, true, false]),
         (DiagnosticsExecute, [true, true, false]),
         (DiagnosticsSettingsRead, [true, true, false]),

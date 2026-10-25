@@ -1,18 +1,12 @@
-use crate::operation_audit::{SelfSecurityAudit, self_security::append_self_security_audit};
 use cyder_domain::auth::{
     validate_manager_credential_epoch, validate_manager_recovery_code_record,
     validate_manager_totp_envelope,
-};
-use cyder_domain::{
-    operation_audit::{AuditSummary, OperationKind},
-    user::UserRole,
 };
 use diesel::{
     QueryableByName,
     result::Error as DieselError,
     sql_types::{BigInt, Binary, Bool, Integer, Text},
 };
-use std::str::FromStr;
 use thiserror::Error;
 
 use crate::{
@@ -189,26 +183,9 @@ impl TotpRow {
 }
 
 impl UserTotpRepository {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn disable(
         database: &DatabaseRuntime,
         input: DisableTotpInput,
-    ) -> Result<i64, UserTotpRepositoryError> {
-        Self::disable_with_source(database, input, SelfSecurityAudit::HistoricalFixture).await
-    }
-
-    pub async fn disable_with_audit_source(
-        database: &DatabaseRuntime,
-        input: DisableTotpInput,
-        source: SelfSecurityAudit,
-    ) -> Result<i64, UserTotpRepositoryError> {
-        Self::disable_with_source(database, input, source).await
-    }
-
-    async fn disable_with_source(
-        database: &DatabaseRuntime,
-        input: DisableTotpInput,
-        source: SelfSecurityAudit,
     ) -> Result<i64, UserTotpRepositoryError> {
         if input.user_id <= 0
             || input.current_session_id <= 0
@@ -248,35 +225,13 @@ impl UserTotpRepository {
                     .bind::<BigInt,_>(session_id).bind::<BigInt,_>(input.user_id).bind::<Text,_>(&input.session.refresh_jti)
                     .bind::<Text,_>(&input.session.signing_key_id).bind::<Text,_>(&input.new_epoch).bind::<BigInt,_>(input.now_ms)
                     .bind::<BigInt,_>(input.session.idle_expires_at).bind::<BigInt,_>(input.session.absolute_expires_at),&mut *conn).await?;
-                let kind = OperationKind::SelfTotpDisable;
-                let role = UserRole::from_str(&owner.role).map_err(|_| UserTotpRepositoryError::Inconsistent)?;
-                source.require(kind, input.user_id, role, Some(next_revision), &AuditSummary::Security { password_changed: false, totp_changed: true, sessions_invalidated: true, credential_revision: Some(next_revision) })?;
-                append_self_security_audit!(conn, source);
                 Ok(session_id)
             })
         })).await
     }
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn complete_setup(
         database: &DatabaseRuntime,
         input: CompleteTotpSetupInput,
-    ) -> Result<i64, UserTotpRepositoryError> {
-        Self::complete_setup_with_source(database, input, SelfSecurityAudit::HistoricalFixture)
-            .await
-    }
-
-    pub async fn complete_setup_with_audit_source(
-        database: &DatabaseRuntime,
-        input: CompleteTotpSetupInput,
-        source: SelfSecurityAudit,
-    ) -> Result<i64, UserTotpRepositoryError> {
-        Self::complete_setup_with_source(database, input, source).await
-    }
-
-    async fn complete_setup_with_source(
-        database: &DatabaseRuntime,
-        input: CompleteTotpSetupInput,
-        source: SelfSecurityAudit,
     ) -> Result<i64, UserTotpRepositoryError> {
         if input.user_id <= 0
             || input.now_ms < 0
@@ -359,10 +314,6 @@ impl UserTotpRepository {
                     .bind::<BigInt,_>(session_id).bind::<BigInt,_>(input.user_id).bind::<Text,_>(&input.session.refresh_jti)
                     .bind::<Text,_>(&input.session.signing_key_id).bind::<Text,_>(&input.new_epoch).bind::<BigInt,_>(input.now_ms)
                     .bind::<BigInt,_>(input.session.idle_expires_at).bind::<BigInt,_>(input.session.absolute_expires_at),&mut *conn).await?;
-                let kind = if input.current_session_id.is_none() { OperationKind::SelfTotpRecovery } else if input.expected_step.is_some() { OperationKind::SelfTotpReplace } else { OperationKind::SelfTotpEnroll };
-                let role = UserRole::from_str(&owner.role).map_err(|_| UserTotpRepositoryError::Inconsistent)?;
-                source.require(kind, input.user_id, role, Some(next_revision), &AuditSummary::Security { password_changed: false, totp_changed: true, sessions_invalidated: true, credential_revision: Some(next_revision) })?;
-                append_self_security_audit!(conn, source);
                 Ok(session_id)
             })
         })).await

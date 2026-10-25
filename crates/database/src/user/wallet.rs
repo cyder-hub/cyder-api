@@ -1,13 +1,11 @@
-//! User-bound entry point for Current29 wallet adjustments.
+//! User-bound wallet adjustments, independent of management operation records.
 use super::UserRepositoryError;
 pub use crate::credit_account::v2::{
-    AuditedWalletAdjustmentV2 as AuditedUserWalletAdjustmentResult,
     WalletAdjustmentInputV2 as UserWalletAdjustmentInput,
     WalletAdjustmentResultV2 as UserWalletAdjustmentResult,
 };
 use crate::{
     credit_account::v2::{WalletRepositoryErrorV2, WalletRepositoryV2},
-    operation_audit::DatabaseWalletAdjustmentAudit,
     runtime::DatabaseRuntime,
 };
 use cyder_domain::credit::{CreditAmountError, v2::CreditErrorV2};
@@ -31,18 +29,10 @@ impl From<WalletRepositoryErrorV2> for UserRepositoryError {
     }
 }
 impl UserWalletRepository {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn adjust(
         database: &DatabaseRuntime,
         input: UserWalletAdjustmentInput,
     ) -> Result<UserWalletAdjustmentResult, UserRepositoryError> {
         Ok(WalletRepositoryV2::adjust(database, input).await?)
-    }
-    pub async fn adjust_audited(
-        database: &DatabaseRuntime,
-        input: UserWalletAdjustmentInput,
-        audit: DatabaseWalletAdjustmentAudit,
-    ) -> Result<AuditedUserWalletAdjustmentResult, UserRepositoryError> {
-        Ok(WalletRepositoryV2::adjust_audited(database, input, audit).await?)
     }
 }

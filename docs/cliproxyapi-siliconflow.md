@@ -1,5 +1,7 @@
 # CLIProxyAPI and SiliconFlow channels
 
+Current migration/recovery follows the [phase-three guide](database-refactor-phase3-upgrade.md). Historical channel increments below do not override the frozen step28/29 resets or step30 preservation boundary.
+
 This guide describes the executable R10.6/R10.8 contracts for the
 `CLIPROXYAPI` and `SILICONFLOW` Provider channels. Both are ordinary Cyder
 channels: the administrator supplies one Provider credential, declares Models
@@ -90,7 +92,7 @@ generation time.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one current Evidence V21 graph.
+Each dispatched operation produces at most one native Evidence V23 graph (with retained V22 reads).
 Usage is normalized per channel/API contract: wire totals cross-check known
 components instead of being added twice, valid final images determine image
 count, and absent or ambiguous quantities remain unknown. SiliconFlow rerank's
@@ -99,7 +101,7 @@ CLIProxyAPI deployment accounting and SiliconFlow platform totals are not
 Cyder pricing authorities.
 
 Cyder rates only its normalized Usage with the Model's internal Rate Card,
-then applies the current CostFact V5 and Credit Settlement V2 contracts.
+then applies the current Pricing V5 and atomic native wallet settlement contracts.
 Unknown quantity, image specification, price, or FX stays unknown—it is never
 treated as free or filled with zero. Cyder's single upstream HTTP dispatch also
 says nothing about retry, routing, execution count, or billing inside a

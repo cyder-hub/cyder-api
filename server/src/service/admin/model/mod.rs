@@ -1,8 +1,8 @@
-use super::audit::{MutationCommandActor, PreparedMutationAudit, audited_repository_write};
-use crate::service::operation_audit::VerifiedOperationActor;
-use cyder_domain::operation_audit::{
-    AuditSummary, OperationId, OperationKind, OperationLinks, OperationTarget,
+use crate::service::operation_audit::{
+    CommittedChanges, ResultFailure, ResultRecord, VerifiedOperationActor,
 };
+use cyder_domain::operation_audit::records::*;
+use cyder_domain::user::UserOperation;
 use std::{collections::BTreeMap, sync::Arc};
 
 use cyder_database::{
@@ -30,12 +30,16 @@ use crate::service::{
 use super::mutation::{AdminCatalogWriteError, AdminModelsCatalogWriter, AdminMutationRunner};
 
 pub(crate) mod batch;
+mod batch_record;
 #[cfg(test)]
 pub mod capability_v2;
 pub(crate) mod import_models;
+mod record;
 
 #[cfg(test)]
 pub(crate) mod audit_tests;
+#[cfg(test)]
+mod record_tests;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelAdminCommitReceipt {
@@ -48,12 +52,16 @@ pub struct ModelAdminCommitReceipt {
 pub(crate) enum ModelCommandError {
     #[error("{0}")]
     InvalidInput(&'static str),
-    #[error("operation audit unavailable")]
-    AuditUnavailable,
+    #[error("model command permission is required")]
+    PermissionDenied,
+    #[error("model command completion is unavailable; inspect the saved models before retrying")]
+    CompletionLost,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelAdminError {
+    #[error("model management permission is required")]
+    PermissionDenied,
     #[error(transparent)]
     Contract(#[from] CapabilityContractError),
     #[error(transparent)]
@@ -153,11 +161,48 @@ pub struct ModelDetail {
 #[derive(Clone)]
 pub struct ModelAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
+    record: Option<CommittedChanges>,
+    batch_record: Option<batch_record::BatchRecording>,
 }
 
 impl ModelAdminService {
     pub(crate) fn new(mutation_runner: Arc<AdminMutationRunner>) -> Self {
-        Self { mutation_runner }
+        Self {
+            mutation_runner,
+            record: None,
+            batch_record: None,
+        }
+    }
+
+    async fn recorded<T, F, Fut>(
+        &self,
+        actor: &VerifiedOperationActor,
+        kind: OperationKind,
+        target_id: Option<i64>,
+        operation: F,
+    ) -> Result<T, ModelAdminError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<T, ModelAdminError>> + Send + 'static,
+    {
+        let record = ResultRecord::new(
+            self.mutation_runner.operation_records(),
+            actor,
+            kind,
+            target_id,
+        );
+        let mut service = self.clone();
+        service.record = Some(record.committed.clone());
+        super::await_cancellation_safe(async move {
+            let result = operation(service).await;
+            record
+                .finish(result.as_ref().err().map(record::failure))
+                .await;
+            result
+        })
+        .await
+        .map_err(|_| ModelAdminError::Internal)?
     }
 
     pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
@@ -261,8 +306,7 @@ impl ModelAdminService {
         &self,
         input: CreateModelInput,
     ) -> Result<CapabilityModelView, ModelAdminError> {
-        self.create_model_with_actor(MutationCommandActor::HistoricalFixture, input)
-            .await
+        self.create_model_owned(input).await
     }
 
     pub(crate) async fn create_model_audited(
@@ -270,28 +314,20 @@ impl ModelAdminService {
         actor: &VerifiedOperationActor,
         input: CreateModelInput,
     ) -> Result<CapabilityModelView, ModelAdminError> {
-        actor.mark_command_started();
-        let evidence_actor = actor.clone();
-        let command_actor = MutationCommandActor::Verified(actor.clone());
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &evidence_actor,
-                OperationKind::ModelCreate,
-                None,
-                service.create_model_with_actor(command_actor, input),
-                model_failure,
-            )
-            .await
-        })
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(ModelAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::ModelCreate,
+            None,
+            move |service| async move { service.create_model_owned(input).await },
+        )
         .await
-        .map_err(|_| ModelAdminError::Internal)?
     }
 
-    async fn create_model_with_actor(
+    async fn create_model_owned(
         &self,
-        actor: MutationCommandActor,
         input: CreateModelInput,
     ) -> Result<CapabilityModelView, ModelAdminError> {
         let database = self.mutation_runner.database();
@@ -299,26 +335,6 @@ impl ModelAdminService {
         let (aggregate, profiles) = self.prepare_create_model(input)?;
         self.validate_default_tool(&aggregate).await?;
         let model_id = aggregate.root.id;
-        let audit = actor
-            .prepare(
-                &self.mutation_runner,
-                OperationKind::ModelCreate,
-                OperationTarget::PhysicalModel {
-                    provider_id,
-                    id: model_id,
-                },
-                AuditSummary::Model {
-                    is_enabled: Some(aggregate.current.is_enabled),
-                    billing_changed: true,
-                    public_names_changed: true,
-                    billing_scene: None,
-                    billing_profile_id: None,
-                },
-                Some(0),
-                OperationLinks::default(),
-            )
-            .map_err(|_| ModelAdminError::Internal)?;
-        let persisted_audit = audit.clone();
         let service = self.clone();
         let returned = aggregate.clone();
         let returned_profiles = profiles.clone();
@@ -327,19 +343,20 @@ impl ModelAdminService {
                 AdminModelsCatalogWriter::ModelCreate { provider_id },
                 async move {
                     let view = service.project_model(returned, returned_profiles).await?;
-                    audited_repository_write!(
-                        persisted_audit,
-                        CatalogV2Repository,
-                        insert_model_with_accounting_profiles,
-                        insert_model_with_accounting_profiles_audited,
-                        (&database, aggregate, profiles)
-                    )?;
+                    CatalogV2Repository::insert_model_with_accounting_profiles(
+                        &database, aggregate, profiles,
+                    )
+                    .await?;
+                    if let Some(record) = &service.record {
+                        record.applied(Some(model_id), || {
+                            record::model(None, &view, &view.billing_profiles)
+                        });
+                    }
                     Ok(view)
                 },
                 model_id,
                 Some(0),
                 true,
-                audit,
             )
             .await?;
         Ok(view)
@@ -403,8 +420,7 @@ impl ModelAdminService {
         model_id: i64,
         input: UpdateModelInput,
     ) -> Result<CapabilityModelView, ModelAdminError> {
-        self.update_model_with_actor(MutationCommandActor::HistoricalFixture, model_id, input)
-            .await
+        self.update_model_owned(model_id, input).await
     }
 
     pub(crate) async fn update_model_audited(
@@ -413,28 +429,20 @@ impl ModelAdminService {
         model_id: i64,
         input: UpdateModelInput,
     ) -> Result<CapabilityModelView, ModelAdminError> {
-        actor.mark_command_started();
-        let evidence_actor = actor.clone();
-        let command_actor = MutationCommandActor::Verified(actor.clone());
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &evidence_actor,
-                OperationKind::ModelUpdate,
-                Some(model_id),
-                service.update_model_with_actor(command_actor, model_id, input),
-                model_failure,
-            )
-            .await
-        })
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(ModelAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::ModelUpdate,
+            Some(model_id),
+            move |service| async move { service.update_model_owned(model_id, input).await },
+        )
         .await
-        .map_err(|_| ModelAdminError::Internal)?
     }
 
-    async fn update_model_with_actor(
+    async fn update_model_owned(
         &self,
-        actor: MutationCommandActor,
         model_id: i64,
         input: UpdateModelInput,
     ) -> Result<CapabilityModelView, ModelAdminError> {
@@ -503,27 +511,6 @@ impl ModelAdminService {
         profiles.extend(new_profiles.iter().cloned());
         let changed = !matches!(plan, cyder_domain::model::CapabilityModelMutationPlan::Noop)
             || !new_profiles.is_empty();
-        let audit = actor
-            .prepare(
-                &self.mutation_runner,
-                OperationKind::ModelUpdate,
-                OperationTarget::PhysicalModel {
-                    provider_id: projected.root.provider_id,
-                    id: model_id,
-                },
-                AuditSummary::Model {
-                    is_enabled: Some(projected.current.is_enabled),
-                    billing_changed: !new_profiles.is_empty(),
-                    public_names_changed: projected.current.public_name
-                        != existing.current.public_name,
-                    billing_scene: None,
-                    billing_profile_id: None,
-                },
-                Some(projected.root.revision),
-                OperationLinks::default(),
-            )
-            .map_err(|_| ModelAdminError::Internal)?;
-        let persisted_audit = audit.clone();
         let service = self.clone();
         let returned = projected.clone();
         let revision = returned.root.revision;
@@ -531,20 +518,33 @@ impl ModelAdminService {
             .run_write(
                 AdminModelsCatalogWriter::Model { model_id },
                 async move {
+                    let added_profiles = new_profiles
+                        .iter()
+                        .map(BillingProfileView::from)
+                        .collect::<Vec<_>>();
                     let view = service.project_model(returned, profiles).await?;
-                    audited_repository_write!(
-                        persisted_audit,
-                        CatalogV2Repository,
-                        commit_model_with_accounting_profiles,
-                        commit_model_with_accounting_profiles_audited,
-                        (&database, model_id, plan, new_profiles, now)
-                    )?;
+                    CatalogV2Repository::commit_model_with_accounting_profiles(
+                        &database,
+                        model_id,
+                        plan,
+                        new_profiles,
+                        now,
+                    )
+                    .await?;
+                    if let Some(record) = &service.record {
+                        if changed {
+                            record.applied(Some(model_id), || {
+                                record::model(Some(&existing), &view, &added_profiles)
+                            });
+                        } else {
+                            record.noop();
+                        }
+                    }
                     Ok(view)
                 },
                 model_id,
                 Some(revision),
                 changed,
-                audit,
             )
             .await?;
         Ok(view)
@@ -557,13 +557,8 @@ impl ModelAdminService {
         scene: BillingScene,
         input: UpdateBillingProfileInput,
     ) -> Result<BillingProfileView, ModelAdminError> {
-        self.update_billing_profile_with_actor(
-            MutationCommandActor::HistoricalFixture,
-            model_id,
-            scene,
-            input,
-        )
-        .await
+        self.update_billing_profile_owned(model_id, scene, input)
+            .await
     }
 
     pub(crate) async fn update_billing_profile_audited(
@@ -573,38 +568,34 @@ impl ModelAdminService {
         scene: BillingScene,
         input: UpdateBillingProfileInput,
     ) -> Result<BillingProfileView, ModelAdminError> {
-        actor.mark_command_started();
-        let evidence_actor = actor.clone();
-        let command_actor = MutationCommandActor::Verified(actor.clone());
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &evidence_actor,
-                OperationKind::ModelBillingUpdate,
-                Some(model_id),
-                service.update_billing_profile_with_actor(command_actor, model_id, scene, input),
-                model_failure,
-            )
-            .await
-        })
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(ModelAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::ModelBillingUpdate,
+            Some(model_id),
+            move |service| async move {
+                service
+                    .update_billing_profile_owned(model_id, scene, input)
+                    .await
+            },
+        )
         .await
-        .map_err(|_| ModelAdminError::Internal)?
     }
 
-    async fn update_billing_profile_with_actor(
+    async fn update_billing_profile_owned(
         &self,
-        actor: MutationCommandActor,
         model_id: i64,
         scene: BillingScene,
         input: UpdateBillingProfileInput,
     ) -> Result<BillingProfileView, ModelAdminError> {
         input.draft.validate_admin_binding()?;
         let database = self.mutation_runner.database();
-        let runner = self.mutation_runner.clone();
+        let record = self.record.clone();
         let profile = self
             .mutation_runner
-            .run_models_catalog_write_audited(
+            .run_models_catalog_write(
                 AdminModelsCatalogWriter::ModelRateCardGovernance { model_id },
                 async move {
                     let model = CatalogV2Repository::get_model(&database, model_id).await?;
@@ -635,36 +626,23 @@ impl ModelAdminService {
                                 cyder_domain::model::ModelAccountingProfileMutationPlan::Noop { .. }
                             );
                             let projected = batch::project_profile(&existing, &plan, now);
-                            let audit = actor
-                                .prepare(
-                                    &runner,
-                                    OperationKind::ModelBillingUpdate,
-                                    OperationTarget::PhysicalModel {
-                                        provider_id: model.root.provider_id,
-                                        id: model_id,
-                                    },
-                                    AuditSummary::Model {
-                                        is_enabled: None,
-                                        billing_changed: true,
-                                        public_names_changed: false,
-                                        billing_scene: Some(scene),
-                                        billing_profile_id: Some(
-                                            OperationId::new(projected.root.id)
-                                                .map_err(|_| ModelAdminError::Internal)?,
-                                        ),
-                                    },
-                                    Some(projected.root.revision),
-                                    OperationLinks::default(),
-                                )
-                                .map_err(|_| ModelAdminError::Internal)?;
-                            audited_repository_write!(
-                                audit,
-                                CatalogV2Repository,
-                                commit_accounting_profile,
-                                commit_accounting_profile_audited,
-                                (&database, plan, now)
-                            )?;
-                            Ok::<_, ModelAdminError>((projected, changed, audit))
+                            CatalogV2Repository::commit_accounting_profile(&database, plan, now)
+                                .await?;
+                            if let Some(record) = &record {
+                                if changed {
+                                    record.applied(Some(model_id), || {
+                                        record::billing(
+                                            model.root.provider_id,
+                                            scene,
+                                            Some(existing.current.id),
+                                            projected.current.id,
+                                        )
+                                    });
+                                } else {
+                                    record.noop();
+                                }
+                            }
+                            Ok::<_, ModelAdminError>((projected, changed))
                         }
                         None if input.expected_revision == 0 => {
                             let id = database.id_generator().generate_id();
@@ -689,49 +667,34 @@ impl ModelAdminService {
                                 },
                             };
                             profile.validate()?;
-                            let audit = actor
-                                .prepare(
-                                    &runner,
-                                    OperationKind::ModelBillingUpdate,
-                                    OperationTarget::PhysicalModel {
-                                        provider_id: model.root.provider_id,
-                                        id: model_id,
-                                    },
-                                    AuditSummary::Model {
-                                        is_enabled: None,
-                                        billing_changed: true,
-                                        public_names_changed: false,
-                                        billing_scene: Some(scene),
-                                        billing_profile_id: Some(
-                                            OperationId::new(profile.root.id)
-                                                .map_err(|_| ModelAdminError::Internal)?,
-                                        ),
-                                    },
-                                    Some(profile.root.revision),
-                                    OperationLinks::default(),
-                                )
-                                .map_err(|_| ModelAdminError::Internal)?;
-                            audited_repository_write!(
-                                audit,
-                                CatalogV2Repository,
-                                insert_accounting_profile,
-                                insert_accounting_profile_audited,
-                                (&database, profile.clone())
-                            )?;
-                            Ok((profile, true, audit))
+                            CatalogV2Repository::insert_accounting_profile(
+                                &database,
+                                profile.clone(),
+                            )
+                            .await?;
+                            if let Some(record) = &record {
+                                record.applied(Some(model_id), || {
+                                    record::billing(
+                                        model.root.provider_id,
+                                        scene,
+                                        None,
+                                        profile.current.id,
+                                    )
+                                });
+                            }
+                            Ok((profile, true))
                         }
                         None => Err(CapabilityContractError::RevisionConflict.into()),
                     }
                 },
-                |(_, changed, _)| *changed,
-                move |(profile, _, _)| {
+                |(_, changed)| *changed,
+                move |(profile, _)| {
                     crate::service::catalog::ModelsCatalogCommittedResource::new(
                         "model",
                         model_id,
                         Some(profile.root.revision),
                     )
                 },
-                |(_, _, audit)| audit.clone(),
             )
             .await
             .map_err(map_write_error)?;
@@ -744,12 +707,7 @@ impl ModelAdminService {
         model_id: i64,
         expected_revision: i64,
     ) -> Result<(), ModelAdminError> {
-        self.delete_model_with_actor(
-            MutationCommandActor::HistoricalFixture,
-            model_id,
-            expected_revision,
-        )
-        .await
+        self.delete_model_owned(model_id, expected_revision).await
     }
 
     pub(crate) async fn delete_model_audited(
@@ -758,69 +716,65 @@ impl ModelAdminService {
         model_id: i64,
         expected_revision: i64,
     ) -> Result<(), ModelAdminError> {
-        actor.mark_command_started();
-        let evidence_actor = actor.clone();
-        let command_actor = MutationCommandActor::Verified(actor.clone());
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            super::audit::record_failed_command(
-                &service.mutation_runner,
-                &evidence_actor,
-                OperationKind::ModelDelete,
-                Some(model_id),
-                service.delete_model_with_actor(command_actor, model_id, expected_revision),
-                model_failure,
-            )
-            .await
-        })
+        if actor.permission() != UserOperation::ModelManagement {
+            return Err(ModelAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::ModelDelete,
+            Some(model_id),
+            move |service| async move {
+                service
+                    .delete_model_owned(model_id, expected_revision)
+                    .await
+            },
+        )
         .await
-        .map_err(|_| ModelAdminError::Internal)?
     }
 
-    async fn delete_model_with_actor(
+    async fn delete_model_owned(
         &self,
-        actor: MutationCommandActor,
         model_id: i64,
         expected_revision: i64,
     ) -> Result<(), ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = CatalogV2Repository::get_model(&database, model_id).await?;
-        let revision = expected_revision
+        expected_revision
             .checked_add(1)
             .ok_or(ModelAdminError::Internal)?;
-        let audit = actor
-            .prepare(
-                &self.mutation_runner,
-                OperationKind::ModelDelete,
-                OperationTarget::PhysicalModel {
-                    provider_id: model.root.provider_id,
-                    id: model_id,
-                },
-                AuditSummary::Model {
-                    is_enabled: None,
-                    billing_changed: false,
-                    public_names_changed: true,
-                    billing_scene: None,
-                    billing_profile_id: None,
-                },
-                Some(revision),
-                OperationLinks::default(),
-            )
-            .map_err(|_| ModelAdminError::Internal)?;
-        let persisted_audit = audit.clone();
         let now = chrono::Utc::now().timestamp_millis().max(0);
+        let record = self.record.clone();
         self.mutation_runner
-            .run_models_catalog_write_audited(
+            .run_models_catalog_write(
                 AdminModelsCatalogWriter::Model { model_id },
                 async move {
-                    audited_repository_write!(
-                        persisted_audit,
-                        CatalogV2Repository,
-                        delete_model,
-                        delete_model_audited,
-                        (&database, model_id, expected_revision, now)
+                    let model = CatalogV2Repository::get_model(&database, model_id).await?;
+                    let changed = CatalogV2Repository::delete_model(
+                        &database,
+                        model_id,
+                        expected_revision,
+                        now,
                     )
-                    .map_err(ModelAdminError::from)
+                    .await?;
+                    if let Some(record) = &record {
+                        if changed {
+                            record.applied(Some(model_id), || {
+                                Ok(Changes {
+                                    owner: Some(RelatedOwner::Provider(EntityId::new(
+                                        model.root.provider_id,
+                                    )?)),
+                                    versions: vec![VersionReference::Retained {
+                                        version_kind: VersionKind::PhysicalModel,
+                                        id: EntityId::new(model.current.id)?,
+                                    }],
+                                    lifecycle: vec![LifecycleChange::Deleted],
+                                    ..Default::default()
+                                })
+                            });
+                        } else {
+                            record.noop();
+                        }
+                    }
+                    Ok::<_, ModelAdminError>(changed)
                 },
                 |changed| *changed,
                 move |_| {
@@ -828,7 +782,6 @@ impl ModelAdminService {
                         "model", model_id, None,
                     )
                 },
-                move |_| audit,
             )
             .await
             .map_err(map_write_error)?;
@@ -915,14 +868,13 @@ impl ModelAdminService {
         model_id: i64,
         revision: Option<i64>,
         changed: bool,
-        audit: PreparedMutationAudit,
     ) -> Result<T, ModelAdminError>
     where
         T: Send + 'static,
         F: std::future::Future<Output = Result<T, ModelAdminError>> + Send + 'static,
     {
         self.mutation_runner
-            .run_models_catalog_write_audited(
+            .run_models_catalog_write(
                 writer,
                 operation,
                 move |_| changed,
@@ -931,7 +883,6 @@ impl ModelAdminService {
                         "model", model_id, revision,
                     )
                 },
-                move |_| audit,
             )
             .await
             .map_err(map_write_error)
@@ -952,32 +903,4 @@ fn map_write_error(error: AdminCatalogWriteError<ModelAdminError>) -> ModelAdmin
         },
         AdminCatalogWriteError::Internal(_) => ModelAdminError::Internal,
     }
-}
-
-fn model_failure(
-    error: &ModelAdminError,
-) -> Option<cyder_domain::operation_audit::OperationResult> {
-    use cyder_domain::operation_audit::OperationResult;
-    match error {
-        ModelAdminError::Contract(CapabilityContractError::RevisionConflict) => {
-            Some(OperationResult::Conflict)
-        }
-        ModelAdminError::Contract(_) => Some(OperationResult::InvalidInput),
-        ModelAdminError::Persistence(error) => super::audit::catalog_failure(error),
-        ModelAdminError::Invariant(_) => Some(OperationResult::StorageUnavailable),
-        ModelAdminError::RuntimeSync { .. } | ModelAdminError::Internal => None,
-    }
-}
-
-fn command_failure(
-    error: &ModelCommandError,
-) -> Option<cyder_domain::operation_audit::OperationResult> {
-    Some(match error {
-        ModelCommandError::InvalidInput(_) => {
-            cyder_domain::operation_audit::OperationResult::InvalidInput
-        }
-        ModelCommandError::AuditUnavailable => {
-            cyder_domain::operation_audit::OperationResult::StorageUnavailable
-        }
-    })
 }

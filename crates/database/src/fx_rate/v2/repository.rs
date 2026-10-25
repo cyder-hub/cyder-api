@@ -1,20 +1,14 @@
 use super::FxRateFactRowV2;
 use crate::{
     error::PersistenceError,
-    operation_audit::{
-        DatabaseMutationAudit,
-        mutation::{MutationAudit, append_mutation_audit},
-    },
     runtime::{DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, RuntimeConnection},
     system_setting::{SettingRow, SystemSettingRepositoryError},
 };
 use cyder_domain::{
-    cost::rate_card::CurrencyCode,
     fx::v2::{
         FxAutomaticAttemptV2, FxAutomaticDecisionV2, FxControlStateV2, FxErrorV2,
         FxFactCandidateV2, FxFactChangeV2, FxRateFactV2, FxStatePairV2,
     },
-    operation_audit::{AuditSummary, OperationKind, OperationTarget},
     system_setting::SystemSettingKey,
 };
 use diesel::{
@@ -132,12 +126,10 @@ enum Mutation {
     Manual {
         expected: FxStatePairV2,
         target: FxFactCandidateV2,
-        audit: MutationAudit,
     },
     Toggle {
         expected: FxStatePairV2,
         enabled: bool,
-        audit: MutationAudit,
     },
     Automatic {
         attempt: FxAutomaticAttemptV2,
@@ -243,42 +235,6 @@ impl FxRateRepositoryV2 {
         })).await
     }
 
-    pub async fn manual_audited(
-        database: &DatabaseRuntime,
-        expected: FxStatePairV2,
-        target: FxFactCandidateV2,
-        adopted_at: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<FxMutationResultV2, FxRateRepositoryErrorV2> {
-        Self::mutate(
-            database,
-            Mutation::Manual {
-                expected,
-                target,
-                audit: MutationAudit::Required(audit),
-            },
-            adopted_at,
-        )
-        .await
-    }
-    pub async fn toggle_audited(
-        database: &DatabaseRuntime,
-        expected: FxStatePairV2,
-        enabled: bool,
-        adopted_at: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<FxMutationResultV2, FxRateRepositoryErrorV2> {
-        Self::mutate(
-            database,
-            Mutation::Toggle {
-                expected,
-                enabled,
-                audit: MutationAudit::Required(audit),
-            },
-            adopted_at,
-        )
-        .await
-    }
     pub async fn publish_automatic(
         database: &DatabaseRuntime,
         attempt: FxAutomaticAttemptV2,
@@ -292,41 +248,21 @@ impl FxRateRepositoryV2 {
         )
         .await
     }
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn manual(
         database: &DatabaseRuntime,
         expected: FxStatePairV2,
         target: FxFactCandidateV2,
         adopted_at: i64,
     ) -> Result<FxMutationResultV2, FxRateRepositoryErrorV2> {
-        Self::mutate(
-            database,
-            Mutation::Manual {
-                expected,
-                target,
-                audit: MutationAudit::HistoricalFixture,
-            },
-            adopted_at,
-        )
-        .await
+        Self::mutate(database, Mutation::Manual { expected, target }, adopted_at).await
     }
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn toggle(
         database: &DatabaseRuntime,
         expected: FxStatePairV2,
         enabled: bool,
         adopted_at: i64,
     ) -> Result<FxMutationResultV2, FxRateRepositoryErrorV2> {
-        Self::mutate(
-            database,
-            Mutation::Toggle {
-                expected,
-                enabled,
-                audit: MutationAudit::HistoricalFixture,
-            },
-            adopted_at,
-        )
-        .await
+        Self::mutate(database, Mutation::Toggle { expected, enabled }, adopted_at).await
     }
 
     async fn mutate(
@@ -344,27 +280,12 @@ impl FxRateRepositoryV2 {
         database.run_domain_error(workload,move |connection|Box::pin(async move {
             fx_connection!(connection as conn,no_models,write_transaction(FxRateRepositoryErrorV2),async move |conn|{
                 let current=control!(conn,backend,true);
-                let (plan,audit)=match mutation {
-                    Mutation::Manual{expected,target,audit}=>{
-                        let plan=current.plan_manual(expected,target.clone(),adopted_at)?;
-                        let summary=AuditSummary::Fx {
-                            base_currency:Some(CurrencyCode::parse("USD").expect("fixed currency")),
-                            quote_currency:Some(CurrencyCode::parse("CNY").expect("fixed currency")),
-                            rate_numerator:Some(target.ratio().numerator()),rate_denominator:Some(target.ratio().denominator()),
-                            automatic_enabled:None,
-                        };
-                        (plan,Some((audit,OperationKind::FxManualRecord,None,summary)))
-                    },
-                    Mutation::Toggle{expected,enabled,audit}=>{
-                        let plan=current.plan_toggle(expected,enabled,adopted_at)?;
-                        let revision=plan.setting().revision();
-                        (plan,Some((audit,OperationKind::FxSourceConfigure,Some(revision),AuditSummary::Fx{
-                            base_currency:None,quote_currency:None,rate_numerator:None,rate_denominator:None,automatic_enabled:Some(enabled),
-                        })))
-                    },
+                let plan=match mutation {
+                    Mutation::Manual{expected,target}=>current.plan_manual(expected,target,adopted_at)?,
+                    Mutation::Toggle{expected,enabled}=>current.plan_toggle(expected,enabled,adopted_at)?,
                     Mutation::Automatic{attempt,target}=>match current.plan_automatic(attempt,target,adopted_at)? {
                         FxAutomaticDecisionV2::Discard=>return Ok(FxMutationResultV2{state:current,created:false,changed:false,refresh_immediately:false,discarded:true}),
-                        FxAutomaticDecisionV2::Publish(plan)=>(plan,None),
+                        FxAutomaticDecisionV2::Publish(plan)=>plan,
                     },
                 };
                 let appended=match plan.fact_change() {
@@ -373,10 +294,7 @@ impl FxRateRepositoryV2 {
                 };
                 let changed=plan.setting()!=current.setting()||appended.is_some();
                 if changed {
-                    if let Some((audit,kind,revision,summary))=&audit {
-                        audit.require(*kind,OperationTarget::Fx{},*revision)?;
-                        audit.require_summary(summary)?;
-                    }
+
                     if let Some(fact)=&appended {
                         let row=FxRateFactRowV2::from(fact);
                         diesel::sql_query("INSERT INTO fx_rate_fact(id,base_currency,quote_currency,rate_numerator,rate_denominator,source,provider_date,manual_reason,effective_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
@@ -392,7 +310,6 @@ impl FxRateRepositoryV2 {
                             .bind::<Text,_>(next.key().as_str()).bind::<BigInt,_>(current.setting().revision()).execute(&mut *conn).await?;
                         if affected!=1 {return Err(FxErrorV2::StateConflict.into())}
                     }
-                    if let Some((audit,..))=&audit {append_mutation_audit!(conn,audit);}
                 }
                 Ok(FxMutationResultV2{
                     state:FxControlStateV2::try_new(plan.setting(),appended.clone().or_else(||current.current().cloned()))?,

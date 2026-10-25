@@ -2,7 +2,6 @@ use cyder_database::{
     TestDatabase,
     credit_account::v2::WalletRepositoryV2 as Wallets,
     credit_replenishment::v2::PlanRepositoryV2 as Plans,
-    operation_audit::DatabaseMutationAudit,
     test_support::phase2_source28_postgres as pg,
     user_auth::{
         BootstrapAdminInput, CreateAuthenticatedUserInput as Input, CreateFailurePoint,
@@ -11,11 +10,7 @@ use cyder_database::{
 };
 use cyder_domain::{
     credit::{AccountCurrency, MAX_MANAGER_AMOUNT_MICROS, ManagerAmountMicros},
-    operation_audit::{
-        AuditSummary, AuditedOperation, OperationActor, OperationId, OperationKind, OperationLinks,
-        OperationTarget,
-    },
-    user::{UserIdentity, UserRole},
+    user::UserRole,
 };
 use diesel::{Connection, QueryableByName, RunQueryDsl, sql_types::BigInt};
 use std::sync::Arc;
@@ -64,31 +59,7 @@ fn number(db: &TestDatabase, sql: &str) -> i64 {
         }
     }
 }
-fn audit(id: i64, user_id: i64) -> DatabaseMutationAudit {
-    DatabaseMutationAudit::new(
-        AuditedOperation::new(
-            OperationId::new(id).unwrap(),
-            OperationActor::from_verified_identity(
-                UserIdentity::try_new(7, "operator").unwrap(),
-                UserRole::Admin,
-            )
-            .unwrap(),
-            OperationKind::UserCreate,
-            OperationTarget::User { id: user_id },
-            AuditSummary::User {
-                is_enabled: Some(true),
-                role: Some(UserRole::User),
-                limits_changed: false,
-                credential_revision: Some(1),
-            },
-            NOW,
-            Some(0),
-            OperationLinks::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
-}
+
 async fn native_create_currency_and_no_implicit_plan(db: TestDatabase) {
     for (name, currency, micros) in [
         ("usd_zero", AccountCurrency::Usd, 0),
@@ -178,43 +149,84 @@ async fn all_create_boundaries_rollback(db: TestDatabase) {
     );
     db.runtime().close_and_drain().await;
 }
-async fn audited_create_commits_wallet_ledger_together(db: TestDatabase) {
-    let first = Users::create_user_audited(
-        &db,
-        101,
-        input("audit_one", AccountCurrency::Usd, 13),
-        audit(901, 101),
-    )
-    .await
-    .unwrap();
-    assert_eq!(first.user_id, 101);
+async fn insert_fault(db: &TestDatabase, table: &str, enabled: bool) {
+    assert!(matches!(table, "operation_audit" | "credit_transaction"));
+    let name = format!("phase3_fail_{table}");
+    let sql = match (db.backend(), enabled) {
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, true) => format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'synthetic insert failure'); END;"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, false) => {
+            format!("DROP TRIGGER {name};")
+        }
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, true) => format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic insert failure'; END $$; CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}();"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, false) => {
+            format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();")
+        }
+    };
+    db.execute_batch(sql).await.unwrap();
+}
+async fn create_ignores_log_failure_and_preserves_financial_atomicity(db: TestDatabase) {
+    insert_fault(&db, "operation_audit", true).await;
+    let first = Users::create_user(&db, input("independent_one", AccountCurrency::Usd, 13))
+        .await
+        .unwrap();
     assert_eq!(
-        Wallets::get(&db, 101).await.unwrap().amounts().available(),
+        Wallets::get(&db, first.user_id)
+            .await
+            .unwrap()
+            .amounts()
+            .available(),
         13_000_000
+    );
+    insert_fault(&db, "credit_transaction", true).await;
+    assert!(
+        Users::create_user(&db, input("rollback_two", AccountCurrency::Usd, 17))
+            .await
+            .is_err()
+    );
+    for table in [
+        "users",
+        "user_admission_policy",
+        "credit_account",
+        "credit_transaction",
+    ] {
+        assert_eq!(
+            number(&db, &format!("SELECT COUNT(*) AS value FROM {table}")),
+            1,
+            "{table} must roll back on a real ledger failure"
+        );
+    }
+    assert_eq!(
+        Wallets::get(&db, first.user_id)
+            .await
+            .unwrap()
+            .amounts()
+            .available(),
+        13_000_000
+    );
+    insert_fault(&db, "credit_transaction", false).await;
+    let second = Users::create_user(&db, input("rollback_two", AccountCurrency::Usd, 17))
+        .await
+        .unwrap();
+    assert_eq!(
+        Wallets::get(&db, second.user_id)
+            .await
+            .unwrap()
+            .amounts()
+            .available(),
+        17_000_000
+    );
+    assert_eq!(number(&db, "SELECT COUNT(*) AS value FROM users"), 2);
+    assert_eq!(
+        number(&db, "SELECT COUNT(*) AS value FROM credit_transaction"),
+        2
     );
     assert_eq!(
         number(&db, "SELECT COUNT(*) AS value FROM operation_audit"),
-        1
-    );
-    assert!(
-        Users::create_user_audited(
-            &db,
-            102,
-            input("audit_two", AccountCurrency::Usd, 17),
-            audit(901, 102)
-        )
-        .await
-        .is_err()
-    );
-    assert!(Wallets::get(&db, 102).await.is_err());
-    assert_eq!(number(&db, "SELECT COUNT(*) AS value FROM users"), 1);
-    assert_eq!(
-        number(&db, "SELECT COUNT(*) AS value FROM credit_transaction"),
-        1
-    );
-    assert_eq!(
-        number(&db, "SELECT COUNT(*) AS value FROM user_admission_policy"),
-        1
+        0
     );
     db.runtime().close_and_drain().await;
 }
@@ -308,9 +320,9 @@ both!(
     all_create_boundaries_rollback
 );
 both!(
-    sqlite_create_audit,
-    postgres_create_audit,
-    audited_create_commits_wallet_ledger_together
+    sqlite_create_log_failure_financial_atomicity,
+    postgres_create_log_failure_financial_atomicity,
+    create_ignores_log_failure_and_preserves_financial_atomicity
 );
 both!(
     sqlite_bootstrap_unique,

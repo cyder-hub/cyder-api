@@ -9,11 +9,7 @@ use axum::{
 use cyder_domain::{
     channel::ChannelApiIdentity,
     enums::{DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode},
-    model_diagnostics::{
-        DIAGNOSTIC_REQUEST_CONTEXT_SCHEMA_VERSION, DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseId,
-        DiagnosticEntryKind, DiagnosticRequestContext, DiagnosticRequestContextInput,
-        diagnostic_case,
-    },
+    model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind, diagnostic_case},
     request_evidence::{ApiKeySnapshot, ArtifactKindV4},
 };
 use serde_json::Value;
@@ -473,7 +469,11 @@ async fn execute_diagnostic_request(
     let operation = input.payload.operation();
     let downstream_protocol = input.payload.downstream_protocol();
     let is_stream = input.payload.is_stream();
-    if diagnostic_case(input.case_id).operation != operation {
+    let case = diagnostic_case(input.case_id);
+    if input.step_ordinal == 0 || input.step_ordinal > case.max_requests {
+        return Err(DiagnosticConversationSetupError::DiagnosticContext);
+    }
+    if case.operation != operation {
         return Err(DiagnosticConversationSetupError::OperationMismatch);
     }
     let consumer = app_state
@@ -571,17 +571,7 @@ async fn execute_diagnostic_request(
         },
     )
     .map_err(|_| DiagnosticConversationSetupError::Evidence)?;
-    let diagnostic_context = DiagnosticRequestContext::try_new(DiagnosticRequestContextInput {
-        schema_version: DIAGNOSTIC_REQUEST_CONTEXT_SCHEMA_VERSION,
-        request_id: evidence.request_record_id(),
-        entry_kind: input.entry_kind,
-        case_id: input.case_id,
-        template_version: DIAGNOSTIC_TEMPLATE_VERSION,
-        step_ordinal: input.step_ordinal,
-        selection: resolved_target.proof().clone(),
-    })
-    .map_err(|_| DiagnosticConversationSetupError::DiagnosticContext)?;
-    if !evidence.bind_diagnostic_context(diagnostic_context)
+    if !evidence.mark_diagnostic_request(&evidence.request_record_id(), resolved_target.proof())
         || !request_context.attach_evidence(evidence.clone())
     {
         return Err(DiagnosticConversationSetupError::DiagnosticContext);

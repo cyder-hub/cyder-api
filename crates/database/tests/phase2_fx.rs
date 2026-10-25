@@ -1,23 +1,15 @@
+use cyder_domain::cost::rate_card::CurrencyCode;
 use std::sync::Arc;
 
 use chrono::NaiveDate;
 use cyder_database::{
     TestDatabase,
     fx_rate::v2::{FxFactCursorV2, FxRateRepositoryErrorV2 as Error, FxRateRepositoryV2 as Fx},
-    operation_audit::DatabaseMutationAudit,
     test_support::phase2_source28_postgres as pg,
 };
-use cyder_domain::{
-    cost::rate_card::CurrencyCode,
-    fx::{
-        FxRatio,
-        v2::{FxErrorV2, FxFactCandidateV2 as Candidate},
-    },
-    operation_audit::{
-        AuditSummary, AuditedOperation, OperationActor, OperationId, OperationKind, OperationLinks,
-        OperationTarget,
-    },
-    user::{UserIdentity, UserRole},
+use cyder_domain::fx::{
+    FxRatio,
+    v2::{FxErrorV2, FxFactCandidateV2 as Candidate},
 };
 use tokio::sync::Barrier;
 
@@ -352,82 +344,60 @@ async fn competing_initialization_and_same_target(db: TestDatabase) {
     finish(&db).await;
 }
 
-fn audit(id: OperationId, n: i64, at: i64) -> DatabaseMutationAudit {
-    DatabaseMutationAudit::new(
-        AuditedOperation::new(
-            id,
-            OperationActor::from_verified_identity(
-                UserIdentity::try_new(900, "phase2_fx_admin").unwrap(),
-                UserRole::Admin,
-            )
-            .unwrap(),
-            OperationKind::FxManualRecord,
-            OperationTarget::Fx {},
-            AuditSummary::Fx {
-                base_currency: Some(CurrencyCode::parse("USD").unwrap()),
-                quote_currency: Some(CurrencyCode::parse("CNY").unwrap()),
-                rate_numerator: Some(n),
-                rate_denominator: Some(1),
-                automatic_enabled: None,
-            },
-            at,
-            None,
-            OperationLinks::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
+async fn mutation_fault(db: &TestDatabase, log: bool, enabled: bool) {
+    let table = if log {
+        "operation_audit"
+    } else {
+        "system_setting"
+    };
+    let event = if log { "INSERT" } else { "UPDATE" };
+    let name = format!("phase3_fx_{table}_fault");
+    let sql = match (db.backend(), enabled) {
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, true) => format!(
+            "CREATE TRIGGER {name} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT, 'synthetic mutation failure'); END;"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, false) => {
+            format!("DROP TRIGGER {name};")
+        }
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, true) => format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic mutation failure'; END $$; CREATE TRIGGER {name} BEFORE {event} ON {table} FOR EACH ROW EXECUTE FUNCTION {name}();"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, false) => {
+            format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();")
+        }
+    };
+    db.execute_batch(sql).await.unwrap();
 }
-
-async fn audit_failure_rolls_back_fact_and_toggle(db: TestDatabase) {
+async fn log_failure_is_independent_and_switch_failure_rolls_back_fact(db: TestDatabase) {
     let initial = Fx::control(&db).await.unwrap();
-    let id = OperationId::new(db.id_generator().generate_id()).unwrap();
-    let first = Fx::manual_audited(
-        &db,
-        initial.pair(),
-        manual(7, 1, None),
-        NOW,
-        audit(id, 7, NOW),
-    )
-    .await
-    .unwrap();
+    mutation_fault(&db, true, true).await;
+    let first = Fx::manual(&db, initial.pair(), manual(7, 1, None), NOW)
+        .await
+        .unwrap();
+    assert!(first.created && first.changed);
     let enabled = Fx::toggle(&db, first.state.pair(), true, NOW + 1)
         .await
         .unwrap();
-    let fail = Fx::manual_audited(
-        &db,
-        enabled.state.pair(),
-        manual(8, 1, None),
-        NOW + 2,
-        audit(id, 8, NOW + 2),
-    )
-    .await;
+    mutation_fault(&db, false, true).await;
     assert!(
-        fail.is_err(),
-        "conflicting immutable audit identity must abort the business transaction"
+        Fx::manual(&db, enabled.state.pair(), manual(8, 1, None), NOW + 2)
+            .await
+            .is_err()
     );
     assert_eq!(
         Fx::control(&db).await.unwrap(),
         enabled.state,
-        "the fact and false switch must BOTH roll back"
+        "a real setting failure rolls back both the fact and the false switch"
     );
     assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 1);
-    let restored = Fx::manual_audited(
-        &db,
-        enabled.state.pair(),
-        manual(8, 1, None),
-        NOW + 3,
-        audit(
-            OperationId::new(db.id_generator().generate_id()).unwrap(),
-            8,
-            NOW + 3,
-        ),
-    )
-    .await
-    .unwrap();
+    mutation_fault(&db, false, false).await;
+    let restored = Fx::manual(&db, enabled.state.pair(), manual(8, 1, None), NOW + 3)
+        .await
+        .unwrap();
     assert!(restored.created);
     assert!(!restored.state.automatic_enabled());
     assert_eq!(restored.state.pair().revision(), 3);
+    assert_eq!(Fx::list(&db, None, 200).await.unwrap().items.len(), 2);
     finish(&db).await;
 }
 
@@ -460,8 +430,8 @@ async fn sqlite_competing_initialization_and_same_target() {
     .await
 }
 #[tokio::test]
-async fn sqlite_audit_failure_rolls_back_fact_and_toggle() {
-    audit_failure_rolls_back_fact_and_toggle(
+async fn sqlite_log_failure_and_atomic_switch_rollback() {
+    log_failure_is_independent_and_switch_failure_rolls_back_fact(
         TestDatabase::new_sqlite_default("phase2-fx-audit.sqlite").await,
     )
     .await
@@ -489,6 +459,6 @@ async fn postgres17_competing_initialization_and_same_target() {
 }
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase2_test"]
-async fn postgres17_audit_failure_rolls_back_fact_and_toggle() {
-    audit_failure_rolls_back_fact_and_toggle(fresh_pg().await).await
+async fn postgres17_log_failure_and_atomic_switch_rollback() {
+    log_failure_is_independent_and_switch_failure_rolls_back_fact(fresh_pg().await).await
 }

@@ -34,7 +34,7 @@ fn source_scope(range: &Value, filters: &Value) -> String {
         }
     }
     if filters["source"] == "FORMAL_DIAGNOSTIC" {
-        scope.push_str(" AND EXISTS (SELECT 1 FROM request_diagnostic_context d WHERE d.request_record_id=r.record_id)");
+        scope.push_str(" AND r.request_source='ADMIN_DIAGNOSTIC'");
     }
     scope
 }

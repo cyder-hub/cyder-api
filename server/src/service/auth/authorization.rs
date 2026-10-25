@@ -94,46 +94,8 @@ impl AuthService {
         ),
         UserSessionError,
     > {
-        self.authorize_audited_operation_actor(access_token, operation, None)
-            .await
-    }
-    pub(crate) async fn authorize_audited_operation_actor(
-        &self,
-        access_token: &str,
-        operation: UserOperation,
-        descriptor: Option<(cyder_domain::operation_audit::OperationKind, Option<i64>)>,
-    ) -> Result<
-        (
-            AuthRequestContext,
-            crate::service::operation_audit::VerifiedOperationActor,
-        ),
-        UserSessionError,
-    > {
         let context = self.validate_access(access_token).await?;
         if !context.role.allows(operation) {
-            if context.role != UserRole::User {
-                if let Some((kind, requested_id)) = descriptor {
-                    let identity = cyder_domain::user::UserIdentity::try_new(
-                        context.user_id,
-                        context.username.as_str(),
-                    )
-                    .map_err(|_| UserSessionError::Unavailable)?;
-                    let actor =
-                        cyder_domain::operation_audit::OperationActor::from_verified_identity(
-                            identity,
-                            context.role,
-                        )
-                        .map_err(|_| UserSessionError::Unavailable)?;
-                    self.operation_audit
-                        .record_denied_attempt(
-                            actor,
-                            kind,
-                            requested_id,
-                            cyder_domain::operation_audit::OperationResult::Forbidden,
-                        )
-                        .await;
-                }
-            }
             return Err(UserSessionError::Forbidden);
         }
         let actor =

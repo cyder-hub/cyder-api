@@ -4,7 +4,6 @@ use cyder_database::{
         CatalogV2Repository as Catalog, rate_card_json::v5::RateCardPricingRepositoryV5 as Cards,
     },
     fx_rate::v2::FxRateRepositoryV2 as Fx,
-    operation_audit::DatabaseMutationAudit,
     pricing_schedule::current::PricingScheduleRepositoryV2 as Schedule,
     provider::ProviderRepository,
 };
@@ -122,40 +121,31 @@ fn schedule() -> PricingScheduleAggregateV2 {
         }],
     }
 }
-fn summary(
-    version: Option<i64>,
-    factor: Option<u32>,
-    currency: Option<CurrencyCode>,
-    time: Option<i64>,
-) -> AuditSummary {
-    AuditSummary::Pricing {
-        version_id: version.map(|id| OperationId::new(id).unwrap()),
-        factor_ppm: factor,
-        currency,
-        effective_from: time,
-    }
-}
-fn audit(
-    id: i64,
-    kind: OperationKind,
-    target: OperationTarget,
-    revision: Option<i64>,
-    summary: AuditSummary,
-) -> DatabaseMutationAudit {
-    DatabaseMutationAudit::new(
-        AuditedOperation::new(
-            OperationId::new(id).unwrap(),
-            actor(7, UserRole::Manager),
-            kind,
-            target,
-            summary,
-            100,
-            revision,
-            OperationLinks::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
+async fn business_fault(
+    db: &TestDatabase,
+    table: &str,
+    event: &str,
+    revision: bool,
+    enabled: bool,
+) {
+    let condition = if revision {
+        "NEW.revision <> OLD.revision"
+    } else {
+        "1=1"
+    };
+    let sql = match (db.backend(), enabled) {
+        (DatabaseBackendKind::Sqlite, true) => format!(
+            "CREATE TRIGGER pricing_business_fault BEFORE {event} ON {table} WHEN {condition} BEGIN SELECT RAISE(ABORT, 'synthetic pricing failure'); END;"
+        ),
+        (DatabaseBackendKind::Sqlite, false) => "DROP TRIGGER pricing_business_fault;".into(),
+        (DatabaseBackendKind::Postgres, true) => format!(
+            "CREATE FUNCTION pricing_business_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic pricing failure'; END $$; CREATE TRIGGER pricing_business_fault BEFORE {event} ON {table} FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION pricing_business_fault();"
+        ),
+        (DatabaseBackendKind::Postgres, false) => format!(
+            "DROP TRIGGER pricing_business_fault ON {table}; DROP FUNCTION pricing_business_fault();"
+        ),
+    };
+    db.execute_batch(sql).await.unwrap();
 }
 
 async fn contract(db: &TestDatabase) {
@@ -166,181 +156,92 @@ async fn contract(db: &TestDatabase) {
         .unwrap();
     Catalog::insert_model(&rt, model::model()).await.unwrap();
     let financial_before = count(db, "request_record", "1=1");
-    let target = OperationTarget::RateCard { id: 60001 };
-    let create = audit(
-        90001,
-        OperationKind::RateCardCreate,
-        target.clone(),
-        Some(0),
-        summary(Some(60002), None, Some(usd()), Some(100)),
-    );
     fail_audit(db, true).await;
+    business_fault(db, "rate_card_version", "INSERT", false, true).await;
     assert!(
-        Cards::insert_with_initial_version_audited(&rt, card(), 100, create.clone())
+        Cards::insert_with_initial_version(&rt, card(), 100)
             .await
             .is_err()
     );
     assert_eq!(count(db, "rate_card", "id=60001"), 0);
     assert_eq!(count(db, "rate_card_version", "rate_card_id=60001"), 0);
-    fail_audit(db, false).await;
-    // A mismatched version/currency cannot be attached to a successful business mutation.
-    let wrong = audit(
-        90999,
-        OperationKind::RateCardCreate,
-        target.clone(),
-        Some(0),
-        summary(Some(60003), None, Some(usd()), Some(100)),
-    );
+    business_fault(db, "rate_card_version", "INSERT", false, false).await;
+    let mut invalid = card();
+    invalid.versions[0].rate_card_id = 99999;
     assert!(
-        Cards::insert_with_initial_version_audited(&rt, card(), 100, wrong)
+        Cards::insert_with_initial_version(&rt, invalid, 100)
             .await
             .is_err()
     );
     assert_eq!(count(db, "rate_card", "id=60001"), 0);
-    Cards::insert_with_initial_version_audited(&rt, card(), 100, create)
+    Cards::insert_with_initial_version(&rt, card(), 100)
         .await
         .unwrap();
     let original = Cards::get(&rt, 60001, 100).await.unwrap();
     let plan = original
         .plan_version(0, 60003, 300, pricing(), 100)
         .unwrap();
-    let create_version = audit(
-        90002,
-        OperationKind::RateCardVersionCreate,
-        target.clone(),
-        Some(1),
-        summary(Some(60003), None, Some(usd()), Some(300)),
-    );
-    fail_audit(db, true).await;
+    business_fault(db, "rate_card_version", "INSERT", false, true).await;
     assert!(
-        Cards::commit_version_audited(&rt, 60001, plan.clone(), 100, create_version.clone())
+        Cards::commit_version(&rt, 60001, plan.clone(), 100)
             .await
             .is_err()
     );
-    fail_audit(db, false).await;
     assert_eq!(Cards::get(&rt, 60001, 100).await.unwrap(), original);
-    Cards::commit_version_audited(&rt, 60001, plan.clone(), 100, create_version.clone())
+    business_fault(db, "rate_card_version", "INSERT", false, false).await;
+    Cards::commit_version(&rt, 60001, plan.clone(), 100)
         .await
         .unwrap();
-    assert!(
-        Cards::commit_version_audited(&rt, 60001, plan, 100, create_version)
-            .await
-            .is_err()
-    );
+    assert!(Cards::commit_version(&rt, 60001, plan, 100).await.is_err());
     let published = Cards::get(&rt, 60001, 100).await.unwrap();
     let cancel = published
         .plan_cancel(1, 60003, 100, "private-cancel-reason".into())
         .unwrap();
-    let cancel_audit = audit(
-        90003,
-        OperationKind::RateCardVersionCancel,
-        target,
-        Some(2),
-        summary(Some(60003), None, Some(usd()), Some(300)),
-    );
-    fail_audit(db, true).await;
+    business_fault(db, "rate_card", "UPDATE", true, true).await;
     assert!(
-        Cards::cancel_version_audited(&rt, 60001, cancel.clone(), cancel_audit.clone())
+        Cards::cancel_version(&rt, 60001, cancel.clone())
             .await
             .is_err()
     );
-    fail_audit(db, false).await;
     assert_eq!(Cards::get(&rt, 60001, 100).await.unwrap(), published);
-    Cards::cancel_version_audited(&rt, 60001, cancel, cancel_audit)
-        .await
-        .unwrap();
+    business_fault(db, "rate_card", "UPDATE", true, false).await;
+    Cards::cancel_version(&rt, 60001, cancel).await.unwrap();
     let cancelled = Cards::get(&rt, 60001, 100).await.unwrap();
     assert_eq!(cancelled.versions[0], original.versions[0]);
     assert_eq!(cancelled.versions[1].cancelled_at, Some(100));
+    assert_eq!(cancelled.root.revision, 2);
 
-    let target = OperationTarget::PricingSchedule { id: 61001 };
-    let create = audit(
-        90004,
-        OperationKind::PricingScheduleCreate,
-        target.clone(),
-        Some(0),
-        summary(Some(61002), None, None, Some(100)),
-    );
-    fail_audit(db, true).await;
-    assert!(
-        Schedule::insert_with_initial_version_audited(&rt, schedule(), 100, create.clone())
-            .await
-            .is_err()
-    );
-    assert_eq!(count(db, "pricing_schedule", "id=61001"), 0);
-    fail_audit(db, false).await;
-    Schedule::insert_with_initial_version_audited(&rt, schedule(), 100, create)
+    Schedule::insert_with_initial_version(&rt, schedule(), 100)
         .await
         .unwrap();
     let original = Schedule::get(&rt, 61001, 100).await.unwrap();
     let mut root = original.root.clone();
     root.revision = 1;
     root.name = "private-new-name".into();
-    let update = audit(
-        90005,
-        OperationKind::PricingScheduleUpdate,
-        target.clone(),
-        Some(1),
-        summary(None, None, None, None),
-    );
-    fail_audit(db, true).await;
-    assert!(
-        Schedule::update_root_audited(&rt, root.clone(), 0, 100, update.clone())
-            .await
-            .is_err()
-    );
-    fail_audit(db, false).await;
-    assert_eq!(Schedule::get(&rt, 61001, 100).await.unwrap(), original);
-    Schedule::update_root_audited(&rt, root, 0, 100, update)
-        .await
-        .unwrap();
+    Schedule::update_root(&rt, root, 0, 100).await.unwrap();
     let loaded = Schedule::get(&rt, 61001, 100).await.unwrap();
     let plan = loaded
         .plan_version(1, 61003, 300, schedule_payload(), 100)
         .unwrap();
-    let publish = audit(
-        90006,
-        OperationKind::PricingScheduleVersionCreate,
-        target.clone(),
-        Some(2),
-        summary(Some(61003), None, None, Some(300)),
-    );
-    fail_audit(db, true).await;
-    assert!(
-        Schedule::commit_version_audited(&rt, 61001, plan.clone(), 100, publish.clone())
-            .await
-            .is_err()
-    );
-    fail_audit(db, false).await;
-    assert_eq!(Schedule::get(&rt, 61001, 100).await.unwrap(), loaded);
-    Schedule::commit_version_audited(&rt, 61001, plan, 100, publish)
+    Schedule::commit_version(&rt, 61001, plan.clone(), 100)
         .await
         .unwrap();
+    assert!(matches!(
+        Schedule::commit_version(&rt, 61001, plan, 100).await,
+        Err(cyder_database::pricing_schedule::PricingSchedulePersistenceError::RevisionConflict)
+    ));
     let published = Schedule::get(&rt, 61001, 100).await.unwrap();
     let plan = published
         .plan_cancel(2, 61003, 100, "private-cancel-reason".into())
         .unwrap();
-    let cancel = audit(
-        90007,
-        OperationKind::PricingScheduleVersionCancel,
-        target,
-        Some(3),
-        summary(Some(61003), None, None, Some(300)),
-    );
-    fail_audit(db, true).await;
-    assert!(
-        Schedule::cancel_version_audited(&rt, 61001, plan.clone(), cancel.clone())
-            .await
-            .is_err()
-    );
-    fail_audit(db, false).await;
-    assert_eq!(Schedule::get(&rt, 61001, 100).await.unwrap(), published);
-    Schedule::cancel_version_audited(&rt, 61001, plan, cancel)
-        .await
-        .unwrap();
+    Schedule::cancel_version(&rt, 61001, plan).await.unwrap();
+    let cancelled = Schedule::get(&rt, 61001, 100).await.unwrap();
+    assert_eq!(cancelled.versions[0], original.versions[0]);
+    assert_eq!(cancelled.root.revision, 3);
+    assert_eq!(cancelled.versions[1].cancelled_at, Some(100));
     assert_eq!(
-        Schedule::get(&rt, 61001, 100).await.unwrap().versions[0],
-        original.versions[0]
+        count(db, "operation_audit", "id BETWEEN 90004 AND 90007"),
+        0
     );
 
     let value = PricingAdjustmentV2 {
@@ -354,49 +255,45 @@ async fn contract(db: &TestDatabase) {
         stopped_at: None,
         created_at: 100,
     };
-    let target = OperationTarget::PricingAdjustment {
-        model_id: 30001,
-        id: 62001,
-    };
-    let create = audit(
-        90008,
-        OperationKind::PricingAdjustmentCreate,
-        target.clone(),
-        None,
-        summary(None, Some(0), None, Some(200)),
-    );
-    fail_audit(db, true).await;
+    business_fault(db, "pricing_adjustment", "INSERT", false, true).await;
     assert!(
-        Catalog::insert_adjustment_audited(&rt, value.clone(), create.clone())
+        Catalog::insert_adjustment(&rt, value.clone())
             .await
             .is_err()
     );
     assert_eq!(count(db, "pricing_adjustment", "id=62001"), 0);
-    fail_audit(db, false).await;
-    Catalog::insert_adjustment_audited(&rt, value.clone(), create)
+    business_fault(db, "pricing_adjustment", "INSERT", false, false).await;
+    Catalog::insert_adjustment(&rt, value.clone())
         .await
         .unwrap();
-    let stop = audit(
-        90009,
-        OperationKind::PricingAdjustmentStop,
-        target,
-        None,
-        summary(None, Some(0), None, Some(250)),
-    );
-    fail_audit(db, true).await;
     assert!(
-        Catalog::stop_adjustment_audited(&rt, 62001, 250, stop.clone())
-            .await
-            .is_err()
+        Catalog::insert_adjustment(
+            &rt,
+            PricingAdjustmentV2 {
+                id: 62999,
+                ..value.clone()
+            }
+        )
+        .await
+        .is_err()
     );
-    fail_audit(db, false).await;
     assert_eq!(
         Catalog::list_adjustments(&rt, Some(30001)).await.unwrap(),
         vec![value.clone()]
     );
-    Catalog::stop_adjustment_audited(&rt, 62001, 250, stop)
-        .await
-        .unwrap();
+    business_fault(db, "pricing_adjustment", "UPDATE", false, true).await;
+    assert!(Catalog::stop_adjustment(&rt, 62001, 250).await.is_err());
+    assert_eq!(
+        Catalog::list_adjustments(&rt, Some(30001)).await.unwrap(),
+        vec![value.clone()]
+    );
+    business_fault(db, "pricing_adjustment", "UPDATE", false, false).await;
+    Catalog::stop_adjustment(&rt, 62001, 250).await.unwrap();
+    assert_eq!(
+        Catalog::list_adjustments(&rt, Some(30001)).await.unwrap()[0].stopped_at,
+        Some(250)
+    );
+    assert!(Catalog::stop_adjustment(&rt, 62001, 250).await.is_err());
     let value = PricingAdjustmentV2 {
         id: 62002,
         starts_at: 400,
@@ -404,29 +301,14 @@ async fn contract(db: &TestDatabase) {
         ..value
     };
     Catalog::insert_adjustment(&rt, value).await.unwrap();
-    let delete = audit(
-        90010,
-        OperationKind::PricingAdjustmentDelete,
-        OperationTarget::PricingAdjustment {
-            model_id: 30001,
-            id: 62002,
-        },
-        None,
-        summary(None, Some(0), None, Some(400)),
-    );
-    fail_audit(db, true).await;
-    assert!(
-        Catalog::delete_adjustment_audited(&rt, 62002, 100, delete.clone())
-            .await
-            .is_err()
-    );
+    business_fault(db, "pricing_adjustment", "DELETE", false, true).await;
+    assert!(Catalog::delete_adjustment(&rt, 62002, 100).await.is_err());
     assert_eq!(count(db, "pricing_adjustment", "id=62002"), 1);
-    fail_audit(db, false).await;
-    Catalog::delete_adjustment_audited(&rt, 62002, 100, delete)
-        .await
-        .unwrap();
+    business_fault(db, "pricing_adjustment", "DELETE", false, false).await;
+    Catalog::delete_adjustment(&rt, 62002, 100).await.unwrap();
+    assert_eq!(count(db, "pricing_adjustment", "id=62002"), 0);
 
-    // Align this isolated setting with the fixed synthetic audit clock.
+    // Align this isolated setting with the fixed synthetic business clock.
     db.execute_batch(
         "UPDATE system_setting SET updated_at=1 WHERE setting_key='fx.automatic_enabled'",
     )
@@ -437,64 +319,22 @@ async fn contract(db: &TestDatabase) {
         Some("private-manual-reason"),
     )
     .unwrap();
-    let manual = audit(
-        90011,
-        OperationKind::FxManualRecord,
-        OperationTarget::Fx {},
-        None,
-        AuditSummary::Fx {
-            base_currency: Some(usd()),
-            quote_currency: Some(CurrencyCode::parse("CNY").unwrap()),
-            rate_numerator: Some(7),
-            rate_denominator: Some(1),
-            automatic_enabled: None,
-        },
-    );
     let before = Fx::control(&rt).await.unwrap();
     let facts_before = count(db, "fx_rate_fact", "1=1");
-    fail_audit(db, true).await;
-    assert!(
-        Fx::manual_audited(&rt, before.pair(), input.clone(), 100, manual.clone())
-            .await
-            .is_err()
-    );
-    assert_eq!(count(db, "fx_rate_fact", "1=1"), facts_before);
-    assert_eq!(Fx::control(&rt).await.unwrap(), before);
-    fail_audit(db, false).await;
-    let result = Fx::manual_audited(&rt, before.pair(), input.clone(), 100, manual.clone())
+    let result = Fx::manual(&rt, before.pair(), input.clone(), 100)
         .await
         .unwrap();
     assert!(result.created);
+    assert_eq!(count(db, "fx_rate_fact", "1=1"), facts_before + 1);
     assert!(
-        !Fx::manual_audited(&rt, before.pair(), input, 100, manual)
+        !Fx::manual(&rt, before.pair(), input, 100)
             .await
             .unwrap()
             .created
     );
     let current_state = result.state;
     let enabled = !current_state.automatic_enabled();
-    let configure = audit(
-        90012,
-        OperationKind::FxSourceConfigure,
-        OperationTarget::Fx {},
-        Some(current_state.setting().revision() + 1),
-        AuditSummary::Fx {
-            base_currency: None,
-            quote_currency: None,
-            rate_numerator: None,
-            rate_denominator: None,
-            automatic_enabled: Some(enabled),
-        },
-    );
-    fail_audit(db, true).await;
-    assert!(
-        Fx::toggle_audited(&rt, current_state.pair(), enabled, 100, configure.clone())
-            .await
-            .is_err()
-    );
-    fail_audit(db, false).await;
-    assert_eq!(Fx::control(&rt).await.unwrap(), current_state);
-    let configured = Fx::toggle_audited(&rt, current_state.pair(), enabled, 100, configure.clone())
+    let configured = Fx::toggle(&rt, current_state.pair(), enabled, 100)
         .await
         .unwrap()
         .state;
@@ -503,72 +343,39 @@ async fn contract(db: &TestDatabase) {
         current_state.setting().revision() + 1
     );
     assert_eq!(
-        Fx::toggle_audited(&rt, configured.pair(), enabled, 101, configure)
+        Fx::toggle(&rt, configured.pair(), enabled, 101)
             .await
             .unwrap()
             .state,
         configured
     );
+    assert_eq!(count(db, "operation_audit", "id IN (90011,90012)"), 0);
     assert_eq!(count(db, "request_record", "1=1"), financial_before);
-    assert_eq!(
-        count(db, "operation_audit", "id BETWEEN 90001 AND 90012"),
-        12
-    );
-    for id in 90001..=90012 {
-        let record = OperationAuditRepository::get(
-            &rt,
-            OperationId::new(id).unwrap(),
-            OperationReadScope::from_verified_actor(actor(7, UserRole::Manager)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(record.stages.len(), 1);
-        assert_eq!(record.stages[0].phase(), OperationPhase::Committed);
-        let safe = serde_json::to_string(&record.operation).unwrap();
-        assert!(!safe.contains("private-") && !safe.contains("Asia/Shanghai"));
-    }
+    assert_eq!(count(db, "operation_audit", "1=1"), 0);
     db.execute_batch("UPDATE system_setting SET revision=9223372036854775807 WHERE setting_key='fx.automatic_enabled';")
         .await
         .unwrap();
-    let max_noop = audit(
-        90013,
-        OperationKind::FxSourceConfigure,
-        OperationTarget::Fx {},
-        Some(i64::MAX),
-        AuditSummary::Fx {
-            base_currency: None,
-            quote_currency: None,
-            rate_numerator: None,
-            rate_denominator: None,
-            automatic_enabled: Some(enabled),
-        },
-    );
     assert_eq!(
-        Fx::toggle_audited(
-            &rt,
-            Fx::control(&rt).await.unwrap().pair(),
-            enabled,
-            101,
-            max_noop
-        )
-        .await
-        .unwrap()
-        .state
-        .setting()
-        .revision(),
+        Fx::toggle(&rt, Fx::control(&rt).await.unwrap().pair(), enabled, 101,)
+            .await
+            .unwrap()
+            .state
+            .setting()
+            .revision(),
         i64::MAX
     );
     assert_eq!(count(db, "operation_audit", "id=90013"), 0);
 }
 
 #[tokio::test]
-async fn sqlite_pricing_schedule_adjustment_and_fx_commit_atomically_with_audit() {
+async fn sqlite_pricing_schedule_adjustment_and_fx_ignore_log_failure_and_preserve_business_rollback()
+ {
     contract(&TestDatabase::new_sqlite_source16_default("pricing-audit.sqlite").await).await;
 }
 
 #[tokio::test]
 #[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
-async fn postgres17_pricing_schedule_adjustment_and_fx_commit_atomically_with_audit() {
+async fn postgres17_pricing_schedule_adjustment_and_fx_ignore_log_failure_and_preserve_business_rollback()
+ {
     contract(&TestDatabase::new_postgres_source16(&pg_url()).await).await;
 }

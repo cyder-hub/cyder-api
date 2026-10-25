@@ -6,8 +6,12 @@ mod previous;
 mod execution;
 #[path = "pre1_operation_audit_key_wallet.rs"]
 mod key_wallet;
+#[path = "pre1_operation_audit_logical.rs"]
+mod logical;
 #[path = "pre1_operation_audit_model.rs"]
 mod model;
+#[path = "pre1_operation_audit_model_business.rs"]
+mod model_business;
 #[path = "pre1_operation_audit_pricing.rs"]
 mod pricing;
 #[path = "pre1_operation_audit_provider.rs"]
@@ -21,25 +25,14 @@ use std::time::Duration;
 
 use cyder_database::{
     DatabaseIoConfig, TestDatabase,
-    operation_audit::{
-        AuditAppendOutcome, OperationAuditRepository, OperationAuditRepositoryError,
-        append_in_transaction,
-    },
+    operation_audit::{OperationRecordRepository, OperationRecordWriteError},
     runtime::DatabaseBackendKind,
     startup::StartupDatabaseConnection,
 };
 use cyder_domain::{
     credit::AccountCurrency,
-    operation_audit::{
-        AuditSummary, AuditedOperation, OperationActor, OperationId, OperationKind, OperationLinks,
-        OperationPhase, OperationReadScope, OperationResult, OperationStage, OperationTarget,
-    },
+    operation_audit::{OperationActor, records},
     user::{UserIdentity, UserRole},
-};
-use diesel::SqliteConnection;
-use diesel_async::{
-    AsyncConnection, AsyncPgConnection, SimpleAsyncConnection,
-    sync_connection_wrapper::SyncConnectionWrapper,
 };
 
 async fn absent_sensitive_artifact(db: &TestDatabase) {
@@ -60,13 +53,6 @@ async fn absent_sensitive_artifact(db: &TestDatabase) {
         scalar(
             db,
             "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
-        ),
-        0
-    );
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit_stage"
         ),
         0
     );
@@ -184,7 +170,7 @@ async fn existing_22_inner(db: &TestDatabase, current: bool) {
 async fn current(db: &TestDatabase) {
     existing_22_inner(db, true).await;
     start(db).unwrap();
-    assert_eq!(previous::markers(db).len(), 29);
+    assert_eq!(previous::markers(db).len(), 30);
 }
 
 fn scalar(db: &TestDatabase, sql: &str) -> i64 {
@@ -196,99 +182,29 @@ fn actor(id: i64, role: UserRole) -> OperationActor {
         .unwrap()
 }
 
-fn root(id: i64) -> AuditedOperation {
-    AuditedOperation::new(
-        OperationId::new(id).unwrap(),
-        actor(7, UserRole::Manager),
-        OperationKind::ProviderUpdate,
-        OperationTarget::Provider { id: 99 },
-        AuditSummary::Provider {
-            is_enabled: Some(true),
-            channel: None,
-            credential_changed: false,
-            balance_config_changed: true,
+fn record(id: i64, occurred_at: i64, target_id: i64) -> records::OperationRecord {
+    records::RecordContext {
+        id: records::EntityId::new(id).unwrap(),
+        occurred_at,
+        actor_user_id: records::EntityId::new(7).unwrap(),
+        operation_kind: records::OperationKind::ProviderCreate,
+        target: records::RecordTarget {
+            kind: records::TargetKind::Provider,
+            id: Some(records::EntityId::new(target_id).unwrap()),
         },
-        100,
-        Some(1),
-        OperationLinks::default(),
-    )
-    .unwrap()
-}
-
-enum TestConnection {
-    Sqlite(SyncConnectionWrapper<SqliteConnection>),
-    Postgres(AsyncPgConnection),
-}
-
-impl TestConnection {
-    async fn open(db: &TestDatabase) -> Self {
-        match db.backend() {
-            DatabaseBackendKind::Sqlite => {
-                let mut conn =
-                    SyncConnectionWrapper::<SqliteConnection>::establish(db.database_url())
-                        .await
-                        .unwrap();
-                conn.batch_execute(
-                    "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;",
-                )
-                .await
-                .unwrap();
-                Self::Sqlite(conn)
-            }
-            DatabaseBackendKind::Postgres => Self::Postgres(
-                AsyncPgConnection::establish(db.database_url())
-                    .await
-                    .unwrap(),
-            ),
-        }
     }
-}
-
-macro_rules! connection {
-    ($connection:expr, $conn:ident, $body:block) => {
-        match $connection {
-            TestConnection::Sqlite($conn) => $body,
-            TestConnection::Postgres($conn) => $body,
-        }
-    };
-}
-
-async fn business_transaction(
-    db: &TestDatabase,
-    operation: &AuditedOperation,
-    stage: &OperationStage,
-    fail_after: bool,
-) -> Result<AuditAppendOutcome, OperationAuditRepositoryError> {
-    let mut connection = TestConnection::open(db).await;
-    connection!(&mut connection, conn, {
-        conn.transaction::<_, OperationAuditRepositoryError, _>(async move |conn| {
-            diesel_async::RunQueryDsl::execute(
-                diesel::sql_query("UPDATE diagnostic_settings SET revision=revision+1 WHERE id=1"),
-                &mut *conn,
-            )
-            .await?;
-            let outcome = append_in_transaction(conn, operation, stage).await?;
-            if fail_after {
-                return Err(OperationAuditRepositoryError::Conflict);
-            }
-            Ok(outcome)
-        })
-        .await
+    .finish(records::SingleOutcome::Applied {
+        changes: records::Changes {
+            fields: vec![records::FieldChange::Name(records::ValueChange {
+                before: None,
+                after: Some("Provider".into()),
+            })],
+            ..Default::default()
+        },
+        post_commit_failure: None,
     })
-}
-
-async fn append(
-    db: &TestDatabase,
-    operation: &AuditedOperation,
-    stage: &OperationStage,
-) -> Result<AuditAppendOutcome, OperationAuditRepositoryError> {
-    let mut connection = TestConnection::open(db).await;
-    connection!(&mut connection, conn, {
-        conn.transaction::<_, OperationAuditRepositoryError, _>(async move |conn| {
-            append_in_transaction(conn, operation, stage).await
-        })
-        .await
-    })
+    .unwrap()
+    .unwrap()
 }
 
 fn assert_sources_unchanged(
@@ -386,409 +302,158 @@ async fn migration_contract(db: &TestDatabase) {
 }
 
 async fn atomic_contract(db: &TestDatabase) {
+    use cyder_database::provider::ProviderRepository;
     current(db).await;
-    let operation = root(500);
-    let stage = OperationStage::first(
-        &operation,
-        OperationPhase::Committed,
-        OperationResult::Committed,
-        100,
-        None,
-    )
-    .unwrap();
-    let revision = scalar(
-        db,
-        "SELECT CAST(revision AS TEXT) AS value FROM diagnostic_settings WHERE id=1",
-    );
-    let fault = match db.backend() {
-        DatabaseBackendKind::Sqlite => {
-            "CREATE TRIGGER audit_test_failure BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'audit injection'); END;"
-        }
-        DatabaseBackendKind::Postgres => {
-            "CREATE FUNCTION audit_test_failure() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit injection'; END $$; CREATE TRIGGER audit_test_failure BEFORE INSERT ON operation_audit_stage FOR EACH ROW EXECUTE FUNCTION audit_test_failure();"
-        }
-    };
-    db.execute_batch(fault).await.unwrap();
-    assert!(
-        business_transaction(db, &operation, &stage, false)
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(revision AS TEXT) AS value FROM diagnostic_settings WHERE id=1"
-        ),
-        revision
-    );
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
-        ),
-        0
-    );
-    db.execute_batch(match db.backend() {
-        DatabaseBackendKind::Sqlite => "DROP TRIGGER audit_test_failure;",
-        DatabaseBackendKind::Postgres => "DROP TRIGGER audit_test_failure ON operation_audit_stage; DROP FUNCTION audit_test_failure();",
-    }).await.unwrap();
-    assert!(
-        business_transaction(db, &operation, &stage, true)
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(revision AS TEXT) AS value FROM diagnostic_settings WHERE id=1"
-        ),
-        revision
-    );
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
-        ),
-        0
-    );
-    assert_eq!(
-        business_transaction(db, &operation, &stage, false)
-            .await
-            .unwrap(),
-        AuditAppendOutcome::Inserted
-    );
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(revision AS TEXT) AS value FROM diagnostic_settings WHERE id=1"
-        ),
-        revision + 1
-    );
-    assert_eq!(
-        append(db, &operation, &stage).await.unwrap(),
-        AuditAppendOutcome::AlreadyPresent
-    );
-    let foreign = root(501);
-    assert!(matches!(
-        append(db, &foreign, &stage).await,
-        Err(OperationAuditRepositoryError::Conflict)
-    ));
-    let conflicting = AuditedOperation::new(
-        operation.id(),
-        actor(8, UserRole::Manager),
-        operation.kind(),
-        operation.target().clone(),
-        operation.summary().clone(),
-        100,
-        Some(1),
-        OperationLinks::default(),
-    )
-    .unwrap();
-    assert!(matches!(
-        append(db, &conflicting, &stage).await,
-        Err(OperationAuditRepositoryError::Conflict)
-    ));
-    let completed = stage
-        .follow(
-            OperationPhase::RuntimeSynchronized,
-            OperationResult::Completed,
-            101,
-            None,
-        )
+    provider::fail_audit(db, true).await;
+    let original = ProviderRepository::create(db, &provider::provider(9001))
+        .await
         .unwrap();
     assert_eq!(
-        OperationAuditRepository::record_stage(db, operation.clone(), completed.clone())
-            .await
-            .unwrap(),
-        AuditAppendOutcome::Inserted
+        OperationRecordRepository::insert(db, record(90001, 100, original.id)).await,
+        Err(OperationRecordWriteError::Storage)
     );
     assert_eq!(
-        OperationAuditRepository::record_stage(db, operation.clone(), completed)
-            .await
-            .unwrap(),
-        AuditAppendOutcome::AlreadyPresent
-    );
-    let contradictory = stage
-        .follow(
-            OperationPhase::CommittedSyncFailed,
-            OperationResult::RuntimeSyncFailed,
-            101,
-            None,
+        serde_json::to_value(
+            ProviderRepository::get_by_id(db, original.id)
+                .await
+                .unwrap()
         )
-        .unwrap();
-    assert!(matches!(
-        OperationAuditRepository::record_stage(db, operation.clone(), contradictory).await,
-        Err(OperationAuditRepositoryError::Conflict)
-    ));
-    assert!(matches!(
-        OperationAuditRepository::record_stage(db, root(502), stage.clone()).await,
-        Err(OperationAuditRepositoryError::TransactionRequired)
-    ));
-    let record = OperationAuditRepository::get(
-        db,
-        operation.id(),
-        OperationReadScope::from_verified_actor(actor(8, UserRole::Manager)),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(record.operation, operation);
-    assert_eq!(record.stages.len(), 2);
-    for sql in [
-        "UPDATE operation_audit SET actor_user_id=1",
-        "DELETE FROM operation_audit",
-        "UPDATE operation_audit_stage SET result='UNKNOWN'",
-        "DELETE FROM operation_audit_stage",
-    ] {
-        assert!(db.execute_batch(sql).await.is_err(), "{sql}");
-    }
-    assert!(db.execute_batch("INSERT INTO operation_audit_stage(operation_id,sequence,phase,result,occurred_at,stage_payload) VALUES(999,0,'STARTED','ACCEPTED',100,'{}')").await.is_err());
-    assert!(db.execute_batch("INSERT INTO operation_audit SELECT id+1000,actor_user_id,actor_role,actor_username,operation_kind,permission,boundary,target_kind,target_key,occurred_at,revision,parent_operation_id,request_id,schema_version,denied,root_payload,first_stage_sequence FROM operation_audit WHERE id=500").await.is_err(),"root must not commit without stage 0");
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
-        ),
-        1
+        .unwrap(),
+        serde_json::to_value(&original).unwrap()
     );
-    let mut connection = TestConnection::open(db).await;
-    connection!(&mut connection, conn, {
-        assert!(matches!(
-            append_in_transaction(conn, &operation, &stage).await,
-            Err(OperationAuditRepositoryError::TransactionRequired)
-        ));
-    });
+    let mut second_input = provider::provider(9002);
+    second_input.name = "Second Provider".into();
+    model_business::fail_business(db, "provider_version", "INSERT", true).await;
+    assert!(ProviderRepository::create(db, &second_input).await.is_err());
+    assert_eq!(provider::count(db, "provider", "id=9002"), 0);
+    assert_eq!(
+        provider::count(db, "provider_version", "provider_id=9002"),
+        0
+    );
+    model_business::fail_business(db, "provider_version", "INSERT", false).await;
+    let second = ProviderRepository::create(db, &second_input).await.unwrap();
+    assert_eq!(provider::count(db, "operation_audit", "1=1"), 0);
+    provider::fail_audit(db, false).await;
+    OperationRecordRepository::insert(db, record(90002, 101, second.id))
+        .await
+        .unwrap();
+    assert_eq!(provider::count(db, "operation_audit", "1=1"), 1);
+    assert_eq!(
+        serde_json::to_value(
+            ProviderRepository::get_by_id(db, original.id)
+                .await
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&original).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(ProviderRepository::get_by_id(db, second.id).await.unwrap()).unwrap(),
+        serde_json::to_value(&second).unwrap()
+    );
     start(db).unwrap();
     assert_eq!(
-        OperationAuditRepository::get(
-            db,
-            operation.id(),
-            OperationReadScope::from_verified_actor(actor(1, UserRole::Admin))
+        serde_json::to_value(
+            ProviderRepository::get_by_id(db, original.id)
+                .await
+                .unwrap()
         )
-        .await
-        .unwrap()
         .unwrap(),
-        record
+        serde_json::to_value(&original).unwrap()
     );
+    db.runtime().close_and_drain().await;
 }
 
 async fn concurrency_contract(db: &TestDatabase) {
     current(db).await;
-    let operation = AuditedOperation::new(
-        OperationId::new(700).unwrap(),
-        actor(7, UserRole::Manager),
-        OperationKind::FxRefresh,
-        OperationTarget::Fx {},
-        AuditSummary::Execution {},
-        100,
-        None,
-        OperationLinks::default(),
-    )
-    .unwrap();
-    let stage = OperationStage::first(
-        &operation,
-        OperationPhase::Started,
-        OperationResult::Accepted,
-        100,
-        None,
-    )
-    .unwrap();
     let mut jobs = Vec::new();
     for _ in 0..8 {
-        let db = db.clone();
-        let operation = operation.clone();
-        let stage = stage.clone();
+        let rt = db.runtime();
         jobs.push(tokio::spawn(async move {
-            OperationAuditRepository::record_stage(&db, operation, stage).await
+            OperationRecordRepository::insert(&rt, record(90101, 100, 9001)).await
         }));
     }
     let mut inserted = 0;
     for job in jobs {
-        if job.await.unwrap().unwrap() == AuditAppendOutcome::Inserted {
-            inserted += 1;
+        match job.await.unwrap() {
+            Ok(()) => inserted += 1,
+            Err(error) => assert_eq!(error, OperationRecordWriteError::Storage),
         }
     }
     assert_eq!(inserted, 1);
-    let unknown = stage
-        .follow(OperationPhase::Unknown, OperationResult::Unknown, 101, None)
-        .unwrap();
-    OperationAuditRepository::record_stage(db, operation.clone(), unknown)
-        .await
-        .unwrap();
-    let admin = actor(1, UserRole::Admin);
-    let hidden = AuditedOperation::new(
-        OperationId::new(701).unwrap(),
-        admin.clone(),
-        OperationKind::NotificationTest,
-        OperationTarget::NotificationSettings {},
-        AuditSummary::Execution {},
-        100,
-        None,
-        OperationLinks::default(),
-    )
-    .unwrap();
-    let first = OperationStage::first(
-        &hidden,
-        OperationPhase::Started,
-        OperationResult::Accepted,
-        100,
-        None,
-    )
-    .unwrap();
-    OperationAuditRepository::record_stage(db, hidden.clone(), first)
-        .await
-        .unwrap();
-    assert!(
-        OperationAuditRepository::get(
-            db,
-            hidden.id(),
-            OperationReadScope::from_verified_actor(actor(7, UserRole::Manager))
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
-    assert!(
-        OperationAuditRepository::get(
-            db,
-            hidden.id(),
-            OperationReadScope::from_verified_actor(admin)
-        )
-        .await
-        .unwrap()
-        .is_some()
-    );
-    let record = OperationAuditRepository::get(
+    assert_eq!(provider::count(db, "operation_audit", "1=1"), 1);
+    let before = previous::rows(
         db,
-        operation.id(),
-        OperationReadScope::from_verified_actor(actor(8, UserRole::Manager)),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(record.stages.len(), 2);
-    assert_eq!(record.stages[1].phase(), OperationPhase::Unknown);
+        "SELECT detail_json AS value FROM operation_audit WHERE id=90101",
+    );
+    assert_eq!(
+        OperationRecordRepository::insert(db, record(90101, 200, 9002)).await,
+        Err(OperationRecordWriteError::Storage)
+    );
+    assert_eq!(
+        previous::rows(
+            db,
+            "SELECT detail_json AS value FROM operation_audit WHERE id=90101"
+        ),
+        before
+    );
+    for sql in [
+        "UPDATE operation_audit SET occurred_at=0",
+        "DELETE FROM operation_audit",
+    ] {
+        assert!(db.execute_batch(sql).await.is_err());
+    }
+    start(db).unwrap();
+    assert_eq!(
+        previous::rows(
+            db,
+            "SELECT detail_json AS value FROM operation_audit WHERE id=90101"
+        ),
+        before
+    );
+    db.runtime().close_and_drain().await;
 }
 
 async fn ordering_and_links_contract(db: &TestDatabase) {
     current(db).await;
-    let first = root(801);
-    let first_stage = OperationStage::first(
-        &first,
-        OperationPhase::Committed,
-        OperationResult::Committed,
-        100,
-        None,
-    )
-    .unwrap();
-    append(db, &first, &first_stage).await.unwrap();
-    let request = cyder_domain::request_evidence::RequestRecordId::parse(
-        "018fa7d8-6a00-7c9a-8f7e-111111111111",
-    )
-    .unwrap();
-    let child = AuditedOperation::new(
-        OperationId::new(802).unwrap(),
-        first.actor().clone(),
-        first.kind(),
-        first.target().clone(),
-        first.summary().clone(),
-        100,
-        Some(1),
-        OperationLinks {
-            parent_operation_id: Some(first.id()),
-            request_id: Some(request.clone()),
-        },
-    )
-    .unwrap();
-    let child_stage = OperationStage::first(
-        &child,
-        OperationPhase::Committed,
-        OperationResult::Committed,
-        100,
-        None,
-    )
-    .unwrap();
-    assert_eq!(child_stage.request_id(), Some(&request));
-    append(db, &child, &child_stage).await.unwrap();
+    for (id, at) in [(90201, 101), (90203, 100), (90202, 101)] {
+        OperationRecordRepository::insert(db, record(id, at, 9001))
+            .await
+            .unwrap();
+    }
+    let sql =
+        "SELECT CAST(id AS TEXT) AS value FROM operation_audit ORDER BY occurred_at DESC,id DESC";
+    assert_eq!(previous::rows(db, sql), ["90202", "90201", "90203"]);
+    let saved = previous::rows(
+        db,
+        "SELECT detail_json AS value FROM operation_audit ORDER BY id",
+    );
+    assert!(
+        saved
+            .iter()
+            .all(|v| !v.contains("parent") && !v.contains("stage"))
+    );
+    start(db).unwrap();
+    assert_eq!(previous::rows(db, sql), ["90202", "90201", "90203"]);
     assert_eq!(
         previous::rows(
             db,
-            "SELECT CAST(id AS TEXT) AS value FROM operation_audit ORDER BY occurred_at DESC,id DESC"
+            "SELECT detail_json AS value FROM operation_audit ORDER BY id"
         ),
-        ["802", "801"]
+        saved
     );
-    let missing_parent = AuditedOperation::new(
-        OperationId::new(803).unwrap(),
-        first.actor().clone(),
-        first.kind(),
-        first.target().clone(),
-        first.summary().clone(),
-        100,
-        Some(1),
-        OperationLinks {
-            parent_operation_id: Some(OperationId::new(899).unwrap()),
-            request_id: None,
-        },
-    )
-    .unwrap();
-    let missing_stage = OperationStage::first(
-        &missing_parent,
-        OperationPhase::Committed,
-        OperationResult::Committed,
-        100,
-        None,
-    )
-    .unwrap();
-    assert!(append(db, &missing_parent, &missing_stage).await.is_err());
-    let fresh = root(804);
-    let stage = OperationStage::first(
-        &fresh,
-        OperationPhase::Committed,
-        OperationResult::Committed,
-        100,
-        None,
-    )
-    .unwrap();
-    let skipped = stage
-        .follow(
-            OperationPhase::RuntimeSynchronized,
-            OperationResult::Completed,
-            101,
-            None,
-        )
-        .unwrap();
-    assert!(append(db, &fresh, &skipped).await.is_err());
-    assert_eq!(
-        scalar(
-            db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
-        ),
-        2
-    );
-    let scope = OperationReadScope::from_verified_actor(actor(7, UserRole::Manager));
-    assert!(
-        OperationAuditRepository::get(db, OperationId::new(804).unwrap(), scope.clone())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let stored = OperationAuditRepository::get(db, child.id(), scope)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.operation.links(), child.links());
-    assert_eq!(stored.stages[0].request_id(), Some(&request));
+    db.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
-async fn sqlite_time_order_and_foreign_correlations_are_stable() {
+async fn sqlite_result_time_order_and_json_survive_restart_without_stages() {
     let db = TestDatabase::new_sqlite_source16_default("audit-links.sqlite").await;
     ordering_and_links_contract(&db).await;
 }
 
 #[tokio::test]
 #[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
-async fn postgres17_time_order_and_foreign_correlations_are_stable() {
+async fn postgres17_result_time_order_and_json_survive_restart_without_stages() {
     let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     ordering_and_links_contract(&db).await;
 }
@@ -799,17 +464,17 @@ async fn sqlite_upgrade_failure_source_preservation_and_restart() {
     migration_contract(&db).await;
 }
 #[tokio::test]
-async fn sqlite_business_and_audit_are_atomic_append_only_and_idempotent() {
+async fn sqlite_business_and_result_logs_are_independent_with_real_business_rollback() {
     let db = TestDatabase::new_sqlite_source16_default("audit-atomic.sqlite").await;
     atomic_contract(&db).await;
 }
 #[tokio::test]
-async fn sqlite_concurrent_stage_keys_and_read_scope_are_safe() {
+async fn sqlite_concurrent_result_keys_are_unique_and_append_only() {
     let db = TestDatabase::new_sqlite_source16_default("audit-concurrent.sqlite").await;
     concurrency_contract(&db).await;
 }
 #[tokio::test]
-async fn sqlite_empty_startup_and_normal_projection_rejection() {
+async fn sqlite_empty_startup_preserves_request_graph_and_independent_records() {
     let dir = tempfile::tempdir().unwrap();
     let url = dir
         .path()
@@ -827,7 +492,7 @@ async fn sqlite_empty_startup_and_normal_projection_rejection() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_sqlite(dir, url, 5, DatabaseIoConfig::default()).await;
-    assert_eq!(previous::markers(&db).len(), 29);
+    assert_eq!(previous::markers(&db).len(), 30);
     // Empty tables conceal dangling schema references from foreign_key_check.
     // Verify the fresh production chain points at every actual final table.
     assert_eq!(
@@ -851,37 +516,13 @@ async fn sqlite_empty_startup_and_normal_projection_rejection() {
         ),
         1
     );
-    let mut conn = SyncConnectionWrapper::<SqliteConnection>::establish(db.database_url())
+    OperationRecordRepository::insert(&db, record(900, 100, 9001))
         .await
         .unwrap();
-    conn.batch_execute("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL;")
-        .await
-        .unwrap();
-    let operation = root(900);
-    let stage = OperationStage::first(
-        &operation,
-        OperationPhase::Committed,
-        OperationResult::Committed,
-        100,
-        None,
-    )
-    .unwrap();
-    let result = conn
-        .transaction::<_, OperationAuditRepositoryError, _>(async move |conn| {
-            append_in_transaction(conn, &operation, &stage).await
-        })
-        .await;
-    assert!(matches!(
-        result,
-        Err(OperationAuditRepositoryError::DurableConnectionRequired)
-    ));
-    assert_eq!(
-        scalar(
-            &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM operation_audit"
-        ),
-        0
-    );
+    assert_eq!(provider::count(&db, "operation_audit", "1=1"), 1);
+    start(&db).unwrap();
+    assert_eq!(provider::count(&db, "operation_audit", "1=1"), 1);
+    db.runtime().close_and_drain().await;
 }
 
 #[tokio::test]
@@ -892,13 +533,13 @@ async fn postgres17_upgrade_failure_source_preservation_and_restart() {
 }
 #[tokio::test]
 #[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
-async fn postgres17_business_and_audit_are_atomic_append_only_and_idempotent() {
+async fn postgres17_business_and_result_logs_are_independent_with_real_business_rollback() {
     let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     atomic_contract(&db).await;
 }
 #[tokio::test]
 #[ignore = "requires owned isolated PostgreSQL 17 phase2 fixture"]
-async fn postgres17_concurrent_stage_keys_and_read_scope_are_safe() {
+async fn postgres17_concurrent_result_keys_are_unique_and_append_only() {
     let db = TestDatabase::new_postgres_source16(&pg_url()).await;
     concurrency_contract(&db).await;
 }
@@ -917,7 +558,7 @@ async fn postgres17_empty_startup_has_no_fabricated_audit() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_postgres(&url).await;
-    assert_eq!(previous::markers(&db).len(), 29);
+    assert_eq!(previous::markers(&db).len(), 30);
     assert_eq!(
         scalar(
             &db,

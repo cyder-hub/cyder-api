@@ -72,7 +72,7 @@ fn sqlite_sensitive_content_empty_startup_reaches_current_schema_without_enablin
             .get_result::<Count>(&mut conn)
             .unwrap()
             .count,
-        29
+        30
     );
     assert_eq!(
         diesel::sql_query("SELECT COUNT(*) AS count FROM user_sensitive_content_policy")

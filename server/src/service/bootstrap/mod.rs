@@ -74,8 +74,6 @@ pub(crate) enum AppStateInitializationError {
     UsdBackfillRecovery(#[source] cyder_database::error::PersistenceError),
     #[error("User model access snapshot initialization failed")]
     UserModelAccess(#[from] UserModelAccessError),
-    #[error("operation audit startup settlement failed")]
-    OperationAudit(#[from] crate::service::operation_audit::OperationAuditServiceError),
 }
 
 pub(crate) struct AppStateBuilder {
@@ -111,7 +109,6 @@ impl AppStateBuilder {
                 fx_rate: true,
                 credit_replenishment: true,
                 credit_runtime: true,
-                operations: true,
             },
             #[cfg(test)]
             worker_policy: WorkerPolicy::default(),
@@ -138,7 +135,6 @@ impl AppStateBuilder {
             #[cfg(test)]
             artifact_temp_dir,
         } = self;
-        let operations_webhook = Arc::new(crate::service::operations::WebhookTransport::new());
         let force_memory_runtime_state = force_memory_cache;
         let lifecycle = Arc::new(AppLifecycle::new(worker_policy, config.shutdown.clone()));
         let evidence_task_reporters = EvidenceTaskReporters {
@@ -283,11 +279,6 @@ impl AppStateBuilder {
         let operation_audit = Arc::new(
             crate::service::operation_audit::OperationAuditService::new(Arc::clone(&database)),
         );
-        // Historical unit fixtures intentionally retain pre-audit schemas.
-        // Ordinary product startup (including production-router integration
-        // tests) always settles the prior process before accepting work.
-        #[cfg(not(test))]
-        operation_audit.settle_previous_process().await?;
         let metrics = Arc::new(MetricsService::new_with_query_read(
             Arc::clone(&database),
             config.metrics.clone(),
@@ -413,8 +404,8 @@ impl AppStateBuilder {
             publish_user,
             config.jwt_secret.expose().as_bytes(),
             Arc::clone(&secret_encryption),
-        );
-        auth = auth.with_operation_audit(Arc::clone(&operation_audit));
+        )
+        .with_operation_records(Arc::clone(&operation_audit));
         if publish_user_model_access {
             auth = auth.with_user_model_access(Arc::clone(&user_model_access));
         }
@@ -453,34 +444,6 @@ impl AppStateBuilder {
             worker_policy.credit_runtime,
         )?;
         lifecycle.register_task(TaskId::ManagerSessionCleanup, true)?;
-        lifecycle.register_task(TaskId::OpsEventEvaluation, worker_policy.operations)?;
-        lifecycle.register_task(TaskId::OpsNotificationDelivery, worker_policy.operations)?;
-
-        let operations_settings = Arc::new(
-            crate::service::operations::OperationsSettingsService::new(
-                Arc::clone(&database),
-                Arc::clone(&secret_encryption),
-                Arc::clone(&admin.operation_audit),
-            )
-            .with_control(lifecycle.operations_control()),
-        );
-        let operations_events = Arc::new(
-            crate::service::operations::OperationsEventsService::new(
-                Arc::clone(&database),
-                Arc::clone(&admin.operation_audit),
-            )
-            .with_control(lifecycle.operations_control()),
-        );
-        let operations_smtp = Arc::new(crate::service::operations::SmtpTransport::new());
-        let operations_delivery = Arc::new(
-            crate::service::operations::OperationsDeliveryService::new(
-                Arc::clone(&database),
-                Arc::clone(&secret_encryption),
-                Arc::clone(&operations_webhook),
-                Arc::clone(&operations_smtp),
-            )
-            .with_control(lifecycle.operations_control()),
-        );
         let persistence = PersistenceContext {
             database,
             id_generator,
@@ -501,16 +464,6 @@ impl AppStateBuilder {
             metrics,
             performance_log,
             secret_encryption,
-            operations_settings,
-            operations_evaluation: Arc::new(
-                crate::service::operations::OperationsEvaluationService::new(Arc::clone(
-                    &persistence.database,
-                )),
-            ),
-            operations_events,
-            operations_webhook,
-            operations_smtp,
-            operations_delivery,
             sensitive_content,
             provider_balance,
             account_balance,
@@ -648,10 +601,6 @@ impl TestAppStateBuilder {
         self
     }
 
-    pub(crate) fn enable_operations_workers(mut self) -> Self {
-        self.inner.worker_policy.operations = true;
-        self
-    }
     pub(crate) fn enable_fx_worker(mut self) -> Self {
         self.inner.worker_policy.fx_rate = true;
         self

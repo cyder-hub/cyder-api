@@ -52,7 +52,7 @@ async fn assert_rated_settlement(
     measure: &str,
 ) {
     fixture
-        .assert_v22(request_id, operation, "SUCCESS", true)
+        .assert_v23(request_id, operation, "SUCCESS", true)
         .await;
     let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
         fixture.database(),
@@ -270,7 +270,7 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
         fixture.database(),

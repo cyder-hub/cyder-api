@@ -41,31 +41,6 @@
         },
         {
           "eval_time": "3m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
           "alertname": "CyderMetricSeriesBudgetExhausted",
           "exp_alerts": []
         },
@@ -124,31 +99,6 @@
         },
         {
           "eval_time": "3m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
           "alertname": "CyderMetricSeriesBudgetExhausted",
           "exp_alerts": []
         },
@@ -165,24 +115,12 @@
       ]
     },
     {
-      "name": "healthy twelve tasks empty queue",
+      "name": "healthy ten tasks",
       "interval": "1m",
       "input_series": [
         {
           "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
           "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
@@ -222,14 +160,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         }
       ],
@@ -256,31 +186,6 @@
         },
         {
           "eval_time": "10m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
           "alertname": "CyderMetricSeriesBudgetExhausted",
           "exp_alerts": []
         },
@@ -297,301 +202,11 @@
       ]
     },
     {
-      "name": "high backlog sustained five minutes",
+      "name": "counter reset has no phantom request failures",
       "interval": "1m",
       "input_series": [
         {
           "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"performance_log_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"fx_rate_refresh\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "9500+0x35"
-        }
-      ],
-      "alert_rule_test": [
-        {
-          "eval_time": "6m",
-          "alertname": "CyderMetricsAbsent",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderScrapeUnavailable",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderTaskCatalogMismatch",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": [
-            {
-              "exp_labels": {
-                "job": "cyder-api",
-                "instance": "fixture",
-                "severity": "warning"
-              },
-              "exp_annotations": {
-                "summary": "Notification pending queue approaches the fixed ten-thousand limit"
-              }
-            }
-          ]
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderMetricSeriesBudgetExhausted",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNoTraffic",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderRequestFailures",
-          "exp_alerts": []
-        }
-      ]
-    },
-    {
-      "name": "unknown queue is not empty or healthy",
-      "interval": "1m",
-      "input_series": [
-        {
-          "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"performance_log_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"fx_rate_refresh\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "9500+0x35"
-        }
-      ],
-      "alert_rule_test": [
-        {
-          "eval_time": "6m",
-          "alertname": "CyderMetricsAbsent",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderScrapeUnavailable",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderTaskCatalogMismatch",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": [
-            {
-              "exp_labels": {
-                "job": "cyder-api",
-                "instance": "fixture",
-                "severity": "warning"
-              },
-              "exp_annotations": {
-                "summary": "Notification queue observation is unknown or stale"
-              }
-            }
-          ]
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderMetricSeriesBudgetExhausted",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNoTraffic",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderRequestFailures",
-          "exp_alerts": []
-        }
-      ]
-    },
-    {
-      "name": "stale observation does not claim backlog",
-      "interval": "1m",
-      "input_series": [
-        {
-          "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
           "values": "1+0x35"
         },
         {
@@ -633,173 +248,18 @@
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "9500+0x35"
-        }
-      ],
-      "alert_rule_test": [
-        {
-          "eval_time": "6m",
-          "alertname": "CyderMetricsAbsent",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderScrapeUnavailable",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderTaskCatalogMismatch",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": [
-            {
-              "exp_labels": {
-                "job": "cyder-api",
-                "instance": "fixture",
-                "severity": "warning"
-              },
-              "exp_annotations": {
-                "summary": "Notification queue observation is unknown or stale"
-              }
-            }
-          ]
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderMetricSeriesBudgetExhausted",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderNoTraffic",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "6m",
-          "alertname": "CyderRequestFailures",
-          "exp_alerts": []
-        }
-      ]
-    },
-    {
-      "name": "counter reset has no phantom notification loss",
-      "interval": "1m",
-      "input_series": [
-        {
-          "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"performance_log_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"fx_rate_refresh\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_admissions_total{job=\"cyder-api\",instance=\"fixture\",decision=\"backpressure\"}",
-          "values": "10+0x5 0+0x29"
         },
         {
           "series": "cyder_api_process_start_time_seconds{job=\"cyder-api\",instance=\"fixture\"}",
           "values": "100+0x5 400+0x29"
+        },
+        {
+          "series": "cyder_api_proxy_requests_completed_total{job=\"cyder-api\",instance=\"fixture\",status=\"success\"}",
+          "values": "100+10x5 0+10x29"
+        },
+        {
+          "series": "cyder_api_proxy_requests_completed_total{job=\"cyder-api\",instance=\"fixture\",status=\"error\"}",
+          "values": "0+0x35"
         }
       ],
       "alert_rule_test": [
@@ -821,31 +281,6 @@
         {
           "eval_time": "10m",
           "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "10m",
-          "alertname": "CyderNotificationDeliveryFailure",
           "exp_alerts": []
         },
         {
@@ -886,18 +321,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -938,14 +361,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_prometheus_entity_budget_exceeded{job=\"cyder-api\",instance=\"fixture\",family=\"requests\"}",
           "values": "1+0x35"
         }
@@ -969,31 +384,6 @@
         {
           "eval_time": "2m",
           "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "2m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "2m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "2m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "2m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "2m",
-          "alertname": "CyderNotificationDeliveryFailure",
           "exp_alerts": []
         },
         {
@@ -1034,18 +424,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -1086,14 +464,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_proxy_requests_started_total{job=\"cyder-api\",instance=\"fixture\",downstream_protocol=\"openai\"}",
           "values": "0+0x35"
         }
@@ -1117,31 +487,6 @@
         {
           "eval_time": "16m",
           "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "16m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "16m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "16m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "16m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "16m",
-          "alertname": "CyderNotificationDeliveryFailure",
           "exp_alerts": []
         },
         {
@@ -1173,24 +518,12 @@
       ]
     },
     {
-      "name": "eleven catalog entries is a contract error",
+      "name": "nine catalog entries is a contract error",
       "interval": "1m",
       "input_series": [
         {
           "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
           "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
@@ -1213,10 +546,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"performance_log_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"fx_rate_refresh\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -1230,10 +559,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         }
       ],
@@ -1259,7 +584,7 @@
                 "severity": "warning"
               },
               "exp_annotations": {
-                "summary": "Cyder fixed task catalog must contain twelve entries"
+                "summary": "Cyder fixed task catalog must contain ten entries"
               }
             }
           ]
@@ -1267,31 +592,6 @@
         {
           "eval_time": "3m",
           "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDeliveryFailure",
           "exp_alerts": []
         },
         {
@@ -1312,24 +612,12 @@
       ]
     },
     {
-      "name": "degradable sender keeps fixed twelve catalog",
+      "name": "degradable task keeps fixed ten catalog",
       "interval": "1m",
       "input_series": [
         {
           "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
           "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
@@ -1344,7 +632,7 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
+          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"DEGRADED\"}",
           "values": "1+0x35"
         },
         {
@@ -1369,14 +657,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"DEGRADED\"}",
           "values": "1+0x35"
         }
       ],
@@ -1405,347 +685,12 @@
                 "job": "cyder-api",
                 "instance": "fixture",
                 "severity": "warning",
-                "task_id": "ops_notification_delivery",
+                "task_id": "request_artifact_reconciler",
                 "policy": "DEGRADABLE",
                 "state": "DEGRADED"
               },
               "exp_annotations": {
                 "summary": "A supervised task is degraded or failed"
-              }
-            }
-          ]
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderMetricSeriesBudgetExhausted",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNoTraffic",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderRequestFailures",
-          "exp_alerts": []
-        }
-      ]
-    },
-    {
-      "name": "old pending requires known nonempty observation",
-      "interval": "1m",
-      "input_series": [
-        {
-          "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"performance_log_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"fx_rate_refresh\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "5+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_oldest_pending_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        }
-      ],
-      "alert_rule_test": [
-        {
-          "eval_time": "22m",
-          "alertname": "CyderMetricsAbsent",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderScrapeUnavailable",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderTaskCatalogMismatch",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": [
-            {
-              "exp_labels": {
-                "job": "cyder-api",
-                "instance": "fixture",
-                "severity": "warning"
-              },
-              "exp_annotations": {
-                "summary": "Oldest pending notification is more than fifteen minutes old"
-              }
-            }
-          ]
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderMetricSeriesBudgetExhausted",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderNoTraffic",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "22m",
-          "alertname": "CyderRequestFailures",
-          "exp_alerts": []
-        }
-      ]
-    },
-    {
-      "name": "backpressure and unknown transport stay distinct",
-      "interval": "1m",
-      "input_series": [
-        {
-          "series": "up{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"performance_log_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"fx_rate_refresh\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"manager_session_cleanup\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_admissions_total{job=\"cyder-api\",instance=\"fixture\",decision=\"backpressure\"}",
-          "values": "0 0 1+0x33"
-        },
-        {
-          "series": "cyder_api_operations_notification_attempts_total{job=\"cyder-api\",instance=\"fixture\",channel=\"webhook\",outcome=\"unknown\"}",
-          "values": "0 0 1+0x33"
-        }
-      ],
-      "alert_rule_test": [
-        {
-          "eval_time": "3m",
-          "alertname": "CyderMetricsAbsent",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderScrapeUnavailable",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderTaskCatalogMismatch",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": [
-            {
-              "exp_labels": {
-                "job": "cyder-api",
-                "instance": "fixture",
-                "severity": "warning"
-              },
-              "exp_annotations": {
-                "summary": "Durable notification admissions were suppressed by backpressure"
-              }
-            }
-          ]
-        },
-        {
-          "eval_time": "3m",
-          "alertname": "CyderNotificationDeliveryFailure",
-          "exp_alerts": [
-            {
-              "exp_labels": {
-                "job": "cyder-api",
-                "instance": "fixture",
-                "severity": "warning",
-                "channel": "webhook"
-              },
-              "exp_annotations": {
-                "summary": "Notification attempt rejected or outcome unknown; acceptance is not final delivery"
               }
             }
           ]
@@ -1776,18 +721,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -1828,14 +761,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_proxy_requests_completed_total{job=\"cyder-api\",instance=\"fixture\",downstream_protocol=\"openai\",operation=\"conversation\",status=\"error\",stage=\"upstream\"}",
           "values": "0+1x35"
         },
@@ -1863,31 +788,6 @@
         {
           "eval_time": "7m",
           "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationDeliveryFailure",
           "exp_alerts": []
         },
         {
@@ -1916,18 +816,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_operations_notification_queue_snapshot_known{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_observed_timestamp_seconds{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+60x35"
-        },
-        {
-          "series": "cyder_api_operations_notification_queue_pending{job=\"cyder-api\",instance=\"fixture\"}",
-          "values": "0+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -1968,14 +856,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_event_evaluation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_proxy_requests_completed_total{job=\"cyder-api\",instance=\"fixture\",downstream_protocol=\"openai\",operation=\"conversation\",status=\"error\",stage=\"upstream\"}",
           "values": "0+10x35"
         },
@@ -2003,31 +883,6 @@
         {
           "eval_time": "7m",
           "alertname": "CyderTaskDegraded",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationObservationUnknown",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationBacklog",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationDelayed",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationAdmissionLoss",
-          "exp_alerts": []
-        },
-        {
-          "eval_time": "7m",
-          "alertname": "CyderNotificationDeliveryFailure",
           "exp_alerts": []
         },
         {

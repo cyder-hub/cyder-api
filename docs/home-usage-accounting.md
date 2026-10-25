@@ -1,10 +1,10 @@
 # Home and usage accounting
 
-Management Dashboard and Usage Statistics read immutable V22 request facts and
+Management Dashboard and Usage Statistics read immutable V22/V23 request facts and
 posted wallet transactions. Admin and manager inspect gateway operations; all
 three enabled browser identities use only their own session-bound personal
 Home and statistics. Account/wallet governance remains admin-only. Current
-migration and recovery are described in the [phase-two guide](database-refactor-phase2-upgrade.md).
+migration and recovery are described in the [phase-three guide](database-refactor-phase3-upgrade.md).
 
 ## Personal whole-request aggregation contract
 
@@ -52,8 +52,8 @@ Each supported model scene has an `accounting_mode` and optional card binding.
 The UI presents independent Wallet debit and Cost included switches:
 `VALUATION_ONLY` is off/off, `WALLET_ONLY` on/off, `COST_ONLY` off/on and
 `WALLET_AND_COST` on/on. New scenes default to `COST_ONLY` with no card; missing
-prices remain Unknown. Wallet modes require a configured usable card. Source28
-modes/bindings are retained through 29; only an upgrade crossing historical 28
+prices remain Unknown. Wallet modes require a configured usable card. Source 28
+modes/bindings are retained through 29/30; only an upgrade crossing historical 28
 first applies that phase's `VALUATION_ONLY`/no-card reset.
 
 Pricing V5 fixes Token units at one million and Image/Request Count at one.
@@ -122,12 +122,12 @@ no result cache or persisted statistics projection. Business pages refresh
 explicitly and retain their last successful view on transient failure. See
 [Statistics OpenAPI](openapi/manager-statistics.openapi.yaml).
 
-The current 29-step chain reaches 55 tables/489 columns (maximum 28). Core request
-tables have 28/28/12/14 columns. Source28 request/financial history is reset by
-the exact 26-table manifest; audit/configuration preservation and complete
-recovery limits are in the [upgrade guide](database-refactor-phase2-upgrade.md).
-Current V22 facts, posted transactions and new sessions survive ordinary 29
-restarts. Missing-price, unknown-usage and incomplete-settlement coverage remain
+The current30-step chain reaches 43 tables/389 columns (maximum 30); core request
+tables have 30/30/12/14 columns. Step 30 preserves Source 29 request JSON, money,
+wallets, enabled plans and sessions while replacing diagnostic/audit/notification
+state. New writes are V23; retained V22 remains readable. Only earlier prefixes
+cross the frozen28/29 resets. See the
+[current upgrade guide](database-refactor-phase3-upgrade.md). Missing-price, unknown-usage and incomplete-settlement coverage remain
 explicit. MISSING_FX/PENDING_PROJECTION are retired categories, not current
 background work. Integrity errors do not trigger rerating, ledger repair or
 another debit.

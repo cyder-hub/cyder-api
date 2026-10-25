@@ -1889,6 +1889,62 @@ fn rated_money_and_billing_roundtrip_through_the_single_closed_terminal_contract
         verify_terminal_pricing_v22(&changed, observed(Some(2), Some(Some(5))), Some(&ctx))
             .is_err()
     );
+    // Both saved formats retain the same financial facts; only format23 owns
+    // source, the send offset and the independent transformation observations.
+    use crate::request_evidence::v23::{TerminalRecordInputV23, TerminalRecordV23};
+    let mut v23 = serde_json::to_value(terminal.input()).unwrap();
+    v23["record"]["request_source"] = serde_json::json!("STANDARD");
+    let sent = v23["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("upstream_request_sent_after_ms")
+        .unwrap();
+    v23["record"]["upstream_request_sent_after_ms"] = sent;
+    v23["data"]["record_format_version"] = serde_json::json!(23);
+    v23["data"]["request_transform_status"] = serde_json::json!("PASSTHROUGH");
+    v23["data"]["response_transform_status"] = serde_json::json!("PASSTHROUGH");
+    let v23: TerminalRecordInputV23 = serde_json::from_value(v23).unwrap();
+    let v23 = TerminalRecordV23::try_new(v23).unwrap();
+    assert_eq!(
+        v23.historical_references(),
+        terminal.historical_references()
+    );
+    assert_eq!(
+        TerminalRecordV23::decode(&v23.encode().unwrap()).unwrap(),
+        v23
+    );
+    let recomputed =
+        verify_terminal_pricing_v23(&v23, observed(Some(2), Some(Some(5))), Some(&ctx)).unwrap();
+    assert_eq!(recomputed.billing, r.billing);
+    assert_eq!(recomputed.money, r.money);
+    assert_eq!(recomputed.tool, r.tool);
+    assert!(
+        verify_terminal_pricing_v23(&v23, observed(Some(3), Some(Some(5))), Some(&ctx)).is_err()
+    );
+    assert!(
+        verify_terminal_pricing_v23(&v23, observed(Some(2), Some(Some(6))), Some(&ctx)).is_err()
+    );
+    assert!(verify_terminal_pricing_v23(&v23, observed(Some(2), Some(Some(5))), None).is_err());
+    let mut changed = v23.input().clone();
+    changed.record.model_version_id = Some(id(99));
+    assert!(
+        verify_terminal_pricing_v23(
+            &TerminalRecordV23::try_new(changed).unwrap(),
+            observed(Some(2), Some(Some(5))),
+            Some(&ctx)
+        )
+        .is_err()
+    );
+    let mut changed = v23.input().clone();
+    changed.data.billing_json.rate_card_version_id = Some(id(700));
+    assert!(
+        verify_terminal_pricing_v23(
+            &TerminalRecordV23::try_new(changed).unwrap(),
+            observed(Some(2), Some(Some(5))),
+            Some(&ctx)
+        )
+        .is_err()
+    );
 }
 
 #[test]

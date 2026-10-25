@@ -164,38 +164,14 @@ pub(super) async fn verify(
         without_audit(before),
         "foreign credentials cannot change source/business facts or dispatch"
     );
-    #[derive(diesel::QueryableByName)]
-    struct FailureAudit {
-        #[diesel(sql_type = diesel::sql_types::Text)]
-        root: String,
-        #[diesel(sql_type = diesel::sql_types::Text)]
-        stage: String,
-    }
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
-    let failures = diesel::sql_query("SELECT a.root_payload AS root,s.stage_payload AS stage FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.id>$1 ORDER BY a.id,s.sequence")
-        .bind::<BigInt,_>(last_audit).load::<FailureAudit>(&mut connection).unwrap();
+    let failures = diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit WHERE id>$1")
+        .bind::<BigInt, _>(last_audit)
+        .get_result::<AuditId>(&mut connection)
+        .unwrap();
     assert_eq!(
-        failures.len(),
-        2,
-        "only the two authorized actors enter command validation"
-    );
-    let mut roles = std::collections::BTreeSet::new();
-    for failure in failures {
-        let root: Value = serde_json::from_str(&failure.root).unwrap();
-        let stage: Value = serde_json::from_str(&failure.stage).unwrap();
-        assert_eq!(root["kind"], "DIAGNOSTIC_EXECUTE");
-        assert_eq!(root["target"]["requested_id"], provider_id);
-        assert_eq!(root["summary"], json!({"kind":"ATTEMPT"}));
-        assert_eq!(stage["phase"], "FAILED");
-        assert_eq!(stage["result"], "CONFLICT");
-        assert!(stage["request_id"].is_null());
-        roles.insert(root["actor"]["role"].as_str().unwrap().to_owned());
-    }
-    assert_eq!(
-        roles,
-        ["admin".to_owned(), "manager".to_owned()]
-            .into_iter()
-            .collect()
+        failures.value, 0,
+        "diagnostic validation and execution create no operation records"
     );
     drop(connection);
     let (status, executed, _) = send(
@@ -221,13 +197,25 @@ pub(super) async fn verify(
         value: i64,
     }
     let mut conn = diesel::SqliteConnection::establish(db).unwrap();
-    let persisted = diesel::sql_query("SELECT COUNT(*) AS value FROM request_record r JOIN request_diagnostic_context d ON d.request_record_id=r.record_id WHERE r.request_id=$1 AND r.user_id=$2 AND r.api_key_id=$3")
+    let persisted = diesel::sql_query("SELECT COUNT(*) AS value FROM request_record r WHERE r.request_id=$1 AND r.user_id=$2 AND r.api_key_id=$3 AND r.request_source='ADMIN_DIAGNOSTIC' ")
         .bind::<diesel::sql_types::Text,_>(request_id).bind::<BigInt,_>(user_id).bind::<BigInt,_>(key.id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         persisted.value, 1,
-        "the selected consumer owns Evidence V22"
+        "the selected consumer owns native Evidence V23"
     );
-    let usage=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.record_format_version=22 AND d.usage_status IS NOT NULL")
+    let records = diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit WHERE id>$1")
+        .bind::<BigInt, _>(last_audit)
+        .get_result::<AuditId>(&mut conn)
+        .unwrap();
+    assert_eq!(
+        records.value, 0,
+        "the real diagnostic dispatch creates no operation record"
+    );
+    let retired = diesel::sql_query("SELECT COUNT(*) AS value FROM sqlite_master WHERE type='table' AND name IN ('diagnostic_settings','request_diagnostic_context','request_transform_segment_projection','request_transform_issue_projection','operation_audit_stage')")
+        .get_result::<Count>(&mut conn).unwrap();
+    assert_eq!(retired.value, 0);
+
+    let usage=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.record_format_version=23 AND d.usage_status IS NOT NULL")
         .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         usage.value, 1,
@@ -254,6 +242,31 @@ pub(super) async fn verify(
             "manager operational artifact read {path}"
         );
         assert!(no_store);
+        if tail == "/diagnostics" {
+            let facts = &body["data"];
+            assert_eq!(facts["record_format_version"], 23);
+            assert_eq!(facts["request_source"], "ADMIN_DIAGNOSTIC");
+            assert!(facts.get("billing").is_none());
+            assert!(facts.get("sensitive_content").is_some());
+            for key in ["request_transform_status", "response_transform_status"] {
+                assert!(
+                    [
+                        "NOT_EXECUTED",
+                        "PASSTHROUGH",
+                        "CONVERTED",
+                        "LOSSY",
+                        "REJECTED",
+                        "ERROR",
+                        "UNKNOWN"
+                    ]
+                    .contains(&facts[key].as_str().unwrap())
+                );
+            }
+            for side in ["request", "response"] {
+                assert!(facts["transform"][side]["availability"].is_string());
+                assert!(facts["transform"][side]["events"].is_array());
+            }
+        }
         if tail.ends_with("/content") {
             assert_eq!(body["model"], "diagnostic-upstream-model");
             assert!(body["messages"].is_array());

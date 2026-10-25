@@ -5,7 +5,7 @@ import { RouteName } from "./route-names.ts";
 export type UserOperation =
   | "SELF_ACCOUNT" | "SELF_KEYS" | "SELF_PASSWORD" | "SELF_TOTP"
   | "PROVIDER_MANAGEMENT" | "MODEL_MANAGEMENT" | "REQUEST_PATCH_MANAGEMENT"
-  | "PRICING_MANAGEMENT" | "GROUP_MANAGEMENT" | "OPERATIONS_READ" | "OPERATIONS_EVENT_MANAGE"
+  | "PRICING_MANAGEMENT" | "GROUP_MANAGEMENT" | "OPERATIONS_READ"
   | "DIAGNOSTICS_EXECUTE" | "DIAGNOSTICS_SETTINGS_READ" | "SECRET_REVEAL" | "OPERATION_AUDIT_READ"
   | "USER_MANAGEMENT" | "USER_ROLE_CHANGE" | "USER_TOTP_CLEAR"
   | "WALLET_MANAGEMENT" | "KEY_POLICY_MANAGEMENT" | "DIAGNOSTICS_SETTINGS_WRITE"
@@ -14,7 +14,7 @@ export type UserOperation =
 const selfOperations = new Set<UserOperation>(["SELF_ACCOUNT", "SELF_KEYS", "SELF_PASSWORD", "SELF_TOTP"]);
 const managementOperations = new Set<UserOperation>([
   "PROVIDER_MANAGEMENT", "MODEL_MANAGEMENT", "REQUEST_PATCH_MANAGEMENT", "PRICING_MANAGEMENT",
-  "GROUP_MANAGEMENT", "OPERATIONS_READ", "OPERATIONS_EVENT_MANAGE", "DIAGNOSTICS_EXECUTE", "DIAGNOSTICS_SETTINGS_READ", "SECRET_REVEAL", "OPERATION_AUDIT_READ",
+  "GROUP_MANAGEMENT", "OPERATIONS_READ", "DIAGNOSTICS_EXECUTE", "DIAGNOSTICS_SETTINGS_READ", "SECRET_REVEAL", "OPERATION_AUDIT_READ",
 ]);
 const adminOperations = new Set<UserOperation>([
   "USER_MANAGEMENT", "USER_ROLE_CHANGE", "USER_TOTP_CLEAR", "WALLET_MANAGEMENT",
@@ -33,8 +33,6 @@ export const managementPageOperations: Readonly<Partial<Record<RouteName, UserOp
   [RouteName.UsageStatistics]: "OPERATIONS_READ",
   [RouteName.Record]: "OPERATIONS_READ",
   [RouteName.OperationAudit]: "OPERATION_AUDIT_READ",
-  [RouteName.OperationsEvents]: "OPERATIONS_READ",
-  [RouteName.OperationsEventDetail]: "OPERATIONS_READ",
   [RouteName.ProviderRuntime]: "OPERATIONS_READ",
   [RouteName.Provider]: "PROVIDER_MANAGEMENT",
   [RouteName.ProviderNew]: "PROVIDER_MANAGEMENT",
@@ -52,7 +50,6 @@ export const managementPageOperations: Readonly<Partial<Record<RouteName, UserOp
   [RouteName.PricingScheduleEdit]: "PRICING_MANAGEMENT",
   [RouteName.FxRate]: "PRICING_MANAGEMENT",
   [RouteName.Settings]: "OPERATIONS_READ",
-  [RouteName.OperationsSettings]: "SYSTEM_GOVERNANCE",
   [RouteName.User]: "USER_MANAGEMENT",
   [RouteName.UserDetail]: "USER_MANAGEMENT",
   [RouteName.PortableConfig]: "SYSTEM_GOVERNANCE",

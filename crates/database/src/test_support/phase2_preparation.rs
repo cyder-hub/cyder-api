@@ -64,7 +64,7 @@ pub fn current_sqlite(
     now: i64,
     fault: FailurePoint,
 ) -> Result<(), String> {
-    crate::bootstrap::current::sqlite_at(
+    crate::bootstrap::current::sqlite_with_phase2_fault(
         conn,
         &super::test_id_generator(),
         cyder_domain::credit::AccountCurrency::Usd,
@@ -78,7 +78,7 @@ pub fn current_postgres(
     now: i64,
     fault: FailurePoint,
 ) -> Result<(), String> {
-    crate::bootstrap::current::postgres_at(
+    crate::bootstrap::current::postgres_with_phase2_fault(
         conn,
         &super::test_id_generator(),
         cyder_domain::credit::AccountCurrency::Usd,

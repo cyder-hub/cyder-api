@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { effectScope } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 
 import { useRequestRecordStore } from "../src/store/requestRecordStore.ts";
@@ -124,4 +125,46 @@ test("numbered page navigation reuses the server snapshot and active filters", a
   );
   assert.equal(list.currentPage.value, 2);
   assert.equal(list.total.value, 75);
+});
+
+
+test("request and response transform status filters remain independent through URL, query and cache", () => {
+  const statuses = ["ALL", "NOT_EXECUTED", "PASSTHROUGH", "CONVERTED", "LOSSY", "REJECTED", "ERROR", "UNKNOWN"];
+  const signatures = new Set();
+  for (const request of statuses) for (const response of statuses) {
+    const route = { request_transform_status:request, response_transform_status:response, request_source:"ADMIN_DIAGNOSTIC", request_id:"selected", record_tab:"diagnostics" };
+    const parsed = parseRecordRouteState(route);
+    assert.deepEqual(parsed.retiredFilterKeys, []);
+    const filters = parsed.filters;
+    assert.equal(filters.request_transform_status,request);
+    assert.equal(filters.response_transform_status,response);
+    const query = mergeRecordFiltersIntoQuery(route,filters);
+    assert.deepEqual(parseRecordRouteState(query).filters,filters);
+    assert.equal(query.request_id,"selected");
+    assert.equal(query.record_tab,"diagnostics");
+    const params = buildRecordListParams(filters,"",2,3,123);
+    assert.equal(params.request_transform_status,request==="ALL"?undefined:request);
+    assert.equal(params.response_transform_status,response==="ALL"?undefined:response);
+    assert.equal(params.page,3);assert.equal(params.page_size,2);assert.equal(params.snapshot_at,123);
+    assert.equal(recordListRouteMatches(query,filters),true);
+    signatures.add(JSON.stringify(params));
+  }
+  assert.equal(signatures.size,64);
+  for (const value of ["LOSSLESS","ANY","lossy","SECRET"]) {
+    const parsed = parseRecordRouteState({request_transform_status:value,response_transform_status:value});
+    assert.equal(parsed.filters.request_transform_status,"ALL");
+    assert.equal(parsed.filters.response_transform_status,"ALL");
+  }
+  const retired = parseRecordRouteState({transform_status:"LOSSY"});
+  assert.deepEqual(retired.retiredFilterKeys,["transform_status"]);
+});
+
+
+test("leaving the record scope aborts pending HTTP and cannot leave an empty initialized cache or late rows", async () => {
+  setActivePinia(createPinia());const scope=effectScope();let complete,signal,calls=0;
+  const list=scope.run(()=>useRecordList(key=>key,{getRequestRecordList:(_params,_parent,input)=>{++calls;signal=input;return new Promise(resolve=>{complete=resolve;});}}));
+  const pending=list.loadFirst(DEFAULT_RECORD_FILTERS,"",2);scope.stop();assert.equal(signal.aborted,true);
+  complete({items:[item("stale")],next_cursor:null,page:1,page_size:2,total:1,snapshot_at:1});await pending;
+  assert.equal(list.store.initialized,false);assert.deepEqual(list.store.items,[]);assert.equal(list.loading.value,false);
+  await list.loadFirst(DEFAULT_RECORD_FILTERS,"",2);assert.equal(calls,1);
 });

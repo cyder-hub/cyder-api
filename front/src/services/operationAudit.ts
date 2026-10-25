@@ -6,5 +6,5 @@ export const listOperationAudit = (params: OperationAuditQuery, signal?: AbortSi
   request.get(root, { params, signal });
 export const getOperationAuditOptions = (params: OperationAuditFilters, signal?: AbortSignal): Promise<OperationAuditOptions> =>
   request.get(`${root}/options`, { params, signal });
-export const getOperationAudit = (id: number, signal?: AbortSignal): Promise<OperationAuditDetail> =>
+export const getOperationAudit = (id: string, signal?: AbortSignal): Promise<OperationAuditDetail> =>
   request.get(`${root}/${id}`, { signal });

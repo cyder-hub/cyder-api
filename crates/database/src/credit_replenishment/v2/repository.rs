@@ -1,16 +1,7 @@
 use super::transaction::{apply_transition, load_locked_plan, load_locked_wallet};
 use super::*;
-use crate::{
-    operation_audit::{
-        DatabaseMutationAudit,
-        mutation::{MutationAudit, append_mutation_audit},
-    },
-    runtime::{DatabaseBackendKind, DatabaseWorkload, RuntimeConnection, db_execute},
-};
+use crate::runtime::{DatabaseBackendKind, DatabaseWorkload, RuntimeConnection, db_execute};
 use chrono_tz::Tz;
-use cyder_domain::operation_audit::{
-    AuditSummary, AuditedOperation, OperationKind, OperationTarget,
-};
 use diesel::{OptionalExtension, sql_types::BigInt};
 use diesel_async::RunQueryDsl;
 
@@ -50,13 +41,6 @@ impl Command {
             Self::Toggle(i) => i.now,
         }
     }
-    fn kind(&self) -> OperationKind {
-        match self {
-            Self::Save(_) => OperationKind::UserPlanReplace,
-            Self::Toggle(i) if i.enabled => OperationKind::UserPlanEnable,
-            Self::Toggle(_) => OperationKind::UserPlanDisable,
-        }
-    }
 }
 
 pub(super) async fn get(
@@ -81,58 +65,25 @@ pub(super) async fn get(
         .await
 }
 impl PlanRepositoryV2 {
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn save(
         database: &DatabaseRuntime,
         input: PlanSaveV2,
     ) -> Result<PlanMutationV2, Error> {
-        Self::mutate(database, Command::Save(input), None).await
+        Self::mutate(database, Command::Save(input)).await
     }
-    pub async fn save_audited(
-        database: &DatabaseRuntime,
-        input: PlanSaveV2,
-        audit: DatabaseMutationAudit,
-    ) -> Result<PlanMutationV2, Error> {
-        Self::mutate(database, Command::Save(input), Some(audit)).await
-    }
-    #[cfg(any(test, feature = "test-support"))]
+
     pub async fn set_enabled(
         database: &DatabaseRuntime,
         input: PlanToggleV2,
     ) -> Result<PlanMutationV2, Error> {
-        Self::mutate(database, Command::Toggle(input), None).await
-    }
-    pub async fn set_enabled_audited(
-        database: &DatabaseRuntime,
-        input: PlanToggleV2,
-        audit: DatabaseMutationAudit,
-    ) -> Result<PlanMutationV2, Error> {
-        Self::mutate(database, Command::Toggle(input), Some(audit)).await
+        Self::mutate(database, Command::Toggle(input)).await
     }
 
-    async fn mutate(
-        database: &DatabaseRuntime,
-        command: Command,
-        audit: Option<DatabaseMutationAudit>,
-    ) -> Result<PlanMutationV2, Error> {
+    async fn mutate(database: &DatabaseRuntime, command: Command) -> Result<PlanMutationV2, Error> {
         let user_id = command.user_id();
         let now = command.now();
-        let kind = command.kind();
         if user_id <= 0 || now < 0 {
             return Err(CreditErrorV2::Invalid("plan identity or time").into());
-        }
-        // Validate the actor/intent even when the command will be a no-op.
-        if let Some(a) = &audit {
-            if a.operation().kind() != kind
-                || a.operation().target() != &(OperationTarget::UserPlan { user_id, id: None })
-                || a.operation().revision().is_some()
-                || a.operation().occurred_at() != now
-            {
-                return Err(PersistenceError::ParamInvalid(Some(
-                    "plan audit intent mismatch".into(),
-                ))
-                .into());
-            }
         }
         let backend = database.backend();
         let ids = database.id_generator().clone();
@@ -163,12 +114,8 @@ impl PlanRepositoryV2 {
                         (existing.plan.set_enabled(&existing.version,input.expected_revision,input.enabled,user_enabled,now)?,existing.version.clone())
                     }
                 };
-                let mut result=apply_transition!(conn,ids,prior.as_ref().map(|p|&p.plan),current,wallet,transition);
-                if let Some(intent)=audit {
-                    let operation=intent.operation();
-                    let bound=DatabaseMutationAudit::new(AuditedOperation::new(operation.id(),operation.actor().clone(),kind,operation.target().clone(),AuditSummary::Plan{is_enabled:result.snapshot.plan.enabled()},now,Some(result.snapshot.plan.revision()),operation.links().clone()).map_err(|_|PersistenceError::ParamInvalid(Some("actual plan audit mismatch".into())))?).map_err(|_|PersistenceError::ParamInvalid(Some("actual plan audit mismatch".into())))?;
-                    if result.changed {append_mutation_audit!(conn,MutationAudit::Required(bound.clone()));result.committed_audit=Some(bound);}
-                }
+                let result=apply_transition!(conn,ids,prior.as_ref().map(|p|&p.plan),current,wallet,transition);
+
                 Ok(result)
             })
         })).await

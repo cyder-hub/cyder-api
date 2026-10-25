@@ -52,6 +52,7 @@ pub enum UserPolicyUpdateError {
     CommittedButUnpublished {
         user_id: i64,
         revision: UserGovernanceRevision,
+        committed: Box<UserUpdateResult>,
         cause: String,
     },
 }
@@ -119,7 +120,6 @@ impl UserGovernanceService {
         self.store.snapshot(user_id).await
     }
 
-    #[cfg(test)]
     pub async fn update_user(
         &self,
         user_id: i64,
@@ -134,26 +134,6 @@ impl UserGovernanceService {
             now,
             draft,
             self.timezone,
-        ))
-        .await
-    }
-
-    pub(crate) async fn update_user_audited(
-        &self,
-        user_id: i64,
-        expected_revision: i64,
-        now: i64,
-        draft: UserUpdateDraft,
-        audit: cyder_database::operation_audit::DatabaseMutationAudit,
-    ) -> Result<UserUpdateResult, UserPolicyUpdateError> {
-        self.write_user_policy(UserRepository::update_authenticated_audited(
-            self.database.as_ref(),
-            user_id,
-            expected_revision,
-            now,
-            draft,
-            self.timezone,
-            audit,
         ))
         .await
     }
@@ -183,12 +163,14 @@ impl UserGovernanceService {
                 .map_err(|poison| UserPolicyUpdateError::CommittedButUnpublished {
                     user_id,
                     revision,
+                    committed: Box::new(updated.clone()),
                     cause: format!("policy fence lock poisoned: {poison}"),
                 })?
                 .insert(user_id, revision);
             return Err(UserPolicyUpdateError::CommittedButUnpublished {
                 user_id,
                 revision,
+                committed: Box::new(updated.clone()),
                 cause: error.to_string(),
             });
         }
@@ -197,6 +179,7 @@ impl UserGovernanceService {
             .map_err(|poison| UserPolicyUpdateError::CommittedButUnpublished {
                 user_id,
                 revision,
+                committed: Box::new(updated.clone()),
                 cause: format!("policy fence lock poisoned: {poison}"),
             })?
             .remove(&user_id);

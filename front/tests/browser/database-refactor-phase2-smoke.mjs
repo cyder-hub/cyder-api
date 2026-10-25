@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Real Current29 serve/UI/Chrome, with authentic revoked Source28 sessions.
+// Real Current30 serve/UI/Chrome, with authentic revoked Source28 sessions.
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
@@ -7,12 +7,12 @@ import {productionConsole,createCurrentRateCard,database,root,wait} from "./help
 
 const app=await productionConsole({cutover:true});
 const messages=JSON.parse(readFileSync(join(root,"front/src/i18n/locales/en/messages.json"),"utf8"));
-const report={result:"pending",chrome:app.version,production_router:true,source_steps:28,current_steps:29,checks:[],million_scale:"SKIPPED_NOT_REQUIRED"};
+const report={result:"pending",chrome:app.version,production_router:true,source_steps:28,current_steps:30,checks:[],million_scale:"SKIPPED_NOT_REQUIRED"};
 let page;
 try {
   const source=database(app.dbPath,String.raw`import sqlite3,json,sys
 c=sqlite3.connect(sys.argv[1]);print(json.dumps({'steps':c.execute('SELECT count(*) FROM __diesel_schema_migrations').fetchone()[0],'revoked':c.execute('SELECT count(*) FROM user_auth_session WHERE revoked_at IS NOT NULL').fetchone()[0],'wallets':[str(r[0]) for r in c.execute('SELECT available_amount_picos FROM credit_account')]}));c.close()`);
-  assert.equal(source.steps,29);assert.equal(source.revoked,3);assert.ok(source.wallets.length>=3&&source.wallets.every(value=>value==="0"));
+  assert.equal(source.steps,30);assert.equal(source.revoked,3);assert.ok(source.wallets.length>=3&&source.wallets.every(value=>value==="0"));
   page=await app.tab();await page.viewport(1440,1000);
   for(const identity of app.cutoverSessions){
     assert.equal((await app.api("GET","/api/me",undefined,identity.access)).status,401);
@@ -27,7 +27,7 @@ c=sqlite3.connect(sys.argv[1]);print(json.dumps({'steps':c.execute('SELECT count
     }
     await page.logout();
   }
-  report.checks.push("three authentic Source28 sessions revoked by normal29 startup; real browser relogin, no replayed financial commands, admin/manager/user routes remain closed");
+  report.checks.push("three authentic Source28 sessions revoked when crossing step29; normal30 browser relogin, no replayed financial commands, admin/manager/user routes remain closed");
   const admin=app.cutoverSessions.find(identity=>identity.role==="admin");
   await page.login(admin.username,admin.password);
   const access=app.ok(await app.api("POST","/api/auth/login/password",{username:admin.username,password:admin.password}),"admin login").access_token;

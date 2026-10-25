@@ -329,8 +329,8 @@ struct UpdateProviderCredentialPayload {
 
 async fn reveal_provider_credential(
     State(app_state): State<Arc<AppState>>,
-    Extension(actor): Extension<VerifiedOperationActor>,
     Extension(auth_context): Extension<ManagerAuthContext>,
+    AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
 ) -> Result<Response, Response> {
     authorize_secret_governance_command(&app_state, &auth_context)?;
@@ -339,11 +339,7 @@ async fn reveal_provider_credential(
         .provider
         .reveal_provider_credential_audited(&actor, provider_id, key_id)
         .await
-        .map(|access| {
-            access
-                .guard
-                .protect(HttpResult::new(access.value).into_response())
-        })
+        .map(|value| HttpResult::new(value).into_response())
         .map_err(|error| ManagerApiError::from(error).into_response())
 }
 

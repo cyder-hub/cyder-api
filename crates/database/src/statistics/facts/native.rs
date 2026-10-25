@@ -103,8 +103,8 @@ mod tests {
     use crate::{
         TestDatabase,
         runtime::{DatabaseWorkload, RuntimeConnection},
-        terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
-        test_support::{phase2_source28_postgres as pg, phase2_terminal as fixture},
+        terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
+        test_support::{phase2_source28_postgres as pg, phase3_terminal as fixture},
     };
     use cyder_domain::cost::accounting::AccountingMode;
 
@@ -129,13 +129,12 @@ mod tests {
     async fn verify(db: TestDatabase) {
         fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
         let input = fixture::input(30000, AccountingMode::WalletAndCost, None);
-        TerminalStoreV22::persist(
+        TerminalStoreV23::persist(
             &db,
-            TerminalRequestInputV22::new(
+            TerminalRequestInputV23::new(
                 input.terminal().clone(),
                 input.usage().clone(),
                 input.pricing().cloned().map(Box::new),
-                None,
                 None,
             ),
         )

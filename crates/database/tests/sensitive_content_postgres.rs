@@ -16,7 +16,7 @@ async fn postgres17_sensitive_content_migration_cas_envelope_and_immutable_summa
             fixture::POSTGRES_DATABASE,
             "postgres",
         );
-        let database = TestDatabase::new_postgres(&url).await;
+        let database = TestDatabase::new_postgres_source16(&url).await;
         match phase {
             0 => fixture::assert_upgrade(&database).await,
             1 => fixture::assert_rollback(&database).await,
@@ -51,7 +51,7 @@ async fn postgres17_sensitive_content_migration_cas_envelope_and_immutable_summa
             .get_result::<Count>(&mut conn)
             .unwrap()
             .count,
-        27
+        30
     );
     assert_eq!(
         diesel::sql_query("SELECT COUNT(*) AS count FROM user_sensitive_content_policy")

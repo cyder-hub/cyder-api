@@ -158,6 +158,14 @@ async fn login_bound(
 
 async fn lifecycle(database: &TestDatabase) {
     let (service, clock) = setup(database).await;
+    // Record storage is unavailable throughout the complete three-identity
+    // lifecycle. Approval, session, epoch, recovery-code and TOTP safeguards
+    // still decide each business result.
+    database.execute_batch(if database.database_url().starts_with("postgres") {
+        "CREATE FUNCTION phase3_self_security_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic record failure'; END $$; CREATE TRIGGER phase3_self_security_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION phase3_self_security_log_fault();"
+    } else {
+        "CREATE TRIGGER phase3_self_security_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic record failure'); END;"
+    }).await.unwrap();
     for role in [UserRole::Admin, UserRole::Manager, UserRole::User] {
         let mut actor = actor(
             database,

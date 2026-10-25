@@ -587,6 +587,18 @@ For the consolidated Manager, Secret, outbound, Artifact, scan, and real
 browser acceptance checklist, see
 [Security hardening and acceptance](security-hardening.md).
 
+## Current database upgrade
+
+Current 30 has43 business tables/389 columns/max30, native V23 writes and retained
+V22 reads, and ten supervised owners. Before any replacement, follow the
+[phase-three matched upgrade/recovery guide](database-refactor-phase3-upgrade.md).
+Step 30 preserves Source 29 wallets, enabled plans, sessions, request/financial
+JSON and bodies; it does not repeat historical 28/29 resets. Old in-flight
+notification acceptance may be unknown; stop/join before migration and preserve
+a complete matching program/UI/YAML/Secrets/DB/object set. Exact PostgreSQL
+catalog recovery requires the verified physical backup/WAL path. No deployment
+or existing business-database migration is implied by isolated test evidence.
+
 ## Historical facts-only upgrade (step 27)
 
 At the frozen step-27 boundary, the paired chain had 27 ordered steps. Empty databases and supported contiguous 16–27-step sources use ordinary startup migration. Step 27 drops only the approved 29 derived tables, each backend's nine summary triggers and nine PostgreSQL functions; it adds three nonunique wallet/FX indexes. The 85 retained business tables (maximum 28 columns), all source/financial/identity facts, current wallet state and the two Transform diagnostic projections remain intact. New terminal transactions save applicable USD atomically; no historical USD scan is available.

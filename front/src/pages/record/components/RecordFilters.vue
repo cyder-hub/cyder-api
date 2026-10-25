@@ -20,6 +20,8 @@
         :options="statusOptions"
         @update:model-value="select('status', $event)"
       />
+      <FilterSelect data-record-filter="request_transform_status" :label="t('recordPage.filter.requestTransformStatusLabel')" :model-value="filters.request_transform_status" :options="transformStatusOptions" @update:model-value="select('request_transform_status', $event)" />
+      <FilterSelect data-record-filter="response_transform_status" :label="t('recordPage.filter.responseTransformStatusLabel')" :model-value="filters.response_transform_status" :options="transformStatusOptions" @update:model-value="select('response_transform_status', $event)" />
       <slot name="key-filter" />
       <FilterSelect :label="t('recordPage.filter.moneyMetricLabel')" :model-value="filters.money_metric" :options="moneyOptions" @update:model-value="select('money_metric', $event)" />
       <FilterSelect
@@ -115,6 +117,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { REQUEST_TRANSFORM_STATUSES } from "@/services/types/records";
 import type { FilterOption, RecordFilters } from "../types";
 import {
   DEFAULT_RECORD_FILTERS,
@@ -169,6 +172,7 @@ const advancedActiveFilterCount = computed(() =>
 );
 const moneyOptions = computed(() => ["VALUATION", "COST", "WALLET_DEBIT"].map(value => ({ value, label: t(`recordV22.metrics.${value}`) })));
 const adjustmentOptions = computed(() => [all(), { value: "true", label: t("common.yes") }, { value: "false", label: t("common.no") }]);
+const transformStatusOptions = computed(() => [all(), ...REQUEST_TRANSFORM_STATUSES.map(value => ({ value, label: t(`recordV23.statuses.${value}`) }))]);
 const statusOptions = computed(() => rawOptions(["SUCCESS", "ERROR", "CANCELLED"]));
 const requestSourceOptions = computed<FilterOption[]>(() => [
   all(),
@@ -186,6 +190,8 @@ const errorCodeOptions = computed(() => rawOptions(RECORD_ERROR_CODES));
 const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   money_metric: moneyOptions.value, has_pricing_adjustment: adjustmentOptions.value,
   request_source: requestSourceOptions.value,
+  request_transform_status: transformStatusOptions.value,
+  response_transform_status: transformStatusOptions.value,
   provider_id: withAll(props.providerOptions),
   model_id: withAll(props.modelOptions),
   logical_model_id: withAll(props.logicalModelOptions),
@@ -206,6 +212,8 @@ const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
   view: "statisticsViewLabel", grouping: "statisticsGroupingLabel", group_kind: "statisticsGroupLabel", group_id: "statisticsGroupIdLabel",
   primary_model_id: "primaryModelLabel", response_mode: "responseModeLabel", source: "statisticsSourceLabel", failure_category: "failureCategoryLabel",
   request_source: "requestSourceLabel",
+  request_transform_status: "requestTransformStatusLabel",
+  response_transform_status: "responseTransformStatusLabel",
   request_id: "requestIdLabel", client_request_id: "clientRequestIdLabel", user_id: "userIdLabel",
   api_key_id: "historicalKeyLabel",
   provider_id: "providerIdLabel", model_id: "modelIdLabel", channel_type: "channelTypeLabel",
@@ -244,7 +252,7 @@ const FilterSelect = defineComponent({
     return () => h("label", { class: "flex min-w-0 flex-col gap-1" }, [
       h("span", { class: "text-xs font-medium text-muted-foreground" }, childProps.label),
       h(Select, { modelValue: childProps.modelValue, "onUpdate:modelValue": (value: unknown) => childEmit("update:modelValue", String(value)) }, () => [
-        h(SelectTrigger, { class: "h-9 w-full" }, () => h(SelectValue)),
+        h(SelectTrigger, { class: "h-9 w-full", "aria-label": childProps.label }, () => h(SelectValue)),
         h(SelectContent, { bodyLock: false }, () => h(SelectGroup, {}, () => childProps.options.map((option) =>
           h(SelectItem, { key: option.value, value: option.value }, () => option.label),
         ))),

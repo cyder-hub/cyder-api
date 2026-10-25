@@ -766,15 +766,19 @@ impl AnthropicRequestPayload {
         );
 
         if unified_req.max_tokens.is_none() {
-            crate::transform::diagnostics::record_captured_transform_fact(
+            crate::transform::diagnostics::record_captured_transform_fact_with_parameters(
                 crate::TransformDiagnosticFact {
                     sequence: 0,
                     phase: crate::transform::TransformPhase::RequestEncode,
                     semantic_unit: crate::transform::TransformSemanticUnit::RequestEnvelope,
                     outcome: crate::transform::TransformOutcomeKind::Lossless,
                     action: crate::transform::TransformAction::Synthesize,
-                    reason_code: crate::transform::TransformReasonCode::SyntheticEnvelope,
+                    reason_code: crate::transform::TransformReasonCode::SyntheticAnthropicMaxTokens,
                     safe_summary: None,
+                },
+                cyder_domain::request_evidence::v23::TransformSafeParametersV23 {
+                    default_max_tokens: Some(ANTHROPIC_REQUIRED_MAX_TOKENS_GATEWAY_DEFAULT),
+                    ..Default::default()
                 },
             );
         }

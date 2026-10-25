@@ -207,7 +207,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let request = fixture.request_summary(&request_id).await;
         let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
@@ -235,7 +235,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(detail["record_format_version"], 22);
+        assert_eq!(detail["record_format_version"], 23);
         assert_eq!(detail["pricing_amount_picos"], "7");
         assert_eq!(
             detail["cost_amount_picos"],
@@ -428,7 +428,7 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
     let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
@@ -629,7 +629,7 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v22(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = fixture.request_summary(&request_id).await;
         let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
@@ -736,7 +736,7 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
     let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
@@ -903,7 +903,7 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
     let (status, _) = consume(response).await;
     assert!(status.is_server_error(), "{status}");
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let record = fixture.request_summary(&request_id).await;
     assert_eq!(
@@ -963,10 +963,10 @@ async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit()
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let graph = fixture.committed_terminal(&request_id).await;
-    assert_eq!(graph.input().data.record_format_version, 22);
+    assert_eq!(graph.input().data.record_format_version, 23);
     assert_eq!(graph.input().data.cost_amount_picos.unwrap().get(), 7);
     assert_eq!(graph.input().data.wallet_amount_picos.get(), 7);
     let audit = cyder_database::credit_account::v2::WalletRepositoryV2::audit(

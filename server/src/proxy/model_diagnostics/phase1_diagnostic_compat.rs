@@ -113,10 +113,9 @@ async fn fixture(name: &str) -> (MockUpstream, ImageRouterFixture, DiagnosticTar
     (upstream, fixture, target)
 }
 #[tokio::test]
-async fn native_diagnostic_http_receipt_and_retained_context_share_the_committed_request() {
-    use cyder_database::model_diagnostics::RequestDiagnosticContextRepository;
+async fn native_diagnostic_http_receipt_retains_request_facts_without_runtime_context() {
     let (upstream, fixture, target) = fixture("native-diagnostic-http.sqlite").await;
-    let before = crate::persistence_fixture::sqlite_phase1_diagnostic_shape(
+    let before = crate::persistence_fixture::sqlite_phase3_diagnostic_shape(
         fixture.test_database().database_url(),
         None,
     );
@@ -131,7 +130,7 @@ async fn native_diagnostic_http_receipt_and_retained_context_share_the_committed
     let request = body["data"]["result"]["request_ids"][0].as_str().unwrap();
     let terminal = fixture.committed_terminal(request).await;
     let record = &terminal.input().record;
-    assert_eq!(terminal.input().data.record_format_version, 22);
+    assert_eq!(terminal.input().data.record_format_version, 23);
     assert_eq!(record.api_key_id.get(), claims.consumer_api_key_id);
     assert_eq!(record.provider_id.unwrap().get(), target.provider_id);
     assert_eq!(record.model_id.unwrap().get(), target.model_id);
@@ -139,37 +138,32 @@ async fn native_diagnostic_http_receipt_and_retained_context_share_the_committed
         record.provider_credential_id.unwrap().get(),
         target.credential_id
     );
-    let context = RequestDiagnosticContextRepository::load_by_request_id(
-        fixture.database(),
-        request.to_owned(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(context.request_id().as_str(), request);
-    let identity = context.selection().identity();
-    assert_eq!(identity.provider_id(), record.provider_id.unwrap().get());
     assert_eq!(
-        identity.provider_version_id(),
-        record.provider_version_id.unwrap().get()
+        record.request_source,
+        cyder_domain::request_evidence::v23::RequestSourceV23::AdminDiagnostic
     );
-    assert_eq!(identity.model_id(), record.model_id.unwrap().get());
     assert_eq!(
-        identity.model_version_id(),
-        record.model_version_id.unwrap().get()
+        record.provider_version_id.unwrap().get(),
+        target.provider_version_id
     );
-    assert_eq!(context.selection().credential_id(), target.credential_id);
-    let after = crate::persistence_fixture::sqlite_phase1_diagnostic_shape(
+    assert_eq!(
+        record.model_version_id.unwrap().get(),
+        target.model_version_id
+    );
+    let after = crate::persistence_fixture::sqlite_phase3_diagnostic_shape(
         fixture.test_database().database_url(),
         Some(request),
     );
     assert_eq!(before.0, after.0);
-    assert_eq!(after.0.iter().map(|v| v.1).sum::<i64>(), 36);
+    assert_eq!(after.0.iter().map(|v| v.1).sum::<i64>(), 0);
     assert_eq!(
         after.1, 0,
         "formal execution cannot resume transform projection writes"
     );
-    assert_eq!(after.2.unwrap(), context.canonical_payload().unwrap());
+    assert!(
+        after.2.is_some(),
+        "ordinary request details remain available"
+    );
     assert_eq!(upstream.requests().await.len(), 1);
     upstream.stop().await;
     fixture.close().await;
@@ -178,11 +172,11 @@ async fn native_diagnostic_http_receipt_and_retained_context_share_the_committed
 #[tokio::test]
 async fn phase1_diagnostic_compat_current_http_context_and_signature_stay_bounded() {
     let (upstream, fixture, target) = fixture("phase1-diagnostic-http.sqlite").await;
-    let before = crate::persistence_fixture::sqlite_phase1_diagnostic_shape(
+    let before = crate::persistence_fixture::sqlite_phase3_diagnostic_shape(
         fixture.test_database().database_url(),
         None,
     );
-    assert_eq!(before.0.iter().map(|v| v.1).sum::<i64>(), 36);
+    assert_eq!(before.0.iter().map(|v| v.1).sum::<i64>(), 0);
     assert_eq!(before.1, 0);
     let (_, token, claims) = prepare(&fixture, target).await;
     assert_eq!(claims.consumer_api_key_id, fixture.downstream_key_id());
@@ -240,14 +234,13 @@ async fn phase1_diagnostic_compat_current_http_context_and_signature_stay_bounde
     assert_eq!(upstream.requests().await.len(), 1);
     fixture.app_state().flush_request_records().await;
     let request = body["data"]["result"]["request_ids"][0].as_str().unwrap();
-    let after = crate::persistence_fixture::sqlite_phase1_diagnostic_shape(
+    let after = crate::persistence_fixture::sqlite_phase3_diagnostic_shape(
         fixture.test_database().database_url(),
         Some(request),
     );
     assert_eq!(before.0, after.0);
     assert_eq!(after.1, 0);
     let payload: Value = serde_json::from_str(after.2.as_ref().unwrap()).unwrap();
-    assert_eq!(payload["schema_version"], 1);
     let text = payload.to_string();
     for field in [
         "consumer_api_key_version_id",

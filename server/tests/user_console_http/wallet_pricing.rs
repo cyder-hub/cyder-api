@@ -2,8 +2,8 @@ use super::*;
 use cyder_database::{
     catalog_v2::{CatalogV2Repository, rate_card_json::v5::RateCardPricingRepositoryV5 as Cards},
     query_v2::v22::RequestQueryRepositoryV22,
-    terminal_v22::TerminalStoreV22,
-    test_support::phase2_terminal,
+    terminal_v23::TerminalStoreV23,
+    test_support::phase3_terminal,
 };
 use cyder_domain::{
     cost::{
@@ -186,7 +186,7 @@ pub(super) async fn verify(
         )
         .unwrap();
         let request_id = format!("00000000-0000-0000-0000-{record:012}");
-        let mut graph = phase2_terminal::input(record, mode, None)
+        let mut graph = phase3_terminal::input(record, mode, None)
             .terminal()
             .input()
             .clone();
@@ -200,9 +200,9 @@ pub(super) async fn verify(
         graph.record.persisted_at = now + 10;
         graph.record.total_duration_ms = 10;
         graph.data.detail_json.upstream_request_sent_at = Some(now);
-        TerminalStoreV22::persist(
+        TerminalStoreV23::persist(
             database,
-            phase2_terminal::rated_input(graph, usage, Some(context)),
+            phase3_terminal::rated_input(graph, usage, Some(context)),
         )
         .await
         .unwrap();

@@ -152,7 +152,7 @@ My records reads retained requests by current User identity, even when the
 Key is revoked or a current model is deleted or no longer authorized. Its
 filters and detail are historical evidence, not a current access decision.
 A missing record and another User's record both return 404. Token and wallet
-evidence retain explicit unknown states. V22 detail returns saved `billing`
+evidence retain explicit unknown states. V22/V23 detail returns saved `billing`
 usage, request charge and permitted primary/tool pricing, rather than the old
 `wallet_pricing_components` array. Non-wallet prices and internal cost are hidden.
 Saved price items/adjustments explain the request's wallet charge; converted
@@ -370,4 +370,4 @@ internal adjustment notes are excluded. See the
 
 Personal Key lists use `key_mask` and the Key Root revision. Historical records display that request's saved Credential mask alongside the current Key name; rotation, renaming and revocation cannot substitute a newer Credential. Personal responses contain no upstream mask. Model/pricing reads carry `access_state_id`, an opaque process-local equality token. A missing effective V5 price remains Unknown even if the main accounting policy does not debit the wallet; it does not become a known zero-price label.
 
-Step 29 clears its approved old request/financial history, zeros balances, disables retained plans and revokes every old browser session. Passwords/TOTP and Source28 model modes/card bindings remain. New V22 records, debits and sessions are not reset on ordinary restart. No effective USD/CNY fact blocks model dispatch until FX is initialized. Details and matched program/UI/DB/object/Secret recovery limits are in the [phase-two upgrade guide](database-refactor-phase2-upgrade.md); [phase one](database-refactor-phase1-upgrade.md) describes only its historical boundary. An absent sensitive-content summary cannot prove whether protection was enabled, checked or executed.
+Step 29 clears its approved old request/financial history, zeros balances, disables retained plans and revokes every old browser session. Passwords/TOTP and Source28 model modes/card bindings remain. Current30 retains Source29 records, debits, enabled plans and sessions without repeating those resets. New writes are V23; old V22 remains readable. No effective USD/CNY fact blocks model dispatch until FX is initialized. Details and matched program/UI/DB/object/Secret recovery limits are in the [phase-three upgrade guide](database-refactor-phase3-upgrade.md); [phase one](database-refactor-phase1-upgrade.md) describes only its historical boundary. An absent sensitive-content summary cannot prove whether protection was enabled, checked or executed.

@@ -206,7 +206,7 @@ impl AdminMutationReport {
 
 pub(crate) struct AdminMutationRunner {
     catalog: Arc<CatalogService>,
-    operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
+    operation_records: Arc<crate::service::operation_audit::OperationAuditService>,
     event_logger: AdminMutationEventLogger,
     #[cfg(test)]
     emitted_mutation_events: Mutex<Vec<AdminMutationEvent>>,
@@ -241,19 +241,19 @@ impl AdminMutationTestGate {
 
 impl AdminMutationRunner {
     pub(crate) fn new(catalog: Arc<CatalogService>) -> Self {
-        let operation_audit = Arc::new(
-            crate::service::operation_audit::OperationAuditService::new(catalog.database()),
-        );
-        Self::new_with_operation_audit(catalog, operation_audit)
+        let records = Arc::new(crate::service::operation_audit::OperationAuditService::new(
+            catalog.database(),
+        ));
+        Self::new_with_operation_records(catalog, records)
     }
 
-    pub(crate) fn new_with_operation_audit(
+    pub(crate) fn new_with_operation_records(
         catalog: Arc<CatalogService>,
-        operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
+        operation_records: Arc<crate::service::operation_audit::OperationAuditService>,
     ) -> Self {
         Self {
-            operation_audit,
             catalog,
+            operation_records,
             event_logger: AdminMutationEventLogger,
             #[cfg(test)]
             emitted_mutation_events: Mutex::new(Vec::new()),
@@ -268,35 +268,10 @@ impl AdminMutationRunner {
         self.catalog.database()
     }
 
-    pub(crate) fn operation_audit(
+    pub(crate) fn operation_records(
         &self,
-    ) -> &Arc<crate::service::operation_audit::OperationAuditService> {
-        &self.operation_audit
-    }
-
-    /// Called inside the existing mutation owner's post-commit work. A failure
-    /// to append this phase does not undo or re-execute the committed mutation.
-    pub(crate) async fn record_runtime_sync(
-        &self,
-        committed: &crate::service::operation_audit::OperationProgress,
-        report: &AdminMutationReport,
-    ) -> Result<(), crate::service::operation_audit::OperationAuditServiceError> {
-        use cyder_domain::operation_audit::{OperationPhase, OperationResult};
-        let (phase, result) = if report.has_catalog_failures() {
-            (
-                OperationPhase::CommittedSyncFailed,
-                OperationResult::RuntimeSyncFailed,
-            )
-        } else {
-            (
-                OperationPhase::RuntimeSynchronized,
-                OperationResult::Completed,
-            )
-        };
-        self.operation_audit
-            .append_known(committed, phase, result, None)
-            .await?;
-        Ok(())
+    ) -> Arc<crate::service::operation_audit::OperationAuditService> {
+        Arc::clone(&self.operation_records)
     }
 
     pub(crate) fn catalog(&self) -> Arc<CatalogService> {
@@ -317,57 +292,10 @@ impl AdminMutationRunner {
         C: FnOnce(&T) -> bool + Send + 'static,
         R: FnOnce(&T) -> ModelsCatalogCommittedResource + Send + 'static,
     {
-        self.run_models_catalog_write_inner(writer, operation, changed, committed_resource, |_| {
-            None
-        })
-        .await
-    }
-
-    pub(crate) async fn run_models_catalog_write_audited<T, E, F, C, R, A>(
-        self: &Arc<Self>,
-        writer: AdminModelsCatalogWriter,
-        operation: F,
-        changed: C,
-        committed_resource: R,
-        audit: A,
-    ) -> Result<T, AdminCatalogWriteError<E>>
-    where
-        T: Send + 'static,
-        E: Send + 'static,
-        F: std::future::Future<Output = Result<T, E>> + Send + 'static,
-        C: FnOnce(&T) -> bool + Send + 'static,
-        R: FnOnce(&T) -> ModelsCatalogCommittedResource + Send + 'static,
-        A: FnOnce(&T) -> super::audit::PreparedMutationAudit + Send + 'static,
-    {
-        self.run_models_catalog_write_inner(
-            writer,
-            operation,
-            changed,
-            committed_resource,
-            move |value| Some(audit(value)),
-        )
-        .await
-    }
-
-    pub(crate) async fn run_models_catalog_write_inner<T, E, F, C, R, A>(
-        self: &Arc<Self>,
-        writer: AdminModelsCatalogWriter,
-        operation: F,
-        changed: C,
-        committed_resource: R,
-        audit: A,
-    ) -> Result<T, AdminCatalogWriteError<E>>
-    where
-        T: Send + 'static,
-        E: Send + 'static,
-        F: std::future::Future<Output = Result<T, E>> + Send + 'static,
-        C: FnOnce(&T) -> bool + Send + 'static,
-        R: FnOnce(&T) -> ModelsCatalogCommittedResource + Send + 'static,
-        A: FnOnce(&T) -> Option<super::audit::PreparedMutationAudit> + Send + 'static,
-    {
         let scope = writer.invalidation();
         debug_assert!(scope.affects_models_catalog());
         let catalog = Arc::clone(&self.catalog);
+        #[cfg(test)]
         let runner = Arc::clone(self);
         tokio::spawn(async move {
             // Profile publication and dispatch share the pricing fence. Keep
@@ -405,22 +333,15 @@ impl AdminMutationRunner {
                 catalog.finish_models_catalog_mutation_noop(fence).await;
                 return Ok(value);
             }
-            let committed_audit = audit(&value);
             let committed_resource = committed_resource(&value);
             if let Err(source) = catalog
                 .finish_models_catalog_mutation_committed(fence, committed_resource.clone())
                 .await
             {
-                if let Some(audit) = &committed_audit {
-                    audit.record_sync(&runner, false).await;
-                }
                 return Err(AdminCatalogWriteError::RuntimeSync {
                     committed_resource,
                     source,
                 });
-            }
-            if let Some(audit) = &committed_audit {
-                audit.record_sync(&runner, true).await;
             }
             Ok(value)
         })

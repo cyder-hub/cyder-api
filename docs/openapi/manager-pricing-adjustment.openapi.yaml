@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Pricing Adjustment API
   version: 1.0.0-pre.10
-  description: Immutable model-owned adjustment intervals. All times are Unix milliseconds; factors use integer parts per million. Business writes and their initial audit record commit atomically.
+  description: Immutable model-owned adjustment intervals. All times are Unix milliseconds; factors use integer parts per million. Business writes remain atomic; one independent best-effort result follows selected management mutations.
 servers:
   - url: /
 security:
@@ -63,7 +63,7 @@ paths:
       - {$ref: '#/components/parameters/AdjustmentId'}
     delete:
       operationId: deleteFuturePricingAdjustment
-      description: Server samples now after the pricing write lock. One transaction verifies starts_at > now, stopped_at IS NULL and absence of cost_component references, then deletes and audits. Active, expired, stopped and referenced rows remain historical configuration, including after a clock rollback.
+      description: Server samples now after the pricing write lock. One transaction verifies starts_at > now, stopped_at IS NULL and absence of retained billing references, then deletes. An independent best-effort result records the actual deletion. Active, expired, stopped and referenced rows remain historical configuration, including after a clock rollback.
       responses:
         '200': {description: Successful envelope with null data.}
         default: {$ref: '#/components/responses/Error'}

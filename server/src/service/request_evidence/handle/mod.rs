@@ -20,7 +20,10 @@ use cyder_transform::wire_usage::{
     WireDetail, WireEvidenceSource, WireField, WireFinality, WireIssueReason, WireMeter,
     WireUsageError, WireUsageObservation, WireUsageProfile, WireValue,
 };
-use cyder_transform::{TransformFailure, TransformOutcomeSummary};
+use cyder_transform::{
+    TransformCollectorV23, TransformFailure, TransformOutcomeSummary, TransformRunFactV23,
+    TransformSideV23,
+};
 
 use super::{
     ApiKeySnapshot, DiagnosticCollectorV5, DiagnosticDetailV5, DiagnosticValidationError,
@@ -32,7 +35,6 @@ use super::{
     RequestCompletionSubscriptionError, RequestRecordId, RequestRecordInput,
     RequestRecordValidationError, RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot,
     TargetSnapshot, TerminalOutcome, TransformSegmentV3, UpstreamSnapshot,
-    project_transform_segment,
 };
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
 
@@ -153,8 +155,18 @@ struct RequestEvidenceDraft {
     dispatch_pricing: Option<super::dispatch_pricing::FrozenEvidencePricing>,
     #[cfg(test)]
     billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
-    diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
+    is_diagnostic: bool,
+    #[cfg(test)]
+    source_diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
     diagnostics: DiagnosticCollectorV5,
+    request_transform: TransformCollectorV23,
+    response_transform: TransformCollectorV23,
+}
+
+fn unentered_transform(side: TransformSideV23) -> TransformCollectorV23 {
+    let mut collector = TransformCollectorV23::new(side);
+    collector.record_run_fact(TransformRunFactV23::NotExecuted);
+    collector
 }
 
 struct RequestEvidenceInner {
@@ -326,8 +338,12 @@ impl RequestEvidenceHandle {
                     dispatch_pricing: None,
                     #[cfg(test)]
                     billing_profiles: Vec::new(),
-                    diagnostic_context: None,
+                    is_diagnostic: false,
+                    #[cfg(test)]
+                    source_diagnostic_context: None,
                     diagnostics,
+                    request_transform: unentered_transform(TransformSideV23::Request),
+                    response_transform: unentered_transform(TransformSideV23::Response),
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
                 credit_lease: Mutex::new(None),
@@ -360,20 +376,36 @@ impl RequestEvidenceHandle {
         self.inner.sensitive_evaluation.clone()
     }
 
-    pub(crate) fn bind_diagnostic_context(
+    pub(crate) fn mark_diagnostic_request(
         &self,
-        context: cyder_domain::model_diagnostics::DiagnosticRequestContext,
+        request_id: &RequestRecordId,
+        selection: &cyder_domain::request_evidence::DiagnosticApiSelectionProof,
     ) -> bool {
-        self.mutate(move |draft| {
-            if draft.diagnostic_context.is_some()
-                || context.request_id() != &draft.request_id
-                || context.selection().operation() != draft.operation
-                || context.selection().is_stream()
-                    != (draft.stream_mode == RequestStreamMode::Streaming)
+        self.mutate(|draft| {
+            if draft.is_diagnostic
+                || RequestRecordId::parse(request_id.as_str()).is_err()
+                || request_id != &draft.request_id
+                || selection.operation() != draft.operation
+                || selection.is_stream() != (draft.stream_mode == RequestStreamMode::Streaming)
             {
                 return false;
             }
-            draft.diagnostic_context = Some(context);
+            draft.is_diagnostic = true;
+            true
+        })
+    }
+
+    // Source16 persistence fixtures retain the original immutable context.
+    #[cfg(test)]
+    pub(crate) fn bind_source_diagnostic_context(
+        &self,
+        context: cyder_domain::model_diagnostics::DiagnosticRequestContext,
+    ) -> bool {
+        if !self.mark_diagnostic_request(context.request_id(), context.selection()) {
+            return false;
+        }
+        self.mutate(|draft| {
+            draft.source_diagnostic_context = Some(context);
             true
         })
     }
@@ -381,7 +413,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn subscribe_completion_receipt(
         &self,
     ) -> Result<RequestCompletionReceiver, RequestCompletionSubscriptionError> {
-        if self.lock_draft().diagnostic_context.is_none() {
+        if !self.lock_draft().is_diagnostic {
             return Err(RequestCompletionSubscriptionError::NotDiagnostic);
         }
         let mut slot = self
@@ -1036,7 +1068,78 @@ impl RequestEvidenceHandle {
         Ok(true)
     }
 
+    pub(crate) fn record_transform_run_fact(
+        &self,
+        side: TransformSideV23,
+        fact: TransformRunFactV23,
+    ) {
+        let mut draft = self.lock_draft();
+        if self.is_terminal() {
+            return;
+        }
+        let collector = match side {
+            TransformSideV23::Request => &mut draft.request_transform,
+            TransformSideV23::Response => &mut draft.response_transform,
+        };
+        collector.record_run_fact(fact);
+    }
+
     pub(crate) fn record_transform_diagnostics(
+        &self,
+        segment: TransformSegmentV3,
+        _protocols_share_wire_format: bool,
+        summary: &TransformOutcomeSummary,
+        _failure: Option<&TransformFailure>,
+    ) -> Result<bool, DiagnosticValidationError> {
+        #[cfg(test)]
+        if self.lock_draft().api_key.source_version_id().is_some() {
+            return self.record_legacy_transform_diagnostics(
+                segment,
+                _protocols_share_wire_format,
+                summary,
+                _failure,
+            );
+        }
+        let mut draft = self.lock_draft();
+        if self.is_terminal() {
+            return Ok(false);
+        }
+        let side = match segment {
+            TransformSegmentV3::Request => TransformSideV23::Request,
+            TransformSegmentV3::NonStreamResponse | TransformSegmentV3::StreamResponse => {
+                TransformSideV23::Response
+            }
+        };
+        let mut collector = summary.collector_v23(side).clone();
+        if let Some(failure) = _failure {
+            if failure.reason_code
+                != cyder_domain::request_evidence::TransformReasonCode::UpstreamApplicationFailed
+            {
+                collector.record_run_fact(match failure.origin {
+                    cyder_domain::request_evidence::TransformFailureOrigin::DownstreamInput
+                    | cyder_domain::request_evidence::TransformFailureOrigin::TargetCapability => {
+                        TransformRunFactV23::Rejected
+                    }
+                    _ => TransformRunFactV23::Error,
+                });
+            }
+        }
+        if !collector.has_run_fact() {
+            return Ok(true);
+        }
+        #[cfg(test)]
+        if self.inner.writer.transform_collection_failure_for_test() {
+            collector.mark_unavailable(cyder_domain::request_evidence::v23::DiagnosticUnavailableReasonV23::CollectionFailed);
+        }
+        match side {
+            TransformSideV23::Request => draft.request_transform = collector,
+            TransformSideV23::Response => draft.response_transform = collector,
+        }
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    fn record_legacy_transform_diagnostics(
         &self,
         segment: TransformSegmentV3,
         protocols_share_wire_format: bool,
@@ -1046,8 +1149,12 @@ impl RequestEvidenceHandle {
         if self.is_terminal() {
             return Ok(false);
         }
-        let details =
-            project_transform_segment(segment, protocols_share_wire_format, summary, failure)?;
+        let details = super::project_transform_segment(
+            segment,
+            protocols_share_wire_format,
+            summary,
+            failure,
+        )?;
         if details.is_empty() {
             return Ok(true);
         }
@@ -1287,6 +1394,10 @@ impl RequestEvidenceHandle {
         };
         #[cfg(test)]
         let source_api_key_version_id = draft.api_key.source_version_id();
+        #[cfg(test)]
+        let native_capture = source_api_key_version_id.is_none();
+        #[cfg(not(test))]
+        let native_capture = true;
         let input = RequestRecordInput {
             request_id: draft.request_id,
             client_request_id: draft.client_request_id,
@@ -1354,27 +1465,30 @@ impl RequestEvidenceHandle {
                         .or_insert(quantity_key);
                 }
                 for (reason, quantity_key) in aggregated_usage_issues {
-                    diagnostics
-                        .try_record(
-                            terminal_stage,
-                            total_duration_ms,
-                            DiagnosticDetailV5::UsageObservationDegraded(
-                                super::UsageObservationDegradedDetailV1 {
-                                    reason,
-                                    quantity_key,
-                                },
-                            ),
-                        )
-                        .map_err(|error| self.invalid_diagnostic(&request_id, error))?;
+                    let result = diagnostics.try_record(
+                        terminal_stage,
+                        total_duration_ms,
+                        DiagnosticDetailV5::UsageObservationDegraded(
+                            super::UsageObservationDegradedDetailV1 {
+                                reason,
+                                quantity_key,
+                            },
+                        ),
+                    );
+                    if let Err(error) = result {
+                        if !native_capture {
+                            return Err(self.invalid_diagnostic(&request_id, error));
+                        }
+                        cyder_tools::log::warn!(
+                            "request diagnostics degraded: request_id={} reason=usage_observation_collection_failed",
+                            request_id.as_str()
+                        );
+                    }
                 }
                 Some(observation)
             }
             None => None,
         };
-        #[cfg(test)]
-        let native_capture = source_api_key_version_id.is_none();
-        #[cfg(not(test))]
-        let native_capture = true;
         let dispatched = record.timing.upstream_request_sent_after_ms.is_some();
         let usage_fact = match draft.dispatch_pricing.as_ref().filter(|_| dispatched) {
             Some(pricing) => {
@@ -1396,10 +1510,21 @@ impl RequestEvidenceHandle {
             None => cyder_domain::usage::v2::RequestUsageFact::not_applicable(),
         };
         let native = if native_capture {
-            Some(super::terminal_v22::NativeCaptureV22 {
+            Some(super::terminal_v23::NativeCaptureV23 {
+                request_source: if draft.is_diagnostic {
+                    cyder_domain::request_evidence::v23::RequestSourceV23::AdminDiagnostic
+                } else {
+                    cyder_domain::request_evidence::v23::RequestSourceV23::Standard
+                },
                 downstream_url: draft.downstream_request_url,
                 upstream_url: draft.upstream_request_url,
                 patch: draft.patch,
+                request_transform_status: draft.request_transform.status(),
+                response_transform_status: draft.response_transform.status(),
+                diagnostic: Some(cyder_domain::request_evidence::v23::DiagnosticV23 {
+                    request: draft.request_transform.finish().diagnostic,
+                    response: draft.response_transform.finish().diagnostic,
+                }),
                 producer_profile: usage_fact
                     .components()
                     .first()
@@ -1407,6 +1532,7 @@ impl RequestEvidenceHandle {
                 usage: cyder_domain::usage::v22::normalize_request_usage_v22(&usage_fact).map_err(
                     |_| self.invalid_usage_projection(&request_id, "invalid native usage"),
                 )?,
+                ..Default::default()
             })
         } else {
             None
@@ -1435,7 +1561,8 @@ impl RequestEvidenceHandle {
             dispatch_pricing: draft.dispatch_pricing,
             #[cfg(test)]
             billing_profiles: draft.billing_profiles,
-            diagnostic_context: draft.diagnostic_context,
+            #[cfg(test)]
+            diagnostic_context: draft.source_diagnostic_context,
             sensitive_content_summary,
             completion,
         })

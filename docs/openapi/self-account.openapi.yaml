@@ -996,7 +996,7 @@ components:
             - { type: "null" }
             - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
         summary: { $ref: "#/components/schemas/RecordSummary" }
-        record_format_version: { type: integer, const: 22 }
+        record_format_version: { type: integer, enum: [22, 23] }
         billing: { $ref: "#/components/schemas/SelfBilling" }
     RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
     RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
@@ -1006,7 +1006,7 @@ components:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V22 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V23 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }

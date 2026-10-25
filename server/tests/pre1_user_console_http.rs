@@ -616,7 +616,7 @@ async fn production_management_operation_matrix_and_member_selector() {
         without_operation_audit(before),
         "forbidden commands cannot change business or financial facts"
     );
-    assert_forbidden_audits(&db_url, last_audit, *manager_id);
+    assert_forbidden_commands_do_not_create_operation_records(&db_url, last_audit);
     for scope in [
         "user_create",
         "user_password_reset",
@@ -699,61 +699,30 @@ fn latest_audit_id(url: &str) -> i64 {
         .value
 }
 
-fn assert_forbidden_audits(url: &str, last_audit: i64, manager_id: i64) {
-    use diesel::{
-        RunQueryDsl,
-        sql_types::{BigInt, Bool, Text},
-    };
+fn assert_forbidden_commands_do_not_create_operation_records(url: &str, last_audit: i64) {
+    use diesel::{RunQueryDsl, sql_types::BigInt};
     #[derive(diesel::QueryableByName)]
-    struct Denied {
-        #[diesel(sql_type = Text)]
-        operation_kind: String,
+    struct Count {
         #[diesel(sql_type = BigInt)]
-        actor_user_id: i64,
-        #[diesel(sql_type = Text)]
-        actor_role: String,
-        #[diesel(sql_type = Bool)]
-        denied: bool,
-        #[diesel(sql_type = BigInt)]
-        sequence: i64,
-        #[diesel(sql_type = Text)]
-        phase: String,
-        #[diesel(sql_type = Text)]
-        result: String,
+        value: i64,
     }
     let mut connection = diesel::SqliteConnection::establish(url).unwrap();
-    let rows = diesel::sql_query("SELECT a.operation_kind,a.actor_user_id,a.actor_role,a.denied,s.sequence,s.phase,s.result FROM operation_audit a JOIN operation_audit_stage s ON s.operation_id=a.id WHERE a.id>$1 ORDER BY a.id,s.sequence")
-        .bind::<BigInt,_>(last_audit)
-        .load::<Denied>(&mut connection)
-        .unwrap();
+    let count = diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit WHERE id>$1")
+        .bind::<BigInt, _>(last_audit)
+        .get_result::<Count>(&mut connection)
+        .unwrap()
+        .value;
     assert_eq!(
-        rows.len(),
-        6,
-        "each forbidden command has exactly one denial stage"
+        count, 0,
+        "permission rejection is outside selected operation results"
     );
-    let mut kinds = std::collections::BTreeSet::new();
-    for row in rows {
-        assert_eq!(row.actor_user_id, manager_id);
-        assert_eq!(row.actor_role, "manager");
-        assert!(row.denied);
-        assert_eq!(row.sequence, 0);
-        assert_eq!(row.phase, "DENIED");
-        assert_eq!(row.result, "FORBIDDEN");
-        kinds.insert(row.operation_kind);
-    }
+    let retired = diesel::sql_query("SELECT COUNT(*) AS value FROM sqlite_master WHERE type='table' AND name='operation_audit_stage'")
+        .get_result::<Count>(&mut connection)
+        .unwrap()
+        .value;
     assert_eq!(
-        kinds,
-        [
-            "USER_CREATE",
-            "USER_UPDATE",
-            "USER_WALLET_ADJUST",
-            "USER_KEY_CREATE",
-            "KEY_POLICY_UPDATE",
-            "DIAGNOSTIC_SETTINGS_UPDATE",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+        retired, 0,
+        "retired stages must not be recreated for denials"
     );
 }
 

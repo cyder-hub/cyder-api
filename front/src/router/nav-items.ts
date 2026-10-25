@@ -9,7 +9,6 @@ import {
   House,
   Server,
   ShieldCheck,
-  Bell,
 } from "lucide-vue-next";
 import { RouteName } from "./route-names.ts";
 
@@ -53,13 +52,6 @@ export const navItems: NavItem[] = [
     navKey: "operationAudit",
     i18nKey: "operationAudit.title",
     icon: ShieldCheck,
-    section: "operations",
-  },
-  {
-    name: RouteName.OperationsEvents,
-    navKey: "operationsEvents",
-    i18nKey: "operationsEvents.title",
-    icon: Bell,
     section: "operations",
   },
   {

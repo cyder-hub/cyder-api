@@ -37,7 +37,7 @@ pub(super) async fn verify_admin(
         .await;
         assert_eq!(runtime_status, StatusCode::OK, "{runtime}");
         assert!(no_store);
-        assert_eq!(runtime["data"]["evidence_schema_version"], 22);
+        assert_eq!(runtime["data"]["evidence_schema_version"], 23);
         for retired in [
             "stream_mode=STREAMING",
             "upstream_protocol=OPENAI",
@@ -72,7 +72,7 @@ pub(super) async fn verify_admin(
         let items = list["data"]["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         for item in items {
-            assert_eq!(item["record_format_version"], 22);
+            assert_eq!(item["record_format_version"], 23);
             assert_eq!(item["user_id"], user_id.to_string());
             assert!(
                 item["wallet_amount_picos"]
@@ -90,7 +90,7 @@ pub(super) async fn verify_admin(
                 send(router, request(Method::GET, &path, Some(actor), None)).await;
             assert_eq!(status, StatusCode::OK, "{path}: {body}");
             let data = &body["data"];
-            assert_eq!(data["record_format_version"], 22);
+            assert_eq!(data["record_format_version"], 23);
             assert_eq!(data["request_id"], id);
             assert_eq!(data["pricing_amount_picos"], "10");
             assert_eq!(data["cost_amount_picos"], "10");
@@ -99,7 +99,7 @@ pub(super) async fn verify_admin(
             assert_eq!(data["pricing"]["subtotal_after_picos"], "10");
             assert_eq!(data["billing"]["request_charge"]["amount_picos"], "10");
             let golden: Value = serde_json::from_str(include_str!(
-                "../../../front/tests/fixtures/phase2-record-detail.json"
+                "../../../front/tests/fixtures/phase3-record-detail.json"
             ))
             .unwrap();
             assert_golden_subset(data, &golden, "detail");
@@ -128,7 +128,7 @@ pub(super) async fn verify_admin(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{facts}");
-        assert_eq!(facts["data"]["record_format_version"], 22);
+        assert_eq!(facts["data"]["record_format_version"], 23);
         assert_eq!(facts["data"]["status"], "SUCCESS");
     }
     assert_eq!(
@@ -204,7 +204,7 @@ async fn verify_personal(router: &Router, admin: &str, manager: &str, user: &str
             assert_eq!(status, StatusCode::OK, "{detail}");
             assert!(no_store);
             let data = &detail["data"];
-            assert_eq!(data["record_format_version"], 22);
+            assert_eq!(data["record_format_version"], 23);
             assert_eq!(&data["summary"], item);
             for retired in ["usage_quantities", "wallet_pricing_components"] {
                 assert!(data.get(retired).is_none());

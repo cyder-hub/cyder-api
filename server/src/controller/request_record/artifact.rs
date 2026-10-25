@@ -62,7 +62,6 @@ pub(super) enum RequestArtifactApiError {
     EncodingNotAcceptable,
     RangeNotSupported,
     StorageUnavailable,
-    AuditUnavailable,
     EvidenceInconsistent,
 }
 
@@ -106,11 +105,6 @@ impl RequestArtifactApiError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 1309,
                 "request artifact storage is unavailable",
-            ),
-            Self::AuditUnavailable => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                1312,
-                "request artifact access record is unavailable",
             ),
             Self::EvidenceInconsistent => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -350,9 +344,6 @@ pub(super) async fn get_request_record_artifacts(
 
 pub(super) async fn get_request_record_artifact_content(
     State(app_state): State<std::sync::Arc<AppState>>,
-    axum::Extension(actor): axum::Extension<
-        crate::service::operation_audit::VerifiedOperationActor,
-    >,
     Path((request_id, artifact_kind)): Path<(String, String)>,
     RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
@@ -397,27 +388,17 @@ pub(super) async fn get_request_record_artifact_content(
     }
     let encoding = negotiate_artifact_encoding(&headers)?;
     debug_assert_eq!(encoding, ArtifactReadEncoding::Gzip);
-    let access = app_state
+    let stream = app_state
         .admin()
         .request_record
         .open_artifact_for_access(
-            &actor,
             request_id.clone(),
             artifact,
             encoding,
             app_state.artifact_reader(),
         )
         .await
-        .map_err(|error| match error {
-            crate::service::admin::request_record::RequestArtifactAccessOpenError::Audit(_) => {
-                RequestArtifactApiError::AuditUnavailable
-            }
-            crate::service::admin::request_record::RequestArtifactAccessOpenError::Open(error) => {
-                map_artifact_read_open_error(error, &request_id, artifact_kind)
-            }
-        })?;
-    let stream = access.value;
-    let verification = stream.verification();
+        .map_err(|error| map_artifact_read_open_error(error, &request_id, artifact_kind))?;
     let filename = artifact_filename(
         &request_id,
         artifact_kind,
@@ -444,7 +425,7 @@ pub(super) async fn get_request_record_artifact_content(
     );
     debug_assert_eq!(response_encoding, ArtifactReadEncoding::Gzip);
     response_headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    Ok(access.guard.protect_verified(response, verification))
+    Ok(response)
 }
 
 pub(super) async fn get_request_artifact_runtime(
@@ -500,7 +481,7 @@ pub(super) async fn get_request_evidence_runtime(
             cyder_domain::request_evidence::EvidenceWriterLifecycle::Failed
         );
     Ok(HttpResult::new(RequestEvidenceRuntimeResponse {
-        evidence_schema_version: RECORD_FORMAT_VERSION_V22,
+        evidence_schema_version: RECORD_FORMAT_VERSION_V23,
         lifecycle: snapshot.lifecycle.as_str(),
         accepting: snapshot.lifecycle.accepting(),
         degraded,

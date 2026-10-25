@@ -84,15 +84,24 @@ test("personal billing renders only safe owners and hides non-wallet price colum
   assert.doesNotMatch(source, /cost_amount|cost_status|rate_card_version_id|billing_profile_version_id|fx_rate_fact_id|api\/admin|fetch\(/);
 });
 
-test("management and personal details share the HTTP golden saved-price subset", async () => {
-  const golden = JSON.parse(await read("tests/fixtures/phase2-record-detail.json"));
-  const amounts = usage.savedOwnerSubtotals(golden.billing, "RATED", golden.billing.request_charge);
-  assert.deepEqual(amounts, golden.pricing);
-  const view = requestFinancialPresentation({ ...golden, wallet_currency_code: "USD", pricing_usd_amount_picos: "10", cost_usd_amount_picos: "10", wallet_usd_amount_picos: "0", pricing_status: "RATED", cost_status: "RATED", wallet_settlement_status: "NOT_REQUIRED" });
-  assert.equal(view.valuation.amount, "USD 0.00000000001"); assert.equal(view.cost.amount, view.valuation.amount); assert.equal(view.wallet.amount, "USD 0.00");
+test("retained22 and current23 details share the exact HTTP golden saved-price subset", async () => {
+  const retained = JSON.parse(await read("tests/fixtures/phase2-record-detail.json"));
+  const current = JSON.parse(await read("tests/fixtures/phase3-record-detail.json"));
+  assert.equal(retained.record_format_version, 22);
+  assert.equal(current.record_format_version, 23);
+  const { record_format_version: oldVersion, ...oldMoney } = retained;
+  const { record_format_version: currentVersion, ...currentMoney } = current;
+  assert.deepEqual(currentMoney, oldMoney);
+  for (const golden of [retained, current]) {
+    const amounts = usage.savedOwnerSubtotals(golden.billing, "RATED", golden.billing.request_charge);
+    assert.deepEqual(amounts, golden.pricing);
+    const view = requestFinancialPresentation({ ...golden, wallet_currency_code: "USD", pricing_usd_amount_picos: "10", cost_usd_amount_picos: "10", wallet_usd_amount_picos: "0", pricing_status: "RATED", cost_status: "RATED", wallet_settlement_status: "NOT_REQUIRED" });
+    assert.equal(view.valuation.amount, "USD 0.00000000001"); assert.equal(view.cost.amount, view.valuation.amount); assert.equal(view.wallet.amount, "USD 0.00");
+  }
   const rust = await read("../server/tests/database_refactor_phase2_http/records.rs");
-  assert.match(rust, /include_str!\([\s\S]*phase2-record-detail.json/);
+  assert.match(rust, /include_str!\([\s\S]*phase3-record-detail.json/);
 });
+
 
 
 test("retired record links require an explicit reset and never become valid unfiltered cache hits", () => {
@@ -124,4 +133,29 @@ test("rejecting retired filters clears previous results and fences pending pages
   assert.equal(list.error.value, "reset required");
   await list.loadPage(2);
   assert.equal(calls, 1);
+});
+
+
+test("phase3 event pagination retains every action and resets for changed saved facts", async () => {
+  const events=Array.from({length:131},(_,index)=>({phase:"REQUEST_ENCODE",semantic_object:"TEXT",action:"DROP",reason_code:"UNSUPPORTED_CONTENT",impact:"SEMANTIC_LOSS",occurrence_count:"1",parameters:{input_count:String(index)}}));
+  const props=vue.reactive({title:"Request conversion",status:"LOSSY",side:{availability:"COMPLETE",unavailable_reason:null,events}});
+  const module=await component("pages/record/components/RecordTransformSide.vue",{vue,"vue-i18n":{useI18n:()=>i18n}});
+  const scope=vue.effectScope();const view=scope.run(()=>module.setup(props,{expose(){}}));
+  assert.equal(view.visibleEvents.value.length,25);assert.equal(view.visibleEvents.value[0].parameters.input_count,"0");
+  view.page.value=2;assert.equal(view.visibleEvents.value[0].parameters.input_count,"25");
+  view.page.value=6;assert.equal(view.visibleEvents.value.length,6);assert.equal(view.visibleEvents.value.at(-1).parameters.input_count,"130");
+  props.side={availability:"PARTIAL",unavailable_reason:"COLLECTION_FAILED",events:[events[0]]};await vue.nextTick();
+  assert.equal(view.page.value,1);assert.equal(view.visibleEvents.value.length,1);
+  props.side={availability:"HISTORICAL_NOT_COLLECTED",unavailable_reason:null,events:[]};props.status="UNKNOWN";await vue.nextTick();
+  assert.equal(view.visibleEvents.value.length,0);assert.equal(view.statusLabel.value,"recordV23.statuses.UNKNOWN");scope.stop();
+});
+
+test("phase3 safe event parameters retain exact wide counts and explicit zero without rendering arbitrary fields", async () => {
+  const props=vue.reactive({title:"Request conversion",status:"CONVERTED",side:{availability:"COMPLETE",unavailable_reason:null,events:[]}});
+  const module=await component("pages/record/components/RecordTransformSide.vue",{vue,"vue-i18n":{useI18n:()=>i18n}});
+  const scope=vue.effectScope();const view=scope.run(()=>module.setup(props,{expose(){}}));
+  const items=view.parameters({parameters:{input_count:"18446744073709551615",default_max_tokens:0,output_count:"0",prompt:"SECRET_ARBITRARY_PARAMETER"}});
+  assert.deepEqual(Array.from(items,item=>[item.key,item.value]),[["default_max_tokens","0"],["input_count","18,446,744,073,709,551,615"],["output_count","0"]]);
+  assert.equal(view.integer("18446744073709551615"),"18,446,744,073,709,551,615");
+  assert.equal(view.integer("SECRET_ARBITRARY_PARAMETER"),"common.notAvailable");scope.stop();
 });

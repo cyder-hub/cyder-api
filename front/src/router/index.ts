@@ -95,18 +95,6 @@ const router = createRouter({
           meta: { titleKey: "operationAudit.title", navKey: "operationAudit", navGroup: "operations", operatorPriority: "primary" },
         },
         {
-          path: "/operations/events",
-          name: RouteName.OperationsEvents,
-          component: () => import("@/pages/operations/OperationsEventsPage.vue"),
-          meta: { titleKey: "operationsEvents.title", navKey: "operationsEvents", navGroup: "operations", operatorPriority: "primary" },
-        },
-        {
-          path: "/operations/events/:id",
-          name: RouteName.OperationsEventDetail,
-          component: () => import("@/pages/operations/OperationsEventsPage.vue"),
-          meta: { titleKey: "operationsEvents.title", navKey: "operationsEvents", navGroup: "operations", operatorPriority: "primary" },
-        },
-        {
           path: "dashboard",
           name: RouteName.Dashboard,
           component: () => import("@/pages/dashboard/DashboardPage.vue"),
@@ -363,12 +351,6 @@ const router = createRouter({
           name: RouteName.Settings,
           component: () => import("@/pages/settings/SettingsPage.vue"),
           meta: { titleKey: "settingsPage.title" },
-        },
-        {
-          path: "notifications",
-          name: RouteName.OperationsSettings,
-          component: () => import("@/pages/operations/OperationsSettingsPage.vue"),
-          meta: { titleKey: "operationsSettings.title" },
         },
       ],
     },

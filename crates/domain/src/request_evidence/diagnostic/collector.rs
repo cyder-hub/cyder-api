@@ -165,6 +165,8 @@ impl DiagnosticCollectorV5 {
         Ok(true)
     }
 
+    // Frozen V22 and earlier fixture collection; Current uses TransformCollectorV23.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn record_transform_segment(
         &mut self,
         stage: ExecutionStage,

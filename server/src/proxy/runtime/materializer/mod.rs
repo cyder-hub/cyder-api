@@ -650,56 +650,94 @@ pub(in crate::proxy) async fn materialize_images_request_observed(
     let openrouter = target.provider.channel_type == cyder_domain::channel::ChannelType::Openrouter;
     let xai = target.provider.channel_type == cyder_domain::channel::ChannelType::Xai;
     let newapi = target.provider.channel_type == cyder_domain::channel::ChannelType::NewApi;
-    if !cliproxyapi
-        && !siliconflow
-        && !openrouter
-        && !xai
-        && !newapi
-        && !request.extensions.is_empty()
-    {
-        return Err(images_request_materialization_error(
-            "the selected channel does not accept image extension fields",
-        ));
+    if let Some(observer) = observer {
+        observer.record_transform_run_fact(
+            cyder_transform::TransformSideV23::Request,
+            cyder_transform::TransformRunFactV23::Entered,
+        );
     }
-    let mut materialized = if bridge_to_gemini {
-        let bridged = bridge_images_request_to_gemini(
-            request,
-            attachments,
-            &GeminiImagesBridgeProfile {
-                size_mappings: Default::default(),
-                output_format_mime: Default::default(),
-                max_materialized_body_bytes: max_body_size,
-            },
-        )
-        .map_err(|error| images_request_materialization_error(&error.to_string()))?;
-        cyder_transform::images::MaterializedImagesRequest {
-            content_type: "application/json".into(),
-            body: serde_json::to_vec(&bridged.body)
-                .map(Bytes::from)
-                .map_err(|error| patch_validation_error("/", &error.to_string()))?,
+    let materialized_result = (|| {
+        if !cliproxyapi
+            && !siliconflow
+            && !openrouter
+            && !xai
+            && !newapi
+            && !request.extensions.is_empty()
+        {
+            return Err(images_request_materialization_error(
+                "the selected channel does not accept image extension fields",
+            ));
         }
-    } else if cliproxyapi {
-        materialize_cliproxyapi_images_request(request, upstream_model(target), attachments)
+        let materialized = if bridge_to_gemini {
+            let bridged = bridge_images_request_to_gemini(
+                request,
+                attachments,
+                &GeminiImagesBridgeProfile {
+                    size_mappings: Default::default(),
+                    output_format_mime: Default::default(),
+                    max_materialized_body_bytes: max_body_size,
+                },
+            )
+            .map_err(|error| images_request_materialization_error(&error.to_string()))?;
+            cyder_transform::images::MaterializedImagesRequest {
+                content_type: "application/json".into(),
+                body: serde_json::to_vec(&bridged.body)
+                    .map(Bytes::from)
+                    .map_err(|error| patch_validation_error("/", &error.to_string()))?,
+            }
+        } else if cliproxyapi {
+            materialize_cliproxyapi_images_request(request, upstream_model(target), attachments)
+                .map_err(|error| images_request_materialization_error(&error.to_string()))?
+        } else if siliconflow {
+            materialize_siliconflow_images_request(request, upstream_model(target), attachments)
+                .map_err(|error| images_request_materialization_error(&error.to_string()))?
+        } else if openrouter {
+            cyder_transform::openrouter_images::materialize_openrouter_images_request(
+                request,
+                upstream_model(target),
+                attachments,
+            )
             .map_err(|error| images_request_materialization_error(&error.to_string()))?
-    } else if siliconflow {
-        materialize_siliconflow_images_request(request, upstream_model(target), attachments)
-            .map_err(|error| images_request_materialization_error(&error.to_string()))?
-    } else if openrouter {
-        cyder_transform::openrouter_images::materialize_openrouter_images_request(
-            request,
-            upstream_model(target),
-            attachments,
-        )
-        .map_err(|error| images_request_materialization_error(&error.to_string()))?
-    } else if xai {
-        materialize_xai_images_request(request, upstream_model(target), attachments)
-            .map_err(|error| images_request_materialization_error(&error.to_string()))?
-    } else if newapi {
-        materialize_newapi_images_request(request, upstream_model(target), attachments)
-            .map_err(|error| images_request_materialization_error(&error.to_string()))?
-    } else {
-        materialize_openai_images_request(request, upstream_model(target), attachments)
-            .map_err(|error| images_request_materialization_error(&error.to_string()))?
+        } else if xai {
+            materialize_xai_images_request(request, upstream_model(target), attachments)
+                .map_err(|error| images_request_materialization_error(&error.to_string()))?
+        } else if newapi {
+            materialize_newapi_images_request(request, upstream_model(target), attachments)
+                .map_err(|error| images_request_materialization_error(&error.to_string()))?
+        } else {
+            materialize_openai_images_request(request, upstream_model(target), attachments)
+                .map_err(|error| images_request_materialization_error(&error.to_string()))?
+        };
+        Ok::<_, ProxyError>(materialized)
+    })();
+    let mut materialized = match materialized_result {
+        Ok(materialized) => {
+            if let Some(observer) = observer {
+                observer.record_transform_run_fact(
+                    cyder_transform::TransformSideV23::Request,
+                    cyder_transform::TransformRunFactV23::ConversionCompleted,
+                );
+            }
+            materialized
+        }
+        Err(error) => {
+            if let Some(observer) = observer {
+                let failure = cyder_transform::transform_failure(
+                    cyder_domain::request_evidence::TransformFailureOrigin::TargetCapability,
+                    cyder_domain::request_evidence::TransformPhase::RequestEncode,
+                    cyder_domain::request_evidence::TransformSemanticUnit::RequestEnvelope,
+                    cyder_domain::request_evidence::TransformReasonCode::UnsupportedContent,
+                    None,
+                );
+                let _ = observer.record_transform_diagnostics(
+                    cyder_domain::request_evidence::TransformSegmentV3::Request,
+                    false,
+                    &failure.summary,
+                    Some(&failure),
+                );
+            }
+            return Err(error);
+        }
     };
     let mut url = channel_target.url().clone();
     let mut headers = build_headers(

@@ -36,7 +36,7 @@ impl FrozenEvidencePricing {
         match self {
             #[cfg(test)]
             Self::Current(p) => Ok(p),
-            Self::NativeV22(_) => Err("V22 pricing requires the native V22 terminal"),
+            Self::NativeV22(_) => Err("V22 pricing requires the native V23 terminal"),
             #[cfg(test)]
             Self::Source(_) => Err("Source fixture cannot become Current V21 pricing"),
         }

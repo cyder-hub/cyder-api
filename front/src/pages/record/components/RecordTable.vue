@@ -43,6 +43,8 @@
               <CompactValue v-if="identityText(record, 'upstreamModelName')" :label="t('recordPage.table.upstreamModel')" :value="identityText(record, 'upstreamModelName')" mono />
             </template>
             <CompactValue :label="t('recordPage.table.operation')" :value="enumLabel(record.operation)" />
+            <CompactValue :label="t('recordV23.request')" :value="transformStatus(record.request_transform_status)" :data-request-transform-status="record.request_transform_status" />
+            <CompactValue :label="t('recordV23.response')" :value="transformStatus(record.response_transform_status)" :data-response-transform-status="record.response_transform_status" />
             <CompactValue :label="t('recordPage.table.user')" :value="record.user_name" />
             <CompactValue :label="t('recordPage.detail.fields.apiKey')" :value="`${record.api_key_name} · ${record.api_key_mask}`" mono />
             <CompactValue v-if="record.provider_name" :label="t('recordPage.detail.fields.provider')" :value="record.provider_name" />
@@ -63,6 +65,8 @@
               <TableHead>{{ t("recordPage.table.operation") }}</TableHead>
               <TableHead>{{ t("recordPage.table.user") }}</TableHead>
               <TableHead>{{ t("recordPage.table.outcome") }}</TableHead>
+              <TableHead>{{ t("recordV23.request") }}</TableHead>
+              <TableHead>{{ t("recordV23.response") }}</TableHead>
               <TableHead>{{ t("recordV22.upstreamReportedModel") }}</TableHead>
               <TableHead>{{ t("recordPage.table.usage") }}</TableHead>
               <TableHead>{{ t("recordPage.table.duration") }}</TableHead>
@@ -96,6 +100,8 @@
                 <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
                 <p v-if="record.error_code" class="mt-1 text-xs text-destructive">{{ enumLabel(record.error_code) }}</p>
               </TableCell>
+              <TableCell :data-request-transform-status="record.request_transform_status"><Badge variant="outline">{{ transformStatus(record.request_transform_status) }}</Badge></TableCell>
+              <TableCell :data-response-transform-status="record.response_transform_status"><Badge variant="outline">{{ transformStatus(record.response_transform_status) }}</Badge></TableCell>
               <TableCell class="max-w-44 break-words text-xs">{{ record.upstream_reported_model ?? "—" }}</TableCell>
               <TableCell class="text-xs">
                 <p v-if="usageSummary(record)" class="whitespace-nowrap font-mono text-foreground">{{ usageSummary(record) }}</p>
@@ -193,6 +199,7 @@ const enumLabel = (value: string | null) => {
   const key = `recordPage.diagnostics.enum.${value}`;
   return te(key) ? t(key) : t("common.notAvailable");
 };
+const transformStatus = (value: string) => te(`recordV23.statuses.${value}`) ? t(`recordV23.statuses.${value}`) : t("common.notAvailable");
 const integer = (value: number | string) => new Intl.NumberFormat().format(typeof value === "string" ? BigInt(value) : value);
 const modelIdentity = (record: RequestRecordListItem) =>
   buildRecordModelIdentity(record);

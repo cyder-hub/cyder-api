@@ -598,6 +598,17 @@ async fn run_guarded_stream_worker_body(
                         return;
                     }
                 };
+                if !allowed_chunk.is_empty() {
+                    transformer.enter_v23();
+                    evidence_context
+                        .lock()
+                        .await
+                        .evidence
+                        .record_transform_run_fact(
+                            cyder_transform::TransformSideV23::Response,
+                            cyder_transform::TransformRunFactV23::Entered,
+                        );
+                }
                 parser
                     .feed_raw(&allowed_chunk)
                     .map(|record| record.map(SseNormalFinishItem::Record))
@@ -638,11 +649,31 @@ async fn run_guarded_stream_worker_body(
                         &response_visibility,
                         format!("SSE response parsing failed: {parse_error}"),
                     );
-                    snapshot_and_record_stream_transform_summary_once(
-                        &evidence_context,
-                        &transformer,
-                    )
-                    .await;
+                    if matches!(
+                        parse_error,
+                        crate::utils::sse::SseParseError::InvalidUtf8
+                            | crate::utils::sse::SseParseError::FeedAfterFinish
+                    ) {
+                        let failure = cyder_transform::transform_failure(
+                            cyder_domain::request_evidence::TransformFailureOrigin::UpstreamPayload,
+                            cyder_domain::request_evidence::TransformPhase::StreamDecode,
+                            cyder_domain::request_evidence::TransformSemanticUnit::StreamFrame,
+                            cyder_domain::request_evidence::TransformReasonCode::SourceDecodeFailed,
+                            None,
+                        );
+                        snapshot_and_record_stream_transform_failure_once(
+                            &evidence_context,
+                            &transformer,
+                            &failure,
+                        )
+                        .await;
+                    } else {
+                        snapshot_and_record_stream_transform_summary_once(
+                            &evidence_context,
+                            &transformer,
+                        )
+                        .await;
+                    }
                     finalize_guarded_stream_failure(
                         &app_state,
                         &cancellation,
@@ -787,6 +818,7 @@ async fn run_guarded_stream_worker_body(
                     .source_termination()
                     .or_else(|| source_done.then_some(SourceStreamTermination::Succeeded));
                 if let Some(source_termination) = source_termination {
+                    transformer.complete_v23();
                     native_usage.apply_once(&evidence_context).await;
                     sync_stream_usage_to_evidence_context(
                         &evidence_context,
@@ -1257,6 +1289,7 @@ async fn run_guarded_stream_worker_body(
             return;
         }
     };
+    transformer.complete_v23();
     // Keep the legacy Gemini/OpenAI EOF sentinel inside the same restoration
     // and byte/frame budget boundary as every other downstream event.
     if downstream_protocol == DownstreamProtocol::Openai

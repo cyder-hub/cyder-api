@@ -15,6 +15,8 @@ pub struct RequestFiltersV22 {
     pub operations: Option<OperationsSelection>,
     pub group: Option<OperationsGroup>,
     pub request_source: Option<String>,
+    pub request_transform_status: Option<String>,
+    pub response_transform_status: Option<String>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
     pub user_id: Option<i64>,
@@ -126,6 +128,12 @@ impl RequestFiltersV22 {
                 return Err(parameter("invalid request filter range"));
             }
         }
+        closed::<cyder_domain::request_evidence::v23::TransformStatusV23>(
+            &self.request_transform_status,
+        )?;
+        closed::<cyder_domain::request_evidence::v23::TransformStatusV23>(
+            &self.response_transform_status,
+        )?;
         closed::<ChannelType>(&self.channel_type)?;
         closed::<ChannelApiId>(&self.api_id)?;
         closed::<RequestOperation>(&self.operation)?;
@@ -172,7 +180,12 @@ impl RequestFiltersV22 {
             ("r.downstream_protocol", &self.downstream_protocol),
             ("r.visibility", &self.visibility),
             ("r.error_code", &self.error_code),
-            ("COALESCE(dc.source,'STANDARD')", &self.request_source),
+            ("r.request_source", &self.request_source),
+            ("d.request_transform_status", &self.request_transform_status),
+            (
+                "d.response_transform_status",
+                &self.response_transform_status,
+            ),
         ] {
             if let Some(value) = value {
                 let bound = p.text(value.clone());
@@ -281,10 +294,12 @@ impl RequestFiltersV22 {
             if let Some(source) = f.source {
                 p.clauses.push(
                     match source {
-                        OperationsTrafficSource::Traffic => "dc.source IS NULL",
-                        OperationsTrafficSource::FormalDiagnostic => "dc.source='ADMIN_DIAGNOSTIC'",
+                        OperationsTrafficSource::Traffic => "r.request_source='STANDARD'",
+                        OperationsTrafficSource::FormalDiagnostic => {
+                            "r.request_source='ADMIN_DIAGNOSTIC'"
+                        }
                         OperationsTrafficSource::Unknown => {
-                            "dc.source IS NOT NULL AND dc.source<>'ADMIN_DIAGNOSTIC'"
+                            "r.request_source NOT IN ('STANDARD','ADMIN_DIAGNOSTIC')"
                         }
                     }
                     .into(),
@@ -406,7 +421,7 @@ pub(crate) fn failure_expression() -> String {
             .collect::<Vec<_>>()
             .join(" ");
         format!(
-            "CASE WHEN d.upstream_request_sent_after_ms IS NOT NULL AND r.upstream_outcome IN ('FAILED','INDETERMINATE') THEN CASE {cases} ELSE '{fallback}' END ELSE '{base}' END"
+            "CASE WHEN r.upstream_request_sent_after_ms IS NOT NULL AND r.upstream_outcome IN ('FAILED','INDETERMINATE') THEN CASE {cases} ELSE '{fallback}' END ELSE '{base}' END"
         )
     };
     let codes = ProxyErrorCode::ALL

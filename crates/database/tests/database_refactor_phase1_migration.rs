@@ -144,6 +144,16 @@ fn phase1_historical_migration_assets_remain_frozen() {
 
 #[test]
 fn phase1_historical_read_snapshots_remain_frozen_and_test_only() {
+    assert_eq!(
+        format!(
+            "{:x}",
+            Sha256::digest(include_bytes!(
+                "fixtures/database_refactor_phase1/retired-notification-source27.json"
+            ))
+        ),
+        "ef61a4d824dd504a23d33330088efb2ab51940ed4d499c8d8a7ce87d5e1db5fe",
+        "the retired notification fixture is the original repository's stored bytes"
+    );
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/test_support/source27");
     let files: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&std::fs::read_to_string(root.join("source-sha256.json")).unwrap())

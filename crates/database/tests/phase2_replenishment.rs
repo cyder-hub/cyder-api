@@ -5,16 +5,10 @@ use cyder_database::{
         PlanRepositoryErrorV2 as Error, PlanRepositoryV2 as Plans, PlanSaveV2 as Save,
         PlanToggleV2 as Toggle,
     },
-    operation_audit::DatabaseMutationAudit,
     test_support::phase2_source28_postgres as pg,
 };
-use cyder_domain::{
-    credit::{CreditReplenishmentInterval as Interval, CreditReplenishmentMode as Mode, v2::*},
-    operation_audit::{
-        AuditSummary, AuditedOperation, OperationActor, OperationId, OperationKind, OperationLinks,
-        OperationTarget,
-    },
-    user::{UserIdentity, UserRole},
+use cyder_domain::credit::{
+    CreditReplenishmentInterval as Interval, CreditReplenishmentMode as Mode, v2::*,
 };
 use std::sync::Arc;
 use tokio::sync::Barrier;
@@ -92,26 +86,6 @@ async fn count(db: &TestDatabase, table: &str) -> i64 {
     }
 }
 
-fn audit(id: i64, user_id: i64, kind: OperationKind, at: i64) -> DatabaseMutationAudit {
-    DatabaseMutationAudit::new(
-        AuditedOperation::new(
-            OperationId::new(id).unwrap(),
-            OperationActor::from_verified_identity(
-                UserIdentity::try_new(7, "phase2_plan_admin").unwrap(),
-                UserRole::Admin,
-            )
-            .unwrap(),
-            kind,
-            OperationTarget::UserPlan { user_id, id: None },
-            AuditSummary::Plan { is_enabled: false },
-            at,
-            None,
-            OperationLinks::default(),
-        )
-        .unwrap(),
-    )
-    .unwrap()
-}
 async fn create_edit_switch(db: TestDatabase) {
     for (id, mode) in [(101, Mode::FixedGrant), (102, Mode::TopUpTo)] {
         seed(&db, id, 3_000_000, true).await;
@@ -121,6 +95,9 @@ async fn create_edit_switch(db: TestDatabase) {
         } else {
             7_000_000
         };
+        assert_eq!(first.previous_version_id, None);
+        assert_eq!(first.previous_enabled, None);
+        assert_posted_reference(&db, &first);
         assert_eq!(first.granted_amount_picos, amount);
         assert_eq!(first.wallet.amounts().available(), 3_000_000 + amount);
         assert_eq!(
@@ -134,6 +111,9 @@ async fn create_edit_switch(db: TestDatabase) {
         let off = Plans::set_enabled(&db, toggle(id, 0, false, NOW + 2))
             .await
             .unwrap();
+        assert_eq!(off.previous_version_id, Some(version_id));
+        assert_eq!(off.previous_enabled, Some(true));
+        assert!(off.transaction_id.is_none());
         assert_eq!(off.snapshot.version.id(), version_id);
         assert!(off.snapshot.plan.next_scheduled_at().is_none());
         let saved = Plans::save(
@@ -171,6 +151,7 @@ async fn create_edit_switch(db: TestDatabase) {
             .await
             .unwrap();
         assert!(!noop.changed);
+        assert!(noop.transaction_id.is_none());
         assert_eq!(noop.snapshot, on.snapshot);
         assert!(matches!(
             Plans::set_enabled(&db, toggle(id, 2, true, NOW + 5)).await,
@@ -289,31 +270,45 @@ async fn disabled_creation_and_zero_reenable(db: TestDatabase) {
     assert_eq!(count(&db, "credit_replenishment_cycle").await, 0);
     db.runtime().close_and_drain().await;
 }
-async fn audited_actual_results_and_rollback(db: TestDatabase) {
+async fn insert_fault(db: &TestDatabase, table: &str, enabled: bool) {
+    assert!(matches!(table, "operation_audit" | "credit_transaction"));
+    let name = format!("phase3_fail_{table}");
+    let sql = match (db.backend(), enabled) {
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, true) => format!(
+            "CREATE TRIGGER {name} BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'synthetic insert fault'); END;"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Sqlite, false) => {
+            format!("DROP TRIGGER {name};")
+        }
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, true) => format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic insert fault'; END $$; CREATE TRIGGER {name} BEFORE INSERT ON {table} FOR EACH ROW EXECUTE FUNCTION {name}();"
+        ),
+        (cyder_database::runtime::DatabaseBackendKind::Postgres, false) => {
+            format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();")
+        }
+    };
+    db.execute_batch(sql).await.unwrap();
+}
+async fn log_failure_and_financial_atomicity(db: TestDatabase) {
     seed(&db, 101, 0, true).await;
     seed(&db, 102, 0, true).await;
-    let first = Plans::save_audited(
-        &db,
-        create(101, Mode::FixedGrant, true),
-        audit(900, 101, OperationKind::UserPlanReplace, NOW + 1),
-    )
-    .await
-    .unwrap();
-    let actual = first.committed_audit.unwrap();
-    assert_eq!(actual.operation().revision(), Some(0));
-    assert_eq!(
-        actual.operation().summary(),
-        &AuditSummary::Plan { is_enabled: true }
+    insert_fault(&db, "operation_audit", true).await;
+    let first = Plans::save(&db, create(101, Mode::FixedGrant, true))
+        .await
+        .unwrap();
+    assert!(first.changed);
+    assert_eq!(first.snapshot.plan.revision(), 0);
+    assert!(first.snapshot.plan.enabled());
+    assert_eq!(first.granted_amount_picos, 10_000_000);
+    assert_eq!(first.wallet.amounts().available(), 10_000_000);
+    assert!(first.cycle.is_some());
+
+    insert_fault(&db, "credit_transaction", true).await;
+    assert!(
+        Plans::save(&db, create(102, Mode::FixedGrant, true))
+            .await
+            .is_err()
     );
-    // Reusing an append-only audit identity fails after provisional rule,
-    // wallet, cycle and ledger writes. All of them must roll back together.
-    let result = Plans::save_audited(
-        &db,
-        create(102, Mode::FixedGrant, true),
-        audit(900, 102, OperationKind::UserPlanReplace, NOW + 1),
-    )
-    .await;
-    assert!(result.is_err());
     assert!(Plans::get(&db, 102).await.unwrap().is_none());
     assert_eq!(
         Wallets::get(&db, 102).await.unwrap().amounts().available(),
@@ -322,50 +317,31 @@ async fn audited_actual_results_and_rollback(db: TestDatabase) {
     assert_eq!(count(&db, "credit_replenishment_plan_version").await, 1);
     assert_eq!(count(&db, "credit_replenishment_cycle").await, 1);
     assert_eq!(count(&db, "credit_transaction").await, 1);
-    let bad = Plans::set_enabled_audited(
-        &db,
-        toggle(101, 0, false, NOW + 2),
-        audit(901, 101, OperationKind::UserPlanEnable, NOW + 2),
-    )
-    .await;
-    assert!(bad.is_err());
-    assert!(Plans::get(&db, 101).await.unwrap().unwrap().plan.enabled());
-    let off = Plans::set_enabled_audited(
-        &db,
-        toggle(101, 0, false, NOW + 2),
-        audit(901, 101, OperationKind::UserPlanDisable, NOW + 2),
-    )
-    .await
-    .unwrap();
-    assert!(off.committed_audit.is_some());
-    let noop = Plans::set_enabled_audited(
-        &db,
-        toggle(101, 1, false, NOW + 3),
-        audit(902, 101, OperationKind::UserPlanDisable, NOW + 3),
-    )
-    .await
-    .unwrap();
-    assert!(noop.committed_audit.is_none());
+    insert_fault(&db, "credit_transaction", false).await;
+    let retried = Plans::save(&db, create(102, Mode::FixedGrant, true))
+        .await
+        .unwrap();
+    assert_eq!(retried.wallet.amounts().available(), 10_000_000);
+    assert_eq!(count(&db, "credit_replenishment_plan_version").await, 2);
+    assert_eq!(count(&db, "credit_replenishment_cycle").await, 2);
+    assert_eq!(count(&db, "credit_transaction").await, 2);
+
+    let off = Plans::set_enabled(&db, toggle(101, 0, false, NOW + 2))
+        .await
+        .unwrap();
+    assert!(off.changed);
+    let noop = Plans::set_enabled(&db, toggle(101, 1, false, NOW + 3))
+        .await
+        .unwrap();
+    assert!(!noop.changed);
+    assert_eq!(noop.wallet, off.wallet);
+    assert_eq!(noop.snapshot, off.snapshot);
     assert!(
-        OperationActor::from_verified_identity(
-            UserIdentity::try_new(8, "manager").unwrap(),
-            UserRole::Manager
-        )
-        .and_then(|actor| AuditedOperation::new(
-            OperationId::new(903).unwrap(),
-            actor,
-            OperationKind::UserPlanEnable,
-            OperationTarget::UserPlan {
-                user_id: 101,
-                id: None
-            },
-            AuditSummary::Plan { is_enabled: true },
-            NOW,
-            None,
-            OperationLinks::default()
-        ))
-        .is_err()
+        Plans::set_enabled(&db, toggle(101, 0, true, NOW + 4))
+            .await
+            .is_err()
     );
+    assert_eq!(Plans::get(&db, 101).await.unwrap().unwrap(), off.snapshot);
     db.runtime().close_and_drain().await;
 }
 async fn concurrent_create_and_toggle(db: TestDatabase) {
@@ -639,7 +615,7 @@ both!(
 both!(
     sqlite_audit_atomicity,
     postgres_audit_atomicity,
-    audited_actual_results_and_rollback
+    log_failure_and_financial_atomicity
 );
 both!(
     sqlite_concurrent_cas,
@@ -654,3 +630,32 @@ both!(
 
 #[path = "phase2_replenishment/scheduler.rs"]
 mod scheduler;
+
+fn assert_posted_reference(
+    db: &TestDatabase,
+    result: &cyder_database::credit_replenishment::v2::PlanMutationV2,
+) {
+    use diesel::{Connection, QueryableByName, RunQueryDsl, sql_types::BigInt};
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type=BigInt)]
+        value: i64,
+    }
+    let id = result.transaction_id.expect("real posted grant ID");
+    let cycle = result.cycle.as_ref().unwrap();
+    let sql = format!(
+        "SELECT COUNT(*) AS value FROM credit_transaction WHERE id={id} AND replenishment_cycle_id={} AND user_id={} AND amount_picos={}",
+        cycle.id(),
+        cycle.user_id(),
+        result.granted_amount_picos
+    );
+    let row = match db.backend() {
+        cyder_database::runtime::DatabaseBackendKind::Sqlite => diesel::sql_query(&sql)
+            .get_result::<Row>(&mut diesel::SqliteConnection::establish(db.database_url()).unwrap())
+            .unwrap(),
+        cyder_database::runtime::DatabaseBackendKind::Postgres => diesel::sql_query(&sql)
+            .get_result::<Row>(&mut diesel::PgConnection::establish(db.database_url()).unwrap())
+            .unwrap(),
+    };
+    assert_eq!(row.value, 1);
+}

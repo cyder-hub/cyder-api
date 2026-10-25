@@ -64,7 +64,14 @@ fn startup(db: &TestDatabase) -> StartupDatabaseConnection {
 }
 
 fn scanned(db: &TestDatabase, id: i64) -> (i64, StoredProviderSecretEnvelope) {
-    with_startup_secret_transaction::<_, PersistenceError>(&mut startup(db), |store| {
+    scanned_with_startup(&mut startup(db), id)
+}
+
+fn scanned_with_startup(
+    startup: &mut StartupDatabaseConnection,
+    id: i64,
+) -> (i64, StoredProviderSecretEnvelope) {
+    with_startup_secret_transaction::<_, PersistenceError>(startup, |store| {
         let row = store
             .load_provider_secrets()?
             .into_iter()
@@ -434,46 +441,12 @@ async fn credential_repository_noop_and_overflow(db: TestDatabase) {
     runtime.close_and_drain().await;
 }
 
-async fn credential_repository_audit_is_atomic(db: TestDatabase) {
-    use cyder_database::operation_audit::DatabaseMutationAudit;
-    use cyder_domain::operation_audit::*;
+async fn credential_log_failure_and_business_transaction_are_independent(db: TestDatabase) {
     let (provider_id, id) = seed(&db).await;
     let runtime = db.runtime();
-    let audit = |operation_id: i64,
-                 kind: OperationKind,
-                 credential_id: i64,
-                 revision: i64,
-                 is_enabled: bool| {
-        DatabaseMutationAudit::new(
-            AuditedOperation::new(
-                OperationId::new(operation_id).unwrap(),
-                OperationActor::from_verified_identity(
-                    cyder_domain::user::UserIdentity::try_new(91, "synthetic_manager").unwrap(),
-                    cyder_domain::user::UserRole::Manager,
-                )
-                .unwrap(),
-                kind,
-                OperationTarget::ProviderCredential {
-                    provider_id,
-                    id: credential_id,
-                },
-                AuditSummary::ProviderConfig {
-                    is_enabled: Some(is_enabled),
-                    channel: None,
-                    credential_changed: true,
-                    name_changed: false,
-                    config_changed: false,
-                },
-                NOW + 1,
-                Some(revision),
-                OperationLinks::default(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
     let before = Credentials::get(&runtime, provider_id, id).await.unwrap();
-    let (_, secret) = scanned(&db, id);
+    let mut inspection = startup(&db);
+    let (_, secret) = scanned_with_startup(&mut inspection, id);
     let new_id = runtime.id_generator().generate_id();
     let input = NewProviderCredential {
         id: new_id,
@@ -487,172 +460,80 @@ async fn credential_repository_audit_is_atomic(db: TestDatabase) {
         created_at: NOW,
         updated_at: NOW,
     };
-    let update = UpdateProviderCredentialMetadata {
-        expected_revision: 5,
-        description: Some("audited change".into()),
-        is_enabled: false,
-    };
-    let fault = match db.backend() {
-        DatabaseBackendKind::Sqlite => {
-            "CREATE TRIGGER phase1_credential_audit_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'synthetic audit failure'); END;"
-        }
-        DatabaseBackendKind::Postgres => {
-            "CREATE FUNCTION phase1_credential_audit_fault_fn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic audit failure'; END $$; CREATE TRIGGER phase1_credential_audit_fault BEFORE INSERT ON operation_audit_stage FOR EACH ROW EXECUTE FUNCTION phase1_credential_audit_fault_fn();"
-        }
-    };
-    db.execute_batch(fault).await.unwrap();
-    assert!(
-        Credentials::create_audited(
-            &runtime,
-            &input,
-            audit(
-                4101,
-                OperationKind::ProviderCredentialCreate,
-                new_id,
-                1,
-                true
-            )
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        Credentials::get_historical(&runtime, provider_id, new_id)
-            .await
-            .is_err()
-    );
-    assert!(
-        Credentials::update_audited(
+    let pg = db.database_url().starts_with("postgres");
+    db.execute_batch(if pg {
+        "CREATE FUNCTION phase3_credential_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER phase3_credential_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION phase3_credential_log_fault();"
+    } else {"CREATE TRIGGER phase3_credential_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;"}).await.unwrap();
+    let created = Credentials::create(&runtime, &input).await.unwrap();
+    assert_eq!(created.revision, 1);
+    assert_eq!(
+        Credentials::update(
             &runtime,
             provider_id,
             id,
-            &update,
-            audit(4102, OperationKind::ProviderCredentialUpdate, id, 6, false)
-        )
-        .await
-        .is_err()
-    );
-    assert_eq!(
-        Credentials::get(&runtime, provider_id, id).await.unwrap(),
-        before
-    );
-    assert!(
-        Credentials::delete_audited(
-            &runtime,
-            provider_id,
-            id,
-            5,
-            audit(4103, OperationKind::ProviderCredentialDelete, id, 6, false)
-        )
-        .await
-        .is_err()
-    );
-    assert_eq!(
-        Credentials::get(&runtime, provider_id, id).await.unwrap(),
-        before
-    );
-    let noop = UpdateProviderCredentialMetadata {
-        expected_revision: 5,
-        description: before.description.clone(),
-        is_enabled: true,
-    };
-    assert_eq!(
-        Credentials::update_audited(
-            &runtime,
-            provider_id,
-            id,
-            &noop,
-            audit(4104, OperationKind::ProviderCredentialUpdate, id, 5, true)
+            &UpdateProviderCredentialMetadata {
+                expected_revision: 5,
+                description: before.description.clone(),
+                is_enabled: before.is_enabled
+            }
         )
         .await
         .unwrap(),
         before
     );
-    assert!(fixture::rows(&db, "SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
-    db.execute_batch(match db.backend() {
-        DatabaseBackendKind::Sqlite => "DROP TRIGGER phase1_credential_audit_fault;",
-        DatabaseBackendKind::Postgres => "DROP TRIGGER phase1_credential_audit_fault ON operation_audit_stage; DROP FUNCTION phase1_credential_audit_fault_fn();",
-    }).await.unwrap();
-    assert_eq!(scanned(&db, id), (5, secret.clone()));
+    let update = UpdateProviderCredentialMetadata {
+        expected_revision: 5,
+        description: Some("actual change".into()),
+        is_enabled: false,
+    };
+    db.execute_batch(if pg {
+        "CREATE FUNCTION phase3_credential_write_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.revision>OLD.revision THEN RAISE EXCEPTION 'synthetic credential failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER phase3_credential_write_fault BEFORE UPDATE ON provider_credential FOR EACH ROW EXECUTE FUNCTION phase3_credential_write_fault();"
+    } else {"CREATE TRIGGER phase3_credential_write_fault BEFORE UPDATE ON provider_credential WHEN NEW.revision>OLD.revision BEGIN SELECT RAISE(ABORT,'synthetic credential failure'); END;"}).await.unwrap();
     assert!(
-        Credentials::update_audited(
-            &runtime,
-            provider_id,
-            id,
-            &update,
-            audit(4105, OperationKind::ProviderCredentialUpdate, id, 6, true)
-        )
-        .await
-        .is_err(),
-        "summary must describe the actual enabled state"
-    );
-    assert!(
-        Credentials::update_audited(
-            &runtime,
-            provider_id,
-            id,
-            &update,
-            audit(4106, OperationKind::ProviderCredentialUpdate, id, 5, false)
-        )
-        .await
-        .is_err(),
-        "audit must bind the new actual revision"
+        Credentials::update(&runtime, provider_id, id, &update)
+            .await
+            .is_err()
     );
     assert_eq!(
         Credentials::get(&runtime, provider_id, id).await.unwrap(),
         before
     );
-    let created = Credentials::create_audited(
-        &runtime,
-        &input,
-        audit(
-            4107,
-            OperationKind::ProviderCredentialCreate,
-            new_id,
-            1,
-            true,
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(created.revision, 1);
-    let updated = Credentials::update_audited(
-        &runtime,
-        provider_id,
-        id,
-        &update,
-        audit(4108, OperationKind::ProviderCredentialUpdate, id, 6, false),
-    )
-    .await
-    .unwrap();
-    assert_eq!(updated.revision, 6);
-    let deleted = Credentials::delete_audited(
-        &runtime,
-        provider_id,
-        id,
-        6,
-        audit(4109, OperationKind::ProviderCredentialDelete, id, 7, false),
-    )
-    .await
-    .unwrap();
-    assert_eq!(deleted.revision, 7);
-    let audits = fixture::rows(
-        &db,
-        "SELECT root_payload AS value FROM operation_audit ORDER BY id",
+    assert_eq!(
+        scanned_with_startup(&mut inspection, id),
+        (5, secret.clone())
     );
-    assert_eq!(audits.len(), 3);
-    for payload in audits {
-        for secret_field in [
-            "secret_hmac",
-            "secret_ciphertext",
-            "key_prefix",
-            "key_last4",
-            "synthetic-old-hmac",
-            "synthetic-new-row-hmac",
-        ] {
-            assert!(!payload.contains(secret_field));
-        }
-    }
+    db.execute_batch(if pg {"DROP TRIGGER phase3_credential_write_fault ON provider_credential; DROP FUNCTION phase3_credential_write_fault();"} else {"DROP TRIGGER phase3_credential_write_fault;"}).await.unwrap();
+    let updated = Credentials::update(&runtime, provider_id, id, &update)
+        .await
+        .unwrap();
+    assert_eq!(updated.revision, 6);
+    assert_eq!(updated.key_mask, before.key_mask);
+    assert_eq!(updated.created_at, before.created_at);
+    assert_eq!(scanned_with_startup(&mut inspection, id), (6, secret));
+    assert!(
+        Credentials::update(&runtime, provider_id, id, &update)
+            .await
+            .is_err()
+    );
+    assert!(
+        Credentials::get(&runtime, provider_id + 1, id)
+            .await
+            .is_err()
+    );
+    let deleted = Credentials::delete(&runtime, provider_id, id, 6)
+        .await
+        .unwrap();
+    assert_eq!(deleted.revision, 7);
+    assert!(Credentials::get(&runtime, provider_id, id).await.is_err());
+    assert_eq!(
+        Credentials::get_historical(&runtime, provider_id, id)
+            .await
+            .unwrap()
+            .key_mask,
+        before.key_mask
+    );
+    assert!(fixture::rows(&db, "SELECT CAST(id AS TEXT) AS value FROM operation_audit").is_empty());
+    assert!(fixture::rows(&db,&format!("SELECT CAST(id AS TEXT) AS value FROM provider_credential WHERE id={id} AND secret_ciphertext IS NULL AND secret_nonce IS NULL AND secret_format_version IS NULL AND secret_key_fingerprint IS NULL AND secret_hmac IS NULL")).len()==1);
     runtime.close_and_drain().await;
 }
 
@@ -848,20 +729,19 @@ macro_rules! paired {
     ($sqlite:ident, $postgres:ident, $case:ident) => {
         #[tokio::test]
         async fn $sqlite() {
-            $case(
-                TestDatabase::new_sqlite_phase1_for_test(
-                    concat!(stringify!($sqlite), ".sqlite"),
-                    NOW,
-                )
-                .await,
-            )
-            .await;
+            $case(TestDatabase::new_sqlite_default(concat!(stringify!($sqlite), ".sqlite")).await)
+                .await;
         }
         #[tokio::test]
         #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
         async fn $postgres() {
             let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-            $case(TestDatabase::new_postgres_phase1_for_test(&url, NOW).await).await;
+            TestDatabase::reset_dedicated_postgres17_schema(
+                &url,
+                "cyder_database_refactor_phase1_test",
+                "postgres",
+            );
+            $case(TestDatabase::new_postgres(&url).await).await;
         }
     };
 }
@@ -888,9 +768,9 @@ paired!(
 );
 
 paired!(
-    sqlite_credential_repository_audit,
-    postgres17_credential_repository_audit,
-    credential_repository_audit_is_atomic
+    sqlite_credential_log_failure_preserves_business_transaction,
+    postgres17_credential_log_failure_preserves_business_transaction,
+    credential_log_failure_and_business_transaction_are_independent
 );
 
 paired!(

@@ -555,3 +555,135 @@ async fn postgres17_phase1_schedule_migration_matches() {
     );
     migration_preserves_match_and_hash(TestDatabase::new_postgres_source16(&url).await).await;
 }
+
+async fn schedule_write_fault(db: &TestDatabase, revision: bool, enabled: bool) {
+    let (name, table, event, condition) = if revision {
+        (
+            "schedule_revision_fault",
+            "pricing_schedule",
+            "UPDATE",
+            "NEW.revision <> OLD.revision",
+        )
+    } else {
+        (
+            "schedule_version_fault",
+            "pricing_schedule_version",
+            "INSERT",
+            "1=1",
+        )
+    };
+    let sql = match (db.backend(), enabled) {
+        (DatabaseBackendKind::Sqlite, true) => format!(
+            "CREATE TRIGGER {name} BEFORE {event} ON {table} WHEN {condition} BEGIN SELECT RAISE(ABORT, 'synthetic schedule failure'); END;"
+        ),
+        (DatabaseBackendKind::Sqlite, false) => format!("DROP TRIGGER {name};"),
+        (DatabaseBackendKind::Postgres, true) => format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic schedule failure'; END $$; CREATE TRIGGER {name} BEFORE {event} ON {table} FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION {name}();"
+        ),
+        (DatabaseBackendKind::Postgres, false) => {
+            format!("DROP TRIGGER {name} ON {table}; DROP FUNCTION {name}();")
+        }
+    };
+    db.execute_batch(&sql).await.unwrap();
+}
+
+async fn log_failure_preserves_schedule_atomicity(db: TestDatabase) {
+    let log_fault = match db.backend() {
+        DatabaseBackendKind::Sqlite => {
+            "CREATE TRIGGER schedule_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;"
+        }
+        DatabaseBackendKind::Postgres => {
+            "CREATE FUNCTION schedule_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic log failure'; END $$; CREATE TRIGGER schedule_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION schedule_log_fault();"
+        }
+    };
+    db.execute_batch(log_fault).await.unwrap();
+    let runtime = db.runtime();
+    let first = schedule(9100, "Independent calendar", 9101, NOW);
+    schedule_write_fault(&db, false, true).await;
+    assert!(
+        Repo::insert_with_initial_version(&runtime, first.clone(), NOW)
+            .await
+            .is_err()
+    );
+    assert!(Repo::list(&runtime, NOW).await.unwrap().is_empty());
+    schedule_write_fault(&db, false, false).await;
+    Repo::insert_with_initial_version(&runtime, first.clone(), NOW)
+        .await
+        .unwrap();
+    assert_eq!(Repo::get(&runtime, 9100, NOW).await.unwrap(), first);
+
+    let mut root = first.root.clone();
+    root.name = "Renamed".into();
+    root.revision = 1;
+    root.updated_at = NOW + 1;
+    schedule_write_fault(&db, true, true).await;
+    assert!(
+        Repo::update_root(&runtime, root.clone(), 0, NOW + 1)
+            .await
+            .is_err()
+    );
+    assert_eq!(Repo::get(&runtime, 9100, NOW).await.unwrap(), first);
+    schedule_write_fault(&db, true, false).await;
+    Repo::update_root(&runtime, root, 0, NOW + 1).await.unwrap();
+    let updated = Repo::get(&runtime, 9100, NOW + 1).await.unwrap();
+    assert_eq!(updated.root.revision, 1);
+    assert_eq!(updated.versions, first.versions);
+
+    let plan = updated
+        .plan_version(1, 9102, NOW + 1000, payload(), NOW + 2)
+        .unwrap();
+    schedule_write_fault(&db, false, true).await;
+    assert!(
+        Repo::commit_version(&runtime, 9100, plan.clone(), NOW + 2)
+            .await
+            .is_err()
+    );
+    assert_eq!(Repo::get(&runtime, 9100, NOW + 2).await.unwrap(), updated);
+    schedule_write_fault(&db, false, false).await;
+    Repo::commit_version(&runtime, 9100, plan.clone(), NOW + 2)
+        .await
+        .unwrap();
+    assert!(matches!(
+        Repo::commit_version(&runtime, 9100, plan, NOW + 2).await,
+        Err(Error::RevisionConflict)
+    ));
+    let published = Repo::get(&runtime, 9100, NOW + 2).await.unwrap();
+    assert_eq!(published.root.revision, 2);
+    assert_eq!(published.versions[0], first.versions[0]);
+
+    let cancel = published
+        .plan_cancel(2, 9102, NOW + 3, "Replacement".into())
+        .unwrap();
+    schedule_write_fault(&db, true, true).await;
+    assert!(
+        Repo::cancel_version(&runtime, 9100, cancel.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(Repo::get(&runtime, 9100, NOW + 3).await.unwrap(), published);
+    schedule_write_fault(&db, true, false).await;
+    Repo::cancel_version(&runtime, 9100, cancel).await.unwrap();
+    let cancelled = Repo::get(&runtime, 9100, NOW + 3).await.unwrap();
+    assert_eq!(cancelled.root.revision, 3);
+    assert_eq!(cancelled.versions[0], first.versions[0]);
+    assert_eq!(cancelled.versions[1].cancelled_at, Some(NOW + 3));
+    runtime.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn sqlite_current_schedule_logging_failure_and_true_business_rollback() {
+    log_failure_preserves_schedule_atomicity(
+        TestDatabase::new_sqlite_default("schedule-independent.sqlite").await,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase2_test"]
+async fn postgres17_current_schedule_logging_failure_and_true_business_rollback() {
+    use cyder_database::test_support::phase2_source28_postgres as pg;
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    pg::validate_url(&url).unwrap();
+    TestDatabase::reset_dedicated_postgres17_schema(&url, pg::DATABASE, "postgres");
+    log_failure_preserves_schedule_atomicity(TestDatabase::new_postgres(&url).await).await;
+}

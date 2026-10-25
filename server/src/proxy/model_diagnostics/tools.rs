@@ -1340,7 +1340,7 @@ mod tests {
             fixture.database(),
             settings.revision,
             Some(fixture.downstream_key_id()),
-            1,
+            chrono::Utc::now().timestamp_millis(),
         )
         .await
         .unwrap();

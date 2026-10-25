@@ -380,7 +380,6 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
         "request_record_data",
         "request_record_tool",
         "request_artifact",
-        "request_diagnostic_context",
         "request_sensitive_content_summary",
         "credit_account",
         "credit_transaction",
@@ -397,6 +396,19 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
             db.execute_batch(format!("CREATE TRIGGER directory_readonly_{table}_{operation} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'directory attempted business write'); END;")).await.unwrap();
         }
     }
+    #[derive(diesel::QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        count: i64,
+    }
+    assert_eq!(
+        cyder_database::test_support::SqliteFixtureConnection::connect(db.database_url())
+            .unwrap()
+            .get_result::<Count>("SELECT COUNT(*) AS count FROM sqlite_schema WHERE type='table' AND name='request_diagnostic_context'")
+            .unwrap()
+            .count,
+        0
+    );
     let generation = state.catalog().accounting_generation();
     let result = discover(
         &state,

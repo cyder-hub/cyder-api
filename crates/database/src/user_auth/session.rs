@@ -428,7 +428,6 @@ impl UserSessionRepository {
         current_session_id: i64,
         expected_epoch: String,
         now_ms: i64,
-        source: crate::operation_audit::SelfSecurityAudit,
     ) -> Result<usize, UserSessionRepositoryError> {
         if user_id <= 0
             || current_session_id <= 0
@@ -448,8 +447,7 @@ impl UserSessionRepository {
                 if active != 1 { return Err(UserSessionRepositoryError::InvalidInput); }
                 let changed = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='logout-all' WHERE user_id=$2 AND revoked_at IS NULL AND idle_expires_at>$1 AND absolute_expires_at>$1")
                     .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(user_id), &mut *conn).await?;
-                source.require(cyder_domain::operation_audit::OperationKind::SelfLogoutAll, user_id, UserRole::from_str(&owner.role).map_err(|_| UserSessionRepositoryError::Inconsistent)?, None, &cyder_domain::operation_audit::AuditSummary::Security { password_changed: false, totp_changed: false, sessions_invalidated: true, credential_revision: None })?;
-                crate::operation_audit::self_security::append_self_security_audit!(conn, source);
+                UserRole::from_str(&owner.role).map_err(|_| UserSessionRepositoryError::Inconsistent)?;
                 Ok(changed)
             })
         })).await

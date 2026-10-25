@@ -296,7 +296,7 @@ components:
       properties:
         task_id:
           type: string
-          enum: [request_evidence_persistence, request_evidence_post_commit, request_artifact_writer, request_artifact_reconciler, catalog_memory_cache_cleanup, metrics_reconciliation, cost_analysis_reconciliation, fx_rate_refresh, credit_replenishment, credit_runtime_reconciliation, manager_session_cleanup, ops_event_evaluation, ops_notification_delivery]
+          enum: [request_evidence_persistence, request_evidence_post_commit, request_artifact_writer, request_artifact_reconciler, catalog_memory_cache_cleanup, fx_rate_refresh, credit_replenishment, credit_runtime_reconciliation, manager_session_cleanup, performance_log_writer]
         policy: { type: string, enum: [CRITICAL, DEGRADABLE] }
         state: { type: string, enum: [DISABLED, STARTING, RUNNING, DEGRADED, FAILED, STOPPING, STOPPED] }
         started_at: { $ref: "#/components/schemas/NullableUtcMillis" }

@@ -60,7 +60,7 @@ main composes DatabaseRuntime, AppState, routers, the owned HTTP runtime, and bo
   belong in `service/admin`; controllers may map persistence errors/read models.
   Saved-object Provider checks and the model-diagnostics plan/execute API enter
   the formal proxy execution path and create ordinary RequestRecord, UsageFact,
-  CostFact, settlement, and immutable diagnostic-context evidence. Only a
+  CostFact and settlement through the native V23 terminal graph. Diagnostic plans/results stay in memory; request_source marks formal calls. Only a
   Provider Check carrying unsaved draft channel input remains a temporary
   connection probe without RequestRecord or wallet charging.
 - `proxy` adapts the four public downstream protocols to direct execution and
@@ -96,9 +96,7 @@ drop finalizer emits `CANCELLED`, so non-streaming, streaming, image, and
 multi-step disconnects retain a valid terminal record. Case projection reports
 request transport status, diagnostic assertion, and Writer persistence as
 separate facts; billing is confirmed only for inserted/already-persisted
-receipts. The one-to-one `request_diagnostic_context` row is committed with
-the current V21 request graph, and normal request queries expose it as source
-`ADMIN_DIAGNOSTIC`. See [`model-diagnostics.md`](model-diagnostics.md).
+receipts. The root stores source `ADMIN_DIAGNOSTIC`; the ordinary V23 graph records reliable independent transform states and optional safe events. No diagnostic-context table, report, plan or queue is persisted. Only `system_setting` key `diagnostic.consumer_key_id` persists the admin selection; step 30 initializes it to null/revision 0, requiring reselection. See [`model-diagnostics.md`](model-diagnostics.md).
 
 Business enums live only in `cyder-domain`; private local adapters in
 `cyder-database` implement Diesel mappings without adding Diesel derives to the
@@ -133,9 +131,7 @@ policy. Maps are request-owned and release through normal completion/cancellatio
 response transport does not retain the full compiled policy.
 
 Finalizer owns only the sealed safe SummaryV1, never a map or policy. Its
-independent digest and presence/absence join the V21 graph and optional
-model-diagnostic context in one Writer transaction and idempotency comparison.
-V21 owns its main digest and a distinct auxiliary digest covering actual adjunct presence.
+independent digest and presence/absence join the native V23 graph in one Writer transaction and idempotency comparison. The sensitive-content adjunct remains immutable; removal of diagnostic context does not remove this table or its ownership checks.
 Only requests with real hit candidates and an applicable frozen policy persist the summary. Both self and
 administrator details read the same immutable safe adjunct, with null for any absence; absence cannot prove protection was enabled or checked. Shutdown drains owned protection work during the existing
 RequestCleanup phase before persistence/database closure. See
@@ -149,7 +145,7 @@ disclosure, errors, and verification scope.
 | `crates/domain/src` | `cyder-domain`: User ownership/governance, User Group access and Key-count policy, subordinate API Key, auth, provider/model, single-target Logical Model and its pure public-name Registry/impact contracts, request patch, Usage, cost/rating, FX, credit, Request Evidence, and shared ID contracts |
 | `crates/database/src` | `cyder-database`: SQLite/PostgreSQL repositories, connection-scoped public-name state loading/final-state validation, private Diesel enum adapters/schema, atomic evidence persistence, immutable USD CostFact storage and atomic terminal USD writes, runtime admission, and startup DB access |
 | `crates/database/src/query_v2.rs` | Current request, component Usage/Cost, settlement and saved USD read models; selected record quantities fold bounded leaves with exact integer arithmetic |
-| `crates/database/migrations` | One ordered 28-step paired chain. Steps 1–27 are frozen; step 27 is the historical facts-only 85-table/766-column source. Step 28 converts approved configuration to Current JSON/Root contracts and resets only the approved 27-table request/financial set, wallet projections and plan state; target 73 business tables/667 columns. Empty and supported continuous 16–27 prefixes upgrade through the chain, Current 28 validates without resetting |
+| `crates/database/migrations` | One ordered 30-step paired chain. Steps1–29 are frozen, including historical 28/29 resets. Step 30 preserves Source 29 request/financial facts and bodies, removes approved diagnostic/audit/notification state, and reaches 43/389/max30. Current 30 validates without repeating cleanup |
 | `crates/domain/src/sensitive_content`, `crates/database/src/sensitive_content`, `crates/transform/src/sensitive_content` | Pure protection policy/core/summary; encrypted CAS and immutable adjunct transactions; protocol field access and bounded response restoration, respectively |
 | `crates/database/tests` | Terminal schema, repository, capacity and dedicated PostgreSQL integration contracts; PostgreSQL cases require the explicit test database |
 | `crates/transform/src` | `cyder-transform`: four-protocol request/response/stream transforms, unified IR, diagnostics, and transform quality contracts |
@@ -164,13 +160,13 @@ disclosure, errors, and verification scope.
 | `server/src/service/auth` | Shared three-role User-ID login, all-identity password/TOTP, session, current-subject and scoped User reauthentication owner; business services do not infer role from username or a browser token alone |
 | `server/src/service/bootstrap` | `AppState` construction and dependency wiring |
 | `server/src/service/provider_balance`, `server/src/service/account_balance` | Shared bounded current-Provider balance orchestration and Key-authenticated owning-User wallet snapshot read; neither owns generation routing, historical evidence, balance-result persistence, or a background worker |
-| `server/src/service/lifecycle` | Fixed 12-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
+| `server/src/service/lifecycle` | Fixed10-task single-instance Supervisor, bind-time startup barrier, critical-fault signal, process shutdown phase/cause/deadline owner, Proxy request registry and dispatch fence, periodic-worker registry, and ordered owner-preserving shutdown |
 | `server/src/service/http_server.rs` | Project-owned Hyper/Hyper-util accept and connection runtime; stops accept at draining, requests per-connection graceful close, and aborts/reaps remaining connections at force cancellation |
 | `server/src/service/metrics` | Two explicit metrics domains: `MetricsService` owns fact-only historical read models and the shared two-slot/128-waiter QueryRead admission, while `metrics/process` owns the per-AppState current-process Prometheus Registry, typed recorders, bounded entity collectors, runtime snapshot projection, and exporter |
 | `server/src/service/runtime` | Provider-key selection, Key credential lifecycle, User RPM/concurrency governance and wallet admission/settlement runtime, and memory/Redis adapters |
 | `server/src/service/request_evidence` | Per-request evidence handle/finalizer and the sole bounded persistence writer |
 | `server/src/service/artifact` | Request Artifact codec, business-key-to-`ObjectKey` adapter, capture/read workers, evidence, reconciliation policy, error projection, and lifecycle |
-| `server/src/service/operation_audit` | Verified management actors, required durable admission and append-only known phases; business repositories own atomic COMMITTED, existing command owners retain execution and cancellation; current business scope governs read-only operation snapshots and associations |
+| `server/src/service/operation_audit` | Verified actors and one independent best-effort completed result; no audit admission, business-transaction attachment or release barrier. Current business permissions govern read-only snapshots and exact associations |
 | `server/src/service/catalog` | One trusted Provider/Channel/Model/Logical public-name and pricing runtime catalog, Memory/Redis cache adapters, current `r10407:` schema publication with retired-prefix cleanup, and fail-closed whole-Catalog and pricing publication |
 | `server/src/service/fx_rate`, `rating_context`, `cost_analysis`, `credit_replenishment` | Active Rate Card, FX, deterministic rating, pure Cost Analysis input/error contracts, and credit application workflows; terminal transactions own applicable USD, with no historical backfill or projection worker |
 | `server/src/proxy/router` | Public protocol surface and route/method registration |
@@ -183,13 +179,15 @@ disclosure, errors, and verification scope.
 | `server/src/controller` | Fixed `/app`, `/api/auth`, `/api/me`, `/api/admin`, `/api/health`, `/api/ready` Web/Manager routes, authorization and response mapping, fixed `/metrics`, independent `/ai/account/balance`, and the real-wire Provider Channel Check adapter |
 | `server/src/controller/portable_config` | Temporary authenticated `503 PORTABLE_CONFIG_UNAVAILABLE` boundary on the five original paths; no input extraction, package DTO, KDF, database orchestration, or restart latch |
 
-Current SQLite/PostgreSQL schema is reached by 28 registered steps: 73 business
-tables/667 columns, maximum 27 columns. Source 27 remains frozen at 85/766;
-unknown, unsupported or non-contiguous registrations fail. Step 28's bounded
-synchronous preparation, reset and configuration conversion share the migration
-transaction; failed preparation/validation leaves Source unchanged. Repeated
-Current startup never repeats the reset. Read the [upgrade/recovery contract](database-refactor-phase1-upgrade.md)
-before replacing an image; no real deployment is implied by test evidence.
+Current SQLite/PostgreSQL schema is reached by30 registered steps:43 business
+tables/389 columns, maximum 30. Source 27/28/29 retain their frozen85/766,
+73/667 and 55/489 boundaries. Empty and supported continuous 16–29 prefixes run
+the pending chain atomically; unsupported/non-contiguous registrations fail.
+Only prefixes crossing28/29 perform those historical resets. Step 30 preserves
+Source 29 wallet/plan/session/request/financial/Secret/body facts and removes
+only its approved state; failed preparation/validation leaves the source intact.
+Read the [current upgrade/recovery contract](database-refactor-phase3-upgrade.md)
+before replacing a program; test evidence does not imply real deployment.
 
 ## Runtime entry points
 
@@ -234,16 +232,15 @@ before replacing an image; no real deployment is implied by test evidence.
    ownership remain physical.
 5. Authenticated registered operations accumulate terminal facts through the
    request evidence handle. The finalizer resolves Artifact captures and submits
-   exactly one sealed `EvidenceEnvelopeV21` graph to the bounded writer. V21
-   carries the selected primary and optional hosted-image-tool components,
-   Diagnostic V5 events, Usage V2, RatingContext V6, CostFact V7, Settlement V3,
-   and four Artifact V4 manifests. Historical Source fixture readers remain
-   test-only; step 28 intentionally clears approved old request/financial history. The independently hashed SensitiveContentSummaryV1
-   adjunct is sealed once and participates in the same transaction/reservation,
-   with a separate auxiliary digest for adjunct identity/presence; Diagnostic V5 semantics remain unchanged.
+   exactly one sealed native V23 graph to the bounded writer. It contains
+   saved Usage/Pricing V5 facts, exact valuation/cost/wallet/USD summaries,
+   primary and optional hosted-tool shares, safe diagnostic events and four
+   Artifact manifests. The Writer atomically commits graph, retained
+   sensitive-content adjunct and at most one debit. Read dispatch explicitly
+   supports retained22 and native23; historical JSON bytes are not rewritten.
 6. `service/lifecycle` owns task registration, execution-state supervision,
    critical-fault notification, periodic workers, and the ordered drain of
-   workers, analysis rebuilds, request cleanup, Artifact work, evidence
+   workers, request cleanup, Artifact work, evidence
    finalization, evidence persistence, and the database runtime. Evidence and
    Artifact components retain their queue, lifecycle, handle, deadline, abort,
    drain, and Join ownership.
@@ -275,19 +272,13 @@ model, or multi-instance coordination protocol.
 | 7 | `credit_replenishment` | `DEGRADABLE` |
 | 8 | `credit_runtime_reconciliation` | `DEGRADABLE` |
 | 9 | `manager_session_cleanup` | `DEGRADABLE` |
-| 10 | `ops_event_evaluation` | `DEGRADABLE` |
-| 11 | `ops_notification_delivery` | `DEGRADABLE` |
-| 12 | `performance_log_writer` | `DEGRADABLE` |
+| 10 | `performance_log_writer` | `DEGRADABLE` |
 
 
-The operations evaluation and notification delivery owners are always registered
-and resident. Empty or disabled channels leave delivery RUNNING and idle;
-configuration changes do not restart either owner. Both use DEGRADABLE policy.
-DRAINING closes automatic evaluation/claim and new operations management-command
-admission. Already admitted command transactions remain owned through their
-records. Operations cancellation and Join, including actual database cleanup,
-precede Database Runtime closure and share the global shutdown deadline.
-Unconfirmed network work retains its durable lease for finite UNKNOWN retry.
+The two former M13 owners are removed from registration, startup, shutdown and
+health projections. No claim or delivery task is left idle behind a feature flag.
+The other ten owners and their existing lifecycle authority remain. Standalone
+`service/smtp` has no business consumer or resident task.
 
 The Supervisor owns registration, the closed execution state/failure category,
 monotonic timestamps and counters, terminal detection, and the critical-fault
@@ -346,8 +337,7 @@ RequestRecord continue to be finalized by their existing owners.
 
 Persistence shutdown is owner-driven and deadline-clamped in this order:
 request cleanup, Artifact Reconciler, Artifact Writer, Evidence Finalizer,
-RequestRecord Writer, Cost Analysis rebuilds, operations command/evaluation/
-delivery owners, periodic workers, and Database Runtime. Each owner stops admission, returns a bounded completion/timeout/
+RequestRecord Writer, periodic workers, and Database Runtime. Each owner stops admission, returns a bounded completion/timeout/
 abort/unfinished/gap report, and retains authority over any aborted JoinHandle;
 the lifecycle does not copy queue state. The startup-only `shutdown` YAML group
 defaults to 60 seconds request grace, 15 seconds force-cancel grace, and a
@@ -397,7 +387,7 @@ below.
 
 ## System liveness and readiness boundary
 
-`server/src/controller/system.rs` owns two anonymous, base-path-relative
+`server/src/controller/system.rs` owns two anonymous, fixed-root
 machine endpoints with fixed minimal bodies:
 
 - `GET /api/health` does not receive `AppState`, probe a dependency, or perform
@@ -435,45 +425,31 @@ The public method/path declaration is `server/src/proxy/endpoint_contract.rs`;
 while the four downstream and upstream wire families remain unchanged. xAI
 hosted image tools freeze a local ACL/Rate Card Model identity without sending
 that tool Model upstream; New API owns its deployment root and native image
-output rules. Both run through the same current V21/Usage V2/Cost V7/Credit and
+output rules. Both run through the same current V23/Pricing V5/Credit and
 retained-upgrade boundaries. See [xAI and New API](xai-newapi.md).
 
-## Historical Transform diagnostics read boundary
+## Saved transform diagnostics
 
-The terminal schema exposes immutable RequestRecord and Diagnostic V5
-Transform facts as one historical read contract. `cyder-domain` owns the closed
-read outcome, segment status, explicit severity, and pure request/segment
-classifier. Atomic Evidence persistence writes the typed Diagnostic payload and
-its narrow `request_transform_segment_projection` and
-`request_transform_issue_projection` children. The database Transform reader
-owns equivalent classification, fixed-window global and per-Channel-API aggregates,
-Top Issue grouping, and the predicates reused by RequestRecord list filtering.
-The single-request Transform and Timeline readers remain the sole owners of
-diagnostic detail.
+Each request has independent request/response statuses: NOT_EXECUTED,
+PASSTHROUGH, CONVERTED, LOSSY, REJECTED, ERROR or UNKNOWN. Same protocol alone
+proves neither passthrough nor byte equality. Transport failure/cancellation
+cannot overwrite a reliable transform result. Observation failure is separate
+from semantic loss and cannot invalidate legitimate request/financial evidence.
 
-The read model distinguishes same-wire `NOT_REQUIRED`, observed normal
-`LOSSLESS`/`PASSTHROUGH`, five persisted issue outcomes, and inferred
-`EVIDENCE_INCOMPLETE`; a completely unreached request is counted separately and
-does not become an outcome bucket. Global and per-Channel-API queries support only
-the fixed 15-minute, 1-hour, 6-hour, and 24-hour half-open windows. Dashboard
-uses the 1-hour global summary, while Provider Runtime embeds one compact signal
-per current Channel API for its selected fixed window. Both surfaces navigate to the
-existing Record list with absolute time boundaries and closed typed filters.
+V23 optionally saves request/response event groups in `diagnostic_json` with
+closed safe parameters, exact duplicate merging and fixed incomplete/unavailable
+reasons. It adds no diagnostic-specific event/byte cap. Existing whole-request
+resource protections remain. V22 retains UNKNOWN/NULL initialization and its
+original financial/detail bytes; no old context/projection is copied or rebuilt.
 
-RequestRecord list filtering adds no diagnostic rows to its response. Its six
-Transform query keys use one request classification predicate and, when issue
-fields are present, one correlated same-row `EXISTS`; cursor version 2 includes
-these values in its fingerprint. The Manager surface remains the three existing
-routes for Dashboard, Provider Runtime, and RequestRecord. It uses the existing
-Manager authentication and `Cache-Control: no-store` boundary, and query
-failure fails the owning response safely rather than fabricating empty or
-healthy data.
-
-The SQLite/PostgreSQL implementation uses bounded RequestRecord scans and the
-two indexed Transform projections. Their readers and UI remain, but a current production insertion path has not been established; this change neither removes these tables nor claims complete persisted Transform coverage. There is no independent Transform cache,
-worker, rollup, endpoint, or page. Current Provider/Model configuration cannot
-reinterpret historical rows, and this read path is not used by Proxy execution,
-Evidence finalization, Prometheus, or readiness.
+Request-list predicates filter the two ordinary status columns before SQL count
+and pagination and do not load diagnostic JSON. Detail reads saved diagnostic
+facts on demand; billing and Artifact bodies remain separate authorized reads.
+Personal projections keep User ownership and omit internal transform/cost/Secret
+facts. Old global Transform aggregates, Dashboard/Provider projections and their
+two tables are removed. Current-process transform metrics and unrelated
+statistics remain. See the [request API](openapi/manager-request-record.openapi.yaml)
+and [upgrade contract](database-refactor-phase3-upgrade.md).
 
 ## Current balance-query boundary
 
@@ -554,25 +530,27 @@ SiliconFlow](cliproxyapi-siliconflow.md).
 
 ## Current evidence and cost boundary
 
-`EvidenceEnvelopeV21` is the current immutable write contract. It freezes
-the authenticated User ID and username alongside the subordinate Key. It owns the
-RequestRecord, every frozen execution component, Usage V2 quantities and image
-results, RatingContext V6, CostFact V7 components, CreditSettlement V3,
-ordered Diagnostic Event V5 / Timeline V3, and up to four initial Artifact V4
-manifests. The V21 receipt and normalized relational graph commit atomically.
-Step 28 intentionally clears the approved old request/financial graph. Historical
-Source readers are test-only; new V21 facts preserve their own identities/digests
-and are never rerated or reset on Current restart.
+The current immutable write contract is native Evidence V23. It freezes the
+actual User, subordinate Key/Credential and physical/Logical identities. Root,
+data, tool shares, Artifact metadata, saved Usage/Pricing V5 JSON, exact original
+currency and three-view USD summaries, the sensitive-content adjunct and at most
+one actual `COST_DEBIT` commit atomically with stable request idempotency. Retained
+V22 remains readable with its original bytes/digest meaning and cannot be
+replayed into a second debit. New writes accept23 only.
 
-The USD ownership and operational rules are maintained in
-[`docs/request-cost-usd.md`](request-cost-usd.md). Invariant highlights are:
-the original-currency CostFact remains the source of truth, USD picos and FX
-ratios stay exact, account settlement has its own readiness rules, a missing
-USD valuation does not fail an otherwise admissible request, and new terminal transactions persist applicable immutable USD with CostFact, settlement and ledger. FX observations/rates are preserved across step 28, while the approved old USD/request graph is cleared; new reads never synthesize missing USD.
+USD picos and rational FX inputs remain exact. Every model dispatch freezes one
+committed effective USD/CNY fact; absence blocks dispatch in all four modes.
+Pricing gaps, unknown quantities and incomplete settlement retain their known
+amounts and explicit coverage; no current price/FX synthesis, rerating, later
+USD backfill or extra debit repairs historical evidence. See
+[USD ownership](request-cost-usd.md) and [usage accounting](home-usage-accounting.md).
 
 `cyder-domain::statistics` owns time, filters and aggregate invariants; `cyder-database::statistics::facts` owns snapshot queries and bounded exact folding of retained immutable sources. One shared QueryRead executor admits two backend reads and 128 waiters across management and personal statistics/records. Its total startup-configured budget defaults to 300 seconds. Backend ownership and permits survive caller cancellation until actual database completion/drain. There is no query cache, statistics worker, projection pool, pending marker, rebuild or USD backfill.
 
-Historical steps 26/27 remain immutable. Current startup applies the ordered chain through 28 without initializing summaries discarded by 27. Step 28 validates the independent 73/667 catalog and all target constraints, reset whitelist and retained configuration manifest. FX, operation audit and notification states are preserved; the approved request/financial history is intentionally reset.
+Historical steps 1–29 remain immutable. Step 30 reaches 43/389/max30 and
+preserves Source 29 request/financial/configuration/session/Secret/body facts
+except its explicitly approved diagnostic/audit/notification state. Historical
+28/29 resets apply only when crossed, never on Current 30 restart.
 
 `service/self_account` also projects User-owned credit/posted-ledger snapshots,
 exact-call-name connection capabilities from the immutable Catalog and trusted
@@ -582,7 +560,7 @@ and exposes no operator reason/notes. Connection reads no Key/Secret, invokes
 no Provider and grants no hosted-tool permission. The frontend pure generator
 produces escaped text only; see [connection examples](connection-examples.md).
 `safe_error` whitelists categories/actions rather than leaking internal or
-Provider free text. The shared QueryRead executor, database foreground ownership and fixed twelve supervised tasks retain their boundaries.
+Provider free text. The shared QueryRead executor, database foreground ownership and fixed ten supervised tasks retain their boundaries.
 
 Logical Model is a public-name and authorization aggregate, not a second
 execution, pricing, or metering layer. The current aggregate uses one target,
@@ -629,7 +607,7 @@ task is added.
 `cyder-domain::cost::price_calculation` owns identity-free integer math,
 rounding and price coverage. Production rating adapters attach their original
 frozen identities and facts. `service/price_simulation` uses the same math and
-effective price/schedule selection for saved model bindings or V4 drafts, with
+effective price/schedule selection for saved model bindings or V5 drafts, with
 trusted-generation checks and no business writes or upstream generation. The
 frontend displays original-currency results and invalidates stale contexts;
 it does not implement a second calculator. Personal history queries belong to
@@ -638,13 +616,13 @@ and project only frozen wallet-participating evidence through `self_account`.
 See [Model management](model-management.md) for operation contracts and limits.
 
 Pricing Schedule root/version persistence belongs to the domain and database
-pricing-schedule owners. Calendar versions contain schema-1 JSON; Rate Card V4
+pricing-schedule owners. Calendar versions contain schema-1 JSON; Rate Card V5
 versions contain price JSON with an independently bound `schedule_id`. Root
 revision provides CAS; time and cancellation select effective versions, with no
 publication sequence or current-version pointer. Catalog fences publication;
-RatingContext V6 captures both effective versions at one `pricing_at`, and the
+The frozen pricing input captures both effective versions at one `pricing_at`, and the
 proxy rechecks before dispatch. Writer atomically persists schedule lineage with
-CostFact7/Settlement3. A dispatched stream retains its frozen selection. Current
+the native V23 request/financial graph. A dispatched stream retains its frozen selection. Current
 V2 execution and the legacy schedule-check route are closed; approved Source
 conversion/discard rules belong only to migration 28. See [periodic pricing](periodic-pricing.md).
 
@@ -667,10 +645,15 @@ name requires a physical grant and the direct-access flag. Independent hosted
 image tools still require a physical grant, and physical grants do not grant
 Logical names in reverse. A Registry miss never falls back to physical resolution, and a
 request never re-evaluates live Patch state after the plan is frozen. Responses
-retain the full public identity and Evidence V21 records both public and
+retain the full public identity and Evidence V23 records both public and
 physical facts.
 
-The RequestRecord preserves requested Logical identity as immutable request-time evidence: Logical ID/name/revision, exact requested name, namespace, variant, and suffix remain alongside the physical Provider, Model, and Channel API. Terminal persistence splits request identity from timing, outcome, visibility, and error facts through the one-to-one `request_record_detail`. Cost Analysis reads retained facts directly; new terminal transactions append applicable immutable USD V3 `VALUATION` and `WALLET_DEBIT` facts without rerating or rewriting source evidence. Historical USD V2 meaning remains in pinned Source tests; step 28 clears the approved old USD rows.
+The request root binds immutable Logical/physical model and Provider versions,
+actual User and subordinate Key/Credential. `request_record_data` saves native
+usage/pricing JSON and exact summaries; `request_record_tool` holds hosted-tool
+shares. These historical associations never fall back to current configuration.
+Cost Analysis and statistics read retained facts directly; there is no USD
+rebuild/backfill or later debit. Frozen Source tests preserve older meanings.
 
 Retry/fallback and multi-target routing are outside this boundary.
 
@@ -679,12 +662,14 @@ Retry/fallback and multi-target routing are outside this boundary.
 generic `cyder_object_store::ObjectKey`; the transport crate neither derives nor
 interprets RequestRecord or Artifact semantics.
 
-Current writes use Usage V2, Pricing V4, RatingContext V6, CostFact V7,
-Cost Analysis V2, Settlement V3 and Evidence V21. The four accounting modes remain
-independent wallet/cost switches. Old model scenes reset to `VALUATION_ONLY`
-without a card; new ones default to `COST_ONLY` without a card. None adapts the
-retired pre-R7 cost rows or DTOs. See [usage accounting](home-usage-accounting.md)
-and [phase-one upgrade](database-refactor-phase1-upgrade.md).
+Current writes use native Evidence V23 and Pricing V5 JSON facts. The four
+accounting modes remain independent wallet/cost switches. New model scenes
+default to `COST_ONLY` without a card; missing prices remain Unknown. Source 28
+modes/cards survive steps 29/30. Only an upgrade crossing historical 28 applies
+its `VALUATION_ONLY`/no-card reset. Every dispatch needs a committed effective
+USD/CNY fact; initialize it through management. None adapts retired pre-R7
+cost rows or DTOs. See [usage accounting](home-usage-accounting.md) and
+[phase-three upgrade](database-refactor-phase3-upgrade.md).
 
 ## Approved structural exceptions
 
@@ -710,9 +695,19 @@ or compatibility shims. New exceptions require explicit review.
 
 ## Operations domains
 
-`cyder-domain::operation_audit` owns the closed operation/Actor/target/phase contracts. Business repositories append COMMITTED in the same durable transaction as a mutation. `service/operation_audit` verifies admission, sensitive release and externally owned execution phases; its read model applies current business scopes and the SELF subject restriction. Ordinary Manager logs remain best effort. See [operation audit](operation-audit.md).
+`cyder-domain::operation_audit::records` owns closed action/result/target and
+typed detail contracts. Selected business owners capture actual changes and
+receipts, then `service/operation_audit` attempts one independent insert.
+Construction/storage failure warns safely and leaves the real result intact.
+There are no start/end phases, parent operations, release barriers, retries,
+startup settlement or audit worker. Current permissions filter before count,
+pagination and associations. See [operation results](operation-audit.md).
 
-`cyder-domain::operations` owns fixed rules, observations, event transitions, bounded silence, delivery identity and finite retry. `cyder-database::operations` owns settings CAS, incidents, admission/outbox/attempt transactions, bounded evidence snapshots, keyset reads and physical-row retention. `service/operations` evaluates retained facts and existing runtime observations, handles commands and owns HTTPS Webhook/TLS SMTP senders. Two resident DEGRADABLE tasks occupy catalog positions 10 and 11; neither is a model probe or notification subscription service. Runtime observations remain read only. See [operations notifications](operations-notifications.md) and [reference monitoring assets](../deploy/observability/README.md).
+The M13 operations notification domain and both resident owners are retired.
+Shared OperationsRead/statistics, Evidence post-commit notifications and other
+runtime owners remain. An internal standalone TLS SMTP transport has no current
+consumer. See [retirement](operations-notifications.md) and
+[external monitoring assets](../deploy/observability/README.md).
 
 Historical operations REQUEST and COMPONENT views read immutable facts through the shared two-slot/128-waiter executor and configured 300-second default budget. Current-process Prometheus counters do not replay history or persistent attempts. Million-scale data tests and the prior capacity matrix are SKIPPED_NOT_REQUIRED; focused bounded correctness gates remain.
 
@@ -761,6 +756,6 @@ reliable event-delivery interface.
 
 `crates/database/src/statistics/facts` owns read-only bounded aggregation over retained request, usage, cost, saved USD and posted wallet facts, including frozen historical labels and integer quality histograms. Each query uses one database snapshot, exact wide integer sums and explicit missing-money coverage. `MetricsService` shares two executing slots and 128 waiters across management/personal statistics and record reads; the startup-only `query_read.timeout_seconds` defaults to 300 and explicit YAML wins. Cancellation/deadlines retain backend ownership until actual completion; no query-result cache, summary writer, rebuild or USD scan remains.
 
-`credit_balance_projection` remains authoritative current wallet state. The two Transform diagnostic projections and their current readers/UI remain; a production insertion path has not been established, and this change does not claim to restore that coverage. New V21 terminal transactions persist applicable VALUATION and WALLET_DEBIT USD facts atomically with their source financial graph.
+The User-owned `credit_account` and actual posted transactions remain authoritative wallet facts; current runtime caches use `credit_balance:v3`. Both old Transform projections/read aggregates are removed. Native V23 commits pricing/cost/wallet USD summaries and tool shares atomically with their source request and financial graph.
 
 `service/performance_log` owns bounded JSONL collection, supervised `performance_log_writer`, file rotation/retention and one admin export. These files are observations and can lose data; they are separate from business evidence and audit. See [performance logs](performance-logs.md). Business pages load on entry/filter/page/save and explicit refresh; idle/visibility changes do not poll business data.

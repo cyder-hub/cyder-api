@@ -15,9 +15,8 @@ use cyder_database::operation_audit::{
     OperationAuditCursor, OperationAuditDetail, OperationAuditFilters, OperationAuditOptions,
     OperationAuditPage,
 };
-use cyder_domain::{
-    operation_audit::{OperationId, OperationKind, OperationPhase, OperationResult, TargetKind},
-    request_evidence::RequestRecordId,
+use cyder_domain::operation_audit::records::{
+    EntityId as OperationId, OperationKind, OperationResult, TargetKind,
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -31,10 +30,7 @@ struct ReadQuery {
     kind: Option<OperationKind>,
     target_kind: Option<TargetKind>,
     target: Option<String>,
-    phase: Option<OperationPhase>,
     result: Option<OperationResult>,
-    parent_operation_id: Option<i64>,
-    request_id: Option<String>,
     limit: Option<i64>,
     cursor: Option<String>,
 }
@@ -52,19 +48,7 @@ impl ReadQuery {
                 .map(OperationAuditFilters::decode_target)
                 .transpose()
                 .map_err(|_| ManagerApiError::ParamInvalid(None))?,
-            phase: self.phase,
             result: self.result,
-            parent_operation_id: self
-                .parent_operation_id
-                .map(OperationId::new)
-                .transpose()
-                .map_err(|_| ManagerApiError::ParamInvalid(None))?,
-            request_id: self
-                .request_id
-                .as_deref()
-                .map(RequestRecordId::parse)
-                .transpose()
-                .map_err(|_| ManagerApiError::ParamInvalid(None))?,
         })
     }
 }
@@ -197,37 +181,25 @@ mod tests {
                 assert_eq!(s["additionalProperties"].as_bool(), Some(false));
             }
         }
-        let wallet = schema["SummaryWallet"]["properties"]["operation"]["enum"]
-            .as_sequence()
-            .unwrap();
-        assert!(wallet.iter().any(|v| v.as_str() == Some("SET_TO")));
+        assert_eq!(schema["EntityId"]["type"].as_str(), Some("string"));
         assert_eq!(
-            schema["SummaryWallet"]["properties"]["amount_picos"]["type"].as_str(),
-            Some("string")
+            schema["RecordDetail"]["properties"]["schema_version"]["const"].as_i64(),
+            Some(1)
         );
         assert_eq!(
-            schema["SummaryFx"]["properties"]["rate_numerator"]["anyOf"][0]["type"].as_str(),
-            Some("string")
-        );
-        let artifact = schema["TargetRequestArtifact"]["properties"]["artifact_kind"]["enum"]
-            .as_sequence()
-            .unwrap();
-        assert_eq!(artifact.len(), 4);
-        assert!(
-            artifact
-                .iter()
-                .any(|v| v.as_str() == Some("DOWNSTREAM_RESPONSE"))
-        );
-        let scenes = schema["SummaryModel"]["properties"]["billing_scene"]["anyOf"][0]["enum"]
-            .as_sequence()
-            .unwrap();
-        assert_eq!(scenes.len(), cyder_domain::model::BillingScene::ALL.len());
-        assert!(
-            schema["Actor"]["properties"]["identity"]["properties"]
-                .as_mapping()
+            schema["OperationResult"]["enum"]
+                .as_sequence()
                 .unwrap()
-                .len()
-                == 2
+                .len(),
+            4
+        );
+        assert!(schema.get("Stage").is_none());
+        for key in ["phase", "actor_role", "parent_operation_id", "request_id"] {
+            assert!(doc["components"]["parameters"].get(key).is_none());
+        }
+        assert_eq!(
+            schema["BatchItem"]["properties"]["outcome"]["$ref"].as_str(),
+            Some("#/components/schemas/BatchItemOutcome")
         );
     }
 }

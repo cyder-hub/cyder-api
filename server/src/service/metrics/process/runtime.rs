@@ -1338,7 +1338,6 @@ mod tests {
             "cyder_api_supervised_task_state{task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"DEGRADED\"} 1",
             "cyder_api_supervised_task_state{task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"STOPPING\"} 1",
             "cyder_api_supervised_task_state{task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"STOPPED\"} 1",
-            "cyder_api_supervised_task_state{task_id=\"ops_notification_delivery\",policy=\"DEGRADABLE\",state=\"STARTING\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"request_evidence_persistence\",category=\"PANIC\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"request_artifact_reconciler\",category=\"TICK_FAILED\"} 1",
             "cyder_api_supervised_task_failures_total{task_id=\"fx_rate_refresh\",category=\"TICK_FAILED\"} 1",

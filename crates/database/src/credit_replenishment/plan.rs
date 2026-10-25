@@ -1,6 +1,4 @@
 use super::*;
-use crate::operation_audit::mutation::{MutationAudit, append_mutation_audit};
-use cyder_domain::operation_audit::{AuditSummary, OperationKind, OperationTarget};
 
 impl CreditReplenishmentRepository {
     #[cfg(any(test, feature = "test-support"))]
@@ -154,14 +152,7 @@ impl CreditReplenishmentRepository {
         expected_revision: i64,
         now_ms: i64,
     ) -> Result<CreditReplenishmentPlanSnapshot, CreditReplenishmentRepositoryError> {
-        Self::disable_internal(
-            database,
-            account_id,
-            expected_revision,
-            now_ms,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::disable_internal(database, account_id, expected_revision, now_ms).await
     }
 
     pub(crate) async fn disable_internal(
@@ -169,7 +160,6 @@ impl CreditReplenishmentRepository {
         account_id: i64,
         expected_revision: i64,
         now_ms: i64,
-        audit: MutationAudit,
     ) -> Result<CreditReplenishmentPlanSnapshot, CreditReplenishmentRepositoryError> {
         if account_id <= 0 || expected_revision <= 0 || now_ms < 0 {
             return Err(CreditReplenishmentRepositoryError::Validation(
@@ -182,7 +172,7 @@ impl CreditReplenishmentRepository {
                 Box::pin(async move {
                     credit_plan_transaction!(connection as conn, {
                         let _account = lock_account!(conn, backend, account_id);
-                        let user = super::user::lock_user!(conn, backend, account_id);
+                        let _user = super::user::lock_user!(conn, backend, account_id);
                         let _projection = lock_balance_row_for_cycle!(conn, backend, account_id);
                         let (plan, version) = load_plan_rows!(conn, account_id);
                         let mut plan = plan
@@ -238,17 +228,9 @@ impl CreditReplenishmentRepository {
                                 "replenishment plan disable affected no row".to_string(),
                             ));
                         }
-                        audit.require(
-                            OperationKind::UserPlanDisable,
-                            OperationTarget::UserPlan {
-                                user_id: user.id,
-                                id: Some(plan.id),
-                            },
-                            Some(plan.revision),
-                        )?;
-                        audit.require_summary(&AuditSummary::Plan { is_enabled: false })?;
+
                         let result = decode_plan(plan, version)?;
-                        append_mutation_audit!(conn, audit);
+
                         Ok(result)
                     })
                 })

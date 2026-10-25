@@ -1,5 +1,5 @@
-import type { UserOperation } from "../../router/management-permissions.ts";
-import type { ChannelType, BillingScene } from "./index.ts";
+import type { BillingScene, ModelCapability } from "./index.ts";
+
 export const OPERATION_KINDS = [
   "PROVIDER_CREATE",
   "PROVIDER_UPDATE",
@@ -9,19 +9,15 @@ export const OPERATION_KINDS = [
   "PROVIDER_CREDENTIAL_UPDATE",
   "PROVIDER_CREDENTIAL_DELETE",
   "PROVIDER_CREDENTIAL_REVEAL",
-  "PROVIDER_CHECK",
   "MODEL_CREATE",
   "MODEL_UPDATE",
   "MODEL_DELETE",
   "MODEL_BILLING_UPDATE",
   "MODEL_IMPORT",
-  "MODEL_IMPORT_COMMAND",
-  "MODEL_BATCH_COMMAND",
   "MODEL_BATCH_UPDATE",
   "LOGICAL_MODEL_CREATE",
   "LOGICAL_MODEL_UPDATE",
   "LOGICAL_MODEL_DELETE",
-  "REQUEST_PATCH_APPLY_COMMAND",
   "REQUEST_PATCH_CREATE",
   "REQUEST_PATCH_REPLACE",
   "REQUEST_PATCH_DELETE",
@@ -37,19 +33,11 @@ export const OPERATION_KINDS = [
   "PRICING_ADJUSTMENT_DELETE",
   "FX_MANUAL_RECORD",
   "FX_SOURCE_CONFIGURE",
-  "FX_REFRESH",
   "USER_CREATE",
   "USER_UPDATE",
   "USER_PASSWORD_RESET",
   "USER_ROLE_CHANGE",
   "USER_TOTP_CLEAR",
-  "SELF_PASSWORD_CHANGE",
-  "SELF_TOTP_SECRET_ISSUE",
-  "SELF_TOTP_ENROLL",
-  "SELF_TOTP_REPLACE",
-  "SELF_TOTP_DISABLE",
-  "SELF_TOTP_RECOVERY",
-  "SELF_LOGOUT_ALL",
   "USER_GROUP_CREATE",
   "USER_GROUP_UPDATE",
   "USER_GROUP_DELETE",
@@ -64,22 +52,11 @@ export const OPERATION_KINDS = [
   "KEY_POLICY_UPDATE",
   "USER_WALLET_ADJUST",
   "USER_PLAN_REPLACE",
+  "USER_PLAN_ENABLE",
   "USER_PLAN_DISABLE",
-  "ARTIFACT_READ",
-  "DIAGNOSTIC_EXECUTE",
-  "DIAGNOSTIC_SETTINGS_UPDATE",
-  "STATISTICS_RECONCILE",
-  "STATISTICS_REPAIR",
-  "COST_RECONCILE",
-  "COST_USD_BACKFILL",
-  "NOTIFICATION_SETTINGS_UPDATE",
-  "NOTIFICATION_TEST",
-  "OPERATIONS_EVENT_SILENCE",
-  "OPERATIONS_EVENT_UNSILENCE",
-  "OPERATIONS_EVENT_RESEND",
+  "DIAGNOSTIC_SETTINGS_UPDATE"
 ] as const;
 export type OperationKind = (typeof OPERATION_KINDS)[number];
-
 export const TARGET_KINDS = [
   "PROVIDER",
   "PROVIDER_CREDENTIAL",
@@ -98,106 +75,94 @@ export const TARGET_KINDS = [
   "GROUP_POLICY",
   "KEY_POLICY",
   "DIAGNOSTIC_SETTINGS",
-  "DIAGNOSTICS",
-  "REQUEST_ARTIFACT",
-  "STATISTICS",
-  "MODEL_BATCH",
-  "COST_ANALYSIS",
-  "NOTIFICATION_SETTINGS",
-  "OPERATIONS_EVENT",
+  "MODEL_BATCH"
 ] as const;
 export type TargetKind = (typeof TARGET_KINDS)[number];
 
-export const OPERATION_PHASES = [
-  "STARTED",
-  "COMMITTED",
-  "RUNTIME_SYNCHRONIZED",
-  "COMMITTED_SYNC_FAILED",
-  "ACCESS_AUTHORIZED",
-  "READ_STARTED",
-  "READ_COMPLETED",
-  "READ_INTERRUPTED",
-  "SUCCEEDED",
-  "FAILED",
-  "DENIED",
-  "UNKNOWN",
-] as const;
-export type OperationPhase = (typeof OPERATION_PHASES)[number];
-
-export const OPERATION_RESULTS = [
-  "ACCEPTED",
-  "COMMITTED",
-  "COMPLETED",
-  "AUTHORIZED",
-  "INTERRUPTED",
-  "CONFLICT",
-  "INVALID_INPUT",
-  "NOT_FOUND",
-  "FORBIDDEN",
-  "STORAGE_UNAVAILABLE",
-  "RUNTIME_SYNC_FAILED",
-  "TRANSPORT_FAILED",
-  "TIMED_OUT",
-  "CANCELLED",
-  "UNKNOWN",
-] as const;
+export type AuditEntityId = string;
+export function isAuditEntityId(value: unknown): value is AuditEntityId {
+  return typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
+export const OPERATION_RESULTS = ["SUCCESS", "PARTIAL", "FAILED", "UNKNOWN"] as const;
 export type OperationResult = (typeof OPERATION_RESULTS)[number];
-
-export type OperationTarget =
-  | { kind: "UNRESOLVED"; target_kind: TargetKind; requested_id: number | null }
-  | { kind: "PROVIDER" | "LOGICAL_MODEL" | "RATE_CARD" | "PRICING_SCHEDULE" | "USER" | "USER_GROUP" | "OPERATIONS_EVENT"; id: number }
-  | { kind: "PROVIDER_CREDENTIAL" | "PHYSICAL_MODEL"; provider_id: number; id: number }
-  | { kind: "REQUEST_PATCH"; provider_id: number; model_id: number | null; id: number }
-  | { kind: "PRICING_ADJUSTMENT"; model_id: number; id: number }
-  | { kind: "USER_KEY"; user_id: number; id: number }
-  | { kind: "USER_WALLET" | "USER_PLAN"; user_id: number; id?: number }
-  | { kind: "DIAGNOSTICS"; provider_id: number; model_id: number }
-  | { kind: "REQUEST_ARTIFACT"; request_id: string; artifact_kind: "DOWNSTREAM_REQUEST" | "UPSTREAM_REQUEST" | "UPSTREAM_RESPONSE" | "DOWNSTREAM_RESPONSE" }
-  | { kind: "FX" | "GROUP_POLICY" | "KEY_POLICY" | "DIAGNOSTIC_SETTINGS" | "STATISTICS" | "MODEL_BATCH" | "COST_ANALYSIS" | "NOTIFICATION_SETTINGS" };
-
-export type OperationSummary =
-  | { kind: "ATTEMPT" | "ACCESS" | "EXECUTION" }
-  | { kind: "BATCH"; item_count: number }
-  | { kind: "PROVIDER"; is_enabled: boolean | null; channel: ChannelType | null; credential_changed: boolean; balance_config_changed: boolean }
-  | { kind: "MODEL"; is_enabled: boolean | null; billing_changed: boolean; public_names_changed: boolean; billing_scene: BillingScene | null; billing_profile_id: number | null }
-  | { kind: "PATCH"; rule_count: number; public_name_count: number }
-  | { kind: "PRICING"; version_id: number | null; factor_ppm: number | null; currency: string | null; effective_from: number | null }
-  | { kind: "FX"; base_currency: string | null; quote_currency: string | null; rate_numerator: string | null; rate_denominator: string | null; automatic_enabled: boolean | null }
-  | { kind: "USER"; is_enabled: boolean | null; role: "admin" | "manager" | "user" | null; limits_changed: boolean; credential_revision: number | null }
-  | { kind: "SECURITY"; password_changed: boolean; totp_changed: boolean; sessions_invalidated: boolean; credential_revision: number | null }
-  | { kind: "KEY"; is_enabled: boolean | null; credential_changed: boolean }
-  | { kind: "WALLET"; operation_id: string; operation: "ADD" | "DEDUCT" | "SET_TO"; requested_amount_picos: string; amount_picos: string; currency: string }
-  | { kind: "PLAN"; is_enabled: boolean }
-  | { kind: "GROUP"; member_count: number; rule_count: number }
-  | { kind: "GROUP_POLICY"; default_group_id: number | null }
-  | { kind: "KEY_POLICY"; max_keys: number }
-  | { kind: "DIAGNOSTIC_SETTINGS"; consumer_key_id: number | null }
-  | { kind: "NOTIFICATION_SETTINGS"; webhook_enabled: boolean; email_enabled: boolean; secret_changed: boolean }
-  | { kind: "EVENT"; silence_until: number | null };
-
-export interface OperationStage {
-  operation_id: number; sequence: number; phase: OperationPhase; result: OperationResult;
-  occurred_at: number; request_id: string | null;
+export const ITEM_OUTCOMES = ["APPLIED", "NOOP", "FAILED", "UNKNOWN"] as const;
+export const FAILURE_REASONS = ["CONFLICT", "NOT_FOUND", "BUSINESS_REJECTED", "DATABASE_FAILURE", "EXECUTION_FAILED", "CANCELLED_BEFORE_EXECUTION"] as const;
+export type FailureReason = (typeof FAILURE_REASONS)[number];
+export const UNKNOWN_REASONS = ["COMMIT_UNCONFIRMED", "COMPLETION_LOST", "RESULT_UNAVAILABLE"] as const;
+export type UnknownReason = (typeof UNKNOWN_REASONS)[number];
+export const POST_COMMIT_FAILURES = ["CACHE_SYNCHRONIZATION_FAILED", "RESULT_READ_FAILED"] as const;
+export type PostCommitFailure = (typeof POST_COMMIT_FAILURES)[number];
+export interface OperationTarget { kind: TargetKind; id: AuditEntityId | null }
+export interface ValueChange<T> { before: T; after: T }
+interface FieldValues {
+  NAME: string | null; NICKNAME: string | null; PROVIDER_KEY: string | null; PUBLIC_NAME: string | null; PATCH_SUFFIX: string | null;
+  ENABLED: boolean | null; ROLE: "admin" | "manager" | "user" | null;
+  ADMISSION_RPM: number | null; ADMISSION_CONCURRENCY: number | null; KEY_EXPIRES_AT: number | null;
+  DEFAULT_GROUP: AuditEntityId | null; MAX_KEYS: number | null; DIAGNOSTIC_CONSUMER_KEY: AuditEntityId | null;
+  FX_AUTOMATIC_ENABLED: boolean | null; GROUP_DEFAULT_ACTION: "ALLOW" | "DENY" | null;
+  ADJUSTMENT_FACTOR_PPM: number | null; STARTS_AT: number | null; ENDS_AT: number | null;
+}
+export type FieldChange = { [K in keyof FieldValues]: { field: K; change: ValueChange<FieldValues[K]> } }[keyof FieldValues] | { field: "DESCRIPTION_EDITED" };
+export interface SetChange<T> { added: T[]; removed: T[] }
+export interface GroupRule { effect: "ALLOW" | "DENY"; target: OperationTarget }
+export type SetFieldChange =
+  | { field: "MODEL_CAPABILITIES"; change: SetChange<ModelCapability> }
+  | { field: "USER_GROUPS"; change: SetChange<AuditEntityId> }
+  | { field: "GROUP_RULES"; change: SetChange<GroupRule> };
+export type VersionKind =
+  | { kind: "PROVIDER" | "PHYSICAL_MODEL" | "LOGICAL_MODEL" | "REQUEST_PATCH" | "RATE_CARD" | "PRICING_SCHEDULE" | "USER_PLAN" }
+  | { kind: "MODEL_BILLING_PROFILE"; scene: BillingScene };
+export type VersionReference =
+  | { change: "ADVANCED"; version_kind: VersionKind; before: AuditEntityId | null; after: AuditEntityId }
+  | { change: "RETAINED"; version_kind: VersionKind; id: AuditEntityId };
+export type FinancialReference =
+  | { kind: "WALLET_ADJUSTMENT"; adjustment_receipt_id: string; transaction_id: AuditEntityId | null }
+  | { kind: "MANUAL_FX"; fact_id: AuditEntityId }
+  | { kind: "PLAN_GRANT"; cycle_id: AuditEntityId; transaction_id: AuditEntityId | null };
+export const LIFECYCLE_CHANGES = ["CREATED", "DELETED", "REVOKED", "ARCHIVED", "STOPPED", "VERSION_CANCELLED", "SESSIONS_INVALIDATED"] as const;
+export const SECRET_FIELDS = ["PROVIDER_CREDENTIAL", "USER_PASSWORD", "USER_TOTP", "USER_KEY"] as const;
+export const SECRET_ACTIONS = ["SET", "REPLACED", "CLEARED"] as const;
+export interface Changes {
+  owner?: { kind: "PROVIDER" | "PHYSICAL_MODEL" | "USER"; id: AuditEntityId };
+  fields?: FieldChange[]; sets?: SetFieldChange[]; versions?: VersionReference[];
+  lifecycle?: Array<(typeof LIFECYCLE_CHANGES)[number]>;
+  secrets?: Array<{ field: (typeof SECRET_FIELDS)[number]; action: (typeof SECRET_ACTIONS)[number] }>;
+  financial?: FinancialReference[];
+}
+export type BatchItemOutcome =
+  | { outcome: "APPLIED"; changes: Changes; post_commit_failure?: PostCommitFailure }
+  | { outcome: "NOOP" }
+  | { outcome: "FAILED"; reason: FailureReason }
+  | { outcome: "UNKNOWN"; reason: UnknownReason; known_changes?: Changes };
+export interface BatchItem { target: OperationTarget; unresolved_public_name?: string; outcome: BatchItemOutcome }
+export interface BatchCounts { modified: number; noop: number; failed: number; unknown: number }
+export type RecordContent =
+  | { kind: "APPLIED"; changes: Changes; post_commit_failure?: PostCommitFailure }
+  | { kind: "FAILED"; reason: FailureReason }
+  | { kind: "UNKNOWN"; reason: UnknownReason; known_changes?: Changes }
+  | { kind: "SECRET_RELEASED" }
+  | { kind: "BATCH"; items: BatchItem[] };
+export type AssociationReference =
+  | { kind: "ROOT" | "RELATED" }
+  | { kind: "VERSION"; version_kind: VersionKind; id: AuditEntityId }
+  | FinancialReference;
+export interface OperationAssociation {
+  target: OperationTarget; reference: AssociationReference; name: string | null; available: boolean; href: string | null;
 }
 export interface OperationAuditItem {
-  id: number;
-  actor: { identity: { user_id: number; username: string }; role: "admin" | "manager" };
-  kind: OperationKind; permission: UserOperation;
-  boundary: "DATABASE_MUTATION" | "SENSITIVE_ACCESS" | "EXTERNAL_COMMAND";
-  target: OperationTarget; summary: OperationSummary; occurred_at: number; revision: number | null;
-  links: { parent_operation_id: number | null; request_id: string | null };
-  schema_version: 1; denied: boolean; stages: OperationStage[];
+  id: AuditEntityId; occurred_at: number; actor_user_id: AuditEntityId; actor_username: string | null;
+  operation_kind: OperationKind; result: OperationResult; target_kind: TargetKind; target_id: AuditEntityId | null;
+  target: OperationAssociation; batch_counts: BatchCounts | null; post_commit_failure_count: number;
 }
 export interface OperationAuditPage { items: OperationAuditItem[]; total: number; next_cursor: string | null }
-export interface OperationAuditDetail { record: OperationAuditItem; children_count: number }
+export interface OperationAuditDetail { record: OperationAuditItem & { detail_json: { schema_version: 1; content: RecordContent } }; associations: OperationAssociation[] }
 export interface OperationAuditOptions {
-  actors: Array<{ user_id: number; username: string }>; actors_truncated: boolean;
-  targets: Array<{ value: string; target: OperationTarget }>; targets_truncated: boolean;
-  kinds: OperationKind[]; phases: OperationPhase[]; results: OperationResult[];
+  actors: Array<{ user_id: AuditEntityId; username: string | null }>; actors_truncated: boolean;
+  targets: Array<{ value: string; target: OperationTarget; association: OperationAssociation }>; targets_truncated: boolean;
+  kinds: OperationKind[]; results: OperationResult[];
 }
 export interface OperationAuditFilters {
-  from_ms?: number; to_ms?: number; actor_user_id?: number; kind?: OperationKind;
-  target_kind?: TargetKind; target?: string; phase?: OperationPhase; result?: OperationResult;
-  parent_operation_id?: number; request_id?: string;
+  from_ms?: number; to_ms?: number; actor_user_id?: AuditEntityId; kind?: OperationKind;
+  target_kind?: TargetKind; target?: string; result?: OperationResult;
 }
 export interface OperationAuditQuery extends OperationAuditFilters { limit?: number; cursor?: string }

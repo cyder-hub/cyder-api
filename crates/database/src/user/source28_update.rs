@@ -11,15 +11,7 @@ impl Source28UserRepository {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(
-            database,
-            user_id,
-            expected_revision,
-            now,
-            draft,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
+        Self::update_internal(database, user_id, expected_revision, now, draft).await
     }
 
     /// Use for production disable operations so the policy write, credential
@@ -32,34 +24,7 @@ impl Source28UserRepository {
         now: i64,
         draft: UserUpdateDraft,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(
-            database,
-            user_id,
-            expected_revision,
-            now,
-            draft,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn update_authenticated_audited(
-        database: &DatabaseRuntime,
-        user_id: i64,
-        expected_revision: i64,
-        now: i64,
-        draft: UserUpdateDraft,
-        audit: DatabaseMutationAudit,
-    ) -> Result<UserUpdateResult, UserRepositoryError> {
-        Self::update_internal(
-            database,
-            user_id,
-            expected_revision,
-            now,
-            draft,
-            MutationAudit::Required(audit),
-        )
-        .await
+        Self::update_internal(database, user_id, expected_revision, now, draft).await
     }
 
     pub(crate) async fn update_internal(
@@ -68,7 +33,6 @@ impl Source28UserRepository {
         expected_revision: i64,
         now_ms: i64,
         draft: UserUpdateDraft,
-        audit: MutationAudit,
     ) -> Result<UserUpdateResult, UserRepositoryError> {
         if user_id <= 0 {
             return Err(UserError::InvalidId.into());
@@ -115,10 +79,9 @@ impl Source28UserRepository {
                     diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason='user-disabled' WHERE user_id=$2 AND revoked_at IS NULL")
                         .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(state.id), &mut *conn).await?;
                 }
-                audit.require(OperationKind::UserUpdate, OperationTarget::User { id: state.id }, Some(state.revision))?;
-                audit.require_summary(&AuditSummary::User { is_enabled: Some(state.is_enabled), role: None,
-                    limits_changed: prior_policy.governance() != policy.governance(), credential_revision: None })?;
-                append_mutation_audit!(conn, audit);
+
+
+
                 Ok(UserUpdateResult { user: next, admission_policy: policy, changed: true, reenabled })
             })
         })).await

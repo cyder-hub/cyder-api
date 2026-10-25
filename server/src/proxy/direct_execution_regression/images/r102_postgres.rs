@@ -20,15 +20,15 @@ fn registered_versions(database: &TestDatabase) -> Vec<String> {
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test; run sequentially"]
-async fn postgres17_current29_metered_image_dispatch_persists_one_v22_graph_and_one_debit() {
+#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase2_test; run sequentially"]
+async fn postgres17_current30_metered_image_dispatch_persists_one_v23_graph_and_one_debit() {
     let database_url = std::env::var("CYDER_TEST_POSTGRES_URL").expect(
         "CYDER_TEST_POSTGRES_URL must point to the dedicated loopback PostgreSQL 17 database",
     );
-    TestDatabase::validate_phase1_postgres_url(&database_url).unwrap();
+    cyder_database::test_support::phase2_source28_postgres::validate_url(&database_url).unwrap();
     TestDatabase::reset_dedicated_postgres17_schema(
         &database_url,
-        "cyder_database_refactor_phase1_test",
+        "cyder_database_refactor_phase2_test",
         "postgres",
     );
     let upstream = MockUpstream::spawn(
@@ -81,7 +81,7 @@ async fn postgres17_current29_metered_image_dispatch_persists_one_v22_graph_and_
     }
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v22(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let request =
@@ -89,7 +89,7 @@ async fn postgres17_current29_metered_image_dispatch_persists_one_v22_graph_and_
             .await
             .expect("persisted PostgreSQL request");
     let data = &request.summary.data;
-    assert_eq!(data.record_format_version, 22);
+    assert_eq!(data.record_format_version, 23);
     assert_eq!(data.wallet_settlement_status, "SETTLED");
     assert_eq!(data.pricing_status, "RATED");
     assert_eq!(data.cost_status, "RATED");

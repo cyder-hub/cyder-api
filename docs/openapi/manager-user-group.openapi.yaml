@@ -20,11 +20,10 @@ x-cyder-default-cache-control: no-store
 x-cyder-authorization: Current User/session/epoch must be valid and role must be admin or manager. Account, wallet, admission-limit and Key governance remain admin-only.
 x-cyder-roles: [admin, manager]
 x-cyder-operation-audit:
-  actor: current verified admin or manager session and fixed GroupManagement route permission
-  transaction: group/rule, default-group and membership writes append COMMITTED in the same policy transaction
-  revisions: group commands retain their group revision; default commands retain the setting value revision; membership deltas have no global revision CAS
-  ownership: existing access fence publishes only the committed snapshot; caller cancellation retains the accepted command owner
-  secrecy: counts and stable IDs only; no names, descriptions, credentials or full rule DTOs
+  actor: Current verified admin or manager with fixed GroupManagement permission.
+  result: Group/rule/default/membership changes attempt one independent best-effort result after the actual business result, including actual set differences and clearing a deleted default.
+  ownership: Original policy transaction, access fence and accepted command ownership remain. Logging cannot block publication or roll back changes.
+  privacy: Current permissions filter reads; manager membership associations use only the minimal User selector and never grant User or Key detail access. No Secret or full rule DTO.
 paths:
   /api/admin/user-groups/users:
     get:

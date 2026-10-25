@@ -1,5 +1,4 @@
 import type { RuntimeStateBackendStatus } from "./shared";
-import type { TransformDiagnosticsSummary } from "./records";
 
 export type SupervisedTaskId =
   | "request_evidence_persistence"
@@ -11,8 +10,6 @@ export type SupervisedTaskId =
   | "credit_replenishment"
   | "credit_runtime_reconciliation"
   | "manager_session_cleanup"
-  | "ops_event_evaluation"
-  | "ops_notification_delivery"
   | "performance_log_writer";
 export type SupervisedTaskPolicy = "CRITICAL" | "DEGRADABLE";
 export type SupervisedTaskState = "DISABLED" | "STARTING" | "RUNNING" | "DEGRADED" | "FAILED" | "STOPPING" | "STOPPED";
@@ -88,7 +85,6 @@ export interface DashboardResponse {
   today: RequestStat;
   provider_runtime: ProviderRuntimeMetric[];
   runtime_state_backend: RuntimeStateBackendStatus;
-  transform_diagnostics: TransformDiagnosticsSummary;
   task_supervision: TaskSupervision;
   generated_at: number;
 }

@@ -12,9 +12,6 @@ use thiserror::Error;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::self_security::SelfSecurityIdentity;
-use cyder_domain::operation_audit::OperationKind;
-
 use super::{
     AuthService, PasswordAuthenticatedUser, PasswordLoginError, UserMeView, UserReauthEvidence,
     UserReauthScope,
@@ -485,31 +482,16 @@ impl AuthService {
         if !approval.matches(&context, UserReauthScope::LogoutAll, (self.now)()) {
             return Err(UserSessionError::Forbidden);
         }
-        let identity = SelfSecurityIdentity::from_context(&context, OperationKind::SelfLogoutAll)?;
-        let source = identity.prepare(
-            &self.operation_audit,
-            OperationKind::SelfLogoutAll,
-            None,
-            false,
-            false,
-        )?;
-        let revoked = self
-            .personal_repository_result(
-                &identity,
-                OperationKind::SelfLogoutAll,
-                UserSessionRepository::revoke_self_sessions(
-                    &self.database,
-                    context.user_id,
-                    context.session_id,
-                    context.credential_epoch,
-                    self.database_time_ms()?,
-                    source.clone(),
-                )
-                .await,
-            )
-            .await
-            .map_err(map_session_error)?;
-        self.personal_security_synchronized(&source).await;
+        let revoked = UserSessionRepository::revoke_self_sessions(
+            &self.database,
+            context.user_id,
+            context.session_id,
+            context.credential_epoch,
+            self.database_time_ms()?,
+        )
+        .await
+        .map_err(map_session_error)?;
+
         Ok(revoked)
     }
 
@@ -596,37 +578,21 @@ impl AuthService {
         let (idle, absolute) = self.session_times(now_ms)?;
         let new_epoch = Uuid::new_v4().to_string();
         let new_session = self.new_session(idle, absolute);
-        let identity =
-            SelfSecurityIdentity::from_context(&context, OperationKind::SelfPasswordChange)?;
-        let source = identity.prepare(
-            &self.operation_audit,
-            OperationKind::SelfPasswordChange,
-            Some(current.credential_revision().saturating_add(1)),
-            true,
-            false,
-        )?;
-        let changed = self
-            .personal_repository_result(
-                &identity,
-                OperationKind::SelfPasswordChange,
-                UserAuthRepository::change_own_password_with_audit_source(
-                    &self.database,
-                    context.user_id,
-                    context.session_id,
-                    current.credential_revision(),
-                    new_verifier.to_string(),
-                    new_epoch,
-                    now_ms,
-                    new_session,
-                    source.clone(),
-                )
-                .await,
-            )
-            .await
-            .map_err(map_credential_error)?;
+        let changed = UserAuthRepository::change_own_password(
+            &self.database,
+            context.user_id,
+            context.session_id,
+            current.credential_revision(),
+            new_verifier.to_string(),
+            new_epoch,
+            now_ms,
+            new_session,
+        )
+        .await
+        .map_err(map_credential_error)?;
         self.invalidate_replaced_approvals(context.user_id, &context.credential_epoch);
         self.invalidate_replaced_totp_challenges(context.user_id, &context.credential_epoch);
-        self.personal_security_synchronized(&source).await;
+
         let session =
             UserSessionRepository::get_owned(&self.database, context.user_id, changed.session_id)
                 .await

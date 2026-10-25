@@ -1,4 +1,4 @@
-import { REQUEST_ERROR_CODES } from "../../../services/types/records.ts";
+import { REQUEST_ERROR_CODES, REQUEST_TRANSFORM_STATUSES } from "../../../services/types/records.ts";
 import { parsePicoAmount } from "../../rate-card/composables/rateCardNumbers.ts";
 import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from "vue-router";
 import type {
@@ -24,6 +24,8 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   view: "ALL", grouping: "ALL", group_kind: "ALL", group_id: "", primary_model_id: "",
   response_mode: "ALL", source: "ALL", failure_category: "ALL",
   request_source: "ALL",
+  request_transform_status: "ALL",
+  response_transform_status: "ALL",
   request_id: "",
   client_request_id: "",
   user_id: "",
@@ -110,6 +112,8 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   view: "view", grouping: "grouping", group_kind: "group_kind", group_id: "group_id", primary_model_id: "primary_model_id",
   response_mode: "response_mode", source: "source", failure_category: "failure_category",
   request_source: "request_source",
+  request_transform_status: "request_transform_status",
+  response_transform_status: "response_transform_status",
   request_id: "filter_request_id",
   client_request_id: "client_request_id",
   user_id: "user_id",
@@ -208,6 +212,8 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       source: enumValue(text("source"), new Set(OPERATIONS_TRAFFIC_SOURCES)),
       failure_category: enumValue(text("failure_category"), new Set(OPERATIONS_FAILURE_CATEGORIES)),
       request_source: enumValue(text("request_source"), REQUEST_SOURCES),
+      request_transform_status: enumValue(text("request_transform_status"), new Set(REQUEST_TRANSFORM_STATUSES)),
+      response_transform_status: enumValue(text("response_transform_status"), new Set(REQUEST_TRANSFORM_STATUSES)),
       request_id: text("request_id").trim(),
       client_request_id: text("client_request_id").trim(),
       user_id: historicalKeyId(text("user_id")),
@@ -311,6 +317,8 @@ export function buildRecordListParams(
     group_id: historicalKeyId(filters.group_id) || undefined, primary_model_id: historicalKeyId(filters.primary_model_id) || undefined,
     response_mode: selected(filters.response_mode), source: selected(filters.source), failure_category: selected(filters.failure_category),
     request_source: selected(filters.request_source),
+    request_transform_status: selected(filters.request_transform_status),
+    response_transform_status: selected(filters.response_transform_status),
     request_id: filters.request_id || undefined,
     client_request_id: filters.client_request_id || undefined,
     user_id: identityParam(filters.user_id),

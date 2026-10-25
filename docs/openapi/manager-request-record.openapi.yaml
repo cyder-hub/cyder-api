@@ -1,13 +1,12 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
-  version: 2.0.0-record-format22
-  description: Current29 format-22 saved summaries and closed detail/billing facts. Identities and money use exact decimal strings. Primary/tool prices, adjustments and USD amounts are saved evidence. The independently persisted SensitiveContentSummaryV1 adjunct remains unchanged.
-x-cyder-sensitive-access-audit:
-  scope: Only saved Artifact content/download; metadata/list reads remain ordinary reads. Current admin/manager OperationsRead authorization is required.
-  barrier: After record/Artifact existence and request encoding/range validation, READ_STARTED with only typed request ID and Artifact kind must persist before opening the object or releasing its first byte. Failure returns HTTP 503/code 1312 with no saved body.
-  completion: READ_COMPLETED records only complete server-side byte production after integrity verification and Artifact lifecycle writeback. For PARTIAL captures this describes only the saved bytes; it does not change the capture outcome or prove original upstream completeness, client receipt or human reading. Early response drop, HEAD without body consumption, open/read/integrity/writeback errors yield READ_INTERRUPTED; failed terminal append leaves READ_STARTED.
-  storage: Audit contains no body copy, Secret, header, object key, hash or free-form error. Existing gzip-only negotiation, bounded reader, no-store/nosniff and range rejection apply.
+  version: 3.0.0-record-format23
+  description: Current30 saved format22/23 summaries and closed detail/billing facts; independent safe conversion diagnostics. Identities and money use exact decimal strings. Primary/tool prices, adjustments and USD amounts are saved evidence. The independently persisted SensitiveContentSummaryV1 adjunct remains unchanged.
+x-cyder-artifact-content-access:
+  authorization: Current admin/manager OperationsRead authorization, persisted record/Artifact existence and encoding/range validation precede object access. Ordinary Users cannot use management routes.
+  integrity: Existing gzip negotiation, bounded reader, complete saved-byte integrity verification and Artifact lifecycle writeback remain required; no-store/nosniff and range rejection apply.
+  operation-records: Artifact reads have no operation-log prerequisite or audit stage; logging availability cannot block authorized byte release. No body copy or Secret is placed in an operation record.
 servers:
   - url: /
 security:
@@ -34,7 +33,7 @@ paths:
     get:
       operationId: listRequestRecords
       description: >-
-        Lists request-cardinal projections from format-22 evidence. All predicates, including the selected saved USD amount and actual adjustment, apply before pagination. Unknown or retired parameters return HTTP 400. Supplying page, page_size, or snapshot_at selects
+        Lists request-cardinal projections from retained format22 and current format23 evidence. All predicates, including the selected saved USD amount and actual adjustment, apply before pagination. Unknown or retired parameters return HTTP 400. Supplying page, page_size, or snapshot_at selects
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
@@ -50,6 +49,8 @@ paths:
         - { name: source, in: query, schema: { type: string, enum: [TRAFFIC, FORMAL_DIAGNOSTIC, UNKNOWN] }, description: 'Frozen evidence traffic source; unknown retained history remains distinct.' }
         - { name: failure_category, in: query, schema: { type: string, enum: [IDENTITY, AUTHORIZATION, USER_RATE_LIMIT, USER_CONCURRENCY, USER_QUOTA, BALANCE, REQUEST, CONFIGURATION, TRANSFORM, NETWORK, UPSTREAM_AUTHENTICATION, UPSTREAM_RATE_LIMIT, UPSTREAM_TIMEOUT, UPSTREAM_INCOMPLETE_RESPONSE, UPSTREAM_SERVICE, UPSTREAM_REQUEST, UPSTREAM_UNEXPECTED_STATUS, CANCELLED, PERSISTENCE, CAPACITY, DOWNSTREAM_SEND, SENSITIVE_CONTENT, GATEWAY, UNKNOWN] }, description: 'Closed safe parent failure category shared with operations statistics.' }
         - { name: request_source, in: query, schema: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] } }
+        - { name: request_transform_status, in: query, schema: { $ref: "#/components/schemas/RequestTransformStatus" } }
+        - { name: response_transform_status, in: query, schema: { $ref: "#/components/schemas/RequestTransformStatus" } }
         - { name: request_id, in: query, schema: { type: string, format: uuid } }
         - { name: client_request_id, in: query, schema: { type: string } }
         - { name: user_id, in: query, schema: { type: integer, format: int64, minimum: 1 } }
@@ -172,7 +173,7 @@ components:
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/CostFactEnvelope" } } }
     DiagnosticFactsSuccess:
-      description: Current flattened diagnostic timeline, whose diagnostic schema remains 17.
+      description: Saved independent request/response conversion states and safe events, with explicit collection availability. Billing is not loaded or returned.
       headers: { Cache-Control: { $ref: "#/components/headers/NoStore" } }
       content: { application/json: { schema: { $ref: "#/components/schemas/DiagnosticFactsEnvelope" } } }
     ArtifactListSuccess:
@@ -190,7 +191,7 @@ components:
     RequestSummary:
       type: object
       additionalProperties: false
-      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source, diagnostic_entry_kind, diagnostic_case_id, diagnostic_template_version, diagnostic_step_ordinal]
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, request_transform_status, response_transform_status, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source]
       properties:
         record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
@@ -272,7 +273,9 @@ components:
         received_at: { type: integer }
         persisted_at: { type: integer }
         total_duration_ms: { type: integer }
-        record_format_version: { type: integer, const: 22 }
+        record_format_version: { type: integer, enum: [22, 23] }
+        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
         upstream_request_sent_after_ms:
           anyOf:
             - { type: "null" }
@@ -474,22 +477,6 @@ components:
             - { type: "null" }
             - { type: string }
         request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
-        diagnostic_entry_kind:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        diagnostic_case_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        diagnostic_template_version:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
-        diagnostic_step_ordinal:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
     DownstreamProtocol:
       type: string
       enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -539,7 +526,7 @@ components:
     RequestRecordDetail:
       type: object
       additionalProperties: false
-      required: [detail, billing, pricing, tool_pricing, sensitive_content, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source, diagnostic_entry_kind, diagnostic_case_id, diagnostic_template_version, diagnostic_step_ordinal]
+      required: [detail, billing, pricing, tool_pricing, sensitive_content, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, request_transform_status, response_transform_status, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source]
       properties:
         detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
         billing: { $ref: "#/components/schemas/RequestBilling" }
@@ -632,7 +619,9 @@ components:
         received_at: { type: integer }
         persisted_at: { type: integer }
         total_duration_ms: { type: integer }
-        record_format_version: { type: integer, const: 22 }
+        record_format_version: { type: integer, enum: [22, 23] }
+        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
         upstream_request_sent_after_ms:
           anyOf:
             - { type: "null" }
@@ -834,22 +823,6 @@ components:
             - { type: "null" }
             - { type: string }
         request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
-        diagnostic_entry_kind:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        diagnostic_case_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        diagnostic_template_version:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
-        diagnostic_step_ordinal:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
     RequestTerminalDetail:
       type: object
       additionalProperties: false
@@ -1123,9 +1096,9 @@ components:
     DiagnosticFacts:
       type: object
       additionalProperties: false
-      required: [record_format_version, request_id, status, error_code, detail, billing]
+      required: [record_format_version, request_id, request_source, status, error_code, request_transform_status, response_transform_status, detail, transform, sensitive_content]
       properties:
-        record_format_version: { type: integer, const: 22 }
+        record_format_version: { type: integer, enum: [22, 23] }
         request_id: { type: string, format: uuid }
         status: { $ref: "#/components/schemas/RequestRecordStatus" }
         error_code:
@@ -1133,7 +1106,58 @@ components:
             - { type: string, enum: [authentication_error, api_key_disabled_error, api_key_expired_error, invalid_request_error, permission_error, request_body_too_large_error, unsupported_capability_error, request_patch_conflict_error, rate_limit_error, concurrency_limit_error, quota_exhausted_error, credit_balance_exhausted, service_unavailable, configuration_restart_required, client_cancelled_error, gateway_shutdown_error, server_error, protocol_transform_error, provider_configuration_error, downstream_send_error, upstream_invalid_request_error, upstream_authentication_error, upstream_rate_limit_error, upstream_payload_too_large_error, upstream_timeout_error, upstream_service_error, upstream_unexpected_status_error, upstream_connect_error, upstream_request_error, upstream_response_error, image_capacity_unavailable, SENSITIVE_CONTENT_BLOCKED, SENSITIVE_CONTENT_RULE_CONFLICT, SENSITIVE_CONTENT_REPLACEMENT_COLLISION, SENSITIVE_CONTENT_LIMIT_EXCEEDED, SENSITIVE_CONTENT_POLICY_UNAVAILABLE, SENSITIVE_CONTENT_BUSY, SENSITIVE_CONTENT_PROCESSING_FAILED] }
             - { type: "null" }
         detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
-        billing: { $ref: "#/components/schemas/RequestBilling" }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        transform:
+          type: object
+          additionalProperties: false
+          required: [request, response]
+          properties:
+            request: { $ref: "#/components/schemas/TransformDiagnosticSide" }
+            response: { $ref: "#/components/schemas/TransformDiagnosticSide" }
+        sensitive_content:
+          anyOf:
+            - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
+            - { type: "null" }
+    RequestTransformStatus:
+      type: string
+      enum: [NOT_EXECUTED, PASSTHROUGH, CONVERTED, LOSSY, REJECTED, ERROR, UNKNOWN]
+    TransformDiagnosticSide:
+      type: object
+      additionalProperties: false
+      required: [availability, unavailable_reason, events]
+      properties:
+        availability: { type: string, enum: [HISTORICAL_NOT_COLLECTED, COMPLETE, PARTIAL, UNAVAILABLE] }
+        unavailable_reason:
+          anyOf:
+            - { type: "null" }
+            - { type: string, enum: [COLLECTION_FAILED, OBSERVATION_FAILED, ENCODING_FAILED, MISSING_SAVED_DIAGNOSTIC, INVALID_SAVED_DIAGNOSTIC] }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/TransformDiagnosticEvent" }
+    TransformDiagnosticEvent:
+      type: object
+      additionalProperties: false
+      required: [phase, semantic_object, action, reason_code, impact, occurrence_count, parameters]
+      properties:
+        phase: { type: string, enum: [REQUEST_DECODE, REQUEST_ENCODE, RESPONSE_OBSERVE, RESPONSE_DECODE, RESPONSE_ENCODE, STREAM_DECODE, STREAM_ENCODE] }
+        semantic_object: { type: string, enum: [REQUEST_ENVELOPE, RESPONSE_ENVELOPE, STREAM_FRAME, TOP_K_PARAMETER, TOOL_DEFINITIONS, TOOL_ROLE_MESSAGE, RESPONSES_UNKNOWN_ITEM, TEXT, REFUSAL, IMAGE_URL, IMAGE_DATA, AUDIO_DATA, FILE_URL, FILE_DATA, FILE_ID, EXECUTABLE_CODE, TOOL_CALL, TOOL_RESULT, REASONING_CONTENT, IMAGE_DELTA, TOOL_CALL_DELTA, REASONING_DELTA, BLOB_DELTA, STREAM_ERROR, USAGE, MODEL, ROLE, STRUCTURED_OUTPUT, METADATA, LIFECYCLE] }
+        action: { type: string, enum: [SUPPLEMENT, DROP, APPROXIMATE, MERGE, REJECT, ERROR, OBSERVATION_LIMIT] }
+        reason_code: { type: string, enum: [SAME_WIRE_PASSTHROUGH, POLICY_OVERRIDE, LOSSLESS_CONVERSION, UNSUPPORTED_TOP_K, UNSUPPORTED_TOOL_DEFINITIONS, UNSUPPORTED_TOOL_ROLE_MESSAGE, UNSUPPORTED_TOOL_CALL_DELTA, UNSUPPORTED_REASONING, UNSUPPORTED_BLOB_DELTA, UNSUPPORTED_STRUCTURED_ERROR, UNSUPPORTED_REFUSAL, UNSUPPORTED_CONTENT, UNSUPPORTED_IMAGE_DETAIL, MEDIA_DETAIL_NOT_PORTABLE, MEDIA_FILENAME_NOT_PORTABLE, MEDIA_DATA_URL_PARAMETERS_NOT_PORTABLE, TEXT_DOCUMENT_MIME_NORMALIZED, STRUCTURED_OUTPUT_METADATA_DROPPED, STRUCTURED_OUTPUT_OUTER_METADATA_NOT_PORTABLE, STRUCTURED_OUTPUT_ENVELOPE_NOT_PORTABLE, GEMINI_PROPERTY_ORDERING_DROPPED, UNSUPPORTED_IMAGE_DELTA, UNKNOWN_SEMANTIC_UNIT, DETERMINISTIC_TEXT_DOWNGRADE, OBSERVATION_PARSE_FAILED, SOURCE_DECODE_FAILED, TARGET_ENCODE_FAILED, TARGET_SERIALIZE_FAILED, INVALID_PROTOCOL_SHAPE, DIAGNOSTIC_OVERFLOW, SYNTHETIC_ENVELOPE, SYNTHETIC_ANTHROPIC_MAX_TOKENS, SYNTHETIC_CORRELATION_ID, SYNTHETIC_INDEX, SYSTEM_INSTRUCTION_MERGED, CONSECUTIVE_ROLE_MERGED, TOOL_STRICTNESS_NOT_PORTABLE, PARALLEL_TOOL_POLICY_NOT_PORTABLE, THOUGHT_SIGNATURE_NOT_PORTABLE, THOUGHT_SIGNATURE_REQUIRED, TOOL_CORRELATION_SEED_REQUIRED, REASONING_EFFORT_CLAMPED_TO_HIGH, NO_SEMANTIC_OUTPUT, UPSTREAM_USAGE_MISSING, UPSTREAM_APPLICATION_FAILED, ILLEGAL_UPSTREAM_TERMINAL, UNKNOWN_INCOMPLETE_REASON, UNKNOWN_STOP_REASON, USAGE_COMPONENT_CONFLICT, USAGE_SNAPSHOT_REGRESSED, USAGE_OVERFLOW, STREAM_EVENT_TYPE_MISMATCH, STRICT_SCHEMA_CONSTRAINT_NOT_PORTABLE] }
+        impact: { type: string, enum: [EQUIVALENT, SEMANTIC_LOSS, REJECTED, ERROR, OBSERVATION_ONLY] }
+        occurrence_count: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 20, description: Exact positive u64 count. }
+        parameters: { $ref: "#/components/schemas/TransformDiagnosticParameters" }
+    TransformDiagnosticParameters:
+      type: object
+      additionalProperties: false
+      properties:
+        source_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        target_protocol: { $ref: "#/components/schemas/DownstreamProtocol" }
+        default_max_tokens: { type: integer, minimum: 0, maximum: 4294967295 }
+        input_count: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 20 }
+        output_count: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 20 }
+        observed_bytes: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 20 }
     ArtifactMetadata:
       type: object
       additionalProperties: false
@@ -1219,7 +1243,7 @@ components:
       additionalProperties: false
       required: [record_format_version, request_id, actual_response_mode, downstream_http_status, artifacts]
       properties:
-        record_format_version: { type: integer, const: 22 }
+        record_format_version: { type: integer, enum: [22, 23] }
         request_id: { type: string, format: uuid }
         actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
         downstream_http_status:
@@ -1234,7 +1258,7 @@ components:
       additionalProperties: false
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
       properties:
-        evidence_schema_version: { type: integer, const: 22 }
+        evidence_schema_version: { type: integer, const: 23 }
         lifecycle: { $ref: "#/components/schemas/RequestEvidenceLifecycle" }
         accepting: { type: boolean }
         degraded: { type: boolean }
@@ -1300,7 +1324,7 @@ components:
     CostFact:
       type: object
       additionalProperties: false
-      required: [detail, billing, pricing, tool_pricing, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source, diagnostic_entry_kind, diagnostic_case_id, diagnostic_template_version, diagnostic_step_ordinal]
+      required: [detail, billing, pricing, tool_pricing, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, request_transform_status, response_transform_status, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source]
       properties:
         detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
         billing: { $ref: "#/components/schemas/RequestBilling" }
@@ -1389,7 +1413,9 @@ components:
         received_at: { type: integer }
         persisted_at: { type: integer }
         total_duration_ms: { type: integer }
-        record_format_version: { type: integer, const: 22 }
+        record_format_version: { type: integer, enum: [22, 23] }
+        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
         upstream_request_sent_after_ms:
           anyOf:
             - { type: "null" }
@@ -1591,27 +1617,11 @@ components:
             - { type: "null" }
             - { type: string }
         request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
-        diagnostic_entry_kind:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        diagnostic_case_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        diagnostic_template_version:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
-        diagnostic_step_ordinal:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
     SensitiveContentSummaryV1:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V22 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V23 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }

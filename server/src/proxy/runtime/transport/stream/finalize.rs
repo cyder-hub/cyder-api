@@ -356,6 +356,7 @@ pub(super) async fn finalize_guarded_stream_success(
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
         let completed_at = Utc::now().timestamp_millis();
         sync_stream_usage_to_evidence_context(evidence_context, &mut transformer, true).await;
+        transformer.complete_v23();
         let transform_summary = transformer.diagnostics_snapshot();
         let context_snapshot = {
             let mut context = evidence_context.lock().await;

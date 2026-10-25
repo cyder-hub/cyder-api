@@ -8,10 +8,7 @@ use serde::Serialize;
 
 use crate::{
     controller::error::ManagerApiError,
-    service::{
-        admin::transform_diagnostics::TransformDiagnosticsSummary, app_state::AppState,
-        runtime::RuntimeStateBackendOperatorStatus,
-    },
+    service::{app_state::AppState, runtime::RuntimeStateBackendOperatorStatus},
     utils::HttpResult,
 };
 
@@ -26,7 +23,6 @@ pub(super) struct DashboardResponse {
     today: RequestStatV2,
     provider_runtime: Vec<ProviderRuntimeV2>,
     runtime_state_backend: RuntimeStateBackendOperatorStatus,
-    transform_diagnostics: TransformDiagnosticsSummary,
     task_supervision: TaskSupervisionResponse,
     generated_at: i64,
 }
@@ -84,11 +80,6 @@ pub(super) async fn system_dashboard(
         .management_dashboard(today_start, generated_at)
         .await?;
     let runtime_state_backend = app_state.runtime_state_backend_operator_status().await;
-    let transform_diagnostics = app_state
-        .admin()
-        .transform_diagnostics
-        .dashboard_summary(generated_at)
-        .await?;
     let task_supervision = project_task_supervision(app_state.task_supervision_snapshot())
         .map_err(|error| error.into_manager_error())?;
 
@@ -97,7 +88,6 @@ pub(super) async fn system_dashboard(
         today: facts.today,
         provider_runtime: facts.provider_runtime,
         runtime_state_backend,
-        transform_diagnostics,
         task_supervision,
         generated_at,
     }))

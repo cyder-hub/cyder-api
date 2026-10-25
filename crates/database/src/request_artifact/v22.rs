@@ -163,13 +163,13 @@ impl RequestArtifactRepositoryV22 {
             let owner_sql=format!("SELECT r.record_id AS request_record_id,r.request_id,r.operation,r.actual_response_mode,{status} AS downstream_http_status,d.record_format_version FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.request_id=$1");
             async_db_execute!(connection as conn,no_models,{
                 let owner=diesel_async::RunQueryDsl::get_result::<OwnerRow>(diesel::sql_query(owner_sql).bind::<Text,_>(&request_id), &mut **conn).await.optional()?.ok_or(PersistenceError::NotFound(None))?;
-                if owner.record_format_version!=22 {return Err(invalid());}
+                if !matches!(owner.record_format_version,22|23) {return Err(invalid());}
                 let request_id=RequestRecordId::parse(owner.request_id).map_err(|_|invalid())?;
                 let rows=diesel_async::RunQueryDsl::load::<ArtifactRow>(diesel::sql_query(format!("SELECT {COLUMNS} FROM request_artifact a WHERE a.request_record_id=$1 ORDER BY a.artifact_kind")).bind::<BigInt,_>(owner.request_record_id), &mut **conn).await?;
                 let mut artifacts=rows.into_iter().map(|r|r.decode(request_id.clone())).collect::<Result<Vec<_>,_>>()?;
                 artifacts.sort_by_key(|a|a.metadata.artifact_kind.canonical_order());
                 let status=owner.downstream_http_status.map(|v| if (100..=599).contains(&v){Ok(v as i32)}else{Err(invalid())}).transpose()?;
-                Ok(RequestArtifactRecordContextV22{record_format_version:22,operation:parse_operation(&owner.operation)?,actual_response_mode:parse_response_mode(&owner.actual_response_mode)?,downstream_http_status:status,artifacts})
+                Ok(RequestArtifactRecordContextV22{record_format_version:owner.record_format_version as u32,operation:parse_operation(&owner.operation)?,actual_response_mode:parse_response_mode(&owner.actual_response_mode)?,downstream_http_status:status,artifacts})
             })
         })).await
     }

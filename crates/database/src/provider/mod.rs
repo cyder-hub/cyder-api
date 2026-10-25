@@ -1,9 +1,4 @@
-use crate::operation_audit::{
-    DatabaseMutationAudit,
-    mutation::{MutationAudit, append_mutation_audit},
-};
 use chrono::Utc;
-use cyder_domain::operation_audit::{OperationKind, OperationTarget};
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -601,26 +596,16 @@ impl ProviderRepository {
     }
 
     /// Creates one channel instance and its immutable initial configuration.
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         input: &NewProvider,
     ) -> DbResult<ProviderAggregate> {
-        Self::create_write(database, input, MutationAudit::HistoricalFixture).await
-    }
-
-    pub async fn create_audited(
-        database: &DatabaseRuntime,
-        input: &NewProvider,
-        audit: DatabaseMutationAudit,
-    ) -> DbResult<ProviderAggregate> {
-        Self::create_write(database, input, MutationAudit::Required(audit)).await
+        Self::create_write(database, input).await
     }
 
     pub(crate) async fn create_write(
         database: &DatabaseRuntime,
         input: &NewProvider,
-        audit: MutationAudit,
     ) -> DbResult<ProviderAggregate> {
         let aggregate = ProviderCatalogAggregate {
             root: ProviderRoot {
@@ -645,7 +630,7 @@ impl ProviderRepository {
             },
         };
         let committed_projection = aggregate_projection(aggregate.clone());
-        ProviderVersionedRepository::create_write(database, aggregate, audit)
+        ProviderVersionedRepository::create_write(database, aggregate)
             .await
             .map_err(map_provider_versioned_error)?;
         Ok(committed_projection)
@@ -691,34 +676,17 @@ impl ProviderRepository {
         Self::get_by_id(database, id_value).await
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn bootstrap(
         database: &DatabaseRuntime,
         input: &BootstrapProviderInput,
     ) -> DbResult<BootstrapProviderResult> {
-        Self::bootstrap_write(database, input, MutationAudit::HistoricalFixture).await
-    }
-
-    pub async fn bootstrap_audited(
-        database: &DatabaseRuntime,
-        input: &BootstrapProviderInput,
-        audit: DatabaseMutationAudit,
-    ) -> DbResult<BootstrapProviderResult> {
-        Self::bootstrap_write(database, input, MutationAudit::Required(audit)).await
+        Self::bootstrap_write(database, input).await
     }
 
     pub(crate) async fn bootstrap_write(
         database: &DatabaseRuntime,
         input: &BootstrapProviderInput,
-        audit: MutationAudit,
     ) -> DbResult<BootstrapProviderResult> {
-        audit.require(
-            OperationKind::ProviderBootstrap,
-            OperationTarget::Provider {
-                id: input.provider_id,
-            },
-            Some(0),
-        )?;
         let current_time = Utc::now().timestamp_millis();
         input
             .channel_type
@@ -823,7 +791,7 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(PersistenceError::from)?;
-                        append_mutation_audit!(conn, audit);
+
                         Ok::<(), PersistenceError>(())
                     })
                 })
@@ -833,44 +801,17 @@ impl ProviderRepository {
         Ok(committed_projection)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn delete_with_dependents(
         database: &DatabaseRuntime,
         target_id_value: i64,
     ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
-        Self::delete_with_dependents_write(
-            database,
-            target_id_value,
-            MutationAudit::HistoricalFixture,
-        )
-        .await
-    }
-
-    pub async fn delete_with_dependents_audited(
-        database: &DatabaseRuntime,
-        target_id_value: i64,
-        audit: DatabaseMutationAudit,
-    ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
-        Self::delete_with_dependents_write(
-            database,
-            target_id_value,
-            MutationAudit::Required(audit),
-        )
-        .await
+        Self::delete_with_dependents_write(database, target_id_value).await
     }
 
     pub(crate) async fn delete_with_dependents_write(
         database: &DatabaseRuntime,
         target_id_value: i64,
-        audit: MutationAudit,
     ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
-        audit.require(
-            OperationKind::ProviderDelete,
-            OperationTarget::Provider {
-                id: target_id_value,
-            },
-            None,
-        )?;
         let now = Utc::now().timestamp_millis();
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -1038,7 +979,7 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(PersistenceError::from)?;
-                        append_mutation_audit!(conn, audit);
+
                         Ok(ProviderDeleteResult {
                             updated,
                             affected_models: affected_models

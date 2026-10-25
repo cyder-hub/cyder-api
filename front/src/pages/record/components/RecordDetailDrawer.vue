@@ -46,10 +46,10 @@
         </TabsContent>
         <TabsContent value="diagnostics" class="overflow-y-auto" tabindex="0">
           <RecordDiagnosticsPanel
-            :detail-loading="detailLoading"
-            :detail-error="detailError"
-            :record="record"
-            @retry-detail="$emit('retry-detail')"
+            :loading="diagnosticsLoading"
+            :error="diagnosticsError"
+            :facts="diagnostics"
+            @retry="$emit('retry-diagnostics')"
           />
         </TabsContent>
         <TabsContent value="payload" class="min-h-0 overflow-hidden" tabindex="0">
@@ -114,6 +114,7 @@ import {
 } from "@/components/ui/tabs";
 import type {
   RequestArtifactList,
+  RequestDiagnosticFacts,
   RequestRecordDetail,
 } from "@/services/types";
 import { createRecordDrawerCloseGate } from "../composables/recordDrawer";
@@ -143,6 +144,9 @@ const props = defineProps<{
   detailLoading: boolean;
   detailError: string | null;
   record: RequestRecordDetail | null;
+  diagnostics: RequestDiagnosticFacts | null;
+  diagnosticsLoading: boolean;
+  diagnosticsError: string | null;
   payloadMetadataLoading: boolean;
   payloadMetadataError: string | null;
   payloadMetadataLoaded: boolean;
@@ -167,6 +171,7 @@ const emit = defineEmits<{
   close: [];
   "update-tab": [tab: RecordTab];
   "retry-detail": [];
+  "retry-diagnostics": [];
   "retry-payload-metadata": [];
   "update-payload-stage": [stage: PayloadRouteStage];
   "update-payload-mode": [mode: PayloadAnalysisMode];

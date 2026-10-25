@@ -117,9 +117,9 @@ and a simultaneous debit are serialized through wallet ownership. There is
 no credit transfer between Users, checkout, payment processing, or end-user
 billing portal.
 
-New terminal requests write **Evidence V22** with actual User, Key Root and saved Credential ownership. The four core request tables hold immutable root/data/tool/Artifact facts, saved usage/pricing JSON and exact valuation/cost/wallet summaries; the same transaction posts at most one real debit. Legacy Usage/Cost/Settlement tables are not current read models. There is no Key metadata-version identity. Current Key/Provider names can change while saved Credential masks and model versions preserve historical identity. Personal views never expose upstream Credential details. Whole-request statistics read saved facts directly, with no rebuildable projection or Manager Key rank panel. Prometheus has no User/Key identity labels.
+New terminal requests write **Evidence V23** with retained V22 reads, binding actual User, Key Root and saved Credential ownership. The four core request tables hold immutable root/data/tool/Artifact facts, saved usage/pricing JSON and exact valuation/cost/wallet summaries; the same transaction posts at most one real debit. Legacy Usage/Cost/Settlement tables are not current read models. There is no Key metadata-version identity. Current Key/Provider names can change while saved Credential masks and model versions preserve historical identity. Personal views never expose upstream Credential details. Whole-request statistics read saved facts directly, with no rebuildable projection or Manager Key rank panel. Prometheus has no User/Key identity labels.
 
-Current step 29 reaches 55 business tables/489 columns, clears its approved 26-table old request/financial graph, zeros User wallets, disables retained plans and revokes all old browser sessions. It preserves Source28 model modes/card bindings, calendars, adjustments, passwords and TOTP. Only upgrades crossing historical step 28 first apply its `VALUATION_ONLY`/no-card reset. New V22 facts and new sessions survive repeated Current 29 startup. No effective USD/CNY fact blocks model dispatch in every accounting mode; initialize FX through management. Earlier preservation statements below belong to their historical boundaries. See [phase-two upgrade](database-refactor-phase2-upgrade.md), [usage accounting](home-usage-accounting.md), and [Prometheus](prometheus-metrics.md).
+Current30 reaches43 business tables/389 columns and preserves Source29 request/financial facts, wallets, enabled plans, sessions and other Secrets. It replaces staged management logs, removes diagnostic/notification persistence and initializes the diagnostic consumer selection to null/revision0. New writes are V23; retained V22 bytes remain unchanged. Historical29 still zeros wallets, disables plans and revokes older sessions when crossed; only historical28 applies its `VALUATION_ONLY`/no-card reset. Current30 restart never repeats those resets. No effective USD/CNY fact blocks model dispatch in every accounting mode; initialize FX through management. Earlier preservation statements below belong to their historical boundaries. See [phase-three upgrade](database-refactor-phase3-upgrade.md), [usage accounting](home-usage-accounting.md), and [Prometheus](prometheus-metrics.md).
 
 ## Manager workflow
 
@@ -193,20 +193,20 @@ Key capacity and personal-page behavior.
 
 Step 20 adds encrypted User sensitive-content policies and immutable request
 summary adjuncts. It enables no rules automatically and leaves prior evidence
-digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. At that historical stage startup accepted empty and supported contiguous 16- through 22-step registration; Current supports empty databases, contiguous 16–28 prefixes and Current 29 validation.
+digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. At that historical stage startup accepted empty and supported contiguous 16- through 22-step registration; Current supports empty databases, contiguous16–29 prefixes and Current30 validation.
 See [Sensitive content](sensitive-content.md) for policy ownership, rotation,
 coverage and fixed resource limits.
 
 ## Historical roles and personal statistics upgrade (steps 21–22)
 
-The current paired chain has 29 migrations; the following step-21/22 description is historical. Step 21 changes
+The current paired chain has30 migrations; the following step-21/22 description is historical. Step 21 changes
 only role/TOTP constraints and adds fixed manager/User security contracts.
 It preserves identifiers, password verifiers, encrypted bindings/recovery,
 sessions, wallet, Keys, Groups and historical facts; migration itself does not
 revoke sessions. Only subsequent security commands invalidate their target.
 An old 20-step binary rejects the newer registration.
 
-Historical step 22 created/reset personal statistics projections. Historical step 27 removed the approved derived tables while preserving its source facts. Steps 28/29 later perform their separately approved resets. Current whole-request personal reads aggregate native V22 summaries and actual posted wallet facts with explicit usage/pricing/settlement coverage; no rerating, rebuild or extra debit occurs. See [usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
+Historical step 22 created/reset personal statistics projections. Historical step 27 removed the approved derived tables while preserving its source facts. Steps 28/29 later perform their separately approved resets. Current whole-request personal reads aggregate saved V22/V23 summaries and actual posted wallet facts with explicit usage/pricing/settlement coverage; no rerating, rebuild or extra debit occurs. See [usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
 
 Rehearse on an isolated restored copy, stop all old writers/admission, and
 back up the full database, selected YAML/Secrets, Artifact/cache namespace and
@@ -248,73 +248,40 @@ that preserves those facts. The rehearsal used disposable local SQLite and
 loopback PostgreSQL 17 only; it did not migrate production data. See
 [Backend architecture](backend-architecture.md) for owner boundaries.
 
-管理账号和组写入的操作记录与各自业务事务原子提交。角色变更及管理 TOTP
-清除保留实际提交的业务 revision 和 credential revision；密码命令记录其
-credential revision。密码、epoch、审批票据、TOTP 材料和恢复码不进入记录。
-管理身份的本人密码、TOTP、恢复及全会话撤销只记录自己的 SELF 操作，普通
-User 自助和登录仍不进入全站管理审计。共享仓储在事务内再次核对当前归属及
-角色，不能选择普通 User 来源绕过管理记录。
+## 当前管理结果记录与安全边界
 
-账号创建或更新返回 `503 / 1547 USER_COMMITTED_RESULT_UNAVAILABLE` 时，
-`committed=true` 和 `resource` 给出已保存的 User ID 与业务 revision。按该 ID
-读取当前状态后再执行新命令，不自动重放创建。创建的一次性密码未取回时，
-由管理员显式重置密码后交付。角色/TOTP 命令继续使用各自既有的双 revision
-回执及已提交/未知结果分类。
+精选管理动作在真实结果形成后，独立尽力写入一条八列操作记录。内容是实际采用的
+字段/集合/生命周期/秘密动作、准确不可变版本及金融回执引用；没有开始/结束阶段、
+父子操作、审计准入、敏感释放屏障、补写队列或启动补UNKNOWN。记录失败仅安全warn，
+不改变业务响应、事务、授权、当前会话及User/Key归属检查。
 
-管理 Key 生命周期、全局数量策略、User 钱包调整及补充计划均要求服务器当前
-授权来源，在实际业务事务内追加操作记录。个人 Key 的 create/rotate/revoke
-仍使用当前本人 User、session 和 credential epoch，三种角色都不把个人 Key
-自助扩成全站管理审计；共享仓储在写事务内再次核对活跃会话和原归属。
+账号/角色/管理TOTP、Key生命周期、Group/成员、全局Key策略、人工钱包调整和计划
+配置保留原业务事务与取消owner。钱包同operation_id重放不重复入账或新增记录；
+零差额真实收据仍是已知结果。自动扣款/补充不记为管理员动作，金额和私密reason
+不复制到操作记录。管理创建/更新的1547等已提交回执保持，读当前状态后再操作，
+不自动重放；一次性密码/Key响应丢失按原显式恢复流程处理。
 
-钱包证据从账户锁内的真实收据绑定 operation UUID、操作、请求金额、实际
-变动和币种；不保存自由 reason。同 operation_id 的重放保留原收据，不再
-追加金融事实或第二次 COMMITTED。新零变动收据照实记录 0 和原余额 revision，
-不伪造账本款项。计划启用的原补充周期、PERIODIC_GRANT 和余额投影仍与计划、
-审计同事务，定时补充执行不冒充管理员命令。管理 HTTP 响应取消后，原 owner
-继续完成已接纳变更、实际发布及已知审计阶段；发布/读回失败只返回已保存回执。
+只有显式查看Provider凭据和管理User Key明文属于记录读取例外。本人一次性
+secret_governance审批、角色/会话/归属仍必须通过；服务端获准释放后尽力记录
+SecretReleased，秘密值不入记录，也不证明客户端收到或人已阅读。Artifact正文
+读取无操作记录前置条件，原授权、对象完整性、状态及安全投影仍保持。三种身份的
+个人密码、TOTP、恢复、退出和Key自助均不产生管理操作记录。
 
-管理端上游凭据及 User Key reveal 保留本人一次性 Secret governance 审批。
-资源归属验证后，先持久提交 `READ_STARTED`，再解密并释放响应；保存请求/
-响应 Artifact 的正文与下载也必须先记访问，再打开对象。审计不可用时不返回
-Secret 或保存正文（Artifact 返回 HTTP 503/code 1312）；普通元数据查询不扩成
-敏感正文访问。记录只包含封闭类别和稳定目标身份，不复制正文、凭据或对象路径。
-`READ_COMPLETED` 只表示服务端已输出全部响应字节；Artifact 还须通过完整性
-验证和实际状态写回；PARTIAL capture 仍表示部分保存，不因此变为原始全文完整。
-它不证明客户端完整收取或人工阅读。响应提前丢弃、实际
-断连、对象打开/读取/校验/写回失败追加 `READ_INTERRUPTED`；终态追加失败保留
-`READ_STARTED`。HEAD 不消费正文，不能据此记录完整读取。读取不宣称并发变化的
-Key 元数据/凭据版本已经冻结。
+正式诊断、Provider检查、发现/预览、普通查询和显式/自动FX网络刷新不记管理日志。
+诊断计划、证明、队列、断言和结果只在内存；实际派发仍产生V23请求/金融事实。
+唯一持久选择为system_setting diagnostic.consumer_key_id，admin修改、manager读取/
+执行，30步初始化null/revision0后须重选。设置的1236已提交读回失败回执保留，
+不以操作记录失败改变设置或重放；即时FX刷新仍有原1527业务回执但无审计屏障。
 
-正式诊断、Provider 连接检查和主动 FX 刷新，
-均须在真实执行前提交 `STARTED`。授权角色、消费 Key 与其 User 所有权仍由
-现行合同决定；已保存配置检查复用正式诊断，临时检查只增加操作阶段，不生成
-请求或金融证据。计划、发现和 dry-run 不记录虚构的管理变更。已知结果追加
-`SUCCEEDED` 或封闭原因的 `FAILED`；取消或不确定结果追加 `UNKNOWN`。终态
-写回失败保留 `STARTED`，下次启动只追加 `UNKNOWN`，不重跑原管理命令。
-统计/费用修复和 USD 回填的当前路由与命令生产者已删除；历史操作枚举和记录保留可读。
+管理记录仅admin/manager按当前固定业务权限读取，在总数、分页、options和详情
+前过滤；manager成员关联只用最小User选择器，不能据此进入User/Key/钱包详情。
+actor只保存User ID，当前名称明确标注；角色改变不使历史记录非法。目标同时精确
+匹配root和批量显式项目的类别/ID，版本或金额中的数字不能命中目标。四结果为
+SUCCESS/PARTIAL/FAILED/UNKNOWN，全Noop批量成功且0修改，存在未知项目则整体未知。
+已提交后同步/读回失败保留Applied事实。缺失或禁止ID同404；无阶段及父子链接。
 
-诊断消费身份设置与实际 selector/revision、`COMMITTED` 同事务，每次接受的
-重复选择仍递增 revision。该设置由执行时读取的权威单例生效。保存后的元数据
-读回失败返回 `503 / 1236 MODEL_DIAGNOSTIC_SETTINGS_COMMITTED_RESULT_UNAVAILABLE`，
-携带 `committed=true` 和已保存 revision；读回当前状态再修改，不自动重放。
-启用自动汇率来源后的即时网络刷新有独立 `FX_REFRESH/STARTED` 屏障；该屏障
-失败时配置仍已保存，沿用 1527 回执且不会开始网络刷新。
-
-管理操作记录查询见 [Operation records OpenAPI](openapi/manager-operation-audit.openapi.yaml)。
-`OperationAuditRead` 只允许 admin/manager 进入只读查询，返回内容仍按当前业务
-`UserOperation` 过滤。manager 可查看获授类别中其他操作者的历史记录；SELF
-记录只限当前本人。账号、钱包、Key 政策、诊断身份选择、通知配置和系统修复
-记录不对 manager 开放，Actor/目标选项、总数、关联筛选及详情均沿用同一 scope。
-已知但不可见 ID 与不存在使用相同 404/1002；不可见父操作链接为 null。
-列表默认 50、最大 100，按发生时间与稳定 ID 倒序游标分页；结果/阶段筛选使用
-当前末阶段。每份列表或选项取同一只读快照，选项各自最多 100 并报告截断，
-不联查 User/Key 管理详情。查询不追加操作命令，不提供编辑、删除或导出。
-钱包摘要的 picos 与 FX 摘要的有理数分子/分母通过十进制整数字符串返回，
-避免浏览器数值舍入；冻结审计载荷及源/金融事实不变。
-
-管理页位于 `/app/admin/operation-records`，admin/manager 使用同一固定导航入口。
-发生时间范围、操作者、操作类型、稳定目标和当前阶段/结果可组合筛选；时间输入
-保持草稿，显式应用后转换为浏览器时区对应的绝对时间，离散筛选即时生效。
-详情展示安全摘要、阶段含义和当前权限允许的父/子操作、请求及资源关联入口。
-账号 ID、角色或启用状态变化会取消旧请求并清空记录、选项、详情、筛选和游标；
-迟到响应不能恢复旧账号的数据，同主体令牌刷新保留当前页面状态。
+页面/app/admin/operation-records保留组合筛选、时间草稿、精确64位字符串ID、
+默认50/最多100游标页、批量项分页和身份切换取消/清空，迟到响应不能回填新账号。
+历史版本严格解析保存ID，不回退当前版本；缺失对象保留类型/ID与不可用。
+见[操作记录](operation-audit.md)、[OpenAPI](openapi/manager-operation-audit.openapi.yaml)
+和[三期升级恢复](database-refactor-phase3-upgrade.md)。

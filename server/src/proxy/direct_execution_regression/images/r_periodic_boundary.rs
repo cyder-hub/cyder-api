@@ -288,7 +288,7 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         (&inflight_id, old_version_id, 30, true, true),
     ] {
         fixture
-            .assert_v22(request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v23(request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
             fixture.database(),

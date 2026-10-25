@@ -1,10 +1,10 @@
 //! Group commands retain their admission fence through commit and publication.
-use super::audit::{MutationCommandActor, PreparedMutationAudit, audited_repository_write};
-use crate::service::operation_audit::VerifiedOperationActor;
-use cyder_domain::operation_audit::{
-    AuditSummary, OperationId, OperationKind, OperationLinks, OperationPhase, OperationResult,
-    OperationTarget,
+use crate::service::operation_audit::{
+    CommittedChanges, OperationAuditService, ResultFailure, ResultRecord, VerifiedOperationActor,
 };
+use cyder_domain::operation_audit::records::*;
+mod record;
+use cyder_domain::user::UserOperation;
 
 use std::{future::Future, sync::Arc};
 
@@ -21,16 +21,18 @@ use thiserror::Error;
 
 use crate::service::user_model_access::{UserModelAccessError, UserModelAccessService};
 
+#[derive(Clone)]
 pub(crate) struct UserGroupAdminService {
     database: Arc<DatabaseRuntime>,
     access: Arc<UserModelAccessService>,
-    operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
+    operation_records: Arc<OperationAuditService>,
+    record: Option<CommittedChanges>,
 }
 
 #[derive(Debug, Error)]
 pub(crate) enum UserGroupAdminError {
-    #[error("operation audit preparation failed")]
-    AuditUnavailable(#[from] crate::service::operation_audit::OperationAuditServiceError),
+    #[error("group operation is forbidden")]
+    PermissionDenied,
     #[error(transparent)]
     Repository(#[from] UserGroupRepositoryError),
     #[error(transparent)]
@@ -43,13 +45,39 @@ impl UserGroupAdminService {
     pub(crate) fn new(
         database: Arc<DatabaseRuntime>,
         access: Arc<UserModelAccessService>,
-        operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
+        operation_records: Arc<OperationAuditService>,
     ) -> Self {
         Self {
             database,
             access,
-            operation_audit,
+            operation_records,
+            record: None,
         }
+    }
+    async fn recorded<T, F, Fut>(
+        self: &Arc<Self>,
+        actor: &VerifiedOperationActor,
+        kind: OperationKind,
+        target_id: Option<i64>,
+        operation: F,
+    ) -> Result<T, UserGroupAdminError>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, UserGroupAdminError>> + Send + 'static,
+    {
+        let record = ResultRecord::new(Arc::clone(&self.operation_records), actor, kind, target_id);
+        let mut service = self.as_ref().clone();
+        service.record = Some(record.committed.clone());
+        super::await_cancellation_safe(async move {
+            let result = operation(Arc::new(service)).await;
+            record
+                .finish(result.as_ref().err().map(record::failure))
+                .await;
+            result
+        })
+        .await
+        .map_err(|_| UserGroupAdminError::OutcomeUnknown)?
     }
 
     async fn write<T, F>(
@@ -60,24 +88,15 @@ impl UserGroupAdminService {
     ) -> Result<T, UserGroupAdminError>
     where
         T: Send + 'static,
-        F: Future<Output = Result<(T, Option<PreparedMutationAudit>), UserGroupAdminError>>
-            + Send
-            + 'static,
+        F: Future<Output = Result<T, UserGroupAdminError>> + Send + 'static,
     {
         let service = Arc::clone(self);
         tokio::spawn(async move {
             let fence = service.access.begin_mutation().await?;
             match future.await {
-                Ok((value, audit)) => {
+                Ok(value) => {
                     let synchronized = service.access.finish_committed(fence).await;
-                    if let Some(audit) = audit {
-                        audit
-                            .record_sync_with_service(
-                                &service.operation_audit,
-                                synchronized.is_ok(),
-                            )
-                            .await;
-                    }
+
                     let revision = synchronized?;
                     crate::info_event!(
                         "user_group.mutation_published",
@@ -153,115 +172,38 @@ impl UserGroupAdminService {
         Ok(UserGroupRepository::member_options(&self.database, limit, offset).await?)
     }
 
-    #[cfg(test)]
-    pub(crate) async fn create(
-        self: &Arc<Self>,
-        draft: GroupDraft,
-        now_ms: i64,
-    ) -> Result<UserGroup, UserGroupAdminError> {
-        self.create_with_actor(MutationCommandActor::HistoricalFixture, draft, now_ms)
-            .await
-    }
-
     pub(crate) async fn create_audited(
         self: &Arc<Self>,
         actor: &VerifiedOperationActor,
         draft: GroupDraft,
         now_ms: i64,
     ) -> Result<UserGroup, UserGroupAdminError> {
-        actor.mark_command_started();
-        let actor = actor.clone();
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            let outcome = service
-                .create_with_actor(MutationCommandActor::Verified(actor.clone()), draft, now_ms)
-                .await;
-            if let Err(error) = &outcome {
-                if let Some(result) = group_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserGroupCreate,
-                            None,
-                            OperationPhase::Failed,
-                            result,
-                        )
-                        .await;
-                }
-            }
-            outcome
-        })
+        if actor.permission() != UserOperation::GroupManagement {
+            return Err(UserGroupAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::UserGroupCreate,
+            None,
+            move |service| async move { service.create(draft, now_ms).await },
+        )
         .await
-        .map_err(|_| UserGroupAdminError::OutcomeUnknown)?
     }
 
-    async fn create_with_actor(
+    pub(crate) async fn create(
         self: &Arc<Self>,
-        actor: MutationCommandActor,
         draft: GroupDraft,
         now_ms: i64,
     ) -> Result<UserGroup, UserGroupAdminError> {
         let database = Arc::clone(&self.database);
-        let audit_service = Arc::clone(&self.operation_audit);
-        let group_id = database.id_generator().generate_id();
-        let group = self
-            .write("create", None, async move {
-                let rule_count = u32::try_from(draft.rules.len())
-                    .map_err(|_| UserGroupRepositoryError::Inconsistent)?;
-                let audit = actor.prepare_with_service(
-                    &audit_service,
-                    OperationKind::UserGroupCreate,
-                    OperationTarget::UserGroup { id: group_id },
-                    AuditSummary::Group {
-                        member_count: 0,
-                        rule_count,
-                    },
-                    Some(0),
-                    OperationLinks::default(),
-                )?;
-                let value = match &audit {
-                    PreparedMutationAudit::Required(evidence) => {
-                        UserGroupRepository::create_audited(
-                            &database,
-                            group_id,
-                            draft,
-                            now_ms,
-                            evidence.clone(),
-                        )
-                        .await?
-                    }
-                    #[cfg(test)]
-                    PreparedMutationAudit::HistoricalFixture => {
-                        UserGroupRepository::create(&database, draft, now_ms).await?
-                    }
-                };
-                Ok((value, Some(audit)))
-            })
-            .await?;
-        crate::info_event!(
-            "user_group.created",
-            group_id = group.state.id,
-            group_revision = group.state.revision
-        );
-        Ok(group)
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn update(
-        self: &Arc<Self>,
-        group_id: i64,
-        expected_revision: i64,
-        draft: GroupDraft,
-        now_ms: i64,
-    ) -> Result<UserGroup, UserGroupAdminError> {
-        self.update_with_actor(
-            MutationCommandActor::HistoricalFixture,
-            group_id,
-            expected_revision,
-            draft,
-            now_ms,
-        )
+        let record = self.record.clone();
+        self.write("create", None, async move {
+            let group = UserGroupRepository::create(&database, draft, now_ms).await?;
+            if let Some(record) = &record {
+                record.applied(Some(group.state.id), || record::group(None, &group, false));
+            }
+            Ok(group)
+        })
         .await
     }
 
@@ -273,88 +215,55 @@ impl UserGroupAdminService {
         draft: GroupDraft,
         now_ms: i64,
     ) -> Result<UserGroup, UserGroupAdminError> {
-        actor.mark_command_started();
-        let actor = actor.clone();
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            let outcome = service
-                .update_with_actor(
-                    MutationCommandActor::Verified(actor.clone()),
-                    group_id,
-                    expected_revision,
-                    draft,
-                    now_ms,
-                )
-                .await;
-            if let Err(error) = &outcome {
-                if let Some(result) = group_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserGroupUpdate,
-                            Some(group_id),
-                            OperationPhase::Failed,
-                            result,
-                        )
-                        .await;
-                }
-            }
-            outcome
-        })
+        if actor.permission() != UserOperation::GroupManagement {
+            return Err(UserGroupAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::UserGroupUpdate,
+            Some(group_id),
+            move |service| async move {
+                service
+                    .update(group_id, expected_revision, draft, now_ms)
+                    .await
+            },
+        )
         .await
-        .map_err(|_| UserGroupAdminError::OutcomeUnknown)?
     }
 
-    async fn update_with_actor(
+    pub(crate) async fn update(
         self: &Arc<Self>,
-        actor: MutationCommandActor,
         group_id: i64,
         expected_revision: i64,
         draft: GroupDraft,
         now_ms: i64,
     ) -> Result<UserGroup, UserGroupAdminError> {
         let database = Arc::clone(&self.database);
-        let audit_service = Arc::clone(&self.operation_audit);
+        let record = self.record.clone();
         self.write("update", Some(group_id), async move {
-            let rule_count = u32::try_from(draft.rules.len())
-                .map_err(|_| UserGroupRepositoryError::Inconsistent)?;
-            let audit = actor.prepare_with_service(
-                &audit_service,
-                OperationKind::UserGroupUpdate,
-                OperationTarget::UserGroup { id: group_id },
-                AuditSummary::Group {
-                    member_count: 0,
-                    rule_count,
-                },
-                Some(expected_revision.saturating_add(1)),
-                OperationLinks::default(),
-            )?;
-            let value = audited_repository_write!(
-                audit,
-                UserGroupRepository,
-                update,
-                update_audited,
-                (&database, group_id, expected_revision, draft, now_ms)
-            )?;
-            Ok((value, Some(audit)))
+            let commit = UserGroupRepository::update_committed(
+                &database,
+                group_id,
+                expected_revision,
+                draft,
+                now_ms,
+            )
+            .await?;
+            if let Some(record) = &record {
+                if let Some(before) = &commit.before {
+                    if record::group_changed(before, &commit.after) || commit.default_cleared {
+                        record.applied(Some(group_id), || {
+                            record::group(Some(before), &commit.after, commit.default_cleared)
+                        });
+                    } else {
+                        record.noop();
+                    }
+                } else {
+                    record.applied(Some(group_id), || Err(RecordError::InvalidChange));
+                }
+            }
+            Ok(commit.after)
         })
-        .await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn delete(
-        self: &Arc<Self>,
-        group_id: i64,
-        expected_revision: i64,
-        now_ms: i64,
-    ) -> Result<UserGroupState, UserGroupAdminError> {
-        self.delete_with_actor(
-            MutationCommandActor::HistoricalFixture,
-            group_id,
-            expected_revision,
-            now_ms,
-        )
         .await
     }
 
@@ -365,84 +274,48 @@ impl UserGroupAdminService {
         expected_revision: i64,
         now_ms: i64,
     ) -> Result<UserGroupState, UserGroupAdminError> {
-        actor.mark_command_started();
-        let actor = actor.clone();
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            let outcome = service
-                .delete_with_actor(
-                    MutationCommandActor::Verified(actor.clone()),
-                    group_id,
-                    expected_revision,
-                    now_ms,
-                )
-                .await;
-            if let Err(error) = &outcome {
-                if let Some(result) = group_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserGroupDelete,
-                            Some(group_id),
-                            OperationPhase::Failed,
-                            result,
-                        )
-                        .await;
-                }
-            }
-            outcome
-        })
+        if actor.permission() != UserOperation::GroupManagement {
+            return Err(UserGroupAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::UserGroupDelete,
+            Some(group_id),
+            move |service| async move { service.delete(group_id, expected_revision, now_ms).await },
+        )
         .await
-        .map_err(|_| UserGroupAdminError::OutcomeUnknown)?
     }
 
-    async fn delete_with_actor(
+    pub(crate) async fn delete(
         self: &Arc<Self>,
-        actor: MutationCommandActor,
         group_id: i64,
         expected_revision: i64,
         now_ms: i64,
     ) -> Result<UserGroupState, UserGroupAdminError> {
         let database = Arc::clone(&self.database);
-        let audit_service = Arc::clone(&self.operation_audit);
+        let record = self.record.clone();
         self.write("delete", Some(group_id), async move {
-            let audit = actor.prepare_with_service(
-                &audit_service,
-                OperationKind::UserGroupDelete,
-                OperationTarget::UserGroup { id: group_id },
-                AuditSummary::Group {
-                    member_count: 0,
-                    rule_count: 0,
-                },
-                Some(expected_revision.saturating_add(1)),
-                OperationLinks::default(),
-            )?;
-            let value = audited_repository_write!(
-                audit,
-                UserGroupRepository,
-                delete,
-                delete_audited,
-                (&database, group_id, expected_revision, now_ms)
-            )?;
-            Ok((value, Some(audit)))
+            let commit = UserGroupRepository::delete_committed(
+                &database,
+                group_id,
+                expected_revision,
+                now_ms,
+            )
+            .await?;
+            if let Some(record) = &record {
+                record.applied(Some(group_id), || {
+                    let mut changes = Changes {
+                        lifecycle: vec![LifecycleChange::Deleted],
+                        ..Default::default()
+                    };
+                    if commit.default_cleared {
+                        changes.fields.push(record::default_clear(group_id)?);
+                    }
+                    Ok(changes)
+                });
+            }
+            Ok(commit.state)
         })
-        .await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn set_default(
-        self: &Arc<Self>,
-        expected_revision: i64,
-        group_id: Option<i64>,
-        now_ms: i64,
-    ) -> Result<DefaultGroupSetting, UserGroupAdminError> {
-        self.set_default_with_actor(
-            MutationCommandActor::HistoricalFixture,
-            expected_revision,
-            group_id,
-            now_ms,
-        )
         .await
     }
 
@@ -453,108 +326,66 @@ impl UserGroupAdminService {
         group_id: Option<i64>,
         now_ms: i64,
     ) -> Result<DefaultGroupSetting, UserGroupAdminError> {
-        actor.mark_command_started();
-        let actor = actor.clone();
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            let outcome = service
-                .set_default_with_actor(
-                    MutationCommandActor::Verified(actor.clone()),
-                    expected_revision,
-                    group_id,
-                    now_ms,
-                )
-                .await;
-            if let Err(error) = &outcome {
-                if let Some(result) = group_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::DefaultGroupSet,
-                            None,
-                            OperationPhase::Failed,
-                            result,
-                        )
-                        .await;
-                }
-            }
-            outcome
-        })
+        if actor.permission() != UserOperation::GroupManagement {
+            return Err(UserGroupAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::DefaultGroupSet,
+            None,
+            move |service| async move {
+                service
+                    .set_default(expected_revision, group_id, now_ms)
+                    .await
+            },
+        )
         .await
-        .map_err(|_| UserGroupAdminError::OutcomeUnknown)?
     }
 
-    async fn set_default_with_actor(
+    pub(crate) async fn set_default(
         self: &Arc<Self>,
-        actor: MutationCommandActor,
         expected_revision: i64,
         group_id: Option<i64>,
         now_ms: i64,
     ) -> Result<DefaultGroupSetting, UserGroupAdminError> {
         let database = Arc::clone(&self.database);
-        let audit_service = Arc::clone(&self.operation_audit);
+        let record = self.record.clone();
         self.write("default", group_id, async move {
-            let current = DefaultGroupSetting::try_from(
-                cyder_database::system_setting::SystemSettingRepository::get(
-                    &database,
-                    SystemSettingKey::UserDefaultGroupId,
-                )
-                .await
-                .map_err(UserGroupRepositoryError::from)?,
+            let commit = UserGroupRepository::set_default_committed(
+                &database,
+                expected_revision,
+                group_id,
+                now_ms,
             )
-            .map_err(|_| UserGroupRepositoryError::Inconsistent)?;
-            if current.revision != expected_revision {
-                return Err(UserGroupRepositoryError::DefaultRevisionConflict.into());
+            .await?;
+            if let Some(record) = &record {
+                if commit.before.default_group_id == commit.after.default_group_id {
+                    record.noop();
+                } else {
+                    record.applied(None, || {
+                        Ok(Changes {
+                            fields: vec![FieldChange::DefaultGroup(ValueChange {
+                                before: commit
+                                    .before
+                                    .default_group_id
+                                    .map(EntityId::new)
+                                    .transpose()?,
+                                after: commit
+                                    .after
+                                    .default_group_id
+                                    .map(EntityId::new)
+                                    .transpose()?,
+                            })],
+                            ..Default::default()
+                        })
+                    });
+                }
             }
-            let changed = current.default_group_id != group_id;
-            let next = if changed {
-                expected_revision
-                    .checked_add(1)
-                    .ok_or(UserGroupRepositoryError::Inconsistent)?
-            } else {
-                expected_revision
-            };
-            let audit = actor.prepare_with_service(
-                &audit_service,
-                OperationKind::DefaultGroupSet,
-                OperationTarget::GroupPolicy {},
-                AuditSummary::GroupPolicy {
-                    default_group_id: group_id
-                        .map(OperationId::new)
-                        .transpose()
-                        .map_err(|_| UserGroupRepositoryError::Inconsistent)?,
-                },
-                Some(next),
-                OperationLinks::default(),
-            )?;
-            let value = audited_repository_write!(
-                audit,
-                UserGroupRepository,
-                set_default,
-                set_default_audited,
-                (&database, expected_revision, group_id, now_ms)
-            )?;
-            Ok((value, changed.then_some(audit)))
+            Ok(commit.after)
         })
         .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn patch_members(
-        self: &Arc<Self>,
-        user_id: i64,
-        delta: cyder_domain::user_group::MembershipDelta,
-        now_ms: i64,
-    ) -> Result<UserMembership, UserGroupAdminError> {
-        self.patch_members_with_actor(
-            MutationCommandActor::HistoricalFixture,
-            user_id,
-            delta,
-            now_ms,
-        )
-        .await
-    }
     pub(crate) async fn patch_members_audited(
         self: &Arc<Self>,
         actor: &VerifiedOperationActor,
@@ -562,73 +393,40 @@ impl UserGroupAdminService {
         delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
     ) -> Result<UserMembership, UserGroupAdminError> {
-        actor.mark_command_started();
-        let actor = actor.clone();
-        let service = Arc::clone(self);
-        tokio::spawn(async move {
-            let outcome = service
-                .patch_members_with_actor(
-                    MutationCommandActor::Verified(actor.clone()),
-                    user_id,
-                    delta,
-                    now_ms,
-                )
-                .await;
-            if let Err(error) = &outcome {
-                if let Some(result) = group_failure(error) {
-                    service
-                        .operation_audit
-                        .record_command_failure(
-                            &actor,
-                            OperationKind::UserGroupMembersReplace,
-                            Some(user_id),
-                            OperationPhase::Failed,
-                            result,
-                        )
-                        .await;
-                }
-            }
-            outcome
-        })
+        if actor.permission() != UserOperation::GroupManagement {
+            return Err(UserGroupAdminError::PermissionDenied);
+        }
+        self.recorded(
+            actor,
+            OperationKind::UserGroupMembersReplace,
+            Some(user_id),
+            move |service| async move { service.patch_members(user_id, delta, now_ms).await },
+        )
         .await
-        .map_err(|_| UserGroupAdminError::OutcomeUnknown)?
     }
-    async fn patch_members_with_actor(
+
+    pub(crate) async fn patch_members(
         self: &Arc<Self>,
-        actor: MutationCommandActor,
         user_id: i64,
         delta: cyder_domain::user_group::MembershipDelta,
         now_ms: i64,
     ) -> Result<UserMembership, UserGroupAdminError> {
         let database = Arc::clone(&self.database);
-        let audit_service = Arc::clone(&self.operation_audit);
+        let record = self.record.clone();
         self.write("members", Some(user_id), async move {
-            delta.validate().map_err(UserGroupRepositoryError::from)?;
-            let current = UserGroupRepository::membership(&database, user_id).await?;
-            let final_ids = delta
-                .apply_to(&current.group_ids)
-                .map_err(UserGroupRepositoryError::from)?;
-            let changed = final_ids != current.group_ids;
-            let audit = actor.prepare_with_service(
-                &audit_service,
-                OperationKind::UserGroupMembersReplace,
-                OperationTarget::User { id: user_id },
-                AuditSummary::Group {
-                    member_count: u32::try_from(final_ids.len())
-                        .map_err(|_| UserGroupRepositoryError::Inconsistent)?,
-                    rule_count: 0,
-                },
-                None,
-                OperationLinks::default(),
-            )?;
-            let value = audited_repository_write!(
-                audit,
-                UserGroupRepository,
-                patch_members,
-                patch_members_audited,
-                (&database, user_id, delta, now_ms)
-            )?;
-            Ok((value, changed.then_some(audit)))
+            let commit =
+                UserGroupRepository::patch_members_committed(&database, user_id, delta, now_ms)
+                    .await?;
+            if let Some(record) = &record {
+                if commit.before == commit.after {
+                    record.noop();
+                } else {
+                    record.applied(Some(user_id), || {
+                        record::members(&commit.before, &commit.after)
+                    });
+                }
+            }
+            Ok(commit.after)
         })
         .await
     }
@@ -637,33 +435,5 @@ impl UserGroupAdminService {
         &self,
     ) -> Result<crate::service::user_model_access::AccessStateId, UserGroupAdminError> {
         Ok(self.access.recover().await?)
-    }
-}
-
-fn group_failure(error: &UserGroupAdminError) -> Option<OperationResult> {
-    match error {
-        UserGroupAdminError::Repository(UserGroupRepositoryError::Runtime(error)) => {
-            super::audit::persistence_failure(error)
-        }
-        UserGroupAdminError::Repository(UserGroupRepositoryError::GroupNotFound(_))
-        | UserGroupAdminError::Repository(UserGroupRepositoryError::UserNotFound(_))
-        | UserGroupAdminError::Repository(UserGroupRepositoryError::TargetNotFound(_)) => {
-            Some(OperationResult::NotFound)
-        }
-        UserGroupAdminError::Repository(UserGroupRepositoryError::NameConflict)
-        | UserGroupAdminError::Repository(UserGroupRepositoryError::GroupRevisionConflict)
-        | UserGroupAdminError::Repository(UserGroupRepositoryError::DefaultRevisionConflict) => {
-            Some(OperationResult::Conflict)
-        }
-        UserGroupAdminError::Repository(UserGroupRepositoryError::InvalidGroup(_))
-        | UserGroupAdminError::Repository(UserGroupRepositoryError::InvalidDefaultGroup) => {
-            Some(OperationResult::InvalidInput)
-        }
-        UserGroupAdminError::AuditUnavailable(_) | UserGroupAdminError::Repository(_) => {
-            Some(OperationResult::StorageUnavailable)
-        }
-        UserGroupAdminError::Access(UserModelAccessError::CommittedButUnpublished)
-        | UserGroupAdminError::OutcomeUnknown => None,
-        UserGroupAdminError::Access(_) => Some(OperationResult::StorageUnavailable),
     }
 }

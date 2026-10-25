@@ -60,7 +60,6 @@ pub mod logical_public_name;
 pub mod manager_auth;
 pub mod model_diagnostics;
 pub mod operation_audit;
-pub mod operations;
 pub mod pricing_schedule;
 pub mod provider;
 #[path = "query_v2/current.rs"]
@@ -83,10 +82,11 @@ pub mod terminal_v19;
 pub mod terminal_v20;
 #[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v21;
+#[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v22;
+pub mod terminal_v23;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-pub mod transform_diagnostics;
 pub mod user;
 pub mod user_admission_policy;
 pub mod user_auth;

@@ -49,6 +49,7 @@ export interface DiagnosticRunnerDependencies {
     signal: AbortSignal,
   ) => Promise<ExecuteModelDiagnosticResponse>;
   onChange?: (state: DiagnosticRunItemState) => void;
+  onConnectionError?: () => void;
 }
 
 const CONSUMER_FAILURE_CODES = new Set([
@@ -126,14 +127,20 @@ export class DiagnosticRunner {
     for (const { controller, queued } of this.active.values()) {
       if (queued.groupId !== groupId || queued.generation !== group.generation) continue;
       controller.abort();
-      this.setState(queued, "INTERRUPTED", null, "Cancelled during execution");
+      if (this.states.get(this.itemKey(queued))?.status === "RUNNING") {
+        this.setState(queued, "INTERRUPTED", null, "Cancelled during execution");
+      }
       this.completeOne(queued);
     }
   }
 
+  cancelAll(): void {
+    for (const groupId of [...this.groups.keys()]) this.cancelGroup(groupId);
+  }
+
   dispose(): void {
     this.disposed = true;
-    for (const groupId of [...this.groups.keys()]) this.cancelGroup(groupId);
+    this.cancelAll();
   }
 
   snapshot(groupId: string): DiagnosticRunItemState[] {
@@ -174,7 +181,13 @@ export class DiagnosticRunner {
             null,
             facts.message,
           );
-          if ((facts.symbol && CONSUMER_FAILURE_SYMBOLS.has(facts.symbol))
+          if (!(cause && typeof cause === "object" && "response" in cause && cause.response)) {
+            // The failed call is settled; stop every remaining page-session call.
+            this.active.delete(key);
+            this.completeOne(queued);
+            this.cancelAll();
+            this.dependencies.onConnectionError?.();
+          } else if ((facts.symbol && CONSUMER_FAILURE_SYMBOLS.has(facts.symbol))
             || (facts.code && CONSUMER_FAILURE_CODES.has(facts.code))) {
             this.stopQueuedConsumer(queued.item.consumerApiKeyId);
           }

@@ -3,6 +3,7 @@
 mod authorization;
 mod credentials;
 pub(crate) mod password;
+pub(crate) mod record;
 mod security;
 mod self_security;
 mod sessions;
@@ -210,8 +211,9 @@ impl LoginProtection {
 
 #[derive(Clone)]
 pub(crate) struct AuthService {
-    operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
     database: Arc<DatabaseRuntime>,
+    operation_records: Arc<crate::service::operation_audit::OperationAuditService>,
+    record: Option<crate::service::operation_audit::CommittedChanges>,
     password_engine: Arc<PasswordEngine>,
     protection: Arc<Mutex<LoginProtection>>,
     now: Clock,
@@ -252,11 +254,18 @@ impl AuthService {
         service
     }
 
-    pub(crate) fn with_operation_audit(
+    pub(crate) fn with_operation_records(
         mut self,
-        audit: Arc<crate::service::operation_audit::OperationAuditService>,
+        records: Arc<crate::service::operation_audit::OperationAuditService>,
     ) -> Self {
-        self.operation_audit = audit;
+        self.operation_records = records;
+        self
+    }
+    pub(crate) fn with_committed_changes(
+        mut self,
+        record: Option<crate::service::operation_audit::CommittedChanges>,
+    ) -> Self {
+        self.record = record;
         self
     }
 
@@ -274,11 +283,11 @@ impl AuthService {
         now: Clock,
     ) -> Self {
         let seconds = Arc::clone(&now);
-        let operation_audit = Arc::new(
-            crate::service::operation_audit::OperationAuditService::new(Arc::clone(&database)),
-        );
         Self {
-            operation_audit,
+            operation_records: Arc::new(
+                crate::service::operation_audit::OperationAuditService::new(Arc::clone(&database)),
+            ),
+            record: None,
             database,
             password_engine: Arc::new(PasswordEngine::new()),
             protection: Arc::new(Mutex::new(LoginProtection::default())),

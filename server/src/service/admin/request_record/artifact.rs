@@ -1,61 +1,24 @@
-use crate::service::{
-    artifact::{ArtifactReadEncoding, ArtifactReadOpenError, ArtifactReadStream, ArtifactReader},
-    operation_audit::{
-        OperationAuditServiceError, VerifiedOperationActor, sensitive_access::SensitiveAccess,
-    },
-};
-use cyder_domain::operation_audit::{
-    OperationKind, OperationLinks, OperationResult, OperationTarget,
+use crate::service::artifact::{
+    ArtifactReadEncoding, ArtifactReadOpenError, ArtifactReadStream, ArtifactReader,
 };
 use serde::Serialize;
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RequestArtifactAccessOpenError {
-    #[error(transparent)]
-    Audit(#[from] OperationAuditServiceError),
-    #[error(transparent)]
-    Open(#[from] ArtifactReadOpenError),
-}
 
 impl super::RequestRecordReadService {
     /// The controller obtains this immutable persisted metadata through
     /// `artifact`, preserving existence and negotiation error precedence.
-    /// Access admission and the object-opening side effect belong here.
+    /// The fixed route permission is checked before this service is entered;
+    /// the persisted identity and reader retain all object/integrity checks.
     pub(crate) async fn open_artifact_for_access(
         &self,
-        actor: &VerifiedOperationActor,
         request_id: cyder_domain::request_evidence::RequestRecordId,
         artifact: PersistedRequestArtifactV22,
         encoding: ArtifactReadEncoding,
         reader: &ArtifactReader,
-    ) -> Result<SensitiveAccess<ArtifactReadStream>, RequestArtifactAccessOpenError> {
+    ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         if artifact.request_id != request_id {
-            return Err(ArtifactReadOpenError::Corrupt.into());
+            return Err(ArtifactReadOpenError::Corrupt);
         }
-        let artifact_kind = artifact.metadata.artifact_kind;
-        let guard = self
-            .operation_audit
-            .start_sensitive_access(
-                actor,
-                OperationKind::ArtifactRead,
-                OperationTarget::RequestArtifact {
-                    request_id: request_id.clone(),
-                    artifact_kind,
-                },
-                None,
-                OperationLinks {
-                    request_id: Some(request_id.clone()),
-                    ..Default::default()
-                },
-            )
-            .await?;
-        match reader.open_persisted(request_id, artifact, encoding).await {
-            Ok(value) => Ok(SensitiveAccess { value, guard }),
-            Err(error) => {
-                guard.interrupt(OperationResult::TransportFailed).await;
-                Err(error.into())
-            }
-        }
+        reader.open_persisted(request_id, artifact, encoding).await
     }
 }
 

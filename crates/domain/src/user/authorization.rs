@@ -18,7 +18,6 @@ pub enum UserOperation {
     GroupManagement,
     OperationsRead,
     /// Existing events only; destinations and tests remain admin governance.
-    OperationsEventManage,
     /// Entry permission; every returned operation still uses its business scope.
     OperationAuditRead,
     DiagnosticsExecute,
@@ -46,7 +45,6 @@ impl UserRole {
             | PricingManagement
             | GroupManagement
             | OperationsRead
-            | OperationsEventManage
             | OperationAuditRead
             | DiagnosticsExecute
             | DiagnosticsSettingsRead

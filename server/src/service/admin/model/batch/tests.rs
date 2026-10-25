@@ -670,3 +670,337 @@ async fn preview_survives_write_blocking_and_scene_patch_preserves_other_profile
     );
     close(&db, &state).await;
 }
+
+#[tokio::test]
+async fn selected_batch_records_all_four_results_exact_versions_and_no_child_rows() {
+    use super::super::{audit_tests::actor, record_tests::records};
+    let (db, state, ids) = fixture("selected-batch-results.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let actor = actor(UserOperation::ModelManagement);
+    let old = CatalogV2Repository::get_model(state.database(), ids[0])
+        .await
+        .unwrap();
+    let request = state_request(
+        &[(ids[0], 0), (ids[1], 99), (i64::MAX, 0)],
+        json!({"is_enabled":false}),
+    );
+    state
+        .admin()
+        .model
+        .preview_batch(request.clone())
+        .await
+        .unwrap();
+    assert!(records(db.database_url()).is_empty());
+    state
+        .admin()
+        .model
+        .apply_batch_audited(&actor, request)
+        .await
+        .unwrap();
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["kind"], "MODEL_BATCH_UPDATE");
+    assert_eq!(rows[0]["result"], "PARTIAL");
+    let items = rows[0]["detail"]["content"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert_eq!(items[1]["outcome"]["reason"], "CONFLICT");
+    assert_eq!(items[2]["outcome"]["reason"], "NOT_FOUND");
+    let saved = CatalogV2Repository::get_model(state.database(), ids[0])
+        .await
+        .unwrap();
+    assert_eq!(
+        items[0]["outcome"]["changes"]["versions"][0]["before"],
+        old.current.id.to_string()
+    );
+    assert_eq!(
+        items[0]["outcome"]["changes"]["versions"][0]["after"],
+        saved.current.id.to_string()
+    );
+    state
+        .admin()
+        .model
+        .apply_batch_audited(
+            &actor,
+            state_request(&[(ids[0], 1)], json!({"is_enabled":false})),
+        )
+        .await
+        .unwrap();
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1]["result"], "SUCCESS");
+    let detail = RecordDetail::decode(rows[1]["detail"].to_string().as_bytes()).unwrap();
+    let counts = detail.batch_counts().unwrap();
+    assert_eq!((counts.modified, counts.noop), (0, 1));
+    state
+        .admin()
+        .model
+        .apply_batch_audited(
+            &actor,
+            state_request(&[(ids[0], 0)], json!({"is_enabled":true})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(records(db.database_url())[2]["result"], "FAILED");
+    db.execute_batch(format!("CREATE TRIGGER selected_batch_fault BEFORE INSERT ON model_version WHEN NEW.model_id={} BEGIN SELECT RAISE(ABORT,'synthetic persistence failure'); END;",ids[0])).await.unwrap();
+    state
+        .admin()
+        .model
+        .apply_batch_audited(
+            &actor,
+            state_request(
+                &[(ids[0], 1), (ids[1], 0)],
+                json!({"direct_access_enabled":false}),
+            ),
+        )
+        .await
+        .unwrap();
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[3]["result"], "UNKNOWN");
+    assert_eq!(
+        rows[3]["detail"]["content"]["items"][0]["outcome"]["outcome"],
+        "UNKNOWN"
+    );
+    assert_eq!(
+        rows[3]["detail"]["content"]["items"][1]["outcome"]["outcome"],
+        "APPLIED"
+    );
+    assert!(
+        CatalogV2Repository::get_model(state.database(), ids[0])
+            .await
+            .unwrap()
+            .current
+            .direct_access_enabled
+    );
+    assert!(
+        !CatalogV2Repository::get_model(state.database(), ids[1])
+            .await
+            .unwrap()
+            .current
+            .direct_access_enabled
+    );
+    close(&db, &state).await;
+}
+
+#[tokio::test]
+async fn selected_batch_cancellation_waits_for_started_commit_and_marks_only_unstarted_items_cancelled()
+ {
+    use super::super::{audit_tests::actor, record_tests::records};
+    let (db, state, ids) = fixture("selected-batch-cancel.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let gate = state
+        .admin()
+        .model
+        .mutation_runner()
+        .pause_after_models_fence_for_test();
+    let captured = state.clone();
+    let request = state_request(&[(ids[0], 0), (ids[1], 0)], json!({"is_enabled":false}));
+    let response = tokio::spawn(async move {
+        captured
+            .admin()
+            .model
+            .apply_batch_audited(&actor(UserOperation::ModelManagement), request)
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_reached())
+        .await
+        .unwrap();
+    assert!(records(db.database_url()).is_empty());
+    response.abort();
+    assert!(response.await.unwrap_err().is_cancelled());
+    gate.resume();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while records(db.database_url()).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"], "PARTIAL");
+    let items = &rows[0]["detail"]["content"]["items"];
+    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert_eq!(items[1]["outcome"]["reason"], "CANCELLED_BEFORE_EXECUTION");
+    assert!(
+        !CatalogV2Repository::get_model(state.database(), ids[0])
+            .await
+            .unwrap()
+            .current
+            .is_enabled
+    );
+    assert!(
+        CatalogV2Repository::get_model(state.database(), ids[1])
+            .await
+            .unwrap()
+            .current
+            .is_enabled
+    );
+    close(&db, &state).await;
+}
+
+#[tokio::test]
+async fn selected_batch_profile_version_and_committed_cache_failure_are_preserved_as_success() {
+    use super::super::{audit_tests::actor, record_tests::records};
+    use crate::service::{
+        cache::{
+            repository::{InjectedCacheOperation, SwitchableCacheRepository},
+            types::CacheModelsCatalog,
+        },
+        catalog::CatalogService,
+    };
+    let (db, state, ids) = fixture("selected-batch-committed-sync.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
+    let mut catalog = CatalogService::new(db.runtime(), true).await;
+    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = Arc::new(catalog);
+    catalog.get_models_catalog().await.unwrap();
+    let service = ModelAdminService::new(Arc::new(AdminMutationRunner::new(catalog.clone())));
+    let before = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+        .await
+        .unwrap()
+        .remove(0);
+    cache.fail(InjectedCacheOperation::Set);
+    let result = service
+        .apply_batch_audited(
+            &actor(UserOperation::ModelManagement),
+            accounting(ids[0], 0, 0, "CONVERSATION", json!({"cost_included":false})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.results[0].status, BatchStatus::CommittedSyncFailed);
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"], "SUCCESS");
+    let item = &rows[0]["detail"]["content"]["items"][0];
+    assert_eq!(item["outcome"]["outcome"], "APPLIED");
+    assert_eq!(
+        item["outcome"]["post_commit_failure"],
+        "CACHE_SYNCHRONIZATION_FAILED"
+    );
+    assert_eq!(
+        item["outcome"]["changes"]["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let saved = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        item["outcome"]["changes"]["versions"][0]["before"],
+        before.current.id.to_string()
+    );
+    assert_eq!(
+        item["outcome"]["changes"]["versions"][0]["after"],
+        saved.current.id.to_string()
+    );
+    assert_eq!(
+        CatalogV2Repository::get_model(state.database(), ids[0])
+            .await
+            .unwrap()
+            .root
+            .revision,
+        0
+    );
+    cache.fail(InjectedCacheOperation::None);
+    catalog.get_models_catalog().await.unwrap();
+    service
+        .apply_batch_audited(
+            &actor(UserOperation::ModelManagement),
+            accounting(ids[0], 0, 1, "CONVERSATION", json!({"cost_included":false})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(records(db.database_url()).len(), 2);
+    assert_eq!(
+        records(db.database_url())[1]["detail"]["content"]["items"][0]["outcome"]["outcome"],
+        "NOOP"
+    );
+    close(&db, &state).await;
+}
+
+#[tokio::test]
+async fn selected_batch_record_construction_failure_does_not_change_the_committed_item_result() {
+    use super::super::{audit_tests::actor, record_tests::records};
+    let (db, state, ids) = fixture("selected-batch-record-construction.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let id = ids[0];
+    let request = state_request(&[(id, 0)], json!({"is_enabled":false}));
+    let result = state
+        .admin()
+        .model
+        .recorded_batch(
+            &actor(UserOperation::ModelManagement),
+            OperationKind::ModelBatchUpdate,
+            None,
+            vec![(Some(id), None)],
+            move |service| async move {
+                let result = service.apply_batch_owned(request).await;
+                service
+                    .batch_record
+                    .as_ref()
+                    .unwrap()
+                    .applied(0, id, || Err(RecordError::InvalidDetail));
+                result
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.results[0].status, BatchStatus::Applied);
+    assert!(records(db.database_url()).is_empty());
+    assert!(
+        !CatalogV2Repository::get_model(state.database(), id)
+            .await
+            .unwrap()
+            .current
+            .is_enabled
+    );
+    close(&db, &state).await;
+}
+
+#[tokio::test]
+async fn selected_batch_lost_completion_keeps_known_noop_and_does_not_invent_success_for_other_items()
+ {
+    use super::super::{audit_tests::actor, record_tests::records};
+    let (db, state, ids) = fixture("selected-batch-completion-lost.sqlite").await;
+    db.execute_batch("DROP TRIGGER model_log_fault;")
+        .await
+        .unwrap();
+    let first = ids[0];
+    let request = state_request(&[(first, 0)], json!({"is_enabled":true}));
+    let result = state
+        .admin()
+        .model
+        .recorded_batch::<BatchResponse, _, _>(
+            &actor(UserOperation::ModelManagement),
+            OperationKind::ModelBatchUpdate,
+            None,
+            ids.iter().map(|id| (Some(*id), None)).collect(),
+            move |service| async move {
+                service.apply_batch_owned(request).await?;
+                panic!("controlled command completion loss");
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(ModelCommandError::CompletionLost)));
+    let rows = records(db.database_url());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["result"], "UNKNOWN");
+    let items = &rows[0]["detail"]["content"]["items"];
+    assert_eq!(items[0]["outcome"]["outcome"], "NOOP");
+    assert_eq!(items[1]["outcome"]["reason"], "COMPLETION_LOST");
+    close(&db, &state).await;
+}

@@ -14,7 +14,8 @@ security:
 x-cyder-default-cache-control: no-store
 x-cyder-user-schema:
   migration: 2026-10-01-120000_user_roles
-  orderedSteps: 21
+  historicalRoleSteps: 21
+  currentOrderedSteps: 30
   roles: [admin, manager, user]
   roleMutationGuard: manager/user only; advance business revision, credential revision and credential epoch atomically
   administrator: unique, enabled, immutable role and nondeletable
@@ -42,16 +43,14 @@ x-cyder-security-command-errors:
   '1550': { status: 503, symbol: USER_KEY_COMMITTED_RESULT_UNAVAILABLE, committed: true, receipt: User ID / Key ID / committed Key revision }
 x-cyder-security-command-cancellation: Before admission a cancelled request has no mutation. After its current admin approval is consumed, the owned command completes the transaction and publication even if the HTTP response is cancelled. No automatic replay on a lost response.
 x-cyder-operation-audit:
-  sensitiveAccess: Management Key reveal retains one-use secret_governance approval and actual User ownership validation. READ_STARTED must persist before decryption or response release; audit failure returns no Secret. READ_COMPLETED means the server yielded all response bytes, never proof of client receipt or human reading. Dropped/failed responses append READ_INTERRUPTED; unavailable terminal writes leave READ_STARTED.
-  actor: current verified admin session and the fixed UserManagement / WalletManagement / KeyPolicyManagement route permission
-  transaction: User create/update, password reset, role conversion, management TOTP clear, Key lifecycle, wallet adjustments and plan changes append COMMITTED in the same business transaction
-  revisions: create/update/role/TOTP clear use the business revision; password reset uses the credential revision; role/TOTP summaries retain the actual committed credential revision separately
-  ownership: original User, wallet, default membership, replenishment cycle, session revocation and runtime publication owners remain authoritative
-  wallet: bind evidence to the actual account-locked receipt; include controlled operation UUID / operation / requested and applied amounts / currency; omit free reason; replay creates neither a second receipt nor a second COMMITTED; zero-delta new receipts still have COMMITTED
-  personalKeys: all three identities use their current own session / epoch source; personal create / rotate / revoke do not become management audit; no request field selects the source
-  plans: enabling TopUpTo retains its original same-transaction cycle / financial ledger / balance publication
-  noop: unchanged role or unbound TOTP clear creates no fictitious COMMITTED
-  secrecy: no password, verifier, epoch, approval, secret, recovery code, nickname or request body enters operation evidence
+  sensitiveAccess: Management Key reveal retains one-use secret_governance approval and actual User ownership validation. Authorized server release attempts one best-effort result without the Secret; logging is not a release barrier or proof of receipt.
+  actor: Current verified administrator; original fixed User, wallet and Key policy permissions remain.
+  result: Selected User/security/Key/wallet/plan actions attempt one independent result after business completion. Construction/storage failure cannot roll back or alter the response. Ordinary Noop creates no record.
+  ownership: Existing User, wallet, membership, replenishment, session, credential and publication owners remain authoritative.
+  wallet: Refer to the actual locked adjustment receipt and optional posted transaction. No copied amounts or private reason. Replay creates no second financial fact or operation record; a new zero-delta receipt is a real result.
+  personalKeys: All three identities use their current own session/epoch; personal self-service does not create management records.
+  plans: Plan configuration records actual cycle/version references; automatic grants are excluded. Financial transactions remain atomic independently of logging.
+  secrecy: No password, verifier, epoch, approval, Secret, recovery material or body in records.
 x-cyder-user-saved-result:
   code: 1547
   status: 503
@@ -147,7 +146,7 @@ paths:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     post:
       operationId: adjustUserWallet
-      description: Globally idempotent operation_id. ADD and DEDUCT require positive amounts; SET_TO accepts zero. A replay returns created=false without another financial mutation or audit commit; a new zero-delta receipt is audited with its actual unchanged balance revision.
+      description: Globally idempotent operation_id. ADD and DEDUCT require positive amounts; SET_TO accepts zero. A replay returns created=false without another financial mutation or operation record; a new zero-delta receipt is audited with its actual unchanged balance revision.
       requestBody: { $ref: '#/components/requestBodies/WalletAdjustment' }
       responses: { '200': { $ref: '#/components/responses/WalletAdjustment' }, default: { $ref: '#/components/responses/Error' } }
   /api/admin/user/{user_id}/plan:

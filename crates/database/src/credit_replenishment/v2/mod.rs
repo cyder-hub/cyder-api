@@ -35,12 +35,14 @@ pub struct PlanSnapshotV2 {
 }
 #[derive(Clone, Debug)]
 pub struct PlanMutationV2 {
+    pub previous_version_id: Option<i64>,
+    pub previous_enabled: Option<bool>,
+    pub transaction_id: Option<i64>,
     pub snapshot: PlanSnapshotV2,
     pub wallet: CreditWalletV2,
     pub cycle: Option<CreditCycleFactV2>,
     pub granted_amount_picos: i64,
     pub changed: bool,
-    pub committed_audit: Option<crate::operation_audit::DatabaseMutationAudit>,
 }
 
 pub struct PlanRepositoryV2;

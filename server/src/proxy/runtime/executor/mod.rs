@@ -272,8 +272,18 @@ pub(in crate::proxy) async fn execute_request(
             }
         }
         RequestExecutionKind::Utility { operation, data } => {
+            evidence_context.evidence.record_transform_run_fact(
+                cyder_transform::TransformSideV23::Request,
+                cyder_transform::TransformRunFactV23::Entered,
+            );
             match materialize_utility_request(&target, &operation, data, &original_headers).await {
-                Ok(request) => request,
+                Ok(request) => {
+                    evidence_context.evidence.record_transform_run_fact(
+                        cyder_transform::TransformSideV23::Request,
+                        cyder_transform::TransformRunFactV23::PassthroughCompleted,
+                    );
+                    request
+                }
                 Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
             }
         }

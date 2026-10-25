@@ -1,22 +1,6 @@
 use super::*;
 use diesel::{Connection, RunQueryDsl};
 
-fn records(url: &str) -> Vec<(Value, Vec<String>)> {
-    provider::records(url)
-        .into_iter()
-        .filter(|(root, phases)| {
-            phases
-                .first()
-                .is_some_and(|phase| phase == "COMMITTED" || phase == "STARTED")
-                && root["kind"].as_str().is_some_and(|kind| {
-                    kind.starts_with("MODEL_")
-                        || kind.starts_with("LOGICAL_MODEL_")
-                        || kind.starts_with("REQUEST_PATCH_")
-                })
-        })
-        .collect()
-}
-
 fn model(provider_id: i64, name: &str) -> Value {
     json!({"provider_id":provider_id,"public_name":name,"upstream_model_name":name,
         "is_enabled":true,"direct_access_enabled":true,"capabilities":["CONVERSATION"],
@@ -48,7 +32,7 @@ pub(super) async fn contract(
     .await["id"]
         .as_i64()
         .unwrap();
-    assert!(records(url).is_empty());
+    provider::assert_no_logs(url);
     assert_eq!(
         send(
             router,
@@ -80,7 +64,7 @@ pub(super) async fn contract(
         StatusCode::BAD_REQUEST
     );
     let mut conn = diesel::SqliteConnection::establish(url).unwrap();
-    diesel::sql_query("CREATE TRIGGER operation_model_http_fault BEFORE INSERT ON operation_audit_stage BEGIN SELECT RAISE(ABORT,'controlled model audit failure'); END").execute(&mut conn).unwrap();
+    diesel::sql_query("CREATE TRIGGER operation_model_http_fault BEFORE INSERT ON model_version BEGIN SELECT RAISE(ABORT,'synthetic model version failure'); END").execute(&mut conn).unwrap();
     let (status, _) = send(
         router,
         request(
@@ -101,7 +85,7 @@ pub(super) async fn contract(
         .unwrap()
         .is_empty()
     );
-    let (status, _) = send(
+    let (status, import_failure) = send(
         router,
         request(
             Method::POST,
@@ -111,8 +95,18 @@ pub(super) async fn contract(
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(records(url).is_empty());
+    assert_eq!(status, StatusCode::OK, "{import_failure}");
+    assert_eq!(import_failure["data"]["results"][0]["status"], "FAILED");
+    assert!(
+        cyder_database::catalog_v2::CatalogV2Repository::current_model_directory_names(
+            database,
+            provider_id
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    provider::assert_no_logs(url);
     diesel::sql_query("DROP TRIGGER operation_model_http_fault")
         .execute(&mut conn)
         .unwrap();
@@ -137,7 +131,7 @@ pub(super) async fn contract(
         updated.clone(),
     )
     .await;
-    let before = records(url).len();
+    let before_versions = provider::count(url, "model_version", &format!("model_id={id}"));
     updated["expected_revision"] = json!(1);
     call(
         router,
@@ -148,9 +142,17 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(
-        records(url).len(),
-        before,
-        "single-model NOOP does not claim a commit"
+        provider::count(url, "model_version", &format!("model_id={id}")),
+        before_versions,
+        "NOOP keeps immutable versions"
+    );
+    assert_eq!(
+        cyder_database::catalog_v2::CatalogV2Repository::get_model(database, id)
+            .await
+            .unwrap()
+            .root
+            .revision,
+        1
     );
     updated["expected_revision"] = json!(0);
     assert_eq!(
@@ -167,18 +169,15 @@ pub(super) async fn contract(
         .0,
         StatusCode::BAD_REQUEST
     );
-    let failed = provider::records(url)
-        .into_iter()
-        .filter(|(root, _)| root["kind"] == "MODEL_CREATE" || root["kind"] == "MODEL_UPDATE")
-        .filter(|(_, stages)| stages == &["FAILED"])
-        .collect::<Vec<_>>();
-    assert!(
-        failed
-            .iter()
-            .any(|(root, _)| root["kind"] == "MODEL_CREATE"
-                && root["target"]["kind"] == "UNRESOLVED")
+    assert_eq!(
+        cyder_database::catalog_v2::CatalogV2Repository::get_model(database, id)
+            .await
+            .unwrap()
+            .root
+            .revision,
+        1
     );
-    assert!(failed.iter().any(|(root,_)| root["kind"] == "MODEL_UPDATE" && root["target"]["requested_id"] == id));
+    provider::assert_no_logs(url);
     call(
         router,
         manager,
@@ -193,23 +192,26 @@ pub(super) async fn contract(
     assert_eq!(imported["results"][2]["status"], "CREATED");
     let one = imported["results"][0]["model_id"].as_i64().unwrap();
     let two = imported["results"][2]["model_id"].as_i64().unwrap();
-    let roots = records(url);
-    let import_parent = roots
-        .iter()
-        .find(|(root, _)| root["kind"] == "MODEL_IMPORT_COMMAND")
-        .unwrap();
-    assert_eq!(import_parent.1, ["STARTED", "FAILED"]);
-    for (root, phases) in roots
-        .iter()
-        .filter(|(root, _)| root["kind"] == "MODEL_IMPORT")
-    {
-        assert_eq!(root["links"]["parent_operation_id"], import_parent.0["id"]);
-        assert_eq!(phases, &["COMMITTED", "RUNTIME_SYNCHRONIZED"]);
-    }
+    assert_eq!(
+        cyder_database::catalog_v2::CatalogV2Repository::get_model(database, one)
+            .await
+            .unwrap()
+            .root
+            .revision,
+        0
+    );
+    assert_eq!(
+        cyder_database::catalog_v2::CatalogV2Repository::get_model(database, two)
+            .await
+            .unwrap()
+            .root
+            .revision,
+        0
+    );
     let targets =
         json!([{"model_id":one,"expected_revision":0},{"model_id":two,"expected_revision":1}]);
     let batch = json!({"kind":"MODEL_STATE","targets":targets,"patch":{"is_enabled":false}});
-    let before = records(url).len();
+    let before_model_versions = provider::count(url, "model_version", "1=1");
     call(
         router,
         manager,
@@ -218,7 +220,10 @@ pub(super) async fn contract(
         batch.clone(),
     )
     .await;
-    assert_eq!(records(url).len(), before);
+    assert_eq!(
+        provider::count(url, "model_version", "1=1"),
+        before_model_versions
+    );
     let applied = call(
         router,
         manager,
@@ -229,31 +234,25 @@ pub(super) async fn contract(
     .await;
     assert_eq!(applied["results"][0]["status"], "APPLIED");
     assert_eq!(applied["results"][1]["status"], "FAILED");
-    let roots = records(url);
-    let parent = roots
-        .iter()
-        .find(|(root, _)| root["kind"] == "MODEL_BATCH_COMMAND")
+    let one_saved = cyder_database::catalog_v2::CatalogV2Repository::get_model(database, one)
+        .await
         .unwrap();
-    assert_eq!(parent.1, ["STARTED", "FAILED"]);
-    let child = roots
-        .iter()
-        .find(|(root, _)| root["kind"] == "MODEL_BATCH_UPDATE")
+    let two_saved = cyder_database::catalog_v2::CatalogV2Repository::get_model(database, two)
+        .await
         .unwrap();
-    assert_eq!(child.0["links"]["parent_operation_id"], parent.0["id"]);
-    assert_eq!(child.1, ["COMMITTED", "RUNTIME_SYNCHRONIZED"]);
+    assert_eq!(one_saved.root.revision, 1);
+    assert!(!one_saved.current.is_enabled);
+    assert_eq!(two_saved.root.revision, 0);
+    assert!(two_saved.current.is_enabled);
     state.fail_operation_catalog_sync_once_for_test();
     let failed = call(router, manager, Method::POST, "/api/admin/model/batch-update", json!({"kind":"MODEL_STATE","targets":[{"model_id":two,"expected_revision":0}],"patch":{"is_enabled":false}})).await;
     assert_eq!(failed["results"][0]["status"], "COMMITTED_SYNC_FAILED");
-    let roots = records(url);
-    assert_eq!(
-        roots
-            .iter()
-            .filter(|(root, _)| root["kind"] == "MODEL_BATCH_UPDATE")
-            .last()
-            .unwrap()
-            .1,
-        ["COMMITTED", "COMMITTED_SYNC_FAILED"]
-    );
+    let committed = cyder_database::catalog_v2::CatalogV2Repository::get_model(database, two)
+        .await
+        .unwrap();
+    assert_eq!(committed.root.revision, 1);
+    assert!(!committed.current.is_enabled);
+    assert_eq!(failed["results"][0]["model_id"], two);
     let logical = call(router, manager, Method::POST, "/api/admin/logical_model", json!({"public_name":"private-logical-model","description":null,"target_model_id":id,"is_enabled":false,"capability_policy":{"mode":"FOLLOW_TARGET"}})).await;
     let logical_id = logical["id"].as_i64().unwrap();
     call(router, manager, Method::PUT, &format!("/api/admin/logical_model/{logical_id}"), json!({"expected_revision":0,"public_name":"private-logical-model","description":"private-note","target_model_id":id,"is_enabled":false,"capability_policy":{"mode":"FOLLOW_TARGET"}})).await;
@@ -269,7 +268,10 @@ pub(super) async fn contract(
     let patch = json!({"provider_id":provider_id,"request_contract":"CHAT_COMPLETIONS","model_id":null,"suffix":null,"enabled":true,"expose_in_models":false,"rules":[{"placement":"BODY","target":"/temperature","operation":"SET","value_json":0.123,"description":"private-patch-note"}]});
     let created_patch = call(router, manager, Method::POST, &patch_path, patch.clone()).await;
     let patch_id = created_patch["variant"]["id"].as_i64().unwrap();
-    let before = records(url).len();
+    let before_patch =
+        cyder_database::request_patch::RequestPatchVariantRepository::get(database, patch_id)
+            .await
+            .unwrap();
     call(
         router,
         manager,
@@ -279,9 +281,11 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(
-        records(url).len(),
-        before,
-        "patch NOOP does not claim a commit"
+        cyder_database::request_patch::RequestPatchVariantRepository::get(database, patch_id)
+            .await
+            .unwrap(),
+        before_patch,
+        "Patch NOOP keeps exact aggregate"
     );
     let mut changed = patch;
     changed["rules"][0]["value_json"] = json!(0.321);
@@ -296,7 +300,7 @@ pub(super) async fn contract(
 
     let model_patch_path = format!("/api/admin/provider/{provider_id}/models/{id}/request-patches");
     let model_patch = json!({"provider_id":provider_id,"request_contract":"CHAT_COMPLETIONS","model_id":id,"suffix":"private-model-suffix","enabled":true,"expose_in_models":false,"rules":[{"placement":"BODY","target":"/temperature","operation":"SET","value_json":0.4,"description":null}]});
-    let before = records(url).len();
+    let before_patches = provider::count(url, "request_patch_variant", "1=1");
     let preview = call(
         router,
         manager,
@@ -305,7 +309,10 @@ pub(super) async fn contract(
         json!({"operation":"CREATE","input":model_patch}),
     )
     .await;
-    assert_eq!(records(url).len(), before);
+    assert_eq!(
+        provider::count(url, "request_patch_variant", "1=1"),
+        before_patches
+    );
     let variant_id = preview["impact"]["root"]["id"].as_i64().unwrap();
     let accepted = call(router, manager, Method::POST, &format!("{model_patch_path}/apply"), json!({"operation":"CREATE","variant_id":variant_id,"input":model_patch,"contract_version":preview["impact"]["contract_version"],"state_fingerprint":preview["state_fingerprint"]})).await;
     assert_eq!(accepted["variant"]["id"], variant_id);
@@ -340,14 +347,7 @@ pub(super) async fn contract(
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let attempts = provider::records(url)
-        .into_iter()
-        .filter(|(root, stages)| {
-            root["kind"] == "REQUEST_PATCH_APPLY_COMMAND" && stages == &["FAILED"]
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(attempts.len(), 1);
-    assert_eq!(attempts[0].0["target"]["kind"], "UNRESOLVED");
+    provider::assert_no_logs(url);
     call(
         router,
         manager,
@@ -356,23 +356,14 @@ pub(super) async fn contract(
         json!({"expected_revision":1}),
     )
     .await;
-    for (root, phases) in records(url) {
-        assert_eq!(root["actor"]["identity"]["user_id"], manager_id);
-        assert_eq!(root["actor"]["role"], "manager");
-        if !root["kind"].as_str().unwrap().ends_with("_COMMAND") {
-            assert_eq!(phases[0], "COMMITTED");
-        }
-        let encoded = root.to_string();
-        for secret in [
-            "private-",
-            "temperature",
-            "0.123",
-            "0.321",
-            "description",
-            "upstream",
-        ] {
-            assert!(!encoded.contains(secret), "unsafe audit field {secret}");
-        }
-    }
+    assert!(
+        cyder_database::catalog_v2::CatalogV2Repository::get_model(database, id)
+            .await
+            .unwrap()
+            .root
+            .deleted_at
+            .is_some()
+    );
+    provider::assert_no_logs(url);
     state.take_operation_actors_for_test();
 }

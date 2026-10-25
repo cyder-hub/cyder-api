@@ -1,8 +1,7 @@
-//! Current29 startup owns the complete supported prefix upgrade transaction.
-//! Historical28 conversion is reused verbatim inside this owner's transaction.
+//! Current30 owns one transaction across every supported historical prefix.
 use super::{
     MigrationBootstrapResult, MigrationState, database_refactor_phase1 as phase1,
-    database_refactor_phase2::{self as phase2, FailurePoint, MigrationReport},
+    database_refactor_phase2 as phase2, database_refactor_phase3 as phase3,
     require_supported_origin,
 };
 use cyder_domain::{credit::AccountCurrency, id::IdGenerator};
@@ -10,19 +9,28 @@ use cyder_tools::log::info;
 use diesel::{
     Connection, PgConnection, QueryableByName, RunQueryDsl, SqliteConnection,
     connection::{SimpleConnection, TransactionManager},
-    sql_types::BigInt,
+    sql_types::{BigInt, Text},
 };
 
 #[derive(QueryableByName)]
 struct Number {
-    #[diesel(sql_type = BigInt)]
+    #[diesel(sql_type=BigInt)]
     value: i64,
 }
-
+#[derive(QueryableByName)]
+struct TextRow {
+    #[diesel(sql_type=Text)]
+    value: String,
+}
 fn number(conn: &mut SqliteConnection, sql: &str) -> MigrationBootstrapResult<i64> {
     Ok(diesel::sql_query(sql).get_result::<Number>(conn)?.value)
 }
-
+fn valid_time(now: i64) -> MigrationBootstrapResult {
+    if !(0..=9_007_199_254_740_991).contains(&now) {
+        return Err("Current30 migration timestamp is invalid".into());
+    }
+    Ok(())
+}
 pub(super) fn sqlite(
     conn: &mut SqliteConnection,
     generator: &IdGenerator,
@@ -33,26 +41,67 @@ pub(super) fn sqlite(
         generator,
         currency,
         chrono::Utc::now().timestamp_millis(),
-        FailurePoint::None,
+        phase3::FailurePoint::None,
     )
 }
-
 pub(crate) fn sqlite_at(
     conn: &mut SqliteConnection,
     generator: &IdGenerator,
     currency: AccountCurrency,
     now: i64,
-    fault: FailurePoint,
+    fault: phase3::FailurePoint,
+) -> MigrationBootstrapResult {
+    sqlite_with_faults(
+        conn,
+        generator,
+        currency,
+        now,
+        phase2::FailurePoint::None,
+        fault,
+    )
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn sqlite_with_phase2_fault(
+    conn: &mut SqliteConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    now: i64,
+    fault: phase2::FailurePoint,
+) -> MigrationBootstrapResult {
+    sqlite_with_faults(
+        conn,
+        generator,
+        currency,
+        now,
+        fault,
+        phase3::FailurePoint::None,
+    )
+}
+fn sqlite_with_faults(
+    conn: &mut SqliteConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    now: i64,
+    phase2_fault: phase2::FailurePoint,
+    fault: phase3::FailurePoint,
 ) -> MigrationBootstrapResult {
     if diesel::connection::AnsiTransactionManager::transaction_manager_status_mut(conn)
         .transaction_depth()?
         .is_some()
     {
-        return Err("Current29 requires a bootstrap-owned outer transaction".into());
+        return Err("Current30 requires a bootstrap-owned outer transaction".into());
     }
+    valid_time(now)?;
     require_supported_origin(super::sqlite_migration_state(conn)?)?;
     if number(conn, "SELECT count(*) AS value FROM sqlite_temp_master")? != 0 {
-        return Err("Current29 requires an empty temporary schema".into());
+        return Err("Current30 requires an empty temporary schema".into());
+    }
+    if number(
+        conn,
+        "SELECT ignore_check_constraints AS value FROM pragma_ignore_check_constraints",
+    )? != 0
+    {
+        return Err("Current30 requires CHECK validation".into());
     }
     let fk = number(
         conn,
@@ -72,29 +121,30 @@ pub(crate) fn sqlite_at(
             "SELECT foreign_keys AS value FROM pragma_foreign_keys",
         )? != 0
         {
-            return Err("Current29 cannot disable foreign keys inside a caller transaction".into());
+            return Err("Current30 cannot disable foreign keys inside a caller transaction".into());
         }
         conn.immediate_transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|conn| {
-            // Re-read under the native write lock, including after a competing startup.
             let state = super::sqlite_migration_state(conn)?;
             require_supported_origin(state)?;
-            if state == MigrationState::Current {
-                phase2::sqlite::validate_target(conn)?;
-                return Ok(MigrationReport {
-                    applied: false,
-                    preparation: None,
-                });
-            }
-            if state != MigrationState::Source28 {
-                phase1::sqlite::apply(
+            let mut historical = None;
+            if state != MigrationState::Current && state != MigrationState::Source29 {
+                if state != MigrationState::Source28 {
+                    phase1::sqlite::apply(
+                        conn,
+                        generator,
+                        currency,
+                        now,
+                        phase1::prepare::FailurePoint::None,
+                    )?;
+                }
+                historical = Some(phase2::sqlite::apply_in_transaction(
                     conn,
-                    generator,
-                    currency,
                     now,
-                    phase1::prepare::FailurePoint::None,
-                )?;
+                    phase2_fault,
+                )?);
             }
-            Ok(phase2::sqlite::apply_in_transaction(conn, now, fault)?)
+            let report = phase3::sqlite::apply_in_transaction(conn, now, fault)?;
+            Ok((report, historical))
         })
     })();
     if result.is_err() {
@@ -105,18 +155,17 @@ pub(crate) fn sqlite_at(
     let restored = conn.batch_execute(&format!(
         "PRAGMA legacy_alter_table={alter}; PRAGMA foreign_keys={fk}; PRAGMA temp_store={temp}"
     ));
-    let report = match (result, restored) {
+    let (report, historical) = match (result, restored) {
         (Err(error), Ok(())) => return Err(error),
         (Err(error), Err(_)) => {
-            return Err(format!("{error}; Current29 connection restore failed").into());
+            return Err(format!("{error}; Current30 connection restore failed").into());
         }
-        (Ok(_), Err(_)) => return Err("Current29 committed; connection restore failed".into()),
+        (Ok(_), Err(_)) => return Err("Current30 committed; connection restore failed".into()),
         (Ok(report), Ok(())) => report,
     };
-    log_committed("SQLite", report);
+    log_committed("SQLite", report, historical);
     Ok(())
 }
-
 pub(super) fn postgres(
     conn: &mut PgConnection,
     generator: &IdGenerator,
@@ -127,23 +176,57 @@ pub(super) fn postgres(
         generator,
         currency,
         chrono::Utc::now().timestamp_millis(),
-        FailurePoint::None,
+        phase3::FailurePoint::None,
     )
 }
-
 pub(crate) fn postgres_at(
     conn: &mut PgConnection,
     generator: &IdGenerator,
     currency: AccountCurrency,
     now: i64,
-    fault: FailurePoint,
+    fault: phase3::FailurePoint,
+) -> MigrationBootstrapResult {
+    postgres_with_faults(
+        conn,
+        generator,
+        currency,
+        now,
+        phase2::FailurePoint::None,
+        fault,
+    )
+}
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn postgres_with_phase2_fault(
+    conn: &mut PgConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    now: i64,
+    fault: phase2::FailurePoint,
+) -> MigrationBootstrapResult {
+    postgres_with_faults(
+        conn,
+        generator,
+        currency,
+        now,
+        fault,
+        phase3::FailurePoint::None,
+    )
+}
+fn postgres_with_faults(
+    conn: &mut PgConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    now: i64,
+    phase2_fault: phase2::FailurePoint,
+    fault: phase3::FailurePoint,
 ) -> MigrationBootstrapResult {
     if diesel::connection::AnsiTransactionManager::transaction_manager_status_mut(conn)
         .transaction_depth()?
         .is_some()
     {
-        return Err("Current29 requires a bootstrap-owned outer transaction".into());
+        return Err("Current30 requires a bootstrap-owned outer transaction".into());
     }
+    valid_time(now)?;
     if diesel::sql_query(
         "SELECT count(*) AS value FROM pg_class WHERE relnamespace=pg_my_temp_schema()",
     )
@@ -151,40 +234,113 @@ pub(crate) fn postgres_at(
     .value
         != 0
     {
-        return Err("Current29 requires an empty temporary schema".into());
+        return Err("Current30 requires an empty temporary schema".into());
     }
-    let report = conn.transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|conn| {
-        // Database-local transaction lock also covers an empty schema, before
-        // Diesel creates the registration table. Native table locks remain in29.
-        conn.batch_execute(
-            "SET LOCAL lock_timeout='10s'; SELECT pg_advisory_xact_lock(731702201,29)",
-        )?;
-        let state = super::postgres_migration_state(conn)?;
-        require_supported_origin(state)?;
-        if !matches!(state, MigrationState::Current | MigrationState::Source28) {
-            phase1::postgres::apply(
-                conn,
-                generator,
-                currency,
-                now,
-                phase1::prepare::FailurePoint::None,
+    if diesel::sql_query("SELECT current_setting('session_replication_role') AS value")
+        .get_result::<TextRow>(conn)?
+        .value
+        != "origin"
+    {
+        return Err("Current30 requires normal constraint enforcement".into());
+    }
+    let (report, historical) =
+        conn.transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|conn| {
+            conn.batch_execute(
+                "SET LOCAL lock_timeout='10s'; SELECT pg_advisory_xact_lock(731702201,30)",
             )?;
-        }
-        Ok(phase2::postgres::apply_in_transaction(conn, now, fault)?)
-    })?;
-    log_committed("PostgreSQL", report);
+            let state = super::postgres_migration_state(conn)?;
+            require_supported_origin(state)?;
+            let mut historical = None;
+            if state != MigrationState::Current && state != MigrationState::Source29 {
+                if state != MigrationState::Source28 {
+                    phase1::postgres::apply(
+                        conn,
+                        generator,
+                        currency,
+                        now,
+                        phase1::prepare::FailurePoint::None,
+                    )?;
+                }
+                historical = Some(phase2::postgres::apply_in_transaction(
+                    conn,
+                    now,
+                    phase2_fault,
+                )?);
+                release_postgres_historical_helpers(conn)?;
+            }
+            let report = phase3::postgres::apply_in_transaction(conn, now, fault)?;
+            Ok((report, historical))
+        })?;
+    log_committed("PostgreSQL", report, historical);
     Ok(())
 }
-
-fn log_committed(backend: &str, report: MigrationReport) {
-    if let Some(s) = report.preparation {
+// Current30 keeps the historical prefix and both rebuilds in one transaction.
+// These frozen migrations used to release their helpers at the29 COMMIT.
+// The caller's temporary schema was required to be empty before this owner began;
+// drop only the closed set of migration-owned tables, leaving unknown objects to
+// fail the phase3 boundary check.
+fn release_postgres_historical_helpers(conn: &mut PgConnection) -> MigrationBootstrapResult {
+    for name in [
+        "r102_keep_provider",
+        "r102_keep_provider_version",
+        "r102_keep_provider_credential",
+        "r102_keep_model",
+        "r102_keep_model_version",
+        "r102_keep_logical_model",
+        "r102_keep_logical_model_version",
+        "r102_keep_pricing_adjustment",
+        "r102_keep_request_patch_variant",
+        "r102_keep_request_patch_variant_version",
+        "r102_keep_api_key",
+        "r102_keep_api_key_version",
+        "r102_keep_api_key_credential",
+        "r102_keep_api_key_version_acl_rule",
+        "r102_keep_api_key_quota_rollup",
+        "r102_keep_credit_account",
+        "r102_keep_credit_balance_projection",
+        "r102_keep_credit_adjustment_receipt",
+        "r102_keep_credit_replenishment_plan",
+        "r102_keep_credit_replenishment_plan_version",
+        "r102_keep_credit_replenishment_cycle",
+        "r102_keep_credit_transaction",
+        "r102_keep_manager_credential",
+        "r102_keep_manager_auth_instance",
+        "r102_keep_manager_totp_recovery_code",
+        "r102_keep_fx_rate_source_state",
+        "r102_keep_fx_rate_observation",
+        "r102_keep_fx_rate_fact",
+        "r10407_missing_billing_profile",
+        "user_foundation_map",
+        "user_login_parameters",
+    ] {
+        let exists = diesel::sql_query(
+            "SELECT count(*) AS value FROM pg_class WHERE relnamespace=pg_my_temp_schema() AND relkind='r' AND relname=$1",
+        )
+        .bind::<Text, _>(name)
+        .get_result::<Number>(conn)?
+        .value;
+        if exists != 0 {
+            conn.batch_execute(&format!("DROP TABLE pg_temp.\"{name}\""))?;
+        }
+    }
+    Ok(())
+}
+fn log_committed(
+    backend: &str,
+    report: phase3::MigrationReport,
+    historical: Option<phase2::MigrationReport>,
+) {
+    if report.applied {
         info!(
-            "Current29 {} migration committed: version={}, reset_wallets={}, reset_plans={}, affected_closed_users={}",
+            "Current30 {} migration committed: version={}",
             backend,
-            phase2::VERSION,
-            s.reset_wallets,
-            s.reset_plans,
-            s.closed_wallets
+            phase3::VERSION
+        );
+    }
+    if let Some(summary) = historical.and_then(|report| report.preparation) {
+        info!(
+            "Current30 {} historical29 conversion committed: reset_wallets={}, reset_plans={}, affected_closed_users={}",
+            backend, summary.reset_wallets, summary.reset_plans, summary.closed_wallets
         );
     }
 }

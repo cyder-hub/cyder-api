@@ -1,19 +1,19 @@
-//! Native Current29 Artifact and retained M07/M08 relationships.
+//! Native Current30 Artifact, source and hit-only sensitive summaries.
 #[path = "phase2_requests/query.rs"]
 mod query;
 use cyder_database::{
     TestDatabase,
     error::PersistenceError,
     request_artifact::{ArtifactLifecycleCursor, v22::RequestArtifactRepositoryV22 as Artifacts},
-    terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
+    terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
     test_support::{
         phase2_source28_postgres as pg,
-        phase2_terminal::{self as fixture, input, seed},
+        phase3_terminal::{self as fixture, input, seed},
     },
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
-    request_evidence::{v22::*, *},
+    request_evidence::{v22::*, v23::*, *},
 };
 use diesel::{Connection, QueryableByName, RunQueryDsl, sql_types::BigInt};
 #[derive(QueryableByName)]
@@ -118,6 +118,11 @@ async fn persist(
     let value = input(record, AccountingMode::CostOnly, None);
     let mut graph = value.terminal().input().clone();
     graph.data.detail_json.downstream_http_status = Some(200);
+    graph.record.request_source = if auxiliary {
+        RequestSourceV23::AdminDiagnostic
+    } else {
+        RequestSourceV23::Standard
+    };
     graph.artifacts = captures
         .iter()
         .map(|c| {
@@ -125,13 +130,12 @@ async fn persist(
                 .unwrap()
         })
         .collect();
-    TerminalStoreV22::persist(
+    TerminalStoreV23::persist(
         db,
-        TerminalRequestInputV22::new(
-            TerminalRecordV22::try_new(graph).unwrap(),
+        TerminalRequestInputV23::new(
+            TerminalRecordV23::try_new(graph).unwrap(),
             value.usage().clone(),
             value.pricing().cloned().map(Box::new),
-            auxiliary.then(|| fixture::diagnostic(record)),
             auxiliary.then(|| fixture::sensitive(record)),
         ),
     )
@@ -149,7 +153,7 @@ async fn metadata(db: TestDatabase) {
         let context = Artifacts::get_record_context(&db, request(record).as_str())
             .await
             .unwrap();
-        assert_eq!(context.record_format_version, 22);
+        assert_eq!(context.record_format_version, 23);
         assert_eq!(context.downstream_http_status, Some(200));
         assert_eq!(context.artifacts.len(), 4);
         for (stored, original) in context.artifacts.iter().zip(&captured) {
@@ -322,15 +326,15 @@ async fn adjuncts(db: TestDatabase) {
     seed(&db, AccountingMode::CostOnly, false).await;
     persist(&db, 9820, &[], true).await;
     persist(&db, 9821, &[], false).await;
-    let context =
-        cyder_database::model_diagnostics::RequestDiagnosticContextRepository::load_by_request_id(
-            &db,
-            request(9820).as_str().into(),
-        )
+    use cyder_database::query_v2::v22::RequestQueryRepositoryV22 as Query;
+    let formal = Query::get_request(&db, request(9820).as_str().into())
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(context.selection().identity().model_version_id(), 11);
+    assert_eq!(formal.record.model_version_id, Some(11));
+    assert_eq!(formal.record.request_source, "ADMIN_DIAGNOSTIC");
+    assert_eq!(formal.data.record_format_version, 23);
+    assert_eq!(formal.data.request_transform_status, "UNKNOWN");
+    assert_eq!(formal.data.response_transform_status, "UNKNOWN");
     let summary =
         cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
             &db,
@@ -340,15 +344,11 @@ async fn adjuncts(db: TestDatabase) {
         .unwrap()
         .unwrap();
     assert_eq!(summary.input().user_id, 7);
-    assert!(
-        cyder_database::model_diagnostics::RequestDiagnosticContextRepository::load_by_request_id(
-            &db,
-            request(9821).as_str().into()
-        )
+    let ordinary = Query::get_request(&db, request(9821).as_str().into())
         .await
-        .unwrap()
-        .is_none()
-    );
+        .unwrap();
+    assert_eq!(ordinary.record.request_source, "STANDARD");
+    assert_eq!(ordinary.record.api_key_id, formal.record.api_key_id);
     assert!(
         cyder_database::sensitive_content::SensitiveSummaryRepository::load_by_request_id(
             &db,
@@ -358,15 +358,12 @@ async fn adjuncts(db: TestDatabase) {
         .unwrap()
         .is_none()
     );
-    for table in [
-        "request_transform_issue_projection",
-        "request_transform_segment_projection",
-    ] {
-        assert_eq!(
-            scalar(&db, &format!("SELECT COUNT(*) AS count FROM {table}")),
-            0
-        );
-    }
+    let catalog = if db.database_url().starts_with("postgres") {
+        "SELECT COUNT(*) AS count FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p') AND c.relname IN ('request_diagnostic_context','request_transform_issue_projection','request_transform_segment_projection')"
+    } else {
+        "SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name IN ('request_diagnostic_context','request_transform_issue_projection','request_transform_segment_projection')"
+    };
+    assert_eq!(scalar(&db, catalog), 0);
     db.runtime().close_and_drain().await;
 }
 macro_rules! paired {

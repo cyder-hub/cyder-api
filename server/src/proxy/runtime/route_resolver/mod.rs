@@ -911,7 +911,17 @@ pub(crate) fn build_diagnostic_execution_plan(
         is_stream: resolved.diagnostic.proof().is_stream(),
         transform_context: &transform_context,
     })
-    .map_err(planning_error)?;
+    .map_err(|error| {
+        if let Some((_, failure)) = &error.transform_failure {
+            let _ = evidence.record_transform_diagnostics(
+                TransformSegmentV3::Request,
+                false,
+                &failure.summary,
+                Some(failure),
+            );
+        }
+        planning_error(error)
+    })?;
     if let Some(summary) = channel_api.generation_summary() {
         match evidence.record_transform_diagnostics(
             TransformSegmentV3::Request,
@@ -923,16 +933,16 @@ pub(crate) fn build_diagnostic_execution_plan(
             None,
         ) {
             Ok(true) => {}
-            Ok(false) => {
-                return Err(ExecutionPlanBuildError::TargetInvariant(
-                    "Diagnostic request transform evidence was already frozen.".to_string(),
-                ));
-            }
-            Err(_) => {
-                return Err(ExecutionPlanBuildError::TargetInvariant(
-                    "Diagnostic request transform evidence is invalid.".to_string(),
-                ));
-            }
+            Ok(false) => crate::warn_event!(
+                "persistence.request_transform_diagnostic_not_recorded",
+                segment = "REQUEST",
+                reason = "duplicate_or_terminal",
+            ),
+            Err(_) => crate::warn_event!(
+                "persistence.request_transform_diagnostic_invalid",
+                segment = "REQUEST",
+                reason = "collection_unavailable",
+            ),
         }
     }
     let selected_snapshot = resolved

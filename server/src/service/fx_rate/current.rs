@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use chrono::Utc;
 use cyder_database::{
     fx_rate::v2::{FxMutationResultV2, FxRateRepositoryErrorV2, FxRateRepositoryV2 as Repository},
-    operation_audit::DatabaseMutationAudit,
     runtime::DatabaseRuntime,
 };
 use cyder_domain::fx::v2::{
@@ -144,31 +143,7 @@ impl FxRateService {
             refresh: self.process_status(),
         }
     }
-    pub(crate) async fn manual_audited(
-        &self,
-        expected: FxStatePairV2,
-        target: FxFactCandidateV2,
-        audit: DatabaseMutationAudit,
-    ) -> Result<FxMutationResultV2, FxRateServiceError> {
-        Ok(
-            Repository::manual_audited(&self.database, expected, target, (self.clock)(), audit)
-                .await?,
-        )
-    }
-    /// The caller records the committed configuration before starting its
-    /// audited immediate refresh when `refresh_immediately` is true.
-    pub(crate) async fn toggle_audited(
-        &self,
-        expected: FxStatePairV2,
-        enabled: bool,
-        audit: DatabaseMutationAudit,
-    ) -> Result<FxMutationResultV2, FxRateServiceError> {
-        Ok(
-            Repository::toggle_audited(&self.database, expected, enabled, (self.clock)(), audit)
-                .await?,
-        )
-    }
-    #[cfg(test)]
+
     pub(crate) async fn manual(
         &self,
         expected: FxStatePairV2,
@@ -176,7 +151,6 @@ impl FxRateService {
     ) -> Result<FxMutationResultV2, FxRateServiceError> {
         Ok(Repository::manual(&self.database, expected, target, (self.clock)()).await?)
     }
-    #[cfg(test)]
     pub(crate) async fn toggle(
         &self,
         expected: FxStatePairV2,

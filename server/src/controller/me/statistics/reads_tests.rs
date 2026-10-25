@@ -28,7 +28,7 @@ async fn cancelled(
     received_at: i64,
 ) {
     assert_eq!(owner.user_id(), key.user_id);
-    cyder_database::terminal_v22::TerminalStoreV22::persist(
+    cyder_database::terminal_v23::TerminalStoreV23::persist(
         database,
         crate::current_statistics_fixture::cancelled(database, key, received_at),
     )
@@ -278,12 +278,12 @@ async fn sqlite_personal_statistics_apis_bind_current_sessions_and_safe_facts() 
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_pre1_self_statistics_test"]
+#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase2_test"]
 async fn postgres17_personal_statistics_apis_bind_current_sessions_and_safe_facts() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL test URL");
     TestDatabase::reset_dedicated_postgres17_schema(
         &url,
-        "cyder_pre1_self_statistics_test",
+        cyder_database::test_support::phase2_source28_postgres::DATABASE,
         "postgres",
     );
     let database = TestDatabase::new_postgres(&url).await;

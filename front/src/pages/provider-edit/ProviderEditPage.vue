@@ -192,7 +192,11 @@ const beforeUnload = (event: BeforeUnloadEvent) => {
   event.returnValue = "";
 };
 window.addEventListener("beforeunload", beforeUnload);
-onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
+onBeforeUnmount(() => {
+  previewGeneration += 1;
+  previewController?.abort();
+  window.removeEventListener("beforeunload", beforeUnload);
+});
 const channelDefinitionStore = useChannelDefinitionStore();
 const channelDefinition = computed(() => editingData.value
   ? channelDefinitionStore.byType.get(editingData.value.channel_type) ?? null
@@ -206,10 +210,12 @@ const openAdvanced = (modelId: number) => {
 };
 onBeforeRouteLeave(async () => {
   if (!diagnostics.isRunning.value) return true;
-  return confirm({
+  const leave = await confirm({
     title: $t("providerEditPage.diagnostics.closeConfirmTitle"),
     description: $t("providerEditPage.diagnostics.closeConfirmDescription"),
   });
+  if (leave) diagnostics.cancelAll();
+  return leave;
 });
 const modelDiagnosticStates = reactive<Record<number, QuickDiagnosticDisplay | undefined>>({});
 const credentialDiagnosticStates = reactive<Record<number, QuickDiagnosticDisplay | undefined>>({});
@@ -275,6 +281,8 @@ const quickSelection = (): Omit<ModelDiagnosticPlanRequest, "intent" | "preview_
 });
 
 const refreshQuickPreview = async () => {
+  previewController?.abort();
+  const generation = ++previewGeneration;
   const providerId = editingData.value?.id;
   if (!quickDialogOpen.value || !providerId
     || (quickNeedsReferenceModel.value && referenceModelId.value === null)
@@ -282,10 +290,8 @@ const refreshQuickPreview = async () => {
     quickPreview.value = null;
     return;
   }
-  previewController?.abort();
   const controller = new AbortController();
   previewController = controller;
-  const generation = ++previewGeneration;
   quickDialogLoading.value = true;
   quickDialogError.value = null;
   try {

@@ -9,7 +9,7 @@ pub(super) enum TerminalPersistOutcome {
         user_account: Option<UserAccountSnapshot>,
     },
     NativeCommitted {
-        commit: cyder_database::terminal_v22::TerminalCommitV22,
+        commit: cyder_database::terminal_v23::TerminalCommitV23,
         already_persisted: bool,
     },
     #[cfg(test)]
@@ -119,8 +119,8 @@ impl TerminalPersistenceError {
             },
         }
     }
-    fn from_store_v22(error: cyder_database::terminal_v22::TerminalStoreV22Error) -> Self {
-        use cyder_database::terminal_v22::TerminalStoreV22Error as E;
+    fn from_store_v23(error: cyder_database::terminal_v23::TerminalStoreV23Error) -> Self {
+        use cyder_database::terminal_v23::TerminalStoreV23Error as E;
         match error {
             E::Persistence(error) => Self::from_persistence(error),
             E::Database(error) => Self::from_persistence(error.into()),
@@ -255,27 +255,27 @@ impl RepositoryEvidencePersister {
         input: &TerminalRequestInput,
     ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
         match input {
-            TerminalRequestInput::V22(value) => {
-                use cyder_database::terminal_v22::{
-                    TerminalPersistOutcomeV22, TerminalStoreV22, TerminalStoreV22Error,
+            TerminalRequestInput::V23(value) => {
+                use cyder_database::terminal_v23::{
+                    TerminalPersistOutcomeV23, TerminalStoreV23, TerminalStoreV23Error,
                 };
-                match TerminalStoreV22::persist(self.database.as_ref(), (**value).clone()).await {
-                    Ok(TerminalPersistOutcomeV22::Inserted(commit)) => {
+                match TerminalStoreV23::persist(self.database.as_ref(), (**value).clone()).await {
+                    Ok(TerminalPersistOutcomeV23::Inserted(commit)) => {
                         Ok(TerminalPersistOutcome::NativeCommitted {
                             commit,
                             already_persisted: false,
                         })
                     }
-                    Ok(TerminalPersistOutcomeV22::Existing(commit)) => {
+                    Ok(TerminalPersistOutcomeV23::Existing(commit)) => {
                         Ok(TerminalPersistOutcome::NativeCommitted {
                             commit,
                             already_persisted: true,
                         })
                     }
-                    Err(TerminalStoreV22Error::IdempotencyConflict) => {
+                    Err(TerminalStoreV23Error::IdempotencyConflict) => {
                         Ok(TerminalPersistOutcome::Conflict)
                     }
-                    Err(error) => Err(TerminalPersistenceError::from_store_v22(error)),
+                    Err(error) => Err(TerminalPersistenceError::from_store_v23(error)),
                 }
             }
             #[cfg(test)]
@@ -349,7 +349,7 @@ impl RepositoryEvidencePersister {
                     Err(error) => Err(TerminalPersistenceError::from_store_v20(error)),
                 }
             }
-            TerminalRequestInput::V22(_) => unreachable!("native input dispatched separately"),
+            TerminalRequestInput::V23(_) => unreachable!("native input dispatched separately"),
             TerminalRequestInput::V21(value) => {
                 match TerminalStoreV21::persist(self.database.as_ref(), value.clone()).await {
                     Ok(cyder_database::terminal_v21::TerminalPersistOutcomeV21::Inserted) => {

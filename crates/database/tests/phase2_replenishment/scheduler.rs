@@ -523,29 +523,60 @@ async fn exact_boundary_and_dst_windows(db: TestDatabase) {
     db.runtime().close_and_drain().await;
 }
 async fn admitted_request_adjustment_and_grant_share_wallet(db: TestDatabase) {
-    use cyder_domain::request_evidence::v22::WalletSettlementStatusV22;
+    use cyder_database::{
+        terminal_v23::{TerminalPersistOutcomeV23, TerminalStoreV23, TerminalWriteControlV23},
+        test_support::phase3_terminal as fixture,
+    };
+    use cyder_domain::{
+        cost::{
+            accounting::AccountingMode,
+            rate_card::v5::ValidatedPricingPayloadV5,
+            rating::v22::{FrozenOwnerPricingV22, FrozenRateCardV5, FrozenRequestPricingV22},
+        },
+        model::BillingScene,
+        request_evidence::v22::{FactIdV22, MoneyCurrencyV22},
+    };
     let first = started(&db, 101, Mode::FixedGrant, None).await;
     let due = first.snapshot.plan.next_scheduled_at().unwrap();
-    db.execute_batch(format!("INSERT INTO api_key(id,user_id,name,is_enabled,revision,created_at,updated_at) VALUES(201,101,'admitted-request',TRUE,0,{NOW},{NOW}); INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,created_at) VALUES(202,201,'{}','synthetic-key',{NOW});","a".repeat(64))).await.unwrap();
-    // This is the isolated wallet-posting boundary for an already admitted
-    // request, not the pending task20 terminal Writer/codec integration. Use
-    // its real User/Key/credential rows, monetary summary and COST_DEBIT source.
-    // No current enable or balance admission check belongs in that settlement.
-    let posting = first
-        .wallet
-        .settle_request(
-            RequestWalletPostingV2::try_new(
-                101,
-                401,
-                WalletSettlementStatusV22::Settled,
-                3_000_000,
-            )
-            .unwrap(),
-            due + 1,
+    db.execute_batch(format!("INSERT INTO api_key(id,user_id,name,is_enabled,revision,created_at,updated_at) VALUES(201,101,'admitted-request',TRUE,0,{NOW},{NOW}); INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,created_at) VALUES(202,201,'{}','synthetic-key',{NOW});","b".repeat(64))).await.unwrap();
+    let mode = AccountingMode::WalletAndCost;
+    let payload = ValidatedPricingPayloadV5::try_new(BillingScene::Conversation, None,
+        serde_json::from_value(serde_json::json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":3000000},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap()).unwrap();
+    fixture::seed_with_pricing(&db, mode, false, payload.clone()).await;
+    let template = fixture::input(401, mode, None);
+    let mut graph = template.terminal().input().clone();
+    graph.artifacts.clear();
+    graph.record.user_id = FactIdV22::try_new(101).unwrap();
+    graph.record.api_key_id = FactIdV22::try_new(201).unwrap();
+    graph.record.api_key_credential_id = FactIdV22::try_new(202).unwrap();
+    graph.record.received_at = due;
+    graph.record.persisted_at = due + 1;
+    graph.record.total_duration_ms = 1;
+    graph.data.detail_json.upstream_request_sent_at = Some(due);
+    let context = template.pricing().unwrap();
+    let mut owner = context.primary().draft().clone();
+    owner.card = Some(
+        FrozenRateCardV5::try_new(
+            FactIdV22::try_new(101).unwrap(),
+            MoneyCurrencyV22::Usd,
+            payload,
+            1,
+            None,
+            due,
         )
-        .unwrap();
-    let debit = posting.transaction.unwrap().amount_picos();
-    assert_eq!(debit, -3_000_000);
+        .unwrap(),
+    );
+    let context = FrozenRequestPricingV22::try_new(
+        due,
+        FrozenOwnerPricingV22::try_new(owner).unwrap(),
+        None,
+        context.wallet_currency(),
+        context.fx(),
+    )
+    .unwrap();
+    let terminal = fixture::rated_input(graph, template.usage().clone(), Some(context));
+    terminal.verify_first_write().unwrap();
+    assert_eq!(terminal.cost_debit_picos(), Some(-3_000_000));
     let gate = Arc::new(Barrier::new(4));
     let grant = {
         let db = db.clone();
@@ -568,13 +599,21 @@ async fn admitted_request_adjustment_and_grant_share_wallet(db: TestDatabase) {
         let gate = gate.clone();
         tokio::spawn(async move {
             gate.wait().await;
-            db.execute_transactional_fixture_batch(format!("INSERT INTO request_record(record_id,request_id,user_id,api_key_id,api_key_credential_id,operation,downstream_protocol,status,visibility,upstream_outcome,actual_response_mode,received_at,persisted_at,total_duration_ms) VALUES(401,'00000000-0000-4000-8000-000000000401',101,201,202,'CONVERSATION','OPENAI','ERROR','not_visible','FAILED','NON_STREAMING',{due},{},1); INSERT INTO request_record_data(request_record_id,record_format_version,upstream_request_sent_after_ms,wallet_currency_code,wallet_amount_picos,pricing_status,cost_status,wallet_settlement_status,has_pricing_adjustment,primary_pricing_issue_flags,detail_json,billing_json) VALUES(401,22,0,'USD',3000000,'UNRATED','UNRATED','SETTLED',FALSE,0,'{{}}','{{}}'); UPDATE credit_account SET available_amount_picos=available_amount_picos+({debit}),consumed_amount_picos=consumed_amount_picos-({debit}),revision=revision+1,updated_at={} WHERE user_id=101; INSERT INTO credit_transaction(id,user_id,kind,amount_picos,request_record_id,created_at) VALUES(402,101,'COST_DEBIT',{debit},401,{});",due+1,due+1,due+1)).await
+            TerminalStoreV23::persist_with_test_control(
+                &db,
+                terminal,
+                TerminalWriteControlV23::with_now_ms(due + 1),
+            )
+            .await
         })
     };
     gate.wait().await;
     grant.await.unwrap().unwrap();
     manual.await.unwrap().unwrap();
-    request.await.unwrap().unwrap();
+    assert!(matches!(
+        request.await.unwrap().unwrap(),
+        TerminalPersistOutcomeV23::Inserted(_)
+    ));
     let wallet = Wallets::get(&db, 101).await.unwrap();
     assert_eq!(wallet.amounts().available(), 15_000_000);
     assert_eq!(wallet.amounts().consumed(), 3_000_000);

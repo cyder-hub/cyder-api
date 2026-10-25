@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn phase2_mock_s3_backup_restores_independent_database_objects_and_verified_reads() {
+async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logging_unavailable() {
     use crate::service::artifact::ArtifactCaptureRequestV4;
     use cyder_database::test_support::SqliteFixtureConnection;
     use cyder_database::{
@@ -16,8 +16,15 @@ async fn phase2_mock_s3_backup_restores_independent_database_objects_and_verifie
     };
     use cyder_object_store::{ObjectKey, ObjectWriteCondition, ObjectWriteSpec};
     use std::time::Duration;
+    #[derive(diesel::QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        value: i64,
+    }
 
-    let source = TestDatabase::new_sqlite_default("phase2-s3-restore-source.sqlite").await;
+    let source =
+        cyder_database::test_support::source29::empty_sqlite("phase3-artifact-source29.sqlite")
+            .await;
     phase2_terminal::seed(&source, AccountingMode::CostOnly, false).await;
     let value = phase2_terminal::input(1001, AccountingMode::CostOnly, None);
     let id = value.terminal().input().record.request_id.clone();
@@ -60,6 +67,11 @@ async fn phase2_mock_s3_backup_restores_independent_database_objects_and_verifie
     )
     .await
     .unwrap();
+    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
+        source.database_url(), Duration::from_secs(5), source.runtime().id_generator().as_ref(),
+        cyder_domain::credit::AccountCurrency::Usd,
+    ).unwrap());
+    source.refresh_statistics_schema_boundary();
     drop(ownership);
     assert!(writer.close_and_drain().await.completed);
     assert!(source.runtime().close_and_drain().await.completed);
@@ -102,6 +114,9 @@ async fn phase2_mock_s3_backup_restores_independent_database_objects_and_verifie
         .await
         .unwrap(),
     );
+    SqliteFixtureConnection::connect(restored_db.to_str().unwrap()).unwrap().batch_execute(
+        "CREATE TRIGGER artifact_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;"
+    ).unwrap();
     let restored = Arc::new(cyder_object_store::test_support::InMemoryObjectStore::default());
     let backend = Arc::new(ArtifactObjectBackend::in_memory_s3(
         restored.clone(),
@@ -131,12 +146,27 @@ async fn phase2_mock_s3_backup_restores_independent_database_objects_and_verifie
     })
     .await
     .unwrap();
-    let mut stream = reader
-        .open(
-            id,
-            ArtifactKindV4::DownstreamResponse,
-            ArtifactReadEncoding::Identity,
-        )
+    let service =
+        crate::service::admin::request_record::RequestRecordReadService::new(database.clone());
+    let metadata = RequestArtifactRepositoryV22::get_record_context(&database, id.as_str())
+        .await
+        .unwrap()
+        .artifacts
+        .remove(0);
+    let other_id = RequestRecordId::parse(uuid::Uuid::new_v4().to_string()).unwrap();
+    assert!(matches!(
+        service
+            .open_artifact_for_access(
+                other_id,
+                metadata.clone(),
+                ArtifactReadEncoding::Identity,
+                &reader
+            )
+            .await,
+        Err(ArtifactReadOpenError::Corrupt)
+    ));
+    let mut stream = service
+        .open_artifact_for_access(id, metadata, ArtifactReadEncoding::Identity, &reader)
         .await
         .unwrap();
     let verified = stream.verification();
@@ -151,6 +181,14 @@ async fn phase2_mock_s3_backup_restores_independent_database_objects_and_verifie
     .unwrap();
     assert_eq!(bytes, original.as_ref());
     assert!(verified.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(
+        SqliteFixtureConnection::connect(restored_db.to_str().unwrap())
+            .unwrap()
+            .get_result::<Count>("SELECT COUNT(*) AS value FROM operation_audit")
+            .unwrap()
+            .value,
+        0
+    );
     assert_eq!(
         database_digest,
         Sha256::digest(std::fs::read(backup_db).unwrap())

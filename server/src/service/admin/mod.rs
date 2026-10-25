@@ -1,5 +1,4 @@
-pub(crate) mod audit;
-use std::{future::Future, sync::Arc};
+pub(crate) use std::{future::Future, sync::Arc};
 
 #[cfg(not(test))]
 use crate::service::auth::AuthService;
@@ -27,7 +26,6 @@ use self::provider::ProviderAdminService;
 use self::rate_card::RateCardAdminService;
 use self::request_patch::RequestPatchAdminService;
 use self::request_record::RequestRecordReadService;
-use self::transform_diagnostics::TransformDiagnosticsAdminService;
 use self::user::UserAdminService;
 
 #[cfg(test)]
@@ -49,9 +47,10 @@ pub mod pricing_schedule;
 mod pricing_audit_tests;
 pub mod provider;
 pub mod rate_card;
+#[cfg(test)]
+mod record_tests;
 pub mod request_patch;
 pub mod request_record;
-pub mod transform_diagnostics;
 pub mod user;
 pub(crate) mod user_group;
 
@@ -91,7 +90,6 @@ pub struct AdminServices {
     pub pricing_schedule: Arc<PricingScheduleAdminService>,
     pub request_patch: Arc<RequestPatchAdminService>,
     pub request_record: Arc<RequestRecordReadService>,
-    pub transform_diagnostics: Arc<TransformDiagnosticsAdminService>,
     pub secret_encryption: Arc<SecretEncryptionService>,
 }
 
@@ -165,16 +163,16 @@ impl AdminServices {
         #[cfg(not(test))] auth: Arc<AuthService>,
     ) -> Self {
         let database = catalog.database();
-        let mutation_runner = Arc::new(AdminMutationRunner::new_with_operation_audit(
+        let mutation_runner = Arc::new(AdminMutationRunner::new_with_operation_records(
             Arc::clone(&catalog),
-            operation_audit,
+            Arc::clone(&operation_audit),
         ));
         #[cfg(test)]
         let historical_auth_database =
             cyder_database::TestDatabase::new_sqlite_default("historical-manager-auth.sqlite")
                 .await;
         Self {
-            operation_audit: Arc::clone(mutation_runner.operation_audit()),
+            operation_audit: Arc::clone(&operation_audit),
             #[cfg(test)]
             auth: Arc::new(
                 ManagerAuthService::new(
@@ -207,34 +205,31 @@ impl AdminServices {
                 timezone.timezone(),
                 Arc::clone(&credit_runtime),
             )),
-            user: Arc::new(UserAdminService::new(
-                Arc::clone(&database),
-                catalog,
-                user_governance,
-                credit_runtime,
-                Arc::clone(&secret_encryption),
-                timezone.timezone(),
-                Arc::clone(mutation_runner.operation_audit()),
-                #[cfg(not(test))]
-                auth,
-            )),
+            user: Arc::new(
+                UserAdminService::new(
+                    Arc::clone(&database),
+                    catalog,
+                    user_governance,
+                    credit_runtime,
+                    Arc::clone(&secret_encryption),
+                    timezone.timezone(),
+                    #[cfg(not(test))]
+                    auth,
+                )
+                .with_operation_records(Arc::clone(&operation_audit)),
+            ),
             logical_model: Arc::new(LogicalModelAdminService::new(Arc::clone(&mutation_runner))),
             model: Arc::new(ModelAdminService::new(Arc::clone(&mutation_runner))),
-            model_diagnostics: Arc::new(ModelDiagnosticsAdminService::new(Arc::clone(
-                &mutation_runner,
-            ))),
+            model_diagnostics: Arc::new(ModelDiagnosticsAdminService::new(
+                Arc::clone(&mutation_runner),
+                operation_audit,
+            )),
             rate_card: Arc::new(RateCardAdminService::new(Arc::clone(&mutation_runner))),
             pricing_schedule: Arc::new(PricingScheduleAdminService::new(Arc::clone(
                 &mutation_runner,
             ))),
             request_patch: Arc::new(RequestPatchAdminService::new(Arc::clone(&mutation_runner))),
-            request_record: Arc::new(RequestRecordReadService::new(
-                Arc::clone(&database),
-                Arc::clone(mutation_runner.operation_audit()),
-            )),
-            transform_diagnostics: Arc::new(TransformDiagnosticsAdminService::new(Arc::clone(
-                &database,
-            ))),
+            request_record: Arc::new(RequestRecordReadService::new(Arc::clone(&database))),
             secret_encryption,
         }
     }
@@ -319,10 +314,6 @@ mod tests {
         assert!(Arc::ptr_eq(
             services.auth.secret_encryption(),
             &secret_encryption,
-        ));
-        assert!(Arc::ptr_eq(
-            services.transform_diagnostics.database(),
-            &catalog.database(),
         ));
         assert_eq!(Arc::strong_count(&catalog), 3);
     }

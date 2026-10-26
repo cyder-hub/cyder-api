@@ -165,6 +165,16 @@ async fn wide_output(db: TestDatabase) {
         )
         .await;
     }
+    let lifetime = snapshot(
+        &db,
+        OperationsView::Request,
+        OperationsMoneyMetric::Valuation,
+        StatisticsOperationsOrder::Requests,
+        false,
+    )
+    .await
+    .lifetime;
+    assert_eq!(lifetime.output_sum, 2 * i64::MAX as u128);
     for view in [OperationsView::Request, OperationsView::Component] {
         let value = snapshot(
             &db,
@@ -765,6 +775,269 @@ async fn concurrent_snapshot(db: TestDatabase) {
     );
     assert!(db.runtime().close_and_drain().await.completed);
 }
+
+async fn combined_personal_pages(db: TestDatabase) {
+    use cyder_database::{
+        runtime::{DatabaseMeasurement, query_read::QueryReadScope},
+        statistics::{StatisticsBucketRange, StatisticsSelfPage, StatisticsSelfUsageQuery},
+    };
+    use std::time::Duration;
+    fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
+    fixture::seed_tool(&db).await;
+    let count = 515_u64;
+    for n in 0..count {
+        persist(
+            &db,
+            if n % 7 == 0 {
+                fixture::input_with_tool(32000 + n as i64)
+            } else {
+                fixture::input(32000 + n as i64, AccountingMode::WalletAndCost, None)
+            },
+        )
+        .await;
+    }
+    let runtime = db.runtime();
+    let measurement = DatabaseMeasurement::default();
+    runtime.set_test_measurement(Some(measurement.clone()));
+    let mut personal = StatisticsSelfUsageQuery {
+        user_id: 7,
+        from_ms: 0,
+        to_ms: 1000,
+        filters: Default::default(),
+        buckets: vec![StatisticsBucketRange {
+            start_ms: 0,
+            end_ms: 1000,
+        }],
+        physical_page: StatisticsSelfPage {
+            limit: 1,
+            offset: 0,
+        },
+        logical_page: StatisticsSelfPage {
+            limit: 1,
+            offset: 0,
+        },
+    };
+    let budget = QueryReadScope::new(&runtime, Duration::from_secs(30)).unwrap();
+    let value = budget
+        .scope(StatisticsRepository::personal_facts_usage(
+            &runtime,
+            personal.clone(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(value.totals.requests.total_count().unwrap(), count);
+    assert_eq!(value.trend[0], value.totals);
+    assert_eq!(value.physical.items[0].totals, value.totals);
+    assert_eq!(value.logical.items[0].totals, value.totals);
+    assert_eq!(
+        value.totals.wallet.known_debit_picos,
+        i128::from(count * 10 + count.div_ceil(7))
+    );
+    assert_eq!(
+        measurement.snapshot().source_assemblies,
+        count,
+        "one fact read serves all three views"
+    );
+    assert!(measurement.snapshot().statistics_max_batch_rows <= 512);
+
+    personal.physical_page.offset = 1;
+    personal.logical_page.offset = 1;
+    let empty = StatisticsRepository::personal_facts_usage(&runtime, personal.clone())
+        .await
+        .unwrap();
+    assert_eq!(empty.totals, value.totals);
+    assert_eq!(empty.physical.total, 1);
+    assert!(empty.physical.items.is_empty());
+    assert!(empty.logical.items.is_empty());
+
+    measurement.reset();
+    let mut management = query(
+        OperationsView::Component,
+        OperationsMoneyMetric::WalletDebit,
+        StatisticsOperationsOrder::Money,
+        true,
+    );
+    management.page = StatisticsOperationsPage {
+        limit: 1,
+        offset: 1,
+    };
+    let value = StatisticsRepository::operations_facts_snapshot(&runtime, management)
+        .await
+        .unwrap();
+    assert_eq!(value.current.totals.totals.requests.total().unwrap(), count);
+    assert_eq!(value.models.items[0].group, OperationsGroup::Physical(20));
+    assert_eq!(
+        value.models.items[0]
+            .current
+            .totals
+            .wallet_usd
+            .known_usd_picos,
+        i128::from(count.div_ceil(7))
+    );
+    assert_eq!(
+        measurement.snapshot().source_assemblies,
+        count * 2,
+        "one period scan and one independent lifetime scan"
+    );
+    runtime.set_test_measurement(None);
+
+    let barrier = cyder_database::statistics::facts::FactReadBarrier::default();
+    let entered = barrier.clone();
+    let read_runtime = runtime.clone();
+    personal.physical_page.offset = 0;
+    personal.logical_page.offset = 0;
+    let mut read = tokio::spawn(async move {
+        StatisticsRepository::personal_facts_usage_with_test_barrier(
+            &read_runtime,
+            personal,
+            entered,
+        )
+        .await
+    });
+    tokio::select! {
+        entered = tokio::time::timeout(Duration::from_secs(10), barrier.entered()) => entered.unwrap(),
+        result = &mut read => panic!("personal snapshot ended before its barrier: {result:?}"),
+    }
+    persist(
+        &db,
+        fixture::input(33000, AccountingMode::WalletAndCost, None),
+    )
+    .await;
+    barrier.release();
+    let old = read.await.unwrap().unwrap();
+    assert_eq!(old.totals.requests.total_count().unwrap(), count);
+    assert_eq!(old.physical.items[0].totals, old.totals);
+    assert_eq!(old.logical.items[0].totals, old.totals);
+    assert!(runtime.close_and_drain().await.completed);
+}
+
+async fn byte_bounded_pages(db: TestDatabase) {
+    use cyder_database::{
+        runtime::DatabaseMeasurement,
+        statistics::facts::{FactReadPlan, StatisticsFacts},
+    };
+    fixture::seed(&db, AccountingMode::CostOnly, false).await;
+    for id in 34000..34003 {
+        persist(&db, fixture::input(id, AccountingMode::CostOnly, None)).await;
+    }
+    let postgres = db.database_url().starts_with("postgres");
+    let (drop, restore, spaces) = if postgres {
+        (
+            "DROP TRIGGER trg_phase2_request_record_data_immutable ON request_record_data",
+            "CREATE TRIGGER trg_phase2_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
+            "repeat(' ',4718592)",
+        )
+    } else {
+        (
+            "DROP TRIGGER trg_phase2_request_record_data_immutable_update",
+            "CREATE TRIGGER trg_phase2_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
+            "printf('%4718592s','')",
+        )
+    };
+    db.execute_transactional_fixture_batch(format!(
+        "{drop}; UPDATE request_record_data SET billing_json=billing_json || {spaces}; {restore};"
+    ))
+    .await
+    .unwrap();
+    let runtime = db.runtime();
+    let measurement = DatabaseMeasurement::default();
+    runtime.set_test_measurement(Some(measurement.clone()));
+    let plan = FactReadPlan::ranges(
+        query(
+            OperationsView::Request,
+            OperationsMoneyMetric::Valuation,
+            StatisticsOperationsOrder::Requests,
+            false,
+        )
+        .plan
+        .selection,
+        vec![StatisticsRange {
+            start_ms: 0,
+            end_ms: 1000,
+        }],
+    )
+    .unwrap()
+    .with_usage();
+    let ids = StatisticsFacts::fold(&runtime, plan.clone(), Vec::new(), |ids, source| {
+        ids.push(source.request.dimensions().request_record_id);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        ids,
+        [34000, 34001, 34002],
+        "short byte-limited pages must not skip their unconsumed IDs"
+    );
+    assert_eq!(measurement.snapshot().statistics_batches, 3);
+    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 1);
+    assert!(measurement.snapshot().statistics_max_billing_bytes <= 8 * 1024 * 1024);
+    // A legal single body exceeding the preferred page budget remains readable.
+    db.execute_transactional_fixture_batch(format!("{drop}; UPDATE request_record_data SET billing_json=billing_json || {spaces} WHERE request_record_id=34000; {restore};")).await.unwrap();
+    measurement.reset();
+    let count = StatisticsFacts::fold(&runtime, plan, 0, |count, _| {
+        *count += 1;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(count, 3);
+    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 1);
+    assert!(measurement.snapshot().statistics_max_billing_bytes > 8 * 1024 * 1024);
+    assert!(runtime.close_and_drain().await.completed);
+}
+
+async fn keyset_order(db: TestDatabase) {
+    use cyder_database::statistics::facts::{FactReadPlan, StatisticsFacts};
+    fixture::seed(&db, AccountingMode::CostOnly, false).await;
+    for (index, at) in [300, 100, 200, 100, 400].into_iter().enumerate() {
+        let value = fixture::input(35000 + index as i64, AccountingMode::CostOnly, None);
+        let mut graph = value.terminal().input().clone();
+        graph.artifacts.clear();
+        graph.record.received_at = at;
+        graph.record.persisted_at = at + 10;
+        graph.data.detail_json.upstream_request_sent_at = Some(at);
+        persist(
+            &db,
+            fixture::rated_input(graph, value.usage().clone(), value.pricing().cloned()),
+        )
+        .await;
+    }
+    for usage in [false, true] {
+        for size in [2, 256] {
+            let plan = FactReadPlan::ranges(
+                query(
+                    OperationsView::Request,
+                    OperationsMoneyMetric::Valuation,
+                    StatisticsOperationsOrder::Requests,
+                    false,
+                )
+                .plan
+                .selection,
+                vec![StatisticsRange {
+                    start_ms: 0,
+                    end_ms: 1000,
+                }],
+            )
+            .unwrap()
+            .test_pages(size, None)
+            .unwrap();
+            let plan = if usage { plan.with_usage() } else { plan };
+            let ids = StatisticsFacts::fold(&db, plan, Vec::new(), |ids, source| {
+                ids.push(source.request.dimensions().request_record_id);
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                ids,
+                [35001, 35003, 35002, 35000, 35004],
+                "keyset order must survive unordered PK batch reads"
+            );
+        }
+    }
+    assert!(db.runtime().close_and_drain().await.completed);
+}
 async fn fresh_pg() -> TestDatabase {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
     pg::validate_url(&url).unwrap();
@@ -816,4 +1089,19 @@ paired!(
     sqlite_one_snapshot_survives_concurrent_native_commit,
     postgres17_one_snapshot_survives_concurrent_native_commit,
     concurrent_snapshot
+);
+paired!(
+    sqlite_combined_personal_and_management_pages,
+    postgres17_combined_personal_and_management_pages,
+    combined_personal_pages
+);
+paired!(
+    sqlite_billing_byte_pages_keep_every_request,
+    postgres17_billing_byte_pages_keep_every_request,
+    byte_bounded_pages
+);
+paired!(
+    sqlite_keyset_order_survives_unordered_batch_reads,
+    postgres17_keyset_order_survives_unordered_batch_reads,
+    keyset_order
 );

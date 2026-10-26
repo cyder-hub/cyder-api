@@ -162,7 +162,11 @@ impl StatisticsRepository {
                             }
                             crate::runtime::query_read::before_statement(conn).await?;
                             let rows = diesel_async::RunQueryDsl::load::<OptionRow>(
-                                scan::bind(scan::StatementPage { sql, scope }),
+                                scan::bind(scan::StatementPage {
+                                    sql,
+                                    scope,
+                                    cacheable: false,
+                                }),
                                 &mut *conn,
                             )
                             .await

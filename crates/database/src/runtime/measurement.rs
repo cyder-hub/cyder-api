@@ -40,6 +40,9 @@ pub struct DatabaseMeasurementSnapshot {
     pub collection_max_binds: usize,
     pub collection_max_payload: usize,
     pub collection_oversize_singles: u64,
+    pub statistics_batches: u64,
+    pub statistics_max_batch_rows: usize,
+    pub statistics_max_billing_bytes: usize,
 }
 
 #[derive(Clone, Default)]
@@ -179,6 +182,20 @@ pub(crate) fn measure_collection(rows: usize, binds: usize, payload: usize, dict
                 value.collection_max_binds = value.collection_max_binds.max(binds);
                 value.collection_max_payload = value.collection_max_payload.max(payload);
                 value.collection_oversize_singles += u64::from(payload > 256 * 1024 && rows == 1);
+            }
+        })
+        .ok();
+}
+
+pub(crate) fn measure_statistics_batch(rows: usize, billing_bytes: usize) {
+    TEST_MEASUREMENT
+        .try_with(|measurement| {
+            if let Some(measurement) = measurement {
+                let mut value = measurement.0.lock().unwrap();
+                value.statistics_batches += 1;
+                value.statistics_max_batch_rows = value.statistics_max_batch_rows.max(rows);
+                value.statistics_max_billing_bytes =
+                    value.statistics_max_billing_bytes.max(billing_bytes);
             }
         })
         .ok();

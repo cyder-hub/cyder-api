@@ -95,55 +95,73 @@ struct CountRow {
 }
 
 pub(crate) fn check_summary(row: &RequestSummaryV22) -> Result<(), PersistenceError> {
-    if !matches!(row.data.record_format_version, 22 | 23) {
+    check_summary_parts(
+        &row.data,
+        &row.tool,
+        &row.integrity,
+        row.record.user_id,
+        &row.record.request_source,
+        (row.record.model_version_id.is_some() && row.display.physical_model_name.is_none())
+            || (row.record.logical_model_version_id.is_some()
+                && row.display.logical_model_name.is_none())
+            || (row.record.provider_version_id.is_some() && row.display.channel_type.is_none())
+            || (row.record.provider_credential_id.is_some()
+                && row.display.provider_credential_mask.is_none()),
+        row.display.tool_model_id.is_some(),
+    )
+}
+
+/// Shared invariants for the full record view and the narrower statistics read.
+pub(crate) fn check_summary_parts(
+    data: &RequestDataSummaryV22,
+    tool: &RequestToolSummaryV22,
+    integrity: &RequestIntegrityV22,
+    user_id: i64,
+    request_source: &str,
+    missing_history: bool,
+    tool_model_known: bool,
+) -> Result<(), PersistenceError> {
+    if !matches!(data.record_format_version, 22 | 23) {
         return Err(invalid("unsupported record format"));
     }
     serde_json::from_value::<RequestSourceV23>(serde_json::Value::String(
-        row.record.request_source.clone(),
+        request_source.to_owned(),
     ))
     .map_err(|_| invalid("unsupported request source"))?;
     for status in [
-        &row.data.request_transform_status,
-        &row.data.response_transform_status,
+        &data.request_transform_status,
+        &data.response_transform_status,
     ] {
         serde_json::from_value::<TransformStatusV23>(serde_json::Value::String(status.clone()))
             .map_err(|_| invalid("unsupported transform status"))?;
     }
-    let debit = row.data.wallet_amount_picos;
+    let debit = data.wallet_amount_picos;
     if debit < 0
-        || (debit == 0 && row.integrity.debit_amount_picos.is_some())
+        || (debit == 0 && integrity.debit_amount_picos.is_some())
         || (debit > 0
-            && (row.data.wallet_currency_code.is_none()
-                || debit.checked_neg() != row.integrity.debit_amount_picos
-                || row.integrity.debit_user_id != Some(row.record.user_id)))
-        || row
-            .data
+            && (data.wallet_currency_code.is_none()
+                || debit.checked_neg() != integrity.debit_amount_picos
+                || integrity.debit_user_id != Some(user_id)))
+        || data
             .wallet_currency_code
             .as_ref()
-            .is_some_and(|currency| Some(currency) != row.integrity.account_currency.as_ref())
+            .is_some_and(|currency| Some(currency) != integrity.account_currency.as_ref())
     {
         return Err(invalid(
             "wallet summary does not match its actual User ledger",
         ));
     }
-    if (row.record.model_version_id.is_some() && row.display.physical_model_name.is_none())
-        || (row.record.logical_model_version_id.is_some()
-            && row.display.logical_model_name.is_none())
-        || (row.record.provider_version_id.is_some() && row.display.channel_type.is_none())
-        || (row.record.provider_credential_id.is_some()
-            && row.display.provider_credential_mask.is_none())
-        || (row.tool.tool_model_version_id.is_some() && row.display.tool_model_id.is_none())
-    {
+    if missing_history || (tool.tool_model_version_id.is_some() && !tool_model_known) {
         return Err(invalid("missing historical identity association"));
     }
-    let has_tool = row.tool.tool_model_version_id.is_some();
-    if has_tool != row.tool.tool_pricing_issue_flags.is_some()
-        || has_tool != row.tool.primary_pricing_status.is_some()
-        || has_tool != row.tool.tool_pricing_status.is_some()
-        || has_tool != row.tool.primary_cost_status.is_some()
-        || has_tool != row.tool.tool_cost_status.is_some()
-        || has_tool != row.tool.primary_wallet_settlement_status.is_some()
-        || has_tool != row.tool.tool_wallet_settlement_status.is_some()
+    let has_tool = tool.tool_model_version_id.is_some();
+    if has_tool != tool.tool_pricing_issue_flags.is_some()
+        || has_tool != tool.primary_pricing_status.is_some()
+        || has_tool != tool.tool_pricing_status.is_some()
+        || has_tool != tool.primary_cost_status.is_some()
+        || has_tool != tool.tool_cost_status.is_some()
+        || has_tool != tool.primary_wallet_settlement_status.is_some()
+        || has_tool != tool.tool_wallet_settlement_status.is_some()
     {
         return Err(invalid("inconsistent optional tool summary"));
     }

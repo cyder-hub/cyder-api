@@ -1,5 +1,8 @@
 //! Current/prior/trend/page facts under one read transaction; no watermarks.
-use super::{FactReadPlan, FactSnapshot, FactTotals, PersistenceError, integrity, ranking, scan};
+use super::{
+    FactCell, FactContribution, FactReadPlan, FactSnapshot, FactTotals, PersistenceError,
+    integrity, ranking, scan,
+};
 use crate::{
     runtime::{
         DatabaseRuntime, DatabaseWorkload, RuntimeConnection, db_execute as async_db_execute,
@@ -33,23 +36,48 @@ pub struct FactLifetime {
     pub cache_ratio_valid_count: u64,
 }
 impl FactLifetime {
-    fn from_totals(v: &FactTotals) -> Result<Self, PersistenceError> {
-        let r = v.totals.requests;
-        let t = v.totals.tokens;
-        let u = &v.totals.usage;
-        Ok(Self {
-            request_count: r.total().map_err(integrity)?,
-            success_count: r.success,
-            error_count: r.error,
-            cancelled_count: r.cancelled,
-            input_sum: u.input_tokens.known_sum,
-            known_token_lower_bound: u.known_token_lower_bound.known_sum,
-            cache_read_input_sum: u.cache_read_input_tokens.known_sum,
-            output_sum: t.output.known_sum,
-            cache_ratio_read_sum: t.cache_ratio.read_tokens,
-            cache_ratio_input_sum: t.cache_ratio.total_input_tokens,
-            cache_ratio_valid_count: t.cache_ratio.valid_components,
-        })
+    fn fold(&mut self, source: &FactSnapshot) -> Result<(), PersistenceError> {
+        let mut next = self.clone();
+        let r = source.request.totals.requests;
+        let t = source.request.totals.tokens;
+        let u = &source.request.totals.usage;
+        for (target, value) in [
+            (&mut next.request_count, r.total().map_err(integrity)?),
+            (&mut next.success_count, r.success),
+            (&mut next.error_count, r.error),
+            (&mut next.cancelled_count, r.cancelled),
+            (
+                &mut next.cache_ratio_valid_count,
+                t.cache_ratio.valid_components,
+            ),
+        ] {
+            *target = target
+                .checked_add(value)
+                .ok_or_else(|| integrity("lifetime count overflow"))?;
+        }
+        for (target, value) in [
+            (&mut next.input_sum, u.input_tokens.known_sum),
+            (
+                &mut next.known_token_lower_bound,
+                u.known_token_lower_bound.known_sum,
+            ),
+            (
+                &mut next.cache_read_input_sum,
+                u.cache_read_input_tokens.known_sum,
+            ),
+            (&mut next.output_sum, t.output.known_sum),
+            (&mut next.cache_ratio_read_sum, t.cache_ratio.read_tokens),
+            (
+                &mut next.cache_ratio_input_sum,
+                t.cache_ratio.total_input_tokens,
+            ),
+        ] {
+            *target = target
+                .checked_add(value)
+                .ok_or_else(|| integrity("lifetime token overflow"))?;
+        }
+        *self = next;
+        Ok(())
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,11 +121,11 @@ impl Periods {
     fn fold(
         &mut self,
         source: &FactSnapshot,
+        cell: &FactCell,
         query: &StatisticsOperationsQuery,
     ) -> Result<(), PersistenceError> {
         let at = source.request.dimensions().received_at;
-        let cell = source.contribution(query.plan.selection)?.total;
-        let value = FactTotals::from_cell(&cell, source, query.plan.selection);
+        let value = FactTotals::from_cell(cell, source, query.plan.selection);
         for (period, buckets) in std::iter::once((&mut self.current, &query.plan.current_buckets))
             .chain(
                 self.previous
@@ -107,9 +135,10 @@ impl Periods {
         {
             if period.range.start_ms <= at && at < period.range.end_ms {
                 period.totals.merge(&value)?;
-                if let Some(index) = buckets
-                    .iter()
-                    .position(|b| b.start_ms <= at && at < b.end_ms)
+                let index = buckets.partition_point(|bucket| bucket.end_ms <= at);
+                if buckets
+                    .get(index)
+                    .is_some_and(|bucket| bucket.start_ms <= at && at < bucket.end_ms)
                 {
                     period.trend[index].merge(&value)?;
                 }
@@ -125,15 +154,16 @@ struct Groups {
 impl Groups {
     fn fold(
         &mut self,
-        source: FactSnapshot,
+        source: &FactSnapshot,
+        contribution: FactContribution,
         query: &StatisticsOperationsQuery,
     ) -> Result<(), PersistenceError> {
         let at = source.request.dimensions().received_at;
-        for (group, cell) in source.contribution(query.plan.selection)?.groups {
+        for (group, cell) in contribution.groups {
             let Some(row) = self.rows.get_mut(&group) else {
                 continue;
             };
-            let value = FactTotals::from_cell(&cell, &source, query.plan.selection);
+            let value = FactTotals::from_cell(&cell, source, query.plan.selection);
             if query.plan.current.start_ms <= at && at < query.plan.current.end_ms {
                 row.current.merge(&value)?;
             }
@@ -196,7 +226,6 @@ impl StatisticsRepository {
                     let first_plan=plan.clone();
                     #[cfg(any(test, feature="test-support"))]
                     let first_plan=if let Some(barrier)=barrier {first_plan.test_pages(super::FACT_REQUEST_PAGE_SIZE,Some(barrier))?} else {first_plan};
-                    let periods=scan::fold_connection(conn,&budget,first_plan,Periods::new(&query.plan),|p,source|p.fold(&source,&query)).await?;
                     crate::runtime::query_read::before_statement(conn).await?;
                     let ranked=diesel_async::RunQueryDsl::load::<ranking::RankRow>(scan::bind(ranking::query(&query,postgres)?),&mut *conn).await.map_err(PersistenceError::from)?;
                     let total=ranked.first().map_or(0,|r|r.total);
@@ -205,24 +234,23 @@ impl StatisticsRepository {
                         if row.exceeded!=0 {return Err(integrity("exact rank cardinality or negative value"));}
                         match (row.kind,row.id) {(Some(kind),Some(id))=>selected.push(ranking::group(&kind,id)?),(None,None)=>{},_=>return Err(integrity("partial rank identity"))}
                     }
-                    let mut groups=Groups {rows:selected.iter().map(|group|(*group,StatisticsOperationsModelRow {
+                    let groups=Groups {rows:selected.iter().map(|group|(*group,StatisticsOperationsModelRow {
                         group:*group,name:None,current:FactTotals::empty(query.plan.selection.view),previous:query.plan.previous.map(|_|FactTotals::empty(query.plan.selection.view)),
                     })).collect(),labels:BTreeMap::new()};
-                    if !selected.is_empty() {
-                        let mut page_plan=plan;page_plan.groups=Some(selected.clone());
-                        groups=scan::fold_connection(conn,&budget,page_plan,groups,|g,source|g.fold(source,&query)).await?;
-                    }
+                    let (periods,mut groups)=scan::fold_connection(conn,&budget,first_plan,(Periods::new(&query.plan),groups),|state,source| {
+                        let contribution=source.contribution(query.plan.selection)?;
+                        state.0.fold(&source,&contribution.total,&query)?;
+                        state.1.fold(&source,contribution,&query)
+                    }).await?;
                     let items=selected.into_iter().map(|g| {
                         let mut row=groups.rows.remove(&g).expect("selected bounded row");row.name=groups.labels.remove(&g).map(|l|l.name);row
                     }).collect();
                     let lifetime_selection=OperationsSelection {view:OperationsView::Request,grouping:OperationsGrouping::Physical,filters:OperationsFilters::default(),money_metric:OperationsMoneyMetric::Valuation};
-                    let lifetime=scan::fold_connection(conn,&budget,FactReadPlan::lifetime(lifetime_selection)?,FactTotals::empty(OperationsView::Request),|totals,source| {
-                        totals.merge(&FactTotals::from_cell(&source.contribution(lifetime_selection)?.total,&source,lifetime_selection))
-                    }).await?;
+                    let lifetime=scan::fold_connection(conn,&budget,FactReadPlan::lifetime(lifetime_selection)?,FactLifetime::default(),|totals,source|totals.fold(&source)).await?;
                     crate::runtime::query_read::before_statement(conn).await?;
                     let resources=diesel_async::RunQueryDsl::get_result::<StatisticsOperationsResources>(diesel::sql_query("SELECT (SELECT COUNT(*) FROM provider WHERE deleted_at IS NULL) AS providers,(SELECT COUNT(*) FROM model WHERE deleted_at IS NULL) AS models,(SELECT COUNT(*) FROM users) AS users,(SELECT COUNT(*) FROM users WHERE is_enabled=TRUE) AS enabled_users"),&mut *conn).await.map_err(PersistenceError::from)?;
                     let comparison=ComparisonCoverageAssessment {comparable:query.plan.previous.is_some(),reasons:if query.plan.previous.is_some() {BTreeSet::new()} else {BTreeSet::from([ComparisonCoverageReason::PreviousUnavailable])},length_differs:query.plan.adjustments.length_differs};
-                    Ok(FactOperationsSnapshot {resources,lifetime:FactLifetime::from_totals(&lifetime)?,plan:query.plan,comparison,
+                    Ok(FactOperationsSnapshot {resources,lifetime,plan:query.plan,comparison,
                         current:periods.current,previous:periods.previous,usage_details_included:details,models:StatisticsOperationsModelsPage {items,total,page:query.page}})
                 }).await
             })

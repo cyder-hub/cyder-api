@@ -1,6 +1,7 @@
 //! One bounded query reads ordinary native facts; billing is selected on demand.
 use super::{PersistenceError, integrity, source::query};
-use crate::query_v2::v22::{self, RequestSummaryV22};
+use crate::query_v2::v22;
+mod summary;
 use cyder_domain::request_evidence::v22::BillingV22;
 use diesel::{
     QueryableByName,
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(QueryableByName)]
 pub(super) struct NativeRowV22 {
     #[diesel(embed)]
-    pub summary: RequestSummaryV22,
+    pub summary: summary::Summary,
     #[diesel(sql_type=Nullable<BigInt>)]
     pub tool_provider_id: Option<i64>,
     #[diesel(sql_type=Nullable<Text>)]
@@ -43,7 +44,7 @@ where
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    if ids.len() > super::FACT_REQUEST_PAGE_SIZE
+    if ids.len() > super::scan::MAX_FACT_REQUEST_PAGE_SIZE
         || ids.iter().any(|id| *id <= 0)
         || ids.iter().copied().collect::<BTreeSet<_>>().len() != ids.len()
     {
@@ -57,15 +58,18 @@ where
         "CAST(NULL AS TEXT)"
     };
     let sql = format!(
-        "SELECT {},tmv.provider_id AS tool_provider_id,tp.name AS tool_provider_name,{billing} AS billing_json {} LEFT JOIN provider tp ON tp.id=tmv.provider_id WHERE r.record_id IN ({}) ORDER BY r.received_at,r.record_id",
-        v22::SUMMARY_COLUMNS,
+        "SELECT {},tmv.provider_id AS tool_provider_id,tp.name AS tool_provider_name,{billing} AS billing_json {} LEFT JOIN provider tp ON tp.id=tmv.provider_id WHERE r.record_id IN ({})",
+        summary::COLUMNS,
         v22::JOINS,
         query::list(ids),
     );
     let rows = query::load::<C, NativeRowV22>(conn, sql, ids, ids.len() + 1).await?;
+    let _decode = crate::runtime::observation::DatabaseObservationScope::phase(
+        crate::runtime::observation::DatabaseObservationPhase::Decode,
+    );
     let mut facts = BTreeMap::new();
     for mut row in rows {
-        v22::check_summary(&row.summary)?;
+        row.summary.validate()?;
         let billing = row
             .billing_json
             .take()
@@ -88,6 +92,8 @@ where
     if facts.len() != ids.len() || !ids.iter().all(|id| facts.contains_key(id)) {
         return Err(integrity("missing native request"));
     }
+    // Restore the keyset order here. Sorting the wide SQL rows is redundant
+    // and can make a generic PG plan scan the time index instead of the PK.
     ids.iter()
         .map(|id| {
             facts

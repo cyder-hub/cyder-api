@@ -1,6 +1,6 @@
 //! One transaction, filtered keyset pages, finite child joins and exact folding.
 use super::{
-    FactSnapshot, PersistenceError, invalid,
+    FactSnapshot, PersistenceError, integrity, invalid,
     selection::{Bind, JOINS, Scope, SourceSelection},
     source,
     statement::Statement,
@@ -13,11 +13,14 @@ use diesel::{
     QueryableByName,
     sql_types::{BigInt, Text},
 };
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::AsyncConnection;
 
-/// At most 32 native requests and their optional tool rows per page.
+/// A finite row bound plus an independent selected billing byte bound.
 /// No result survives the callback or this transaction for reuse.
-pub const FACT_REQUEST_PAGE_SIZE: usize = 32;
+pub const FACT_REQUEST_PAGE_SIZE: usize = 512;
+const FACT_BILLING_PAGE_SIZE: usize = 256;
+pub(super) const FACT_BILLING_PAGE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_FACT_REQUEST_PAGE_SIZE: usize = FACT_REQUEST_PAGE_SIZE;
 
 #[derive(Clone, Debug)]
 pub struct FactReadPlan {
@@ -135,23 +138,28 @@ impl FactReadPlan {
         size: usize,
         barrier: Option<FactReadBarrier>,
     ) -> Result<Self, PersistenceError> {
-        if !(1..=FACT_REQUEST_PAGE_SIZE).contains(&size) {
+        if !(1..=MAX_FACT_REQUEST_PAGE_SIZE).contains(&size) {
             return Err(invalid("test page size"));
         }
         self.test_page_size = Some(size);
         self.test_barrier = barrier;
         Ok(self)
     }
-    fn page_size(&self) -> usize {
+    fn page_size(&self, postgres: bool) -> usize {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(size) = self.test_page_size {
             return size;
         }
-        FACT_REQUEST_PAGE_SIZE
+        if self.with_usage && postgres {
+            FACT_BILLING_PAGE_SIZE
+        } else {
+            FACT_REQUEST_PAGE_SIZE
+        }
     }
     pub(in crate::statistics) fn page(
         &self,
         cursor: Option<(i64, i64)>,
+        postgres: bool,
     ) -> Result<StatementPage, PersistenceError> {
         let mut scope = SourceSelection::with_group(self.selection, self.group)?.scope;
         let mut clauses = vec![scope.predicate];
@@ -225,9 +233,17 @@ impl FactReadPlan {
             format!("${}", scope.values.len())
         };
         if !self.lifetime {
+            // Adjacent comparison periods form one selection interval. The
+            // fold still assigns each fact to its original display period.
+            let mut ranges = self.ranges.clone();
+            ranges.sort_by_key(|range| range.start_ms);
+            if ranges.len() == 2 && ranges[0].end_ms >= ranges[1].start_ms {
+                ranges[0].end_ms = ranges[0].end_ms.max(ranges[1].end_ms);
+                ranges.truncate(1);
+            }
             clauses.push(format!(
                 "({})",
-                self.ranges
+                ranges
                     .iter()
                     .map(|r| format!(
                         "(r.received_at>={} AND r.received_at<{})",
@@ -244,22 +260,40 @@ impl FactReadPlan {
         if let Some((at, id)) = cursor {
             let at = number(at);
             let id = number(id);
-            clauses.push(format!(
-                "(r.received_at>{at} OR (r.received_at={at} AND r.record_id>{id}))"
-            ));
+            clauses.push(format!("(r.received_at,r.record_id)>({at},{id})"));
         }
         scope.predicate = clauses.join(" AND ");
+        let bytes = if !self.with_usage {
+            "CAST(0 AS BIGINT)"
+        } else if postgres {
+            "CAST(octet_length(d.billing_json) AS BIGINT)"
+        } else {
+            "CAST(length(CAST(d.billing_json AS BLOB)) AS BIGINT)"
+        };
         let sql = format!(
-            "SELECT r.record_id,r.received_at FROM request_record r {JOINS} WHERE {} ORDER BY r.received_at,r.record_id LIMIT {}",
+            "SELECT r.record_id,r.received_at,{bytes} AS billing_bytes FROM request_record r {JOINS} WHERE {} ORDER BY r.received_at,r.record_id LIMIT {}",
             scope.predicate,
-            self.page_size()
+            self.page_size(postgres)
         );
-        Ok(StatementPage { sql, scope })
+        // PG needs parameter-specific range estimates: a generic plan can
+        // sort/join the entire remaining range before LIMIT. SQLite may reuse
+        // the small common family; group/filter combinations stay uncached.
+        let mut filters = self.selection.filters;
+        filters.user_id = None;
+        Ok(StatementPage {
+            sql,
+            scope,
+            cacheable: !postgres
+                && self.group.is_none()
+                && self.groups.is_none()
+                && filters == OperationsFilters::default(),
+        })
     }
 }
 pub(in crate::statistics) struct StatementPage {
     pub(in crate::statistics) sql: String,
     pub(in crate::statistics) scope: Scope,
+    pub(in crate::statistics) cacheable: bool,
 }
 #[derive(QueryableByName)]
 struct Id {
@@ -267,6 +301,27 @@ struct Id {
     record_id: i64,
     #[diesel(sql_type=BigInt)]
     received_at: i64,
+    #[diesel(sql_type=BigInt)]
+    billing_bytes: i64,
+}
+
+fn billing_prefix(ids: &[Id]) -> Result<usize, PersistenceError> {
+    let mut bytes = 0_usize;
+    let mut count = 0;
+    for id in ids {
+        let size =
+            usize::try_from(id.billing_bytes).map_err(|_| integrity("negative billing size"))?;
+        if size > cyder_domain::request_evidence::v22::MAX_TERMINAL_V22_BYTES {
+            return Err(integrity("selected billing exceeds byte bound"));
+        }
+        if count > 0 && (bytes >= FACT_BILLING_PAGE_BYTES || size > FACT_BILLING_PAGE_BYTES - bytes)
+        {
+            break;
+        }
+        bytes += size;
+        count += 1;
+    }
+    Ok(count)
 }
 /// Scope construction may introduce component parameters before a logical
 /// group clause. Register all numbered names in order for SQLite's positional
@@ -295,7 +350,10 @@ where
             page.sql
         )
     };
-    let mut query = Statement::new(sql).uncached();
+    let mut query = Statement::new(sql);
+    if !page.cacheable {
+        query = query.uncached();
+    }
     for value in page.scope.values {
         query = match value {
             Bind::Number(v) => query.bind::<BigInt, _>(v),
@@ -429,6 +487,28 @@ mod tests {
         );
         assert!(FactReadPlan::lifetime(selection()).is_ok());
     }
+
+    #[test]
+    fn billing_pages_keep_a_prefix_and_allow_one_legal_large_record() {
+        let ids = |sizes: &[i64]| {
+            sizes
+                .iter()
+                .enumerate()
+                .map(|(index, bytes)| Id {
+                    record_id: index as i64 + 1,
+                    received_at: 100,
+                    billing_bytes: *bytes,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mib = 1024 * 1024;
+        assert_eq!(billing_prefix(&ids(&[4 * mib, 4 * mib, 1])).unwrap(), 2);
+        assert_eq!(billing_prefix(&ids(&[5 * mib, 4 * mib, 1])).unwrap(), 1);
+        assert_eq!(billing_prefix(&ids(&[9 * mib, 1])).unwrap(), 1);
+        assert_eq!(billing_prefix(&ids(&[0, 0, 0])).unwrap(), 3);
+        assert!(billing_prefix(&ids(&[-1])).is_err());
+        assert!(billing_prefix(&ids(&[33 * mib])).is_err());
+    }
 }
 
 pub(in crate::statistics) async fn fold_connection<C, A, F>(
@@ -455,19 +535,30 @@ where
 {
     plan.validate()?;
     let mut cursor = None;
+    let postgres = std::any::TypeId::of::<C::Backend>() == std::any::TypeId::of::<diesel::pg::Pg>();
     #[cfg(any(test, feature = "test-support"))]
     let mut result_first_page = true;
     loop {
         QueryReadScope::check_current(database)?;
         crate::runtime::query_read::before_statement(conn).await?;
-        let ids = diesel_async::RunQueryDsl::load::<Id>(bind(plan.page(cursor)?), &mut *conn)
-            .await
-            .map_err(PersistenceError::from)?;
+        let mut ids =
+            diesel_async::RunQueryDsl::load::<Id>(bind(plan.page(cursor, postgres)?), &mut *conn)
+                .await
+                .map_err(PersistenceError::from)?;
         if ids.is_empty() {
             break;
         }
+        let selected = ids.len();
+        let count = billing_prefix(&ids)?;
+        ids.truncate(count);
+        // Advance only through consumed IDs: a byte-limited prefix must not
+        // skip the remainder, even when the ID page was already short.
         cursor = ids.last().map(|r| (r.received_at, r.record_id));
-        let count = ids.len();
+        #[cfg(any(test, feature = "test-support"))]
+        crate::runtime::measurement::measure_statistics_batch(
+            count,
+            ids.iter().map(|id| id.billing_bytes as usize).sum(),
+        );
         #[cfg(any(test, feature = "test-support"))]
         if result_first_page {
             if let Some(barrier) = &plan.test_barrier {
@@ -489,7 +580,7 @@ where
         for source in sources {
             fold(&mut result, source)?;
         }
-        if count < plan.page_size() {
+        if count == selected && selected < plan.page_size(postgres) {
             break;
         }
     }

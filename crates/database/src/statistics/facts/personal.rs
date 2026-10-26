@@ -107,19 +107,18 @@ struct Period {
     totals: SelfStatisticsTotals,
     lifetime: SelfStatisticsTotals,
     trend: Vec<SelfStatisticsTotals>,
-    currency: AccountCurrency,
 }
 impl Period {
     fn fold(
         &mut self,
-        source: FactSnapshot,
+        source: &FactSnapshot,
+        value: SelfStatisticsTotals,
         query: &StatisticsSelfUsageQuery,
         lifetime: bool,
     ) -> Result<(), PersistenceError> {
         if source.request.dimensions().user.as_ref().map(|u| u.id) != Some(query.user_id) {
             return Err(integrity("personal owner mismatch"));
         }
-        let value = source.personal_totals(self.currency)?;
         if lifetime {
             self.lifetime.merge(value).map_err(integrity)?;
         }
@@ -137,18 +136,23 @@ impl Period {
     }
 }
 struct Page {
+    selection: OperationsSelection,
+    groups: Vec<OperationsGroup>,
+    total: i64,
+    page: StatisticsSelfPage,
     rows: BTreeMap<OperationsGroup, StatisticsSelfGroupRow>,
     labels: BTreeMap<OperationsGroup, SelfStatisticsLabel>,
-    currency: AccountCurrency,
 }
 impl Page {
     fn fold(
         &mut self,
-        source: FactSnapshot,
-        selection: OperationsSelection,
+        source: &FactSnapshot,
+        value: SelfStatisticsTotals,
     ) -> Result<(), PersistenceError> {
-        let value = source.personal_totals(self.currency)?;
-        for (group, cell) in source.contribution(selection)?.groups {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        for (group, cell) in source.contribution(self.selection)?.groups {
             let Some(row) = self.rows.get_mut(&group) else {
                 continue;
             };
@@ -161,6 +165,23 @@ impl Page {
             }
         }
         Ok(())
+    }
+
+    fn finish(mut self) -> StatisticsSelfGroupsPage {
+        let items = self
+            .groups
+            .into_iter()
+            .map(|group| {
+                let mut row = self.rows.remove(&group).expect("bounded personal group");
+                row.name = self.labels.remove(&group).map(|label| label.name);
+                row
+            })
+            .collect();
+        StatisticsSelfGroupsPage {
+            items,
+            total: self.total,
+            page: self.page,
+        }
     }
 }
 struct Snapshot {
@@ -246,29 +267,31 @@ impl StatisticsRepository {
                     let currency=diesel_async::RunQueryDsl::get_result::<Currency>(diesel::sql_query("SELECT a.currency_code FROM credit_account a JOIN users u ON u.id=a.user_id WHERE a.user_id=$1").bind::<BigInt,_>(query.user_id),&mut *conn).await.map_err(PersistenceError::from)?.currency_code.parse::<AccountCurrency>().map_err(integrity)?;
                     #[cfg(any(test,feature="test-support"))]
                     if let Some(barrier)=barrier {barrier.pause().await;}
-                    let selected=selection(&query,OperationsGrouping::Physical);
                     let range=StatisticsRange {start_ms:query.from_ms,end_ms:query.to_ms};
-                    let plan=if lifetime {FactReadPlan::lifetime_until(selected,query.to_ms)?} else {FactReadPlan::ranges(selected,vec![range])?.with_usage()}.for_user(query.user_id)?;
-                    let period=scan::fold_connection(conn,&budget,plan,Period {totals:zero(currency),lifetime:zero(currency),trend:vec![zero(currency);query.buckets.len()],currency},|p,source|p.fold(source,&query,lifetime)).await?;
                     let mut pages=Vec::with_capacity(2);
                     for (grouping,page) in [(OperationsGrouping::Physical,query.physical_page),(OperationsGrouping::Logical,query.logical_page)] {
                         let selected=selection(&query,grouping);
-                        let mut items=Vec::new();let mut total=0;
+                        let mut groups=Vec::new();let mut total=0;
                         if !lifetime && query.from_ms<query.to_ms {
                             let mut comparison=OperationsComparisonPlan::for_custom(range,StatisticsTimezone::parse("UTC").map_err(integrity)?,query.to_ms,selected).map_err(integrity)?;
                             comparison.previous=None;comparison.previous_buckets.clear();
                             let ranked_query=StatisticsOperationsQuery {plan:comparison,page:StatisticsOperationsPage {limit:page.limit,offset:page.offset},order:StatisticsOperationsOrder::Requests,include_usage_details:false};
                             crate::runtime::query_read::before_statement(conn).await?;
                             let ranked=diesel_async::RunQueryDsl::load::<ranking::RankRow>(scan::bind(ranking::query(&ranked_query,postgres)?),&mut *conn).await.map_err(PersistenceError::from)?;
-                            total=ranked.first().map_or(0,|r|r.total);let mut groups=Vec::new();
+                            total=ranked.first().map_or(0,|r|r.total);
                             for row in ranked {if row.exceeded!=0 {return Err(integrity("personal rank overflow"));}if let (Some(kind),Some(id))=(row.kind,row.id) {groups.push(ranking::group(&kind,id)?);}}
-                            let mut accumulator=Page {rows:groups.iter().map(|g|(*g,StatisticsSelfGroupRow {group:*g,name:None,totals:zero(currency)})).collect(),labels:BTreeMap::new(),currency};
-                            if !groups.is_empty() {let mut plan=FactReadPlan::ranges(selected,vec![range])?.with_usage().for_user(query.user_id)?;plan.groups=Some(groups.clone());accumulator=scan::fold_connection(conn,&budget,plan,accumulator,|p,source|p.fold(source,selected)).await?;}
-                            for group in groups {let mut row=accumulator.rows.remove(&group).expect("bounded personal group");row.name=accumulator.labels.remove(&group).map(|l|l.name);items.push(row);}
                         }
-                        pages.push(StatisticsSelfGroupsPage {items,total,page});
+                        pages.push(Page {selection:selected,rows:groups.iter().map(|g|(*g,StatisticsSelfGroupRow {group:*g,name:None,totals:zero(currency)})).collect(),groups,total,page,labels:BTreeMap::new()});
                     }
-                    let logical=pages.pop().expect("logical page");let physical=pages.pop().expect("physical page");
+                    let selected=selection(&query,OperationsGrouping::Physical);
+                    let plan=if lifetime {FactReadPlan::lifetime_until(selected,query.to_ms)?} else {FactReadPlan::ranges(selected,vec![range])?.with_usage()}.for_user(query.user_id)?;
+                    let (period,mut pages)=scan::fold_connection(conn,&budget,plan,(Period {totals:zero(currency),lifetime:zero(currency),trend:vec![zero(currency);query.buckets.len()]},pages),|state,source| {
+                        let value=source.personal_totals(currency)?;
+                        state.0.fold(&source,value,&query,lifetime)?;
+                        for page in &mut state.1 {page.fold(&source,value)?;}
+                        Ok(())
+                    }).await?;
+                    let logical=pages.pop().expect("logical page").finish();let physical=pages.pop().expect("physical page").finish();
                     Ok(Snapshot {usage:FactPersonalUsage {query_complete:true,wallet_currency:currency,totals:period.totals,trend:period.trend,physical,logical},lifetime:period.lifetime})
                 }).await
             })

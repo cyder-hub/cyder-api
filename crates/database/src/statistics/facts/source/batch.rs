@@ -7,7 +7,7 @@ use diesel::{
     serialize::ToSql,
     sql_types::{BigInt, HasSqlType, Text, Untyped},
 };
-use diesel_async::{AsyncConnection, RunQueryDsl};
+use diesel_async::AsyncConnection;
 pub(in crate::statistics) async fn load_batch<C>(
     conn: &mut C,
     ids: &[i64],

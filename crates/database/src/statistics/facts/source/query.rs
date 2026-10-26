@@ -1,5 +1,5 @@
-//! Six parameterized ID widths for the ingest range; larger edge pages retain
-//! the uncached raw-query path. Limits use a bind so padding never widens the
+//! Finite parameterized ID widths up to the native statistics page bound.
+//! Limits use a bind so padding never widens the
 //! allocation/corruption guard for the actual number of selected requests.
 use super::super::integrity;
 use crate::error::PersistenceError;
@@ -13,14 +13,10 @@ use diesel::{
 use diesel_async::{AsyncConnection, RunQueryDsl};
 
 pub(in crate::statistics) fn list(ids: &[i64]) -> String {
-    if ids.len() <= 32 {
-        (1..=ids.len().next_power_of_two())
-            .map(|slot| format!("${slot}"))
-            .collect::<Vec<_>>()
-            .join(",")
-    } else {
-        ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")
-    }
+    (1..=ids.len().next_power_of_two())
+        .map(|slot| format!("${slot}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 pub(in crate::statistics) async fn load<C, T>(
@@ -37,15 +33,9 @@ where
     T: FromSqlRow<Untyped, C::Backend> + Send + 'static,
 {
     crate::runtime::query_read::before_statement(conn).await?;
-    if ids.len() > 32 {
-        return diesel::sql_query(format!("{sql} LIMIT {limit}"))
-            .load::<T>(conn)
-            .await
-            .map_err(PersistenceError::from);
-    }
     let width = ids.len().next_power_of_two();
     let mut query = Statement::<C::Backend>::new(format!("{sql} LIMIT ${}", width + 1));
-    // Zero cannot identify a validated request. Keep the six SQL texts stable
+    // Zero cannot identify a validated request. Keep the finite SQL texts stable
     // while preserving caller order and the exact per-request row bound.
     for id in ids.iter().copied().chain(std::iter::repeat(0)).take(width) {
         query = query.bind::<BigInt, _>(id);

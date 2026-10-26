@@ -229,6 +229,7 @@ pub(in crate::statistics) fn query(
         .join(",");
     ctes.push(format!("paged AS (SELECT kind,id,ROW_NUMBER() OVER(ORDER BY has_known DESC,{order},kind,id) AS ordinal FROM n7 ORDER BY has_known DESC,{order},kind,id LIMIT {} OFFSET {})",query.page.limit,query.page.offset));
     Ok(StatementPage {
+        cacheable: false,
         sql: format!(
             "WITH {} SELECT p.kind,p.id,CAST((SELECT COUNT(*) FROM n7) AS BIGINT) AS total,CAST(COALESCE((SELECT MAX(exceeded) FROM n7),0) AS BIGINT) AS exceeded FROM (SELECT 1 AS singleton) one LEFT JOIN paged p ON 1=1 ORDER BY p.ordinal",
             ctes.join(",")

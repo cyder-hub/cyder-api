@@ -541,6 +541,51 @@ async fn legacy_replay(db: TestDatabase) {
     assert_eq!(saved.record.request_source, "STANDARD");
     assert_eq!(saved.data.request_transform_status, "UNKNOWN");
     assert_eq!(saved.data.response_transform_status, "UNKNOWN");
+    // Retained V22 also passes the narrower Current30 statistics reader.
+    {
+        use cyder_database::statistics::{
+            StatisticsOperationsOrder, StatisticsOperationsPage, StatisticsOperationsQuery,
+            StatisticsRepository,
+        };
+        use cyder_domain::statistics::{
+            StatisticsRange, StatisticsTimezone, comparison::OperationsComparisonPlan,
+            operations::*,
+        };
+        let snapshot = StatisticsRepository::operations_facts_snapshot(
+            &db,
+            StatisticsOperationsQuery {
+                plan: OperationsComparisonPlan::for_custom(
+                    StatisticsRange {
+                        start_ms: 0,
+                        end_ms: 1000,
+                    },
+                    StatisticsTimezone::parse("UTC").unwrap(),
+                    1000,
+                    OperationsSelection {
+                        view: OperationsView::Request,
+                        grouping: OperationsGrouping::Physical,
+                        money_metric: OperationsMoneyMetric::WalletDebit,
+                        filters: OperationsFilters::default(),
+                    },
+                )
+                .unwrap(),
+                page: StatisticsOperationsPage {
+                    limit: 5,
+                    offset: 0,
+                },
+                order: StatisticsOperationsOrder::Requests,
+                include_usage_details: true,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(snapshot.current.totals.totals.requests.total().unwrap(), 1);
+        assert_eq!(
+            snapshot.current.totals.totals.wallet_usd.known_usd_picos,
+            10
+        );
+        assert_eq!(snapshot.lifetime.request_count, 1);
+    }
     let historical = Query::get_diagnostics(&db, saved.record.request_id.clone())
         .await
         .unwrap();

@@ -124,6 +124,7 @@ pub(crate) fn create_me_router(state: Arc<AppState>) -> StateRouter {
         .route("/me/credit-account", get(credit::summary))
         .route("/me/credit-account/transactions", get(credit::transactions))
         .route("/me/credit-account/cycles", get(credit::cycles))
+        .route("/me/credit-account/changes", get(credit::changes))
         .route("/me/password", post(change_password))
         .route("/me/keys", get(keys::list).post(keys::issue))
         .route("/me/keys/{key_id}/rotate", post(keys::rotate))
@@ -244,6 +245,7 @@ mod contract_tests {
         for (path, schema) in [
             ("/api/me/credit-account", "SelfCreditSummary"),
             ("/api/me/credit-account/cycles", "SelfCreditCycles"),
+            ("/api/me/credit-account/changes", "SelfCreditChanges"),
             (
                 "/api/me/credit-account/transactions",
                 "SelfCreditTransactions",
@@ -259,6 +261,7 @@ mod contract_tests {
         for schema in [
             "SelfCreditSummary",
             "SelfCreditTransaction",
+            "SelfCreditChange",
             "SelfCreditPlan",
             "SelfCreditCycle",
         ] {

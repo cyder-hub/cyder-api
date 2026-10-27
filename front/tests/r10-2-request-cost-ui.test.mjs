@@ -70,7 +70,7 @@ test("Dashboard uses the unified statistics home while provider runtime remains 
   const [dashboard, home, group, statisticsService, runtimeTypes, runtime] = await Promise.all([
     read("src/pages/dashboard/DashboardPage.vue"),
     read("src/pages/dashboard/components/DashboardHomeOverview.vue"),
-    read("src/pages/dashboard/components/HomeChartGroup.vue"),
+    read("src/components/OperationsChartGroup.vue"),
     read("src/services/statistics.ts"),
     read("src/services/types/providerRuntime.ts"),
     read("src/components/ProviderRuntimeOverview.vue"),

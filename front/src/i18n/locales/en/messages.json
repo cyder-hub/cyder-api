@@ -1185,6 +1185,7 @@
   "account": {
     "title": "My account",
     "enterAdmin": "Administration",
+    "enterAccount": "Enter personal console",
     "nickname": "Name",
     "username": "Username",
     "role": "Role",
@@ -1206,18 +1207,22 @@
     "credit": "My credit"
   },
   "selfKeys": {
+    "keyMask": "Key",
+    "createdAt": "Created",
+    "statusLabel": "Status",
+    "neverExpires": "Never",
     "title": "My API keys",
     "create": "Create Key",
     "name": "Name",
     "description": "Description",
     "expiresAt": "Expires",
-    "expiryHelp": "Optional. Leave empty for no expiry; a selected time must be in the future.",
+    "expiryHelp": "Leave empty for no expiry. A selected date expires at 23:59:59 in your local time.",
     "capacity": "{count} of {max} Keys in use",
     "atLimit": "At the limit: creation is unavailable, but existing Keys can still be rotated.",
     "overLimit": "Above the current limit: creation and rotation are unavailable until the Key count falls within it.",
     "empty": "No Keys yet.",
     "loadFailed": "Could not load your Keys.",
-    "invalidDraft": "Enter a name of at most 120 characters, a description of at most 500 characters, and a future expiry if set.",
+    "invalidDraft": "Enter a name of at most 120 characters, a description of at most 500 characters, and a valid date today or later.",
     "rotate": "Rotate",
     "revoke": "Revoke",
     "rotateConfirm": "Rotate {name}?",
@@ -1239,6 +1244,28 @@
     }
   },
   "selfHome": {
+    "features": {
+      "successRate": "Success rate today",
+      "errors": "Errors today",
+      "cancelled": "Cancelled today",
+      "ttft": "Average TTFT",
+      "duration": "Average duration",
+      "outputRate": "Output speed",
+      "successHelp": "Today's successful requests ÷ all requests, including errors and cancellations.",
+      "ttftHelp": "Average upstream-dispatch-to-first-token time for today's successful conversations; {count} valid samples. Missing milestones are excluded.",
+      "durationHelp": "Average entry-to-completion duration for today's successful requests; {count} valid samples.",
+      "rateHelp": "For today's eligible successful streaming PRIMARY requests: Σ(output tokens−1) × 1000 ÷ Σ(total duration−first-token time); {count} valid samples.",
+      "activeKeys": "Active / total keys",
+      "keyCapacity": "{count} keys, maximum {max}. Active keys are enabled, unexpired and have a current credential.",
+      "expiringKeys": "{count} expire within 7 days",
+      "nextExpiry": "Next key expiry",
+      "creditPlan": "Balance replenishment",
+      "comparison": "Change vs yesterday",
+      "comparisonHelp": "Changes below today's values compare the same time yesterday in the system timezone. A zero baseline with new activity shows “New”. Incomplete token or debit evidence shows “/”.",
+      "comparisonUnavailable": "Yesterday's matching range is unavailable.",
+      "calendarAdjusted": "The comparison range was adjusted for daylight saving time or calendar boundaries.",
+      "newActivity": "New"
+    },
     "account": "Account",
     "balance": "Available balance",
     "keys": "API Keys",
@@ -1282,6 +1309,16 @@
       "openai": "OpenAI and Responses",
       "anthropic": "Anthropic",
       "gemini": "Gemini"
+    },
+    "plan": {
+      "none": "None",
+      "fixed": "{interval}: grant {amount} {currency}",
+      "target": "{interval}: top up to {amount} {currency}",
+      "cny": "CNY",
+      "usd": "USD",
+      "changes": "Balance changes",
+      "noChanges": "No balance changes",
+      "balanceChange": "Balance change"
     }
   },
   "selfWalletPricing": {
@@ -1309,8 +1346,18 @@
     }
   },
   "selfRecords": {
+    "tps": "TPS",
+    "totalDuration": "Total duration",
+    "ttft": "TTFT",
+    "input": "Input",
+    "output": "Output",
+    "cacheRate": "Cache rate",
+    "inputOutputCache": "Input / Output · Cache rate",
+    "usagePricing": "Usage and pricing",
+    "apiKey": "API Key",
+    "timeOfDay": "Time",
     "all": "All",
-    "model": "Physical model",
+    "model": "Model",
     "logical": "Logical model",
     "status": "Status",
     "source": "Request source",
@@ -1321,16 +1368,16 @@
     "advanced": "Advanced filters",
     "apply": "Apply filters",
     "reset": "Reset",
-    "searchModels": "Search historical models",
+    "searchModels": "Search models",
     "search": "Search",
-    "moreModels": "More models",
+    "moreModels": "More historical models",
     "optionsFailed": "Could not load model options.",
     "loadFailed": "Could not load your records.",
     "empty": "No records match these filters.",
     "unknown": "Unknown",
     "tokens": "Input / output tokens",
     "duration": "Duration",
-    "debit": "Actual wallet debit",
+    "debit": "Amount",
     "time": "Time",
     "pageCount": "Page {page} · {total} records",
     "previous": "Previous",
@@ -1376,15 +1423,29 @@
     },
     "linkedFilters": "Filters from statistics",
     "linkedPeriod": "Statistics period",
-    "unavailable": "This request record is unavailable for this account. The posted wallet transaction remains valid."
+    "unavailable": "This request record is unavailable for this account. The posted wallet transaction remains valid.",
+    "physicalModels": "Physical models",
+    "logicalModels": "Logical models",
+    "unknownProvider": "Unknown provider",
+    "noModels": "No matching models",
+    "chooseDate": "Choose date",
+    "clearDate": "Clear {label}",
+    "timeUnit": {
+      "hour": "Hour",
+      "minute": "Minute",
+      "second": "Second"
+    }
   },
   "selfModels": {
+    "priceName": "Name",
+    "priceValue": "Price",
+    "periodInfo": "Pricing period",
     "search": "Search",
     "searchPlaceholder": "Model or logical name",
     "providers": "Providers ({count})",
     "noProviders": "No visible providers.",
     "allBilling": "All billing",
-    "free": "No wallet debit for the main call",
+    "free": "Free",
     "paid": "Paid",
     "onlyLogical": "Has logical name",
     "reset": "Reset",
@@ -1422,7 +1483,8 @@
     "perUnit": "Per {quantity} units",
     "unknownSpec": "Unspecified image specification",
     "unmatchedUnpriced": "No price configured",
-    "priceNote": "Main-call wallet conditions only. Image tools follow their own configuration separately; they are not necessarily charged, enabled or authorized. Actual charges depend on recorded usage, tier and specification.",
+    "requestUnit": "request",
+    "imageUnit": "image",
     "unknown": "Unknown",
     "priceStatus": {
       "FREE": "No wallet debit for the main call",
@@ -2943,7 +3005,8 @@
     "previous": "Previous",
     "next": "Next",
     "add": "Add",
-    "open": "Open"
+    "open": "Open",
+    "details": "Details"
   },
   "loginPage": {
     "passwordResetTotp": "Password resets keep your authenticator binding. Use your new password and a current code to sign in.",
@@ -4783,7 +4846,7 @@
       "ttft": "TTFT {value}",
       "tps": "TPS {value}",
       "total": "Total {value}",
-      "approximateTps": "≈{value} tokens/s"
+      "approximateTps": "≈{value} tok/s"
     },
     "pageCount": "{count} requests on this page",
     "previous": "Previous",
@@ -4926,7 +4989,11 @@
     "topFive": "Top 5 provider / model pairs",
     "fastestTtft": "Fastest average TTFT · Top 5",
     "deleted": "(deleted)",
-    "factQueryComplete": "Fact query completed"
+    "factQueryComplete": "Fact query completed",
+    "basicInfo": "Overview",
+    "logicalModels": "Logical models",
+    "rateCards": "Rate cards",
+    "userGroups": "User groups"
   },
   "usageStatistics": {
     "modelsOrdered": "Model page · ordered by {order}",
@@ -5025,7 +5092,10 @@
       "RANGE_TOO_LARGE": "The period exceeds the allowed range.",
       "INVALID_BOUNDS": "The end must be after the start.",
       "INVALID_TIMEZONE": "The application timezone is unavailable."
-    }
+    },
+    "custom": "Custom",
+    "editCustom": "Edit custom range",
+    "customHelp": "Select a start and end date and time in the application time zone."
   },
   "dashboardV2": {
     "requests": "Requests today",
@@ -5068,23 +5138,23 @@
     "title": "Sensitive content",
     "presets": "Built-in rules",
     "exactRules": "Exact text",
-    "providers": "Provider exclusions",
+    "providers": "Excluded channels",
     "preview": "Preview text",
     "enabled": "Enabled",
     "disabled": "No rules enabled",
     "active": "Protection enabled",
     "revision": "Saved revision {revision}",
-    "unsaved": "Unsaved draft",
+    "unsaved": "Unsaved",
     "bytes": "{count} / {max} UTF-8 bytes",
     "action": "Action",
     "mode": "Replacement mode",
-    "original": "Original text",
+    "original": "Match text",
     "target": "Replacement text",
     "customText": "Custom replacement",
     "prefix": "Prefix",
     "suffix": "Suffix",
-    "digestLength": "Digest characters",
-    "hashSettings": "Marker settings",
+    "digestLength": "Marker length",
+    "hashSettings": "Replacement settings",
     "markerFormat": "Marker format",
     "digestPlaceholder": "[SHA-256: {length} hex characters]",
     "affixHelp": "Leave both fields empty to use the default pair. If either is filled, use the whole entered pair; empty values and whitespace are preserved.",
@@ -5092,7 +5162,7 @@
     "customAmbiguity": "Every complete custom marker in this request is restored, including identical text already in the input or independently returned by a model. These sources cannot be distinguished.",
     "scopeHelp": "Supported conversation text, tool JSON string values and schema title/description annotations are covered. Media, signed content, identities and schema constraints are excluded. Rewritten, encoded and truncated markers may remain unchanged.",
     "artifactHelp": "Cyder still receives the original text and restores it for you. Policy encryption does not encrypt request Artifacts; existing Artifact access remains in force.",
-    "presetsHelp": "Seven fixed format detectors, disabled by default. Patterns are maintained by the software. Changes remain in the draft until saved.",
+    "presetsHelp": "Enable a format to replace or block matching text. Changes are saved together with exact entries and channel exclusions.",
     "addExact": "Add exact text",
     "editExact": "Edit exact text",
     "applyDraft": "Apply to draft",
@@ -5100,13 +5170,13 @@
     "empty": "No exact entries yet.",
     "targetAfterSave": "Calculated when saved",
     "loadFailed": "Could not load your policy.",
-    "providerHelp": "Selected Providers are excluded for every model. New Providers are included automatically. Exclusions follow the stable Provider identity, even after a rename.",
+    "providerHelp": "Selected channels and all their models skip sensitive-content protection. Click Save all to apply changes.",
     "unavailableProvider": "Unavailable Provider (ID {id}): remove exclusion",
-    "noProviders": "No visible Providers or saved exclusions.",
+    "noProviders": "No channels available.",
     "previewHelp": "Preview uses the current draft and backend matcher. It does not save, call a Provider or create request records. It cannot predict whether a model preserves the marker.",
     "previewText": "Test text",
-    "previewProvider": "Simulated Provider",
-    "includedProvider": "An included Provider",
+    "previewProvider": "Preview channel",
+    "includedProvider": "No exclusion (default)",
     "previewTooLarge": "Test text exceeds the UTF-8 byte limit.",
     "previewFailed": "Preview failed. Check the draft, limits and service availability.",
     "previewCounts": "Candidates {candidates} · Replacements {replacements} · Mappings {mappings} · Restorations {restorations}",
@@ -5116,12 +5186,12 @@
     "runPreview": "Run preview",
     "exactNumber": "Exact rule {number}",
     "actions": {
-      "REPLACE": "Replace and restore",
-      "BLOCK": "Block request"
+      "REPLACE": "Replace",
+      "BLOCK": "Block"
     },
     "modes": {
-      "HASH": "SHA-256 marker",
-      "CUSTOM": "Full custom text"
+      "HASH": "Automatic marker",
+      "CUSTOM": "Custom text"
     },
     "messages": {
       "SAVED": "Policy saved. New requests use this revision.",
@@ -5173,7 +5243,22 @@
       "gitlab_token": "glpat- followed by 20 credential characters",
       "aws_access_key_id": "Known prefixes and a fixed 20-character format"
     },
-    "help": "Protection boundaries"
+    "help": "Protection boundaries",
+    "enabledCount": "{count} rules enabled",
+    "saveAll": "Save all",
+    "saveTogether": "Built-in rules, exact entries and channel exclusions are saved together. Confirming an entry only updates the draft; click Save all to apply it.",
+    "discard": "Discard unsaved changes",
+    "ruleWarnings": "Rule details",
+    "addToList": "Add to list",
+    "confirmEdit": "Confirm changes",
+    "searchProviders": "Search channels",
+    "messageTitles": {
+      "SAVED": "Saved",
+      "CONFLICT": "Configuration changed",
+      "UNCERTAIN": "Check the current configuration",
+      "INVALID": "Validation failed",
+      "READBACK_FAILED": "Save result unavailable"
+    }
   },
   "sensitiveSummary": {
     "title": "Sensitive content protection",
@@ -5392,20 +5477,19 @@
     "search": "Search history",
     "more": "Load more",
     "help": "About these totals",
-    "records": "View matching records",
     "trend": "Usage trend",
     "bucket": "Time bucket",
     "unknown": "Unknown",
     "unknownModel": "Unknown model",
     "direct": "Direct physical requests",
-    "wallet": "Actual wallet debit",
+    "wallet": "Amount",
     "cacheRatio": "Cache read share",
     "empty": "No records in this period",
     "loadFailed": "Could not load statistics. Please retry.",
     "optionsFailed": "Could not load historical options. Please retry.",
     "building": "The fact query did not complete. Retry the read.",
     "lagging": "Recent facts are still being aggregated; known results may update.",
-    "evidenceHelp": "Only your historical requests are counted. Tokens use whole-request totals; wallet amounts show actual debits. ≥ marks a known lower bound. Unknown values appear as gaps. Both groupings share the same totals and trend.",
+    "evidenceHelp": "Only your historical requests are counted. Amounts are wallet debits in your wallet currency. ≥ marks a known lower bound. Missing chart values are filled with zero; hover to inspect recorded data.",
     "presets": {
       "TODAY": "Today",
       "YESTERDAY": "Yesterday",
@@ -5443,8 +5527,10 @@
       "REQUESTS": "Requests",
       "SUCCESS": "Successful requests",
       "FAILED": "Failed requests (including cancelled)",
-      "TOKENS": "Input and output tokens",
-      "WALLET": "Actual wallet debit"
+      "TOKENS": "Total tokens",
+      "WALLET": "Amount",
+      "INPUT_TOKENS": "Input tokens",
+      "OUTPUT_TOKENS": "Output tokens"
     },
     "projection": {
       "READY": "Updated",
@@ -5452,7 +5538,12 @@
       "LAGGING": "Aggregating"
     },
     "asOf": "Snapshot cutoff: {time}",
-    "updatedAt": "Aggregated: {time}"
+    "updatedAt": "Aggregated: {time}",
+    "trends": {
+      "REQUESTS": "Requests",
+      "TOKENS": "Tokens",
+      "WALLET": "Amount"
+    }
   },
   "selfCredit": {
     "balance": "Current balance",
@@ -5534,10 +5625,9 @@
     "cell": "Protocol and operation",
     "shape": "Input and output",
     "mode": "Response mode",
+    "language": "Language",
     "ordinary": "Ordinary",
     "stream": "Streaming",
-    "help": "Help",
-    "helpText": "Replace YOUR_API_KEY locally with an issued Key. These examples reflect current configuration and group access. Actual calls still check credentials, balance, limits and body compatibility. This console generates text only.",
     "install": "Install",
     "copyInstall": "Copy install command",
     "code": "Code · {file}",
@@ -5599,7 +5689,7 @@
     "help": {
       "CHECK_KEYS": "Open your Keys page to check expiry and credential state. Rotate a Key there only after reviewing its impact.",
       "VIEW_MODELS": "Check the current model directory and the capability of the exact public name.",
-      "VIEW_CREDIT": "Check the current balance and posted transactions on your credit page.",
+      "VIEW_CREDIT": "Check your current balance and replenishment plan on Home.",
       "CHECK_REQUEST": "Review the input, model operation, payload size, client timeout and cancellation. This page does not resubmit the request.",
       "WAIT_AND_RETRY": "Wait, then manually reload the page or review current access and balance before sending a new inference request. New inference requests may be charged. Nothing is retried automatically here.",
       "CONTACT_ADMIN": "Contact your administrator manually. Include the associated Request ID below when available; this button sends no message."

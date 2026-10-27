@@ -1072,6 +1072,9 @@ components:
             - models
             - users
             - enabled_users
+            - logical_models
+            - rate_cards
+            - user_groups
           properties:
             providers:
               type: integer
@@ -1083,6 +1086,15 @@ components:
               type: integer
               minimum: 0
             enabled_users:
+              type: integer
+              minimum: 0
+            logical_models:
+              type: integer
+              minimum: 0
+            rate_cards:
+              type: integer
+              minimum: 0
+            user_groups:
               type: integer
               minimum: 0
         lifetime:

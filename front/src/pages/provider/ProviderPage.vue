@@ -6,6 +6,7 @@ import { RouteName } from "@/router/route-names";
 import { Inbox, Loader2, Plus, WalletCards } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
 
+import HelpHint from "@/components/HelpHint.vue";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
 import { Button } from "@/components/ui/button";
@@ -107,7 +108,7 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
     state-mode="inline"
     page-class="app-page--fill"
     shell-class="app-page-shell--fill"
-    content-class="app-section--fill space-y-4"
+    content-class="app-section--fill"
   >
     <template #navigation>
       <CatalogViewTabs model-value="providers" />
@@ -124,6 +125,7 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
           <WalletCards v-else />
           {{ t(balanceLoading ? "providerPage.balance.querying" : "providerPage.balance.query") }}
         </Button>
+        <HelpHint v-if="formattedBalanceCompletedAt" :label="t('providerPage.table.balance')" :content="t('providerPage.balance.lastUpdated', { time: formattedBalanceCompletedAt })" />
         <Button variant="default" class="w-full sm:w-auto" @click="router.push({ name: RouteName.ProviderNew })">
           <Plus />
           {{ $t("providerPage.addProvider") }}
@@ -153,13 +155,10 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
 
     <template v-if="!isLoading && !error && providers.length">
       <div
-        v-if="balanceError || formattedBalanceCompletedAt"
-        class="flex flex-col gap-1 rounded-lg border bg-muted/30 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
+        v-if="balanceError"
+        class="flex flex-wrap items-center gap-2 text-xs"
         aria-live="polite"
       >
-        <p v-if="formattedBalanceCompletedAt" class="text-muted-foreground">
-          {{ t("providerPage.balance.lastUpdated", { time: formattedBalanceCompletedAt }) }}
-        </p>
         <p v-if="balanceError" role="alert" class="text-red-700">
           {{ t("providerPage.balance.loadFailed") }}
         </p>

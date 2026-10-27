@@ -1,12 +1,16 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { createInitialRead } from "@/services/initialRead";
-import { Loader2,RefreshCw } from "lucide-vue-next";
 import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
 import { selfQueryReason } from "@/services/selfErrors";
 import type { SelfQueryReason } from "@/services/types/selfErrors";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { useAppI18n } from "@/i18n";
+import { getLocalTimeZone, parseDate, today, type DateValue } from "@internationalized/date";
+import { CalendarDays } from "lucide-vue-next";
+import { Calendar } from "@/components/ui/calendar";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Pagination, PaginationContent, PaginationEllipsis, PaginationFirst, PaginationItem, PaginationLast, PaginationNext, PaginationPrevious } from "@/components/ui/pagination";
 import { Textarea } from "@/components/ui/textarea";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { accountVerificationState, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 import { createSelfKey, listSelfKeys, revokeSelfKey, rotateSelfKey } from "@/services/selfKeys";
 import type { SelfKey, SelfKeyPage } from "@/services/types/selfKeys";
@@ -34,6 +39,12 @@ const createOpen = ref(false);
 const name = ref("");
 const description = ref("");
 const expiresAt = ref("");
+const expiryOpen = ref(false);
+const expiryDate = computed(() => expiresAt.value ? parseDate(expiresAt.value) : undefined);
+function chooseExpiry(value: DateValue | undefined): void {
+  expiresAt.value = value?.toString() ?? "";
+  expiryOpen.value = false;
+}
 const formError = ref("");
 const secret = createEphemeralKeySecret();
 const issued = secret.issued;
@@ -45,6 +56,7 @@ function resetDraft(): void {
   name.value = "";
   description.value = "";
   expiresAt.value = "";
+  expiryOpen.value = false;
   formError.value = "";
 }
 function clearSensitive(): void {
@@ -159,20 +171,32 @@ watch(createOpen, (open) => { if (!open) resetDraft(); });
 </script>
 
 <template>
-  <CrudPageLayout data-self-keys :title="t('selfKeys.title')" :loading="loading" :error="error">
-    <template #actions><Button variant="outline" :disabled="loading" @click="load"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button><Button variant="outline" :disabled="!keys || !canCreateKey(keys) || busy" @click="createOpen = true">{{ t("selfKeys.create") }}</Button></template>
+  <CrudPageLayout data-self-keys :title="t('selfKeys.title')" :loading="loading" :error="error" header-class="min-h-9">
+    <template #actions>
+      <div class="mr-auto flex min-w-0 items-center gap-1 text-sm" data-self-key-capacity><span v-if="keys">{{ t("selfKeys.capacity", { count: keys.total, max: keys.max_keys_per_user }) }}</span><HelpHint v-if="keys && capacity !== 'AVAILABLE'" :label="t('selfKeys.title')" :content="t(capacity === 'AT_LIMIT' ? 'selfKeys.atLimit' : 'selfKeys.overLimit')" /></div>
+      <Button variant="outline" :disabled="!keys || !canCreateKey(keys) || busy" @click="createOpen = true" data-open-key-create>{{ t("selfKeys.create") }}</Button>
+    </template>
     <template #error><SelfErrorNotice context="query" :reason="failureReason" :title="t('selfKeys.loadFailed')" retry-read @retry="load" /></template>
-    <div v-if="keys" class="space-y-5">
-      <div class="border-b border-gray-100 pb-4"><p class="text-sm font-medium text-gray-900">{{ t("selfKeys.capacity", { count: keys.total, max: keys.max_keys_per_user }) }}</p><p v-if="capacity === 'AT_LIMIT'" class="mt-1 text-xs text-gray-500">{{ t("selfKeys.atLimit") }}</p><p v-else-if="capacity === 'OVER_LIMIT'" class="mt-1 text-xs text-amber-700">{{ t("selfKeys.overLimit") }}</p></div>
-      <p v-if="keys.total === 0" class="py-12 text-center text-sm text-gray-500">{{ t("selfKeys.empty") }}</p>
-      <div v-for="key in keys.items" :key="key.id" class="flex flex-col gap-3 border-b border-gray-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
-        <div class="min-w-0 space-y-1"><div class="flex flex-wrap items-center gap-2"><p class="truncate text-sm font-medium text-gray-900">{{ key.name }}</p><Badge :variant="key.status === 'ACTIVE' ? 'secondary' : 'outline'">{{ t(`selfKeys.status.${key.status}`) }}</Badge></div><p class="font-mono text-xs text-gray-500">{{ key.key_mask }}</p><p v-if="key.description" class="text-xs text-gray-500">{{ key.description }}</p><p v-if="key.expires_at !== null" class="text-xs text-gray-500">{{ t("selfKeys.expiresAt") }}: {{ formatTimestamp(key.expires_at, locale) }}</p></div>
-        <div class="flex shrink-0 flex-wrap gap-2"><Button variant="outline" size="sm" :disabled="busy || !canRotateKey(keys, key)" @click="rotate(key)">{{ t("selfKeys.rotate") }}</Button><Button variant="ghost" size="sm" class="text-red-600" :disabled="busy" @click="revoke(key)">{{ t("selfKeys.revoke") }}</Button></div>
-      </div>
+    <div v-if="keys" class="flex min-w-0 flex-col gap-4">
+      <Table class="text-sm" data-self-key-table>
+        <TableHeader><TableRow><TableHead>{{ t('selfKeys.name') }}</TableHead><TableHead>{{ t('selfKeys.keyMask') }}</TableHead><TableHead>{{ t('selfKeys.description') }}</TableHead><TableHead>{{ t('selfKeys.createdAt') }}</TableHead><TableHead>{{ t('selfKeys.expiresAt') }}</TableHead><TableHead>{{ t('selfKeys.statusLabel') }}</TableHead><TableHead class="text-right">{{ t('common.actions') }}</TableHead></TableRow></TableHeader>
+        <TableBody>
+          <TableRow v-for="key in keys.items" :key="key.id" data-self-key-row>
+            <TableCell class="max-w-48 whitespace-normal break-words font-medium">{{ key.name }}</TableCell>
+            <TableCell class="font-mono text-xs">{{ key.key_mask }}</TableCell>
+            <TableCell class="max-w-64 whitespace-normal break-words text-muted-foreground">{{ key.description || '/' }}</TableCell>
+            <TableCell class="text-xs tabular-nums">{{ formatTimestamp(key.created_at, locale) }}</TableCell>
+            <TableCell class="text-xs tabular-nums">{{ key.expires_at === null ? t('selfKeys.neverExpires') : formatTimestamp(key.expires_at, locale) }}</TableCell>
+            <TableCell><Badge :variant="key.status === 'ACTIVE' ? 'secondary' : 'outline'">{{ t(`selfKeys.status.${key.status}`) }}</Badge></TableCell>
+            <TableCell><div class="flex justify-end gap-1"><Button variant="ghost" size="sm" :disabled="busy || !canRotateKey(keys, key)" @click="rotate(key)">{{ t("selfKeys.rotate") }}</Button><Button variant="ghost" size="sm" class="text-red-600" :disabled="busy" @click="revoke(key)">{{ t("selfKeys.revoke") }}</Button></div></TableCell>
+          </TableRow>
+          <TableRow v-if="keys.total === 0"><TableCell :colspan="7" class="py-10 text-center text-muted-foreground">{{ t('selfKeys.empty') }}</TableCell></TableRow>
+        </TableBody>
+      </Table>
       <Pagination v-if="keys.total > PAGE_SIZE" v-slot="{ page: current }" :total="keys.total" :items-per-page="PAGE_SIZE" :page="page" :sibling-count="1" show-edges @update:page="changePage"><PaginationContent v-slot="{ items }"><PaginationFirst /><PaginationPrevious /><template v-for="(item, index) in items" :key="index"><PaginationItem v-if="item.type === 'page'" :value="item.value" :is-active="item.value === current">{{ item.value }}</PaginationItem><PaginationEllipsis v-else :index="index" /></template><PaginationNext /><PaginationLast /></PaginationContent></Pagination>
     </div>
     <template #modals>
-      <Dialog :open="createOpen" @update:open="createOpen = $event"><DialogContent class="sm:max-w-lg"><DialogHeader><DialogTitle>{{ t("selfKeys.create") }}</DialogTitle></DialogHeader><form id="self-key-create" class="space-y-4" @submit.prevent="create"><div class="space-y-2"><Label for="self-key-name">{{ t("selfKeys.name") }}</Label><Input id="self-key-name" v-model="name" maxlength="120" required class="w-full" /></div><div class="space-y-2"><Label for="self-key-description">{{ t("selfKeys.description") }}</Label><Textarea id="self-key-description" v-model="description" maxlength="500" class="w-full" /></div><div class="space-y-2"><Label for="self-key-expiry">{{ t("selfKeys.expiresAt") }}</Label><Input id="self-key-expiry" v-model="expiresAt" type="datetime-local" class="w-full" /><p class="text-xs text-gray-500">{{ t("selfKeys.expiryHelp") }}</p></div><p v-if="formError" role="alert" class="text-sm text-red-700">{{ formError }}</p></form><DialogFooter><Button variant="ghost" :disabled="busy" @click="createOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="self-key-create" :disabled="busy">{{ t("selfKeys.create") }}</Button></DialogFooter></DialogContent></Dialog>
+      <Dialog :open="createOpen" @update:open="createOpen = $event"><DialogContent class="sm:max-w-lg"><DialogHeader><DialogTitle>{{ t("selfKeys.create") }}</DialogTitle></DialogHeader><form id="self-key-create" class="space-y-4" @submit.prevent="create"><div class="space-y-2"><Label for="self-key-name">{{ t("selfKeys.name") }}</Label><Input id="self-key-name" v-model="name" maxlength="120" required class="w-full" /></div><div class="space-y-2"><Label for="self-key-description">{{ t("selfKeys.description") }}</Label><Textarea id="self-key-description" v-model="description" maxlength="500" class="w-full" /></div><div class="space-y-2"><Label for="self-key-expiry">{{ t("selfKeys.expiresAt") }}</Label><Popover v-model:open="expiryOpen"><PopoverTrigger as-child><Button id="self-key-expiry" type="button" variant="outline" class="w-full justify-start font-normal"><CalendarDays /><span>{{ expiresAt || t('selfKeys.neverExpires') }}</span></Button></PopoverTrigger><PopoverContent align="start" class="w-auto p-0" data-self-key-expiry-calendar><Calendar :model-value="expiryDate" :min-value="today(getLocalTimeZone())" :locale="locale" layout="month-and-year" @update:model-value="chooseExpiry($event as DateValue | undefined)" /><div class="border-t p-2"><Button type="button" variant="ghost" size="sm" :disabled="!expiresAt" @click="chooseExpiry(undefined)">{{ t('common.clear') }}</Button></div></PopoverContent></Popover><HelpHint :label="$t('common.details')" :content="t('selfKeys.expiryHelp')" /></div><p v-if="formError" role="alert" class="text-sm text-red-700">{{ formError }}</p></form><DialogFooter><Button variant="ghost" :disabled="busy" @click="createOpen = false">{{ t("common.cancel") }}</Button><Button type="submit" form="self-key-create" :disabled="busy">{{ t("selfKeys.create") }}</Button></DialogFooter></DialogContent></Dialog>
       <Dialog :open="issued !== null" @update:open="(open) => { if (!open) secret.clear(); }"><DialogContent :show-close-button="false" @escape-key-down.prevent @pointer-down-outside.prevent @interact-outside.prevent><DialogHeader><DialogTitle>{{ t("selfKeys.secretTitle") }}</DialogTitle></DialogHeader><p class="text-sm text-gray-600">{{ t("selfKeys.secretOneTime") }}</p><Textarea v-if="issued" :model-value="issued.api_key" readonly autocomplete="off" spellcheck="false" class="font-mono" /><DialogFooter><Button variant="outline" @click="copySecret">{{ t("selfKeys.copy") }}</Button><Button @click="secret.clear()">{{ t("selfKeys.acknowledge") }}</Button></DialogFooter></DialogContent></Dialog>
     </template>
   </CrudPageLayout>

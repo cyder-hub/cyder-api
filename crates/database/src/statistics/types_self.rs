@@ -97,7 +97,8 @@ impl StatisticsSelfUsageQuery {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatisticsSelfGroupRow {
     pub group: SelfStatisticsGroup,
-    /// A frozen name only; direct/unknown groups are translated by the client.
+    /// Historical model name, prefixed by Provider for physical groups.
+    /// Direct/unknown groups are translated by the client.
     pub name: Option<String>,
     pub totals: SelfStatisticsTotals,
 }

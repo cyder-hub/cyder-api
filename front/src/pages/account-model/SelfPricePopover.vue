@@ -4,25 +4,49 @@ import { selfQueryReason } from "@/services/selfErrors";
 import type { SelfQueryReason } from "@/services/types/selfErrors";
 import { onBeforeUnmount, ref } from "vue";
 import { Button } from "@/components/ui/button";
+import { Coins, Info } from "lucide-vue-next";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAppI18n } from "@/i18n";
 import { accountVerificationState, onAccountVerificationChange } from "@/services/accountScope";
 import { getSelfModelPrices } from "@/services/selfModels";
-import type { SelfModelPrices, SelfScenePrice } from "@/services/types/selfModels";
-import { formatTimestamp } from "@/utils/datetime";
-import { selectorId } from "@/pages/rate-card/composables/pricingProfileEditor";
+import type { SelfModelPrices } from "@/services/types/selfModels";
 import SelfPriceMatrix from "./SelfPriceMatrix.vue";
 
 const props = defineProps<{ modelId: number; accessStateId: string }>();
 const emit = defineEmits<{ stale: [] }>();
-const { t, locale } = useAppI18n();
+const { t } = useAppI18n();
 const open = ref(false);
+const hintScene = ref<string | null>(null);
 const data = ref<SelfModelPrices | null>(null);
 const loading = ref(false);
 const failed = ref(false);
 const failureReason = ref<SelfQueryReason>("UNAVAILABLE");
 let controller: AbortController | null = null;
 let focusTimer: number | null = null;
+let closeTimer: number | null = null;
+function cancelClose(): void { if (closeTimer !== null) { window.clearTimeout(closeTimer); closeTimer = null; } }
+function scheduleClose(): void {
+  cancelClose();
+  closeTimer = window.setTimeout(() => {
+    closeTimer = null;
+    if (!document.querySelector(`[data-self-price="${props.modelId}"]:hover`)) close();
+  }, 120);
+}
+function onHintOpen(scene: string, next: boolean): void {
+  if (next) { cancelClose(); hintScene.value = scene; }
+  else if (hintScene.value === scene) { hintScene.value = null; scheduleClose(); }
+}
+// Price hints live in portals outside the main price panel.
+function trackPointer(event: PointerEvent): void {
+  if (event.pointerType === 'touch') return;
+  if (event.target instanceof Element && event.target.closest(`[data-self-price="${props.modelId}"]`)) cancelClose();
+  else if (closeTimer === null) scheduleClose();
+}
+function onFocusOut(event: FocusEvent): void {
+  const next = event.relatedTarget;
+  if (!(next instanceof Element) || !next.closest(`[data-self-price="${props.modelId}"]`)) scheduleClose();
+}
 
 async function fetchPrice(): Promise<void> {
   controller?.abort();
@@ -47,8 +71,10 @@ async function fetchPrice(): Promise<void> {
   }
 }
 function openPrice(): void {
+  cancelClose();
   if (open.value || accountVerificationState().pending) return;
   open.value = true;
+  document.addEventListener('pointermove', trackPointer);
   void fetchPrice();
 }
 function openOnFocus(): void {
@@ -56,6 +82,9 @@ function openOnFocus(): void {
   focusTimer = window.setTimeout(() => { focusTimer = null; openPrice(); }, 0);
 }
 function close(): void {
+  cancelClose();
+  document.removeEventListener('pointermove', trackPointer);
+  hintScene.value = null;
   failed.value = false; failureReason.value = "UNAVAILABLE";
   if (focusTimer !== null) { window.clearTimeout(focusTimer); focusTimer = null; }
   controller?.abort(); controller = null; open.value = false; data.value = null; loading.value = false;
@@ -64,54 +93,39 @@ function onOpen(next: boolean): void { if (next) openPrice(); else close(); }
 const stopVerification = onAccountVerificationChange((state) => { if (state.pending) close(); });
 onBeforeUnmount(() => { stopVerification(); close(); });
 
-function profileLabel(value: string | null): string | null {
-  switch (value) {
-    case "STANDARD": return t("rateCardV2.profiles.standard");
-    case "PERIODIC_DEFAULT": return t("rateCardV2.profiles.default");
-    case "PERIODIC_ALTERNATE": return t("rateCardV2.profiles.alternate");
-    default: return null;
-  }
-}
-
-function tierBasisLabel(scene: SelfScenePrice): string | null {
-  if (!scene.tier_basis || scene.bands.length < 2) return null;
-  const id = selectorId({ kind: "USAGE", key: scene.tier_basis });
-  if (id === "token_input_aggregate") return t("rateCardV2.tierBasisAllInput");
-  return id ? t(`rateCardV2.selectors.${id}`) : t("rateCardV2.tierBasisLegacy");
-}
 </script>
 
 <template>
+  <div class="inline-flex items-center gap-1">
   <Popover :open="open" @update:open="onOpen">
     <PopoverAnchor as-child>
-      <span class="inline-flex" @mouseenter="openPrice" @focusin="openOnFocus">
-        <Button variant="outline" size="sm" :aria-expanded="open" @focusin="openOnFocus" @click="openPrice" @keydown.enter="openPrice" @keydown.space.prevent="openPrice">{{ t("selfModels.price") }}</Button>
+      <span class="inline-flex" :data-self-price="modelId" @mouseenter="openPrice" @mouseleave="scheduleClose" @focusin="openOnFocus" @focusout="onFocusOut">
+        <Button variant="ghost" size="icon" class="size-8 text-muted-foreground" :aria-label="t('selfModels.price')" :aria-expanded="open" @focusin="openOnFocus" @click="openPrice" @keydown.enter="openPrice" @keydown.space.prevent="openPrice"><Coins class="size-4" /></Button>
       </span>
     </PopoverAnchor>
-    <PopoverContent class="max-h-[min(80dvh,42rem)] w-[min(52rem,calc(100vw-2rem))] space-y-4 overflow-y-auto p-4" align="end" @open-auto-focus.prevent>
+    <PopoverContent class="max-h-[min(80dvh,36rem)] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto p-3" :data-self-price="modelId" align="end" @mouseenter="cancelClose" @mouseleave="scheduleClose" @focusout="onFocusOut" @open-auto-focus.prevent @close-auto-focus.prevent>
       <p v-if="loading" role="status" class="text-sm text-gray-500">{{ t("common.loading") }}</p>
       <SelfErrorNotice v-else-if="failed" context="query" :reason="failureReason" :title="t('selfModels.priceFailed')" retry-read @retry="fetchPrice" />
-      <template v-else-if="data">
-        <p class="text-xs text-gray-500">{{ t("selfModels.quotedAt") }}: {{ formatTimestamp(data.quoted_at, locale) }}</p>
-        <section v-for="scene in data.scenes" :key="scene.scene" class="space-y-3 border-t border-gray-100 pt-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-semibold text-gray-900">{{ t(`modelCapabilities.items.${scene.scene}.label`) }}</h3>
-            <span class="text-xs font-medium" :class="scene.status === 'PRICE_UNAVAILABLE' ? 'text-amber-700' : 'text-gray-700'">{{ t(`selfModels.priceStatus.${scene.status}`) }}</span>
-          </div>
-          <template v-if="scene.status === 'METERED'">
-            <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500">
-              <span v-if="scene.currency">{{ t("selfModels.currency") }}: {{ scene.currency }}</span>
-              <span v-if="profileLabel(scene.selected_profile)">{{ profileLabel(scene.selected_profile) }}</span>
-              <span v-if="scene.adjustment_factor_ppm !== null && scene.adjustment_factor_ppm !== 1_000_000">{{ t("selfModels.adjustment") }}: ×{{ scene.adjustment_factor_ppm / 1_000_000 }}</span>
-              <span v-if="scene.rate_card_effective_from !== null">{{ t("selfModels.effectiveFrom") }}: {{ formatTimestamp(scene.rate_card_effective_from, locale) }}</span>
-              <span v-if="scene.valid_until !== null">{{ t("selfModels.validUntil") }}: {{ formatTimestamp(scene.valid_until, locale) }}</span>
+      <div v-else-if="data" class="flex flex-col gap-3">
+        <section v-for="scene in data.scenes" :key="scene.scene" class="min-w-0" :data-self-price-scene="scene.scene">
+          <div class="mb-1 flex items-center justify-between gap-3 text-xs">
+            <h3 class="font-medium">{{ t(`modelCapabilities.items.${scene.scene}.label`) }}</h3>
+            <div v-if="scene.status === 'METERED'" class="flex items-center gap-1 text-muted-foreground">
+              <Tooltip v-if="scene.schedule_name" :open="hintScene === scene.scene" :delay-duration="0" @update:open="value => onHintOpen(scene.scene, value)">
+                <TooltipTrigger as-child><Button variant="ghost" size="icon" class="size-6" :aria-label="t('selfModels.periodInfo')" data-self-price-period-trigger @click="hintScene = hintScene === scene.scene ? null : scene.scene"><Info /></Button></TooltipTrigger>
+                <TooltipContent class="max-w-64" :data-self-price="modelId" data-self-price-period-info @mouseenter="cancelClose" @mouseleave="scheduleClose"><p class="font-medium">{{ scene.schedule_name }}</p><p v-if="scene.schedule_description" class="mt-1 whitespace-pre-wrap break-words">{{ scene.schedule_description }}</p></TooltipContent>
+              </Tooltip>
+              <span>{{ scene.currency === 'CNY' ? '¥/M' : '$/M' }}</span>
             </div>
-            <p v-if="tierBasisLabel(scene)" class="text-xs text-gray-500">{{ t("selfModels.tierBasis") }}: {{ tierBasisLabel(scene) }}</p>
-            <SelfPriceMatrix :scene="scene" />
-          </template>
+          </div>
+          <SelfPriceMatrix v-if="scene.status === 'METERED'" :scene="scene" />
+          <div v-else class="flex items-center justify-between gap-3 text-xs" :data-self-price-status="scene.status">
+            <span class="flex items-center gap-1 text-muted-foreground">{{ t('selfModels.priceValue') }}<Tooltip v-if="scene.status === 'PRICE_UNAVAILABLE'" :open="hintScene === scene.scene" :delay-duration="0" @update:open="value => onHintOpen(scene.scene, value)"><TooltipTrigger as-child><Button variant="ghost" size="icon" class="size-6" :aria-label="t('selfModels.price')" data-self-price-unavailable-trigger @click="hintScene = hintScene === scene.scene ? null : scene.scene"><Info /></Button></TooltipTrigger><TooltipContent :data-self-price="modelId" data-self-price-unavailable-info @mouseenter="cancelClose" @mouseleave="scheduleClose">{{ t('selfModels.priceStatus.PRICE_UNAVAILABLE') }}</TooltipContent></Tooltip></span>
+            <span class="font-medium">{{ scene.status === 'FREE' ? t('selfModels.free') : '/' }}</span>
+          </div>
         </section>
-        <p class="border-t border-gray-100 pt-2 text-xs text-gray-500">{{ t("selfModels.priceNote") }}</p>
-      </template>
+      </div>
     </PopoverContent>
   </Popover>
+  </div>
 </template>

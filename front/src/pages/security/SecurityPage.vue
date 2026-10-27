@@ -114,13 +114,14 @@ const stopScope = onAccountScopeChange(() => { closeSecurity(); status.value = n
 const stopVerification = onAccountVerificationChange((state) => { if (state.pending) closeSecurity(); });
 onBeforeRouteLeave(closeSecurity);
 onBeforeUnmount(() => { disposed = true; closeSecurity(); stopScope(); stopVerification(); });
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 </script>
 
 <template>
   <section id="security" class="flex flex-col gap-4 scroll-mt-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h2 class="text-base font-semibold text-foreground">{{ t("securityPage.title") }}</h2>
-      <Button variant="outline" size="sm" :disabled="isLoading" @click="loadStatus">{{ t("common.refresh") }}</Button>
+      <Button v-if="!embedded" variant="outline" size="sm" :disabled="isLoading" @click="loadStatus">{{ t("common.refresh") }}</Button>
     </div>
       <div
         v-if="loadError"
@@ -129,8 +130,8 @@ onBeforeUnmount(() => { disposed = true; closeSecurity(); stopScope(); stopVerif
         {{ t("securityPage.loadFailed") }}
       </div>
 
-      <div class="overflow-hidden rounded-lg border border-border bg-background">
-        <section class="px-4 py-5 sm:px-6">
+      <div :class="embedded ? 'border-b border-border' : 'overflow-hidden rounded-lg border border-border bg-background'">
+        <section :class="embedded ? 'py-5' : 'px-4 py-5 sm:px-6'">
           <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
             <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">

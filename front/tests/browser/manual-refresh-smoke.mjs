@@ -15,7 +15,6 @@ try {
   const cases=[
     ["/app/account","[data-self-refresh]",2],
     ["/app/account/statistics","[data-self-refresh]",1],
-    ["/app/account/credit","[data-self-refresh]",2],
     ["/app/admin/dashboard","[data-statistics-refresh]",1],
     ["/app/admin/usage-statistics","[data-statistics-refresh]",1],
   ];
@@ -60,8 +59,8 @@ try {
   await page.eval("(()=>{const node=document.querySelector('[data-connection-refresh]');node.click();node.click();})()");
   await wait(()=>page.requests.filter(business).length===guideBefore+1,"manual connection refresh");await page.wait("Boolean(document.querySelector('[data-connection-code]'))","guide refreshed");
   assert.equal(page.requests.filter(business).length,guideBefore+1);report.checks.push("native model guide: no timed reads, one explicit refresh, text remains valid");
-  await page.viewport(390,844);await page.navigate("/app/account/credit");await page.wait("Boolean(document.querySelector('[data-self-refresh]'))","mobile wallet refresh");
-  assert.equal(await page.eval("document.documentElement.scrollWidth<=innerWidth"),true);await page.screenshot("manual-refresh-wallet-mobile");
+  await page.viewport(390,844);await page.navigate("/app/account");await page.wait("Boolean(document.querySelector('[data-self-plan-history]'))","mobile home balance plan");
+  assert.equal(await page.eval("document.documentElement.scrollWidth<=innerWidth"),true);await page.screenshot("manual-refresh-home-mobile");
   assert.equal(page.errors.length,0);report.result="passed";writeFileSync(join(app.artifactDir,"manual-refresh-report.json"),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 } catch(error) {if(page)await page.screenshot("manual-refresh-failure");throw error;}
 finally {await app.close();}

@@ -127,6 +127,12 @@ pub struct StatisticsOperationsResources {
     #[diesel(sql_type=diesel::sql_types::BigInt)]
     pub models: i64,
     #[diesel(sql_type=diesel::sql_types::BigInt)]
+    pub logical_models: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    pub rate_cards: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
+    pub user_groups: i64,
+    #[diesel(sql_type=diesel::sql_types::BigInt)]
     pub users: i64,
     #[diesel(sql_type=diesel::sql_types::BigInt)]
     pub enabled_users: i64,

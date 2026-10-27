@@ -11,7 +11,7 @@ const emit = defineEmits<{ open: [id: number] }>();
     <article
       v-for="card in cards"
       :key="card.id"
-      class="rounded-xl border border-gray-200 bg-white p-4"
+      class="border-b border-gray-100 py-4"
     >
       <div class="flex items-start justify-between gap-3">
         <div class="min-w-0">

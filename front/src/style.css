@@ -229,3 +229,39 @@
     padding-bottom: calc(var(--app-page-y) + var(--app-safe-bottom));
   }
 }
+
+/* Shared consoles own the page inset and the only main vertical scroll area. */
+.console-header {
+  padding-inline: calc(var(--app-page-x) + var(--app-safe-left)) calc(var(--app-page-x) + var(--app-safe-right));
+}
+.console-content {
+  position: relative;
+  padding: var(--app-page-y) calc(var(--app-page-x) + var(--app-safe-right)) calc(var(--app-page-y) + var(--app-safe-bottom)) calc(var(--app-page-x) + var(--app-safe-left));
+  scrollbar-gutter: stable;
+}
+.console-page {
+  width: 100%;
+  min-width: 0;
+  max-width: var(--app-content-max-width);
+  margin-inline: auto;
+}
+.console-page .app-page {
+  padding: 0;
+}
+.console-page .app-page--fill {
+  height: auto;
+  min-height: 0;
+  overflow: visible;
+}
+.console-page .app-page-shell {
+  margin-inline: 0;
+}
+.console-content--fixed {
+  display: flex;
+  overflow: hidden;
+}
+.console-content--fixed > .console-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}

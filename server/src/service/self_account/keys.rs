@@ -44,6 +44,7 @@ pub(crate) struct SelfKeyView {
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
     pub status: SelfKeyStatus,
+    pub created_at: i64,
     pub can_rotate: bool,
 }
 
@@ -122,6 +123,7 @@ impl SelfKeyView {
             key_mask: key.key_mask,
             is_enabled: key.is_enabled,
             expires_at: key.expires_at,
+            created_at: key.created_at,
             status,
             can_rotate,
         }

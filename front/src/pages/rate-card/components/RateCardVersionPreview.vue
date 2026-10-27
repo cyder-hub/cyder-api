@@ -16,7 +16,7 @@ const payload = computed(() => props.pricing ?? props.version?.pricing ?? null);
 <template>
   <section
     v-if="payload"
-    class="space-y-4 rounded-xl border border-gray-200 bg-white p-4"
+    class="space-y-4 border-b border-gray-100 pb-4"
     data-rate-card-version-preview
   >
     <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">

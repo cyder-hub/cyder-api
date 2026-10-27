@@ -8,6 +8,8 @@ pub struct RequestFilterOptionV22 {
     pub id: i64,
     #[diesel(sql_type=Text)]
     pub name: String,
+    #[diesel(sql_type=Nullable<BigInt>)]
+    pub provider_id: Option<i64>,
     #[diesel(sql_type=Nullable<Text>)]
     pub provider_name: Option<String>,
 }
@@ -38,13 +40,13 @@ impl RequestQueryRepositoryV22 {
                     if postgres {diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"),&mut *conn).await?;}
                     // Saved versions keep retained names available after today's access changes.
                     const OPTIONS:&str="WITH options AS (
-                        SELECT 'PHYSICAL' AS kind,r.model_id AS id,mv.public_name AS name,p.name AS provider_name
+                        SELECT 'PHYSICAL' AS kind,r.model_id AS id,mv.public_name AS name,p.id AS provider_id,p.name AS provider_name
                         FROM request_record r JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id AND mv.provider_id=r.provider_id
                         JOIN provider p ON p.id=r.provider_id
-                        WHERE r.user_id=$1 AND LOWER(mv.public_name) LIKE '%' || LOWER($2) || '%'
-                        GROUP BY r.model_id,mv.public_name,p.name
+                        WHERE r.user_id=$1 AND (LOWER(mv.public_name) LIKE '%' || LOWER($2) || '%' OR LOWER(p.name) LIKE '%' || LOWER($2) || '%')
+                        GROUP BY r.model_id,mv.public_name,p.id,p.name
                         UNION ALL
-                        SELECT 'LOGICAL' AS kind,r.logical_model_id AS id,lv.public_name AS name,NULL AS provider_name
+                        SELECT 'LOGICAL' AS kind,r.logical_model_id AS id,lv.public_name AS name,CAST(NULL AS BIGINT) AS provider_id,NULL AS provider_name
                         FROM request_record r JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id
                         WHERE r.user_id=$1 AND LOWER(lv.public_name) LIKE '%' || LOWER($2) || '%'
                         GROUP BY r.logical_model_id,lv.public_name
@@ -55,7 +57,7 @@ impl RequestQueryRepositoryV22 {
                     crate::runtime::query_read::QueryReadScope::check_current(&budget)?;
                     crate::runtime::query_read::before_statement(conn).await?;
                     let mut values=values;values.extend([Bind::Number(limit),Bind::Number(offset)]);
-                    let sql=format!("{OPTIONS} SELECT kind,id,name,provider_name FROM options ORDER BY LOWER(name),kind,id LIMIT $3 OFFSET $4");
+                    let sql=format!("{OPTIONS} SELECT kind,id,name,provider_id,provider_name FROM options ORDER BY LOWER(name),kind,id LIMIT $3 OFFSET $4");
                     let items=diesel_async::RunQueryDsl::load::<RequestFilterOptionV22>(super::statement!(sql,values,postgres),&mut *conn).await?;
                     Ok(RequestFilterOptionsV22{items,total,limit,offset})
                 }).await

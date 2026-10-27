@@ -53,7 +53,7 @@ export function selfQueryActions(reason: SelfQueryReason): readonly SelfErrorAct
 export function selfErrorDestination(action: SelfErrorAction): string | null {
   if (action === "CHECK_KEYS") return RouteName.SelfKeys;
   if (action === "VIEW_MODELS") return RouteName.SelfModels;
-  if (action === "VIEW_CREDIT") return RouteName.SelfCredit;
+  if (action === "VIEW_CREDIT") return RouteName.Account;
   return null;
 }
 

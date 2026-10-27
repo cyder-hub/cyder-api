@@ -25,12 +25,7 @@ const router = createRouter({
           component: () => import("@/pages/account-home/SelfHomePage.vue"),
           meta: { titleKey: "selfConsole.home", navKey: "selfHome" },
         },
-        {
-          path: "credit",
-          name: RouteName.SelfCredit,
-          component: () => import("@/pages/account-credit/SelfCreditPage.vue"),
-          meta: { titleKey: "selfConsole.credit", navKey: "selfCredit" },
-        },
+        { path: "credit", redirect: { name: RouteName.Account } },
         {
           path: "statistics",
           name: RouteName.SelfStatistics,
@@ -41,7 +36,7 @@ const router = createRouter({
           path: "records",
           name: RouteName.SelfRecords,
           component: () => import("@/pages/account-record/SelfRecordPage.vue"),
-          meta: { titleKey: "selfConsole.records", navKey: "selfRecords" },
+          meta: { titleKey: "selfConsole.records", navKey: "selfRecords", fixedContent: true },
         },
         {
           path: "models",
@@ -237,7 +232,8 @@ const router = createRouter({
         {
           path: "provider/runtime",
           name: RouteName.ProviderRuntime,
-          redirect: { name: RouteName.Dashboard, hash: "#runtime" },
+          component: () => import("@/pages/provider-runtime/ProviderRuntimePage.vue"),
+          meta: { titleKey: "providerRuntimePage.title", navKey: "providerRuntime", navGroup: "operations" },
         },
         {
           path: "fx-rate",

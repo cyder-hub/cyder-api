@@ -15,7 +15,7 @@ const props = withDefaults(
   }>(),
   {
     help: "",
-    helpLabel: "Page help",
+    helpLabel: "",
     class: "",
     titleClass: "",
     actionsClass: "",
@@ -24,19 +24,19 @@ const props = withDefaults(
 </script>
 
 <template>
-  <Teleport defer to="#app-page-actions">
-    <div
-      :class="cn('flex max-w-[55vw] min-w-0 items-center gap-2 overflow-x-auto sm:max-w-none [&_[data-slot=button]]:w-auto [&_[data-slot=button]]:shrink-0', props.actionsClass)"
-    >
-      <HelpHint v-if="$slots.help" :label="props.helpLabel">
-        <slot name="help" />
-      </HelpHint>
-      <HelpHint
-        v-else-if="props.help"
-        :label="props.helpLabel"
-        :content="props.help"
-      />
-      <slot name="actions" />
-    </div>
-  </Teleport>
+  <div
+    v-if="$slots.actions || $slots.help || props.help"
+    :class="cn('flex min-w-0 flex-wrap items-center justify-end gap-2', props.class, props.actionsClass)"
+    data-page-toolbar
+  >
+    <HelpHint v-if="$slots.help" :label="props.helpLabel || props.title">
+      <slot name="help" />
+    </HelpHint>
+    <HelpHint
+      v-else-if="props.help"
+      :label="props.helpLabel || props.title"
+      :content="props.help"
+    />
+    <slot name="actions" />
+  </div>
 </template>

@@ -23,7 +23,7 @@ test("all nine public cells and both Gemini shapes produce 51 complete examples"
     const examples = sdkCode(input);
     assert.deepEqual(Object.keys(examples), ["curl", "python", "typescript"]);
     for (const [language, example] of Object.entries(examples)) {
-      assert.ok(example.code.includes("YOUR_API_KEY")); assert.ok(example.run);
+      assert.ok(example.code.includes("CYDER_API_KEY")); assert.ok(example.run);
       assert.ok(!example.code.includes("/ai/responses/"));
       assert.deepEqual(example.inputFiles, input.cell.operation === "IMAGE_EDIT" ? ["input.png"] : []);
       if (language === "typescript") {
@@ -31,6 +31,18 @@ test("all nine public cells and both Gemini shapes produce 51 complete examples"
         assert.deepEqual(source.parseDiagnostics, [], `${input.cell.protocol}/${input.cell.operation}`);
       }
     }
+  }
+});
+
+test("all protocol examples read the same environment variable and curl permits shell expansion", () => {
+  for (const input of connectionCases()) {
+    const result = sdkCode(input);
+    assert.match(result.curl.code, /--header "(?:Authorization: Bearer|x-api-key:|x-goog-api-key:) \$CYDER_API_KEY"/);
+    assert.match(result.python.code, /import os/);
+    assert.match(result.python.code, /os\.environ\["CYDER_API_KEY"\]/);
+    assert.match(result.typescript.code, /process\.env\.CYDER_API_KEY/);
+    assert.match(result.typescript.code, /if \(!apiKey\) throw new Error/);
+    assert.doesNotMatch(result.curl.code + result.python.code + result.typescript.code, /YOUR_API_KEY/);
   }
 });
 

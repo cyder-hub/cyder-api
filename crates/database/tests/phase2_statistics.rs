@@ -1038,6 +1038,289 @@ async fn keyset_order(db: TestDatabase) {
     }
     assert!(db.runtime().close_and_drain().await.completed);
 }
+async fn resource_counts(db: TestDatabase) {
+    fixture::seed(&db, AccountingMode::CostOnly, false).await;
+    db.execute_transactional_fixture_batch("INSERT INTO logical_model(id,current_version_id,current_public_name,revision,created_at,updated_at,deleted_at) VALUES(60,61,'counted-logical',0,1,1,NULL),(62,63,'deleted-logical',0,1,1,2);
+INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_id,is_enabled,capability_policy,created_at) VALUES(61,60,'counted-logical',10,FALSE,'FOLLOW_TARGET',1),(63,62,'deleted-logical',10,TRUE,'FOLLOW_TARGET',1);
+INSERT INTO user_group(id,name,default_action,is_enabled,revision,created_at,updated_at,deleted_at) VALUES(70,'disabled group','DENY',FALSE,0,1,1,NULL),(71,'deleted group','DENY',TRUE,0,1,1,2);
+INSERT INTO rate_card(id,name_key,name,description,billing_scene,currency_code,revision,archived_at,created_at,updated_at) SELECT 102,'archived card','Archived card',description,billing_scene,currency_code,revision,2,created_at,updated_at FROM rate_card WHERE id=100;
+INSERT INTO rate_card_version(id,rate_card_id,effective_from,pricing_schema_version,pricing_payload,canonical_sha256,created_at) SELECT 103,102,effective_from,pricing_schema_version,pricing_payload,canonical_sha256,created_at FROM rate_card_version WHERE id=101;
+INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(8,'disabled-count','Disabled User',FALSE,0,1,1,'user',NULL,'00000000-0000-4000-8000-000000000002',0);".to_owned()).await.unwrap();
+    let page = StatisticsRepository::operations_facts_snapshot(
+        &db.runtime(),
+        query(
+            OperationsView::Request,
+            OperationsMoneyMetric::Valuation,
+            StatisticsOperationsOrder::Requests,
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.resources.providers, 1);
+    assert_eq!(page.resources.models, 1);
+    assert_eq!(page.resources.logical_models, 1);
+    assert_eq!(page.resources.rate_cards, 1);
+    assert_eq!(page.resources.user_groups, 1);
+    assert_eq!(page.resources.users, 2);
+    assert_eq!(page.resources.enabled_users, 1);
+    assert!(db.runtime().close_and_drain().await.completed);
+}
+
+async fn personal_home_additions(db: TestDatabase) {
+    use cyder_database::{
+        runtime::DatabaseMeasurement, statistics::StatisticsBucketRange, user::UserKeyRepository,
+    };
+    use cyder_domain::enums::{ActualResponseMode, RequestRecordStatus, UpstreamOutcome};
+    fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
+    for (id, at, duration, first, output, status) in [
+        (39000, 100, 80, 30, 8, RequestRecordStatus::Success),
+        (39001, 300, 200, 50, 30, RequestRecordStatus::Success),
+        (39002, 400, 700, 100, 30, RequestRecordStatus::Error),
+        (39003, 600, 200, 50, 30, RequestRecordStatus::Success),
+    ] {
+        let value = fixture::input_with_output(id, AccountingMode::WalletAndCost, None, output);
+        let mut graph = value.terminal().input().clone();
+        graph.artifacts.clear();
+        graph.record.received_at = at;
+        graph.record.persisted_at = at + duration;
+        graph.record.total_duration_ms = duration;
+        graph.record.actual_response_mode = ActualResponseMode::Streaming;
+        graph.record.status = status;
+        graph.record.upstream_outcome = if status == RequestRecordStatus::Success {
+            UpstreamOutcome::Succeeded
+        } else {
+            UpstreamOutcome::Failed
+        };
+        graph.record.upstream_request_sent_after_ms = Some(10);
+        graph.data.first_response_body_after_ms = Some(20);
+        graph.data.first_token_after_ms = Some(first);
+        graph.data.detail_json.upstream_request_sent_at = Some(at + 10);
+        persist(
+            &db,
+            fixture::rated_input(graph, value.usage().clone(), value.pricing().cloned()),
+        )
+        .await;
+    }
+    let runtime = db.runtime();
+    let measurement = DatabaseMeasurement::default();
+    runtime.set_test_measurement(Some(measurement.clone()));
+    let home = StatisticsRepository::personal_facts_home(
+        &runtime,
+        7,
+        200,
+        600,
+        vec![StatisticsBucketRange {
+            start_ms: 200,
+            end_ms: 600,
+        }],
+        Some(StatisticsRange {
+            start_ms: 0,
+            end_ms: 200,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(home.today.requests.total_count().unwrap(), 2);
+    assert_eq!(home.previous.unwrap().requests.total_count().unwrap(), 1);
+    assert_eq!(home.lifetime.requests.total_count().unwrap(), 3);
+    assert_eq!(home.quality.total_duration.histogram.snapshot().count, 1);
+    assert_eq!(home.quality.total_duration.histogram.snapshot().sum_ms, 200);
+    assert_eq!(home.quality.ttft.histogram.snapshot().sum_ms, 40);
+    assert_eq!(home.quality.output_rate.valid_samples, 1);
+    assert_eq!(home.quality.output_rate.output_tokens, 29);
+    assert_eq!(home.quality.output_rate.interval_ms, 150);
+    assert_eq!(
+        measurement.snapshot().source_assemblies,
+        3,
+        "home current, previous, performance and lifetime share one fact scan"
+    );
+    assert!(
+        StatisticsRepository::personal_facts_home(
+            &runtime,
+            7,
+            200,
+            600,
+            vec![StatisticsBucketRange {
+                start_ms: 200,
+                end_ms: 600
+            }],
+            Some(StatisticsRange {
+                start_ms: 100,
+                end_ms: 300
+            })
+        )
+        .await
+        .is_err()
+    );
+
+    db.execute_transactional_fixture_batch("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(8,'home-other','Other',TRUE,0,1,1,'user',NULL,'00000000-0000-4000-8000-000000000002',0);
+        INSERT INTO api_key(id,user_id,name,is_enabled,expires_at,revision,revoked_at,created_at,updated_at) VALUES
+        (60,7,'expired',TRUE,1000,0,NULL,1,1),(61,7,'soon',TRUE,1100,0,NULL,1,1),(62,7,'later',TRUE,700000000,0,NULL,1,1),(63,7,'disabled',FALSE,1050,0,NULL,1,1),(64,7,'seven-day-boundary',TRUE,604801000,0,NULL,1,1),(65,7,'revoked',FALSE,NULL,0,900,1,900),(66,7,'credential-revoked',TRUE,NULL,0,NULL,1,1),(67,8,'other-owner',TRUE,1001,0,NULL,1,1);
+        INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,created_at,revoked_at) VALUES
+        (600,60,'home-key-60','masked',1,NULL),(601,61,'home-key-61','masked',1,NULL),(602,62,'home-key-62','masked',1,NULL),(603,63,'home-key-63','masked',1,NULL),(604,64,'home-key-64','masked',1,NULL),(605,65,NULL,'masked',1,900),(606,66,NULL,'masked',1,900),(607,67,'home-key-67','masked',1,NULL);".to_owned()).await.unwrap();
+    let keys = UserKeyRepository::summary_for_user(&runtime, 7, 1000)
+        .await
+        .unwrap();
+    assert_eq!(
+        (keys.total, keys.active, keys.expiring, keys.next_expires_at),
+        (7, 4, 2, Some(1100))
+    );
+    let other = UserKeyRepository::summary_for_user(&runtime, 8, 1000)
+        .await
+        .unwrap();
+    assert_eq!((other.total, other.active, other.expiring), (1, 1, 1));
+    assert!(
+        UserKeyRepository::summary_for_user(&runtime, 0, 1000)
+            .await
+            .is_err()
+    );
+    assert!(runtime.close_and_drain().await.completed);
+}
+
+async fn personal_model_labels(db: TestDatabase) {
+    use cyder_database::statistics::{
+        StatisticsBucketRange, StatisticsSelfHistoryOptionsQuery, StatisticsSelfOptionKind,
+        StatisticsSelfPage, StatisticsSelfUsageQuery,
+    };
+    fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
+    persist(
+        &db,
+        fixture::input(35100, AccountingMode::WalletAndCost, None),
+    )
+    .await;
+    db.execute_transactional_fixture_batch(
+        "UPDATE model SET current_public_name='Renamed current catalog' WHERE id=10".to_owned(),
+    )
+    .await
+    .unwrap();
+    let runtime = db.runtime();
+    let usage = StatisticsRepository::personal_facts_usage(
+        &runtime,
+        StatisticsSelfUsageQuery {
+            user_id: 7,
+            from_ms: 0,
+            to_ms: 1000,
+            filters: Default::default(),
+            buckets: vec![StatisticsBucketRange {
+                start_ms: 0,
+                end_ms: 1000,
+            }],
+            physical_page: StatisticsSelfPage::default(),
+            logical_page: StatisticsSelfPage::default(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        usage.physical.items[0].name.as_deref(),
+        Some("Native terminal/native-terminal")
+    );
+    assert_eq!(usage.logical.items[0].name, None);
+    for search in [
+        "Native terminal/",
+        "native-terminal",
+        "Renamed current catalog",
+    ] {
+        let options = StatisticsRepository::personal_facts_history_options(
+            &runtime,
+            StatisticsSelfHistoryOptionsQuery {
+                user_id: 7,
+                from_ms: 0,
+                to_ms: 1000,
+                kind: StatisticsSelfOptionKind::Physical,
+                search: search.to_owned(),
+                page: StatisticsSelfPage {
+                    limit: 1,
+                    offset: 0,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        if search == "Renamed current catalog" {
+            assert_eq!(options.total, 0);
+        } else {
+            assert_eq!(options.total, 1);
+            assert_eq!(options.items[0].name, "Native terminal/native-terminal");
+        }
+    }
+    assert!(runtime.close_and_drain().await.completed);
+}
+
+async fn personal_key_directory(db: TestDatabase) {
+    use cyder_database::statistics::{
+        StatisticsSelfHistoryOptionsQuery, StatisticsSelfOptionIdentity, StatisticsSelfOptionKind,
+        StatisticsSelfPage,
+    };
+    fixture::seed(&db, AccountingMode::CostOnly, true).await;
+    db.execute_transactional_fixture_batch("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(8,'key-options-other','Other',TRUE,0,1,1,'user',NULL,'00000000-0000-4000-8000-000000000002',0);
+        INSERT INTO api_key(id,user_id,name,is_enabled,expires_at,revision,revoked_at,created_at,updated_at) VALUES
+        (60,7,'Key!%_',TRUE,NULL,0,NULL,1,1),(61,7,'Revoked without requests',FALSE,NULL,0,2,1,2),(62,8,'Other owner',TRUE,NULL,0,NULL,1,1);".to_owned()).await.unwrap();
+    let runtime = db.runtime();
+    let query = StatisticsSelfHistoryOptionsQuery {
+        user_id: 7,
+        from_ms: 100,
+        to_ms: 101,
+        kind: StatisticsSelfOptionKind::ApiKey,
+        search: String::new(),
+        page: StatisticsSelfPage {
+            limit: 1,
+            offset: 1,
+        },
+    };
+    let page = StatisticsRepository::personal_facts_history_options(&runtime, query.clone())
+        .await
+        .unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(
+        page.items[0].identity,
+        StatisticsSelfOptionIdentity::ApiKey(60)
+    );
+    let literal = StatisticsRepository::personal_facts_history_options(
+        &runtime,
+        StatisticsSelfHistoryOptionsQuery {
+            search: "!%_".into(),
+            page: StatisticsSelfPage::default(),
+            ..query.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(literal.total, 1);
+    assert_eq!(literal.items[0].name, "Key!%_");
+    let revoked = StatisticsRepository::personal_facts_history_options(
+        &runtime,
+        StatisticsSelfHistoryOptionsQuery {
+            search: "revoked".into(),
+            page: StatisticsSelfPage::default(),
+            ..query.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(revoked.total, 1);
+    assert_eq!(
+        revoked.items[0].identity,
+        StatisticsSelfOptionIdentity::ApiKey(61)
+    );
+    let other = StatisticsRepository::personal_facts_history_options(
+        &runtime,
+        StatisticsSelfHistoryOptionsQuery {
+            user_id: 8,
+            ..query
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(other.total, 1);
+    assert!(
+        other.items.is_empty(),
+        "offset still applies within the current User's directory"
+    );
+    assert!(runtime.close_and_drain().await.completed);
+}
+
 async fn fresh_pg() -> TestDatabase {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
     pg::validate_url(&url).unwrap();
@@ -1104,4 +1387,26 @@ paired!(
     sqlite_keyset_order_survives_unordered_batch_reads,
     postgres17_keyset_order_survives_unordered_batch_reads,
     keyset_order
+);
+paired!(
+    sqlite_overview_counts_current_resources_and_enabled_users,
+    postgres17_overview_counts_current_resources_and_enabled_users,
+    resource_counts
+);
+
+paired!(
+    sqlite_personal_home_additions,
+    postgres17_personal_home_additions,
+    personal_home_additions
+);
+paired!(
+    sqlite_personal_model_labels_include_provider_and_frozen_model,
+    postgres17_personal_model_labels_include_provider_and_frozen_model,
+    personal_model_labels
+);
+
+paired!(
+    sqlite_personal_key_directory_ignores_fact_range,
+    postgres17_personal_key_directory_ignores_fact_range,
+    personal_key_directory
 );

@@ -6,6 +6,7 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  ArrowLeftRight,
 } from "lucide-vue-next";
 
 import IdentityMenu from "@/components/account/IdentityMenu.vue";
@@ -24,6 +25,9 @@ import {
 } from "@/components/ui/tooltip";
 import { navSectionOrder, type NavItem, type NavSection } from "@/router/nav-items";
 import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
+import { useAuthStore } from "@/store/authStore";
+import { mayEnterManagementRoute } from "@/router/management-permissions";
+import { RouteName } from "@/router/route-names";
 
 const props = withDefaults(defineProps<{
   items: readonly NavItem[];
@@ -32,11 +36,20 @@ const props = withDefaults(defineProps<{
 
 const { t } = useI18n();
 const route = useRoute();
+const auth = useAuthStore();
+const inManagement = computed(() => route.matched.some((record) => record.meta.requiresManagement));
+const consoleSwitch = computed(() => inManagement.value
+  ? { name: RouteName.Account, label: t("account.enterAccount") }
+  : mayEnterManagementRoute(auth.subject, true, RouteName.Dashboard)
+    ? { name: RouteName.Dashboard, label: t("account.enterAdmin") }
+    : null);
 
 const isCollapsed = ref(false);
 const isMobileNavOpen = ref(false);
+const contentElement = ref<HTMLElement | null>(null);
 
 type ManagerRouteMeta = {
+  fixedContent?: boolean;
   titleKey?: string;
   navKey?: string;
   parentNavKey?: string;
@@ -86,6 +99,7 @@ watch(
   },
 );
 watch(documentTitle, (title) => (document.title = title), { immediate: true });
+watch(() => route.path, () => { contentElement.value?.scrollTo({ top: 0 }); });
 const stopScope = onAccountScopeChange(() => { isMobileNavOpen.value = false; });
 const stopVerification = onAccountVerificationChange((state) => {
   if (state.pending) isMobileNavOpen.value = false;
@@ -95,16 +109,16 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
 
 <template>
   <TooltipProvider>
-    <div class="flex h-dvh overflow-hidden bg-background font-sans">
+    <div class="console-shell flex h-dvh overflow-hidden bg-background font-sans" data-console-shell>
       <aside
         class="hidden h-full shrink-0 flex-col overflow-hidden border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-[width] duration-200 md:flex"
-        :class="isCollapsed ? 'w-16' : 'w-56'"
+        :class="isCollapsed ? 'w-16' : 'w-64'"
       >
         <div
           class="flex h-16 shrink-0 items-center border-b border-sidebar-border px-3"
           :class="isCollapsed ? 'justify-center' : 'gap-2'"
         >
-          <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-sm font-semibold text-primary-foreground">
+          <div v-if="!isCollapsed" class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary text-sm font-semibold text-primary-foreground">
             C
           </div>
           <span v-if="!isCollapsed" class="min-w-0 flex-1 truncate text-sm font-semibold">
@@ -116,6 +130,7 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
                 variant="ghost"
                 size="icon-sm"
                 :aria-label="t('app.toggleSidebar')"
+                data-sidebar-toggle
                 @click="isCollapsed = !isCollapsed"
               >
                 <PanelLeftOpen v-if="isCollapsed" />
@@ -126,7 +141,7 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
           </Tooltip>
         </div>
 
-        <nav class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 py-3">
+        <nav class="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 py-3">
           <div
             v-for="group in groupedNavItems"
             :key="group.section"
@@ -144,6 +159,8 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
                   <TooltipTrigger as-child>
                     <RouterLink
                       :to="{ name: item.name }"
+                      :aria-label="translateNavItem(item)"
+                      :aria-current="isLinkActive(item) ? 'page' : undefined"
                       class="flex min-h-8 items-center gap-2 rounded-md px-2 text-sm font-medium transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                       :class="[
                         isLinkActive(item) && 'bg-sidebar-accent text-sidebar-accent-foreground',
@@ -164,24 +181,36 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
             </ul>
           </div>
         </nav>
+        <div v-if="consoleSwitch" class="shrink-0 border-t border-sidebar-border p-2" data-console-switch>
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button as-child variant="ghost" class="w-full justify-start" :class="isCollapsed && 'justify-center px-0'">
+                <RouterLink :to="{ name: consoleSwitch.name }" :aria-label="consoleSwitch.label">
+                  <ArrowLeftRight class="size-4 shrink-0" />
+                  <span v-if="!isCollapsed" class="truncate">{{ consoleSwitch.label }}</span>
+                </RouterLink>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent v-if="isCollapsed" side="right">{{ consoleSwitch.label }}</TooltipContent>
+          </Tooltip>
+        </div>
       </aside>
 
       <div class="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-        <header class="flex h-14 shrink-0 items-center gap-3 border-b border-border bg-background px-3 sm:px-4 md:h-16 md:px-6">
+        <header class="console-header flex h-14 shrink-0 items-center gap-3 border-b border-border bg-background md:h-16">
           <Button
             class="md:hidden"
             variant="outline"
             size="icon-sm"
             :aria-label="t('app.toggleSidebar')"
+            data-mobile-nav-trigger
             @click="isMobileNavOpen = true"
           >
             <Menu />
           </Button>
-          <h1 class="min-w-0 flex-1 truncate text-base font-semibold tracking-tight sm:text-lg">
+          <h1 id="console-page-title" class="min-w-0 flex-1 truncate text-base font-semibold tracking-tight sm:text-lg">
             {{ currentPageTitle }}
           </h1>
-          <div id="app-page-actions" class="flex min-w-0 items-center gap-2" />
-
           <IdentityMenu />
         </header>
 
@@ -193,7 +222,7 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
                 {{ t("app.header") }}
               </SheetTitle>
             </SheetHeader>
-            <nav class="flex flex-1 flex-col gap-3 overflow-hidden px-3 py-4">
+            <nav class="flex flex-1 flex-col gap-3 overflow-y-auto px-3 py-4">
               <div v-for="group in groupedNavItems" :key="group.section">
                 <p v-if="showSections" class="px-2 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
                   {{ t(`sidebar.sections.${group.section}`) }}
@@ -202,6 +231,7 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
                   <li v-for="item in group.items" :key="item.name">
                     <RouterLink
                       :to="{ name: item.name }"
+                      :aria-current="isLinkActive(item) ? 'page' : undefined"
                       class="flex min-h-10 items-center gap-3 rounded-md px-3 text-sm font-medium hover:bg-accent"
                       :class="isLinkActive(item) && 'bg-accent text-accent-foreground'"
                     >
@@ -212,15 +242,23 @@ onBeforeUnmount(() => { stopScope(); stopVerification(); });
                 </ul>
               </div>
             </nav>
+            <div v-if="consoleSwitch" class="shrink-0 border-t border-border p-3" data-console-switch>
+              <Button as-child variant="ghost" class="w-full justify-start">
+                <RouterLink :to="{ name: consoleSwitch.name }"><ArrowLeftRight />{{ consoleSwitch.label }}</RouterLink>
+              </Button>
+            </div>
           </SheetContent>
         </Sheet>
 
         <main
-          class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain"
+          ref="contentElement"
+          aria-labelledby="console-page-title"
+          class="console-content min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain"
+          :class="{ 'console-content--fixed': currentRouteMeta.fixedContent }"
           data-mobile-scroll-root
           data-page-scroll-root
         >
-          <RouterView />
+          <div class="console-page"><RouterView /></div>
         </main>
       </div>
       <slot />

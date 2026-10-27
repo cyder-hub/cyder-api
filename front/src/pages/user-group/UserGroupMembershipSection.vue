@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, onBeforeUnmount, onMounted, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { useAppI18n } from "@/i18n";
@@ -52,7 +53,7 @@ onBeforeUnmount(dispose);
 
 <template>
   <section class="space-y-3 rounded-xl border border-gray-200 p-4 sm:p-5">
-    <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-base font-semibold text-gray-900">{{ t("userGroups.membershipTitle") }}</h2><p class="mt-1 text-xs text-gray-500">{{ t("userGroups.membershipHelp") }}</p></div><Button variant="outline" :disabled="loading || error" @click="startEdit">{{ t("userGroups.editMembership") }}</Button></div>
+    <div class="flex flex-wrap items-center justify-between gap-3"><div><h2 class="text-base font-semibold text-gray-900">{{ t("userGroups.membershipTitle") }}</h2><HelpHint :label="$t('common.details')" :content="t('userGroups.membershipHelp')" /></div><Button variant="outline" :disabled="loading || error" @click="startEdit">{{ t("userGroups.editMembership") }}</Button></div>
     <p v-if="loading" class="text-sm text-gray-500">{{ t("common.loading") }}</p>
     <div v-else-if="error" class="flex items-center gap-2 text-sm text-red-700"><span>{{ t("userGroups.loadFailed") }}</span><Button variant="outline" size="sm" @click="load">{{ t("common.retry") }}</Button></div>
     <p v-else-if="memberNames.length === 0" class="text-sm text-gray-500">{{ t("userGroups.noMembership") }}</p>

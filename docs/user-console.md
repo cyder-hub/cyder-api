@@ -2,9 +2,9 @@
 
 Cyder has one immutable admin and fixed manager/user identities. All three
 sign in to `/app/account` and use
-seven personal pages: **Home** (`/app/account`), **My records**
-(`/app/account/records`), **My statistics** (`/app/account/statistics`), **My credit** (`/app/account/credit`),
-**Channels and models** (`/app/account/models`), and
+six personal pages: **Home** (`/app/account`), **My records**
+(`/app/account/records`), **My statistics** (`/app/account/statistics`),
+**Channels and models** (`/app/account/models`),
 **API Keys** (`/app/account/keys`), and **Sensitive content**
 (`/app/account/sensitive-content`). Their profile/password page is
 `/app/account/profile`. These pages and `/api/me/*` bind to the current browser
@@ -84,15 +84,17 @@ zero. The personal statistics endpoint does not expose global ranks or global
 projection queue counts.
 
 The separate whole-request statistics API is `POST /api/me/statistics/usage`,
-with `GET /api/me/statistics/context` for retained historical model, Logical,
-Key and operation options. Both are shared by all enabled browser identities
+with `GET /api/me/statistics/context` for paged, searchable own-Key options,
+including revoked and never-used Keys independently of the selected period.
+Model selection reuses the request-record complete authorized directory and own
+history supplement; operation selection uses the fixed operation enum. Both APIs are shared by all enabled browser identities
 and bind ownership to their live session. Only today, yesterday, last seven or
 30 days, this month and last month are accepted. One response includes the
 summary, trend and both physical/Logical pages; display grouping does not alter
 filters or totals. All tools belong to their request's frozen PRIMARY row;
 wallet amounts are actual debit, with explicit incomplete/unknown/partial
-coverage. Historical options include revoked Keys and frozen names, without
-current-directory expansion. IDs and wide sums are strings. These APIs share
+coverage. Model options merge the authorized directory with retained frozen names;
+Key options cover this User’s full credential history. IDs and wide sums are strings. These APIs share
 the administrator statistics query budget and return `no-store` with safe
 busy/timeout feedback. The dedicated `/app/account/statistics` page defaults to today and physical
 models. Its display grouping switches the two returned pages locally, independently
@@ -105,42 +107,34 @@ stacked group summaries and a bounded chart. Account changes cancel reads and
 clear cached page state, options and selections; verification hides prior data. See [account API](openapi/self-account.openapi.yaml)
 and [usage accounting](home-usage-accounting.md).
 
-The read-only wallet API is `GET /api/me/credit-account`, with
-`GET /api/me/credit-account/transactions` for posted transactions. The current
-balance and stored replenishment plan share one database snapshot. A missing
-plan is null; a disabled plan has no next scheduled time. FixedGrant and
-TopUpTo keep the existing domain parameters, timezone and stored schedule;
-a next schedule is an arrangement, not a promise that money has arrived.
+Home renders its account and usage frames immediately. `GET /api/me/overview`
+and `GET /api/me/statistics/home` load independently; each region fills as soon
+as its own response arrives, with local skeletons and scoped error retries. The
+fast overview does not aggregate historical requests. There is no separate
+credit page or navigation entry; `/app/account/credit` redirects to Home.
 
-Ledger pages use posting time and a descending `(created_at, id)` keyset,
-default 50 and at most 100 rows. A page series retains its initial admission
-time cutoff; starting again returns the latest page. A cursor only moves within
-the current User's ledger and cannot choose another wallet. Opening grants,
-manual additions/deductions, the actual difference from setting a balance,
-periodic grants and request debits are real persisted transactions. A zero
-adjustment receipt or zero-charge request adds no synthetic row. Signed pico
-amounts and IDs are strings, and negative balances remain visible. Accepted
-requests can still post a debit after admission. No operator identity, adjustment
-reason/notes, old Key-wallet fields or invented per-transaction running balance
-is returned. Request associations remain User-bound at the detail endpoint;
-an unavailable retained record is handled as unavailable. Posting time differs
-from request `received_at`, so cross-day ledger and statistics totals need not
-match. The read-only `/app/account/credit` page shows current exact balance, the
-stored plan and signed transactions. Posting timestamps use the browser timezone;
-the next plan time uses the plan's explicit timezone. A negative balance, no plan,
-disabled plan, scheduled-but-not-proven grant, empty ledger and unavailable
-request are distinct states. Desktop rows and mobile summaries show the same
-facts. The pagination control exposes known pages and one next-page position,
-without claiming a total ledger count or inventing a running balance. Returning
-to its first page starts a fresh series; appended pages retain their cutoff and
-order. Wallet and history refresh explicitly with loading and duplicate-submit protection. Historical page results are not cached; only current rows, cutoff and needed cursors remain. Account verification suppresses initial reads; scope changes reject late data and clear wallet/cursors. Request links open the matching record drawer and remain
-subject to the record API's User ownership check.
+The Home replenishment plan shows “None” when missing or disabled. An enabled
+plan shows only the interval and fixed grant or top-up target. An information
+icon reveals the stored next execution time and optional balance cap; the UI
+shows local timestamps without a timezone label. The plan's history icon opens
+a read-only dialog containing time, change type, and exact before/change/after
+amounts. Rule versions, local cycle keys, administrator notes and request debit
+rows are omitted. Request spending remains visible in My records.
 
-The independent `GET /api/me/credit-account/cycles` page reads saved executed
-cycle versions, timezone boundaries, pre-posting balance and actual ledger
-amounts with its own cursor. It does not infer past grants from the current
-balance. A blank fixed-grant cap is unlimited. Saving a plan does not enable it;
-User and plan enable flags are separate. See [upgrade behavior](database-refactor-phase2-upgrade.md).
+`GET /api/me/credit-account/changes` reads only the authenticated User's actual
+periodic grants and administrator add/deduct/set transactions. Before and after
+balances come from immutable adjustment receipts or saved cycle facts, not a
+reconstruction from today's balance. Reads start from funding sources and use
+their indexed transaction links, so request debit volume does not expand the
+scan. Empty adjustments and zero-grant cycles produce no synthetic change row.
+Pages use descending `(created_at,id)` keysets, an admission-time cutoff, and a
+separate `f1` cursor; the default limit is 50 and maximum 100. Amounts and IDs
+are exact strings; responses are `no-store` and reject caller-selected owners.
+Account changes cancel reads and clear the dialog and its cursors.
+
+Existing read-only summary, transaction and cycle APIs remain available, but
+are not separate personal pages. Saving a plan does not enable it; User and
+plan enable flags remain separate. See [upgrade behavior](database-refactor-phase2-upgrade.md).
 
 Home copies four base URLs: aggregate `/ai`, `/ai/openai`, `/ai/anthropic`,
 and `/ai/gemini`. It uses configured `manager_auth.browser_origin` when valid,
@@ -150,7 +144,42 @@ is a convenience, not a credential or proof of public reachability.
 
 My records reads retained requests by current User identity, even when the
 Key is revoked or a current model is deleted or no longer authorized. Its
-filters and detail are historical evidence, not a current access decision.
+model selector combines the complete current authorized physical/Logical Model
+directory (including unused models) with a paginated supplement of the User's
+own historical identities. Current names take precedence by kind and stable
+model ID; searching a saved old name still finds retained history. Current
+directory options are independent of request pagination, time and status filters;
+only the historical supplement is paginated. Disabled or no-longer-authorized
+models remain selectable when the User has retained requests for them. The
+record results and detail remain historical evidence, not a current dispatch
+access decision.
+
+The personal record filter exposes model, status, operation, protocol and both
+time boundaries. Diagnostic request-source categories are not exposed as user
+filters. Complete valid date/time selections apply immediately; incomplete or
+invalid wall times leave the last applied query intact. Only the record content
+scrolls, with filters and pagination kept visible. On short viewports, the
+content region can also scroll so records, filters and pagination stay reachable.
+An explicit Details action
+opens a centered wide dialog on desktop and a near-full-height bottom drawer
+on mobile. The underlying list stays mounted, preserving its filters, query
+snapshot, paging and scroll position without refetching when details close.
+Outside clicks dismiss details; the mobile detail body scrolls without
+dragging the drawer. Token hovers are limited to abbreviated values. API Key
+captions stay on one line with the masked credential in muted text. TPS and
+total duration are separate columns with units in their headers; time values
+use seconds with up to three decimal places and no trailing zeros. The overview
+shows timing, input, output and cache metrics separately.
+
+Personal pricing combines saved quantities and their prices, omits absent image
+usage and uses `/` for missing prices. The wallet debit is prominent; each price
+is displayed in the wallet currency using the request's saved FX ratio when
+needed, never today's rate. Converted line prices explain pricing and are not
+independent ledger debits; the saved posted debit remains authoritative.
+Currency is labelled once, token rates use `/ M`, neutral adjustments and normal
+pricing/settlement statuses are hidden. Protection appears below pricing only
+when retained facts contain matches or replacements.
+
 A missing record and another User's record both return 404. Token and wallet
 evidence retain explicit unknown states. V22/V23 detail returns saved `billing`
 usage, request charge and permitted primary/tool pricing, rather than the old
@@ -165,9 +194,10 @@ never rewrite the historical explanation.
 The model directory classifies only authorized main-call scenes. A free label means
 **no wallet debit for the main call**; image tools follow their own configuration
 separately, without promising tool availability, authorization or a mandatory fee.
-Free rows also expose this price explanation. A wallet-enabled scene without a
-usable price remains price-unavailable, and a missing main-scene policy is unknown;
-neither is converted to a free price or zero charge.
+Free rows have no price-detail entry. Non-wallet modes, including an absent
+main-scene binding using the default cost-only policy, are Free regardless of cost-card availability.
+A wallet-enabled scene without a usable price remains price-unavailable;
+This does not imply a zero charge.
 
 Record detail also shows the immutable sensitive-content summary when present:
 frozen policy revision, safe rule IDs, actual replacement/restoration counts and
@@ -308,9 +338,11 @@ are decoded to the expected numeric vector.
 
 Sensitive content edits the signed-in User's policy shared by all their Keys.
 Seven known-format presets start disabled; exact entries support block, custom
-replacement, or stable unsalted SHA-256 markers. The whole draft is saved with
-revision CAS, and backend text preview does not call a Provider or create request
-evidence. Account changes and leaving the page clear plaintext drafts/results.
+replacement, or stable unsalted SHA-256 markers. Built-in rules, exact entries and channel exclusions share one configuration page
+and one Save all action. Entry dialogs update only the page draft; discard restores
+all three sections from the saved snapshot. The whole draft is saved with revision
+CAS, and backend text preview uses that complete draft without saving it, calling a
+Provider or creating request evidence. Account changes and leaving the page clear plaintext drafts/results.
 Admin and manager also use this personal page only for their own User. See
 [Sensitive content](sensitive-content.md) for covered fields, exclusions, fixed
 limits, restoration ambiguity and the distinction between policy encryption and
@@ -343,7 +375,7 @@ availability. Cancellation does not by itself prove the final charge.
 | `UPSTREAM`, `GATEWAY` | `CONTACT_ADMIN` |
 | `CANCELLED` | `CHECK_REQUEST`, `CONTACT_ADMIN` |
 
-`CHECK_KEYS`, `VIEW_MODELS` and `VIEW_CREDIT` navigate to existing personal
+`CHECK_KEYS`, `VIEW_MODELS` and `VIEW_CREDIT` (Home balance) navigate to existing personal
 pages. Key rotation still requires the normal Key page confirmation.
 `CHECK_REQUEST`, `WAIT_AND_RETRY` and `CONTACT_ADMIN` open manual guidance.
 They never submit inference, rotate a Key, send a notification or contact the
@@ -368,6 +400,6 @@ internal adjustment notes are excluded. See the
 
 ## Current identity, pricing and upgrade behavior
 
-Personal Key lists use `key_mask` and the Key Root revision. Historical records display that request's saved Credential mask alongside the current Key name; rotation, renaming and revocation cannot substitute a newer Credential. Personal responses contain no upstream mask. Model/pricing reads carry `access_state_id`, an opaque process-local equality token. A missing effective V5 price remains Unknown even if the main accounting policy does not debit the wallet; it does not become a known zero-price label.
+Personal Key lists show a compact table with name, `key_mask`, description, Key-root creation time, expiry, status and actions. The usage/capacity count shares the top action bar. Rotation preserves the root creation time and changes only the credential. The API also includes the Key Root revision. Historical records display that request's saved Credential mask alongside the current Key name; rotation, renaming and revocation cannot substitute a newer Credential. Personal responses contain no upstream mask. Model/pricing reads carry `access_state_id`, an opaque process-local equality token. Personal model billing labels describe wallet policy: non-wallet modes are Free even without an effective price; cost and valuation completeness remain independent. Metered price details show one compact table for the effective card: names occupy the first column, base and tier prices the following columns. Periodic cells show the default amount above the periodic amount, with exact unit amounts. Only an information icon reveals the calendar name and optional description; intervals, dates and timezone are not displayed directly. A scene without an effective price remains visible as `/`, with its unavailable state explained through an information icon. Model names use distinct physical/logical colors and copy their exact callable name on click, including multiple logical aliases. Connection guides keep a compact stable viewport-bounded height, wrap long code and use the top close icon. Personal Key expiry uses the shared calendar, disables dates before today, and saves the selected local date at 23:59:59. Text previews open in a centered dialog.
 
 Step 29 clears its approved old request/financial history, zeros balances, disables retained plans and revokes every old browser session. Passwords/TOTP and Source28 model modes/card bindings remain. Current30 retains Source29 records, debits, enabled plans and sessions without repeating those resets. New writes are V23; old V22 remains readable. No effective USD/CNY fact blocks model dispatch until FX is initialized. Details and matched program/UI/DB/object/Secret recovery limits are in the [phase-three upgrade guide](database-refactor-phase3-upgrade.md); [phase one](database-refactor-phase1-upgrade.md) describes only its historical boundary. An absent sensitive-content summary cannot prove whether protection was enabled, checked or executed.

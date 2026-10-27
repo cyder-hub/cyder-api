@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { onBeforeUnmount, onMounted } from "vue";
 import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
@@ -16,16 +17,16 @@ onBeforeUnmount(dispose);
 
 <template>
   <section class="flex flex-col gap-4 border-t border-border pt-6">
-    <div class="flex flex-col gap-1">
+    <div class="flex items-center gap-1">
       <h2 class="text-base font-semibold">{{ t("userGroups.members") }}</h2>
-      <p class="text-sm text-muted-foreground">{{ t("userGroups.memberHelp") }}</p>
+      <HelpHint :label="$t('common.details')" :content="t('userGroups.memberHelp')" />
     </div>
     <div v-if="error" role="alert" class="flex flex-wrap items-center gap-3 text-sm text-destructive">
       <p>{{ t("userGroups.memberLoadFailed") }}</p>
       <Button variant="outline" size="sm" @click="load()">{{ t("common.retry") }}</Button>
     </div>
     <div v-else class="flex flex-col gap-3 sm:flex-row sm:items-end">
-      <div class="flex min-w-0 flex-1 flex-col gap-2">
+      <div class="flex w-full min-w-0 flex-col gap-2 sm:max-w-sm">
         <Label for="group-member">{{ t("userGroups.chooseMember") }}</Label>
         <Select :model-value="selected ? String(selected.user_id) : undefined" :disabled="loading || items.length === 0" @update:model-value="select(String($event))">
           <SelectTrigger id="group-member" class="w-full"><SelectValue :placeholder="t(loading ? 'common.loading' : 'userGroups.chooseMember')" /></SelectTrigger>

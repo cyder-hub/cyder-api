@@ -24,12 +24,12 @@ test("credit display preserves signed one-pico changes and all large digits", ()
   assert.equal(creditMoney("1", "CNY", true, "unknown"), "CNY +0.000000000001");
   assert.equal(creditMoney("-1", "USD", true, "unknown"), "USD -0.000000000001");
   assert.equal(creditMoney("-9007199254740993", "CNY", false, "unknown"), "CNY -9007.199254740993");
-  assert.equal(creditMoney("12000000000000000000", "USD", false, "unknown"), "USD 12000000.00");
+  assert.equal(creditMoney("12000000000000000000", "USD", false, "unknown"), "USD 12000000");
   assert.equal(creditMoney("invalid", "USD", true, "unknown"), "USD unknown");
 });
 
 test("known zero balance and a missing plan remain distinct from unknown data", () => {
-  assert.equal(creditMoney("0", "CNY", false, "unknown"), "CNY 0.00");
+  assert.equal(creditMoney("0", "CNY", false, "unknown"), "CNY 0");
   assert.equal(creditNegative(summary("0")), false); assert.equal(creditNegative(summary("-1")), true);
   assert.equal(summary().plan, null);
 });
@@ -45,6 +45,17 @@ test("initial read independently accepts a live summary and the latest ledger pa
   assert.equal(h.ledgers[0].cursor, null); assert.equal(h.controller.state.page, 1);
   assert.equal(h.controller.state.summary.balance_picos, "1000000000000");
   assert.equal(h.controller.state.navigationExtent, 51); // known fifty plus next-page sentinel, not a claimed total
+});
+
+test("home funding history can page independently without reading an unused wallet summary", async () => {
+  const reads = [];
+  const controller = createSelfCreditState({ generation: () => 1, blocked: () => false,
+    transactions: async cursor => { reads.push(cursor); return { ...ledger(1, false), items:[{ id:"1", amount_picos:"1000000", balance_before_picos:"0", balance_after_picos:"1000000" }] }; },
+  });
+  await controller.refresh();
+  assert.deepEqual(reads, [null]);
+  assert.equal(controller.state.summary, null);
+  assert.equal(controller.state.ledger.items[0].balance_after_picos, "1000000");
 });
 
 test("next ledger pages reuse the server cursor and preserve stable ordering", async () => {
@@ -158,11 +169,11 @@ test("record unavailability stays distinct from connection and gateway failures"
   assert.equal(recordDetailUnavailable(new Error("raw upstream body")), false);
 });
 
-test("credit page is a mobile-friendly read-only personal surface with shared controls", async () => {
+test("home balance changes are a scoped read-only dialog with no pricing or rule metadata", async () => {
   const root = new URL("../", import.meta.url), read = (path) => readFile(new URL(path, root), "utf8");
-  const [page, service, records] = await Promise.all([read("src/pages/account-credit/SelfCreditPage.vue"), read("src/services/selfCredit.ts"), read("src/pages/account-record/SelfRecordPage.vue")]);
-  assert.doesNotMatch(service, /request\.(post|put|delete)|\/api\/admin/); assert.doesNotMatch(page, /<button|<select|<Input|manager_operation_id|balance_after/);
-  assert.match(page, /onAccountScopeChange\(clearScope\)/); assert.match(page, /generation: currentAccountGeneration/); assert.match(page, /md:hidden/); assert.match(page, /<Pagination/);
+  const [page, service, records] = await Promise.all([read("src/pages/account-home/SelfBalanceChanges.vue"), read("src/services/selfCredit.ts"), read("src/pages/account-record/SelfRecordPage.vue")]);
+  assert.doesNotMatch(service, /request\.(post|put|delete)|\/api\/admin/); assert.doesNotMatch(page, /<button|<select|<Input|manager_operation_id|plan_version_id|local_cycle_key/);
+  assert.match(page, /onAccountScopeChange\(close\)/); assert.match(page, /generation: currentAccountGeneration/); assert.match(page, /<DialogContent/); assert.match(page, /balance_before_picos/); assert.match(page, /balance_after_picos/);
   assert.match(records, /recordRequestIdFromQuery\(route.query\)/); assert.match(records, /recordDetailUnavailable\(error\)/); assert.match(records, /SelfErrorNotice v-else-if="detailUnavailable" context="query" reason="NOT_FOUND"/);
 });
 

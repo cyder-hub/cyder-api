@@ -23,6 +23,8 @@ export interface SelfCreditTransaction {
   created_at: number;
   request_id: string | null;
   cycle: SelfCreditCycle | null;
+  balance_before_picos?: string;
+  balance_after_picos?: string;
 }
 export interface SelfCreditTransactions {
   items: SelfCreditTransaction[];

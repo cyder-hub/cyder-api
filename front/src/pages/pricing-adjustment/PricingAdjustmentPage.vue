@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { useRoute } from "vue-router";
@@ -299,7 +300,7 @@ onBeforeUnmount(() => controller.value?.abort());
     state-mode="inline"
     page-class="app-page--fill"
     shell-class="app-page-shell--fill"
-    content-class="app-section--fill space-y-4"
+    content-class="app-section--fill"
   >
     <template #navigation><PricingTabs model-value="adjustments" /></template>
     <template #actions>
@@ -328,7 +329,7 @@ onBeforeUnmount(() => controller.value?.abort());
       </div></template
     >
 
-    <section class="rounded-xl border border-gray-200 bg-white p-4">
+    <section class="border-b border-gray-100 pb-4">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <Label for="adjustment-model-filter">{{
@@ -378,7 +379,7 @@ onBeforeUnmount(() => controller.value?.abort());
         <article
           v-for="item in items"
           :key="item.id"
-          class="rounded-xl border border-gray-200 bg-white p-4"
+          class="border-b border-gray-100 pb-4"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
@@ -437,7 +438,7 @@ onBeforeUnmount(() => controller.value?.abort());
       </div>
 
       <div
-        class="app-table-region hidden overflow-hidden rounded-xl border border-gray-200 bg-white md:block"
+        class="app-table-region hidden overflow-hidden border border-gray-200 bg-white md:block"
       >
         <Table scroll>
           <TableHeader sticky
@@ -599,9 +600,7 @@ onBeforeUnmount(() => controller.value?.abort());
               class="mt-1.5 font-mono"
               inputmode="decimal"
             />
-            <p class="mt-1 text-xs text-gray-500">
-              {{ $t("pricingAdjustmentPage.form.factorHint") }}
-            </p>
+            <HelpHint :label="$t('common.details')" :content="$t('pricingAdjustmentPage.form.factorHint')" />
           </div>
           <div>
             <Label for="adjustment-start">{{

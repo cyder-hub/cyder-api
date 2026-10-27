@@ -12,11 +12,11 @@ export function curlTemplate(input: TemplateInput): string {
   const args = ["curl --silent --show-error --fail-with-body" + (input.stream ? " --no-buffer" : ""),
     "--request POST " + shellString(input.url)];
   if (input.cell.protocol === "ANTHROPIC") {
-    args.push("--header 'x-api-key: YOUR_API_KEY'", "--header 'anthropic-version: 2023-06-01'");
+    args.push('--header "x-api-key: $CYDER_API_KEY"', "--header 'anthropic-version: 2023-06-01'");
   } else if (input.cell.protocol === "GEMINI") {
-    args.push("--header 'x-goog-api-key: YOUR_API_KEY'");
+    args.push('--header "x-goog-api-key: $CYDER_API_KEY"');
   } else {
-    args.push("--header 'Authorization: Bearer YOUR_API_KEY'");
+    args.push('--header "Authorization: Bearer $CYDER_API_KEY"');
   }
   if (input.cell.operation === "IMAGE_EDIT") {
     args.push("--form-string " + shellString("model=" + input.name),
@@ -106,12 +106,13 @@ print()`;
   }
   return `import base64
 import json
+import os
 from google import genai
 from google.genai import types
 
 # Encoded full name is one resource component; never replace it with an upstream model.
 contents = json.loads(${sourceString(contents)})
-with genai.Client(vertexai=False, api_key="YOUR_API_KEY", http_options=types.HttpOptions(
+with genai.Client(vertexai=False, api_key=os.environ["CYDER_API_KEY"], http_options=types.HttpOptions(
     base_url=${sourceString(input.root)}, api_version="v1beta", timeout=30000,
     retry_options=types.HttpRetryOptions(attempts=1),
 )) as client:
@@ -123,11 +124,12 @@ export function pythonTemplate(input: TemplateInput): string {
   if (input.cell.protocol === "GEMINI") return pythonGemini(input);
   if (input.cell.operation === "RERANK") {
     return `import json
+import os
 from urllib.request import Request, urlopen
 
 payload = json.loads(${sourceString(JSON.stringify(input.payload))})
 request = Request(${sourceString(input.url)}, data=json.dumps(payload).encode("utf-8"),
-    headers={"Authorization": "Bearer YOUR_API_KEY", "Content-Type": "application/json"}, method="POST")
+    headers={"Authorization": "Bearer " + os.environ["CYDER_API_KEY"], "Content-Type": "application/json"}, method="POST")
 with urlopen(request, timeout=30) as response:
     print(response.read().decode("utf-8"))
 `;
@@ -138,10 +140,11 @@ with urlopen(request, timeout=30) as response:
   let action = input.stream ? `stream = ${call}\n${pythonStream(input)}` : `response = ${call}\nprint(response.model_dump_json(indent=2))`;
   if (input.cell.operation === "IMAGE_EDIT") action = `with open("input.png", "rb") as image:\n${indent(action)}`;
   return `import json
+import os
 from ${anthropic ? "anthropic import Anthropic" : "openai import OpenAI"}
 
 payload = json.loads(${sourceString(JSON.stringify(input.payload))})
-with ${anthropic ? "Anthropic" : "OpenAI"}(api_key="YOUR_API_KEY", base_url=${sourceString(input.root)}, max_retries=0, timeout=30.0) as client:
+with ${anthropic ? "Anthropic" : "OpenAI"}(api_key=os.environ["CYDER_API_KEY"], base_url=${sourceString(input.root)}, max_retries=0, timeout=30.0) as client:
 ${indent(action)}
 `;
 }
@@ -208,7 +211,9 @@ process.stdout.write("\\n");`;
   }
   return `import { GoogleGenAI${count ? "" : ", type GenerateContentResponse"} } from "@google/genai";
 
-const client = new GoogleGenAI({ vertexai: false, apiKey: "YOUR_API_KEY", httpOptions: {
+const apiKey = process.env.CYDER_API_KEY;
+if (!apiKey) throw new Error("Set CYDER_API_KEY");
+const client = new GoogleGenAI({ vertexai: false, apiKey, httpOptions: {
   baseUrl: ${sourceString(input.root)}, apiVersion: "v1beta", timeout: 30000, retryOptions: { attempts: 1 },
 } });
 ${action}
@@ -218,8 +223,10 @@ ${action}
 export function typescriptTemplate(input: TemplateInput): string {
   if (input.cell.protocol === "GEMINI") return typescriptGemini(input);
   if (input.cell.operation === "RERANK") {
-    return `const response = await fetch(${sourceString(input.url)}, {
-  method: "POST", headers: { "Authorization": "Bearer YOUR_API_KEY", "Content-Type": "application/json" },
+    return `const apiKey = process.env.CYDER_API_KEY;
+if (!apiKey) throw new Error("Set CYDER_API_KEY");
+const response = await fetch(${sourceString(input.url)}, {
+  method: "POST", headers: { "Authorization": "Bearer " + apiKey, "Content-Type": "application/json" },
   body: JSON.stringify(${sourceJson(input.payload)}),
 });
 if (!response.ok) throw new Error("HTTP " + response.status + ": " + await response.text());
@@ -234,7 +241,9 @@ export {};
   const params = edit ? `{ ...${body}, image: await toFile(await readFile("input.png"), "input.png", { type: "image/png" }) }` : body;
   return `import ${anthropic ? 'Anthropic from "@anthropic-ai/sdk"' : edit ? 'OpenAI, { toFile } from "openai"' : 'OpenAI from "openai"'};
 ${edit ? 'import { readFile } from "node:fs/promises";\n' : ''}
-const client = new ${anthropic ? "Anthropic" : "OpenAI"}({ apiKey: "YOUR_API_KEY", baseURL: ${sourceString(input.root)}, maxRetries: 0, timeout: 30000 });
+const apiKey = process.env.CYDER_API_KEY;
+if (!apiKey) throw new Error("Set CYDER_API_KEY");
+const client = new ${anthropic ? "Anthropic" : "OpenAI"}({ apiKey, baseURL: ${sourceString(input.root)}, maxRetries: 0, timeout: 30000 });
 const ${input.stream ? "stream" : "response"} = await client.${method}(${params});
 ${input.stream ? typescriptStream(input) : 'console.log(JSON.stringify(response, null, 2));'}
 `;

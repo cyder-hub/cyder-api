@@ -1,5 +1,5 @@
 import type { OperationsChange, OperationsModelRow, OperationsQualityQuantile, OperationsStatisticsPage } from "../services/types/operationsStatistics";
-import { formatIntegerString, formatPicoAmountString, formatRatioPercent } from "./exactAmounts.ts";
+import { formatIntegerString, formatRequestCount, formatTokenCount, formatAggregatePicoAmount, formatRatioPercent, formatSeconds } from "./exactAmounts.ts";
 import { decodeStatisticsSelection, encodeStatisticsSelection } from "../composables/statisticsQueryState.ts";
 
 const FILTER_URL_FIELDS = [
@@ -70,28 +70,28 @@ export function exactRatio(numerator: string, denominator: string, digits = 2, l
   return `${whole}${decimal}${fraction}`;
 }
 
-export function comparisonText(change: OperationsChange, kind: "count" | "money", locale?: string): { absolute: string | null; percent: string | null; unavailable: OperationsChange["unavailable"] } {
+export function comparisonText(change: OperationsChange, kind: "count" | "tokens" | "money", locale?: string): { absolute: string | null; percent: string | null; unavailable: OperationsChange["unavailable"] } {
   // An incomplete comparison cannot manufacture a business delta from lower bounds.
   if (change.unavailable != null && change.unavailable !== "ZERO_BASELINE") return { absolute: null, percent: null, unavailable: change.unavailable };
   const value = change.absolute;
-  const magnitude = value ? (kind === "money" ? formatPicoAmountString(value.magnitude, "USD") : formatIntegerString(value.magnitude, locale)) : null;
+  const magnitude = value ? (kind === "money" ? formatAggregatePicoAmount(value.magnitude, "USD") : (kind === "tokens" ? formatTokenCount : formatRequestCount)(value.magnitude, locale)) : null;
   const absolute = value && magnitude ? `${value.negative ? "−" : "+"}${magnitude}` : null;
   const relative = change.relative;
   const percent = relative ? formatRatioPercent(relative.change.magnitude, relative.baseline, 2) : null;
   return { absolute, percent: percent && relative ? `${relative.change.negative ? "−" : "+"}${percent}` : null, unavailable: change.unavailable };
 }
 
-export function quantileRange(quantile: OperationsQualityQuantile | null, locale?: string): { text: string; unstable: boolean; overflow: boolean } | null {
+export function quantileRange(quantile: OperationsQualityQuantile | null, _locale?: string): { text: string; unstable: boolean; overflow: boolean } | null {
   if (!quantile) return null;
-  const lower = formatIntegerString(String(quantile.lower_ms), locale)!;
-  const upper = quantile.upper_ms == null ? null : formatIntegerString(String(quantile.upper_ms), locale);
-  return { text: quantile.overflow || upper == null ? `≥ ${lower} ms` : `≈ ${lower}–${upper} ms`, unstable: quantile.unstable, overflow: quantile.overflow };
+  const lower = formatSeconds(quantile.lower_ms)!;
+  const upper = quantile.upper_ms == null ? null : formatSeconds(quantile.upper_ms);
+  return { text: quantile.overflow || upper == null ? `≥ ${lower} s` : `≈ ${lower}–${upper} s`, unstable: quantile.unstable, overflow: quantile.overflow };
 }
 
 /** Display saved aggregate ratio; never average row rates or hide a small valid rate as zero. */
 export function outputRateText(rate: import("../services/types/operationsStatistics").OperationsOutputRate, locale?: string): string | null {
   const ratio = rate.tokens_per_second;
   if (BigInt(rate.valid_samples) <= 0n || !ratio || BigInt(ratio.numerator) <= 0n || BigInt(ratio.denominator) <= 0n) return null;
-  const value = exactRatio(ratio.numerator, ratio.denominator, 2, locale);
+  const value = exactRatio(ratio.numerator, ratio.denominator, 2, locale)?.replace(/([.,]\d*?[1-9])0+$/, "$1").replace(/[.,]0+$/, "") ?? null;
   return BigInt(ratio.numerator) * 100n < BigInt(ratio.denominator) ? `<${exactRatio("1", "100", 2, locale)}` : value;
 }

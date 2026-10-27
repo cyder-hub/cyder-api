@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { AlertTriangle, Loader2, Save } from "lucide-vue-next";
@@ -169,9 +170,7 @@ watch(
             <p v-if="errors.name" id="logical-model-name-error" class="text-xs text-red-600">
               {{ validationMessage(errors.name) }}
             </p>
-            <p v-else id="logical-model-name-help" class="text-xs leading-5 text-gray-500">
-              {{ $t("logicalModelPage.form.nameHelp") }}
-            </p>
+            <HelpHint v-else :label="$t('common.details')" :content="$t('logicalModelPage.form.nameHelp')" />
           </div>
 
           <div class="space-y-1.5">
@@ -217,9 +216,7 @@ watch(
               {{ validationMessage(errors.target_model_id) }}
             </p>
             <p v-else-if="targetError" class="text-xs text-red-600">{{ targetError }}</p>
-            <p v-else class="text-xs leading-5 text-gray-500">
-              {{ $t("logicalModelPage.form.targetHelp") }}
-            </p>
+            <HelpHint v-else :label="$t('common.details')" :content="$t('logicalModelPage.form.targetHelp')" />
           </div>
 
           <fieldset class="space-y-3 border-y border-gray-100 py-4">
@@ -270,7 +267,7 @@ watch(
               <Label for="logical-model-enabled" class="text-sm font-medium text-gray-900">
                 {{ $t("logicalModelPage.form.enabled") }}
               </Label>
-              <p class="mt-1 text-xs leading-5 text-gray-500">{{ $t("logicalModelPage.form.enabledHelp") }}</p>
+              <HelpHint :label="$t('common.details')" :content="$t('logicalModelPage.form.enabledHelp')" />
             </div>
             <Switch
               id="logical-model-enabled"

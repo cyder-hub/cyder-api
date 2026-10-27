@@ -3,7 +3,8 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { RouteName } from "@/router/route-names";
-import { Loader2, RefreshCw } from "lucide-vue-next";
+import { Loader2 } from "lucide-vue-next";
+import HelpHint from "@/components/HelpHint.vue";
 import StatsStrip from "@/components/StatsStrip.vue";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -62,22 +63,22 @@ onMounted(load);
 
 <template>
 <div class="grid gap-4" data-provider-runtime>
-      <div class="flex flex-wrap items-center justify-between gap-3"><h2 class="text-sm font-semibold">{{ t('providerRuntimePage.title') }}</h2>
+      <div class="flex flex-wrap items-center justify-between gap-3"><HelpHint :label="t('providerRuntimePage.title')" :content="t('operationsStatistics.runtimeScope')" />
         <div class="flex flex-wrap gap-2">
           <Select v-model="windowValue" @update:model-value="load">
             <SelectTrigger class="w-full sm:w-36"><SelectValue /></SelectTrigger>
             <SelectContent><SelectItem v-for="value in ['15m', '1h', '6h', '24h']" :key="value" :value="value">{{ t(`providerRuntimePage.window.${value}`) }}</SelectItem></SelectContent>
           </Select>
-          <Button variant="outline" :disabled="loading" @click="load"><RefreshCw class="size-4" />{{ t("common.refresh") }}</Button>
+
         </div>
       </div>
-      <p v-if="snapshot" class="text-xs text-muted-foreground">{{ t("providerRuntimeV2.generatedAt", { value: date(snapshot.generated_at) }) }}</p>
+
       <p v-if="error" class="rounded-lg border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">{{ error }}</p>
       <div v-if="loading && !snapshot" class="flex justify-center py-16"><Loader2 class="size-5 animate-spin" /></div>
       <template v-if="snapshot">
         <StatsStrip :items="summary" />
-        <p class="text-xs text-muted-foreground">{{ t("operationsStatistics.runtimeScope") }}</p>
-        <section class="rounded-xl border border-border bg-background">
+
+        <section class="border-t border-border">
           <div v-if="snapshot.items.length" class="divide-y divide-border md:hidden">
             <article v-for="item in snapshot.items" :key="item.provider_id" class="w-full p-4 text-left">
               <strong class="text-sm">{{ t("providerRuntimeV2.provider", { id: item.provider_id }) }}</strong>

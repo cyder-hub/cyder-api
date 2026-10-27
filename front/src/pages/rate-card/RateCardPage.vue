@@ -99,7 +99,7 @@ onBeforeUnmount(() => store.stop());
     state-mode="inline"
     page-class="app-page--fill"
     shell-class="app-page-shell--fill"
-    content-class="app-section--fill space-y-4"
+    content-class="app-section--fill"
     ><template #navigation><PricingTabs model-value="rate-cards" /></template
     ><template #actions
       ><Button @click="router.push({ name: RouteName.RateCardNew })"
@@ -120,9 +120,9 @@ onBeforeUnmount(() => store.stop());
         }}</Button>
       </div>
     </template>
-    <section class="rounded-xl border border-gray-200 bg-white p-4">
+    <section class="border-b border-gray-100 pb-5">
       <div
-        class="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_14rem_10rem_auto_auto] sm:items-end"
+        class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(12rem,24rem)_14rem_10rem_auto_auto] xl:items-end"
       >
         <div>
           <Label for="rate-card-search">{{
@@ -185,7 +185,7 @@ onBeforeUnmount(() => store.stop());
     </section>
     <template #empty
       ><div
-        class="rounded-xl border border-dashed border-gray-300 py-20 text-center"
+        class="py-20 text-center"
       >
         <BadgeDollarSign class="mx-auto h-10 w-10 text-gray-400" />
         <p class="mt-3 text-sm text-gray-600">{{ $t("rateCardPage.empty") }}</p>

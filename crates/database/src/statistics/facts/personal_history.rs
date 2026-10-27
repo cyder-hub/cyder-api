@@ -1,5 +1,5 @@
-//! IDs are selected solely from the subject's retained requests in the range.
-//! Key labels use the current root; model labels remain historical.
+//! Model IDs/labels come from retained requests; Key options cover the User's
+//! complete credential history, independent of the selected statistics range.
 
 use crate::statistics::StatisticsSelfOptionKind;
 
@@ -17,11 +17,15 @@ fn search_pattern(search: &str) -> String {
 }
 
 fn options_cte(kind: StatisticsSelfOptionKind) -> String {
+    if kind == StatisticsSelfOptionKind::ApiKey {
+        return r#"WITH params AS (SELECT CAST($1 AS BIGINT) AS user_id,CAST($2 AS BIGINT) AS from_ms,CAST($3 AS BIGINT) AS to_ms,CAST($4 AS TEXT) AS search),
+ named AS (SELECT a.id,a.name FROM params p CROSS JOIN api_key a WHERE a.user_id=p.user_id AND LOWER(a.name) LIKE p.search ESCAPE '!')"#.to_owned();
+    }
     let (identity, label, extra, partition) = match kind {
         StatisticsSelfOptionKind::Physical => (
             "r.model_id",
-            "mv.public_name",
-            "JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id",
+            "CASE WHEN pr.name IS NULL THEN mv.public_name ELSE pr.name || '/' || mv.public_name END",
+            "JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id LEFT JOIN provider pr ON pr.id=r.provider_id",
             "id",
         ),
         StatisticsSelfOptionKind::Logical => (

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -141,9 +142,7 @@ function toggle(capability: ModelCapability, value: boolean | "indeterminate"): 
           </SelectItem>
         </SelectContent>
       </Select>
-      <p class="text-xs leading-5 text-gray-500">
-        {{ t(channelType === "XAI" ? "modelCapabilities.xaiDefaultToolHelp" : "modelCapabilities.defaultToolHelp") }}
-      </p>
+      <HelpHint :label="$t('common.details')" :content="t(channelType === 'XAI' ? 'modelCapabilities.xaiDefaultToolHelp' : 'modelCapabilities.defaultToolHelp')" />
     </div>
 
     <div class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
@@ -157,9 +156,7 @@ function toggle(capability: ModelCapability, value: boolean | "indeterminate"): 
         <Label for="is_direct_access_enabled" class="cursor-pointer text-gray-700">
           {{ t("modelEditPage.labelDirectAccess") }}
         </Label>
-        <p class="mt-1 text-xs leading-5 text-gray-500">
-          {{ t("modelCapabilities.directAccessHelp") }}
-        </p>
+        <HelpHint :label="$t('common.details')" :content="t('modelCapabilities.directAccessHelp')" />
       </div>
       <Switch
         id="is_direct_access_enabled"

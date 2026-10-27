@@ -274,11 +274,68 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(overview["data"]["balance_picos"], "0");
     assert_eq!(overview["data"]["currency"], "USD");
     assert_eq!(overview["data"]["key_count"], 1);
+    assert_eq!(overview["data"]["key_status"]["active"], 1);
+    assert_eq!(overview["data"]["key_status"]["expiring"], 0);
+    assert_eq!(
+        overview["data"]["key_status"]["next_expires_at"],
+        Value::Null
+    );
+    assert_eq!(overview["data"]["credit_plan"], Value::Null);
     assert_eq!(overview["data"]["max_keys_per_user"], 5);
     assert_eq!(overview["data"]["visible_model_count"], 0);
     assert_eq!(overview["data"]["browser_origin"], Value::Null);
     assert!(!overview.to_string().contains("secret_encryption"));
-    for path in ["/api/me/overview", "/api/me/statistics/home"] {
+    let (status, changes, no_store) = send(
+        &router,
+        request(
+            Method::GET,
+            "/api/me/credit-account/changes",
+            Some(user_access),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{changes}");
+    assert!(no_store);
+    assert_eq!(changes["data"]["items"], json!([]));
+    assert_eq!(changes["data"]["next_cursor"], Value::Null);
+    assert_eq!(changes["data"]["limit"], 50);
+    for query in [
+        "user_id=1",
+        "limit=0",
+        "limit=101",
+        "cursor=v1:100:1:2",
+        "cursor=c1:100:1:2",
+        "cursor=f1:100:101:2",
+    ] {
+        let path = format!("/api/me/credit-account/changes?{query}");
+        let (status, body, no_store) = send(
+            &router,
+            request(Method::GET, &path, Some(user_access), None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {body}");
+        assert!(no_store);
+    }
+    assert_eq!(
+        send(
+            &router,
+            request(
+                Method::POST,
+                "/api/me/credit-account/changes",
+                Some(user_access),
+                Some(json!({}))
+            )
+        )
+        .await
+        .0,
+        StatusCode::METHOD_NOT_ALLOWED
+    );
+    for path in [
+        "/api/me/overview",
+        "/api/me/statistics/home",
+        "/api/me/credit-account/changes",
+    ] {
         assert_eq!(
             send(&router, request(Method::GET, path, None, None))
                 .await
@@ -401,6 +458,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(initial_keys["data"]["max_keys_per_user"], 5);
     assert_eq!(initial_keys["data"]["can_create"], true);
     assert_eq!(initial_keys["data"]["items"][0]["status"], "ACTIVE");
+    assert_eq!(initial_keys["data"]["items"][0]["created_at"], now);
     assert_eq!(
         send(&router, request(Method::GET, "/api/me/keys", None, None),)
             .await
@@ -526,6 +584,10 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     let rotated_secret = rotated["data"]["api_key"].as_str().unwrap().to_owned();
     assert_ne!(rotated_secret, self_secret);
     assert_eq!(rotated["data"]["key"]["revision"], 1);
+    assert_eq!(
+        rotated["data"]["key"]["created_at"],
+        issued["data"]["key"]["created_at"]
+    );
     assert!(
         UserKeyRepository::get_by_hash(
             database.as_ref(),
@@ -758,7 +820,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(status, StatusCode::OK, "{visible_models}");
     assert!(no_store);
     assert_eq!(visible_models["data"]["total"], 1);
-    assert_eq!(visible_models["data"]["items"][0]["billing"], "UNKNOWN");
+    assert_eq!(visible_models["data"]["items"][0]["billing"], "FREE");
     let (paid_status, paid, _) = send(
         &router,
         request(
@@ -784,7 +846,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     );
     assert_eq!(
         visible_models["data"]["items"][0]["scenes"][0]["status"],
-        "PRICE_UNAVAILABLE"
+        "FREE"
     );
     assert_eq!(visible_models["data"]["providers"][0]["id"], 1);
     let (status, visible_overview, _) = send(
@@ -813,7 +875,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(status, StatusCode::OK, "{prices}");
     assert!(no_store);
     assert_eq!(prices["data"]["model_id"], 10);
-    assert_eq!(prices["data"]["scenes"][0]["status"], "PRICE_UNAVAILABLE");
+    assert_eq!(prices["data"]["scenes"][0]["status"], "FREE");
     assert!(!prices.to_string().contains("SECRET_UPSTREAM_SELF_CHAT"));
     assert_eq!(
         send(
@@ -913,6 +975,11 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(status, StatusCode::OK, "{home}");
     assert!(no_store);
     assert_eq!(home["data"]["lifetime"]["request_count"], 1);
+    assert!(home["data"]["performance"]["average_ttft_ms"].is_null());
+    assert!(home["data"]["performance"]["average_duration_ms"].is_null());
+    assert!(home["data"]["performance"]["output_tokens_per_second"].is_null());
+    assert!(home["data"].get("previous").is_some());
+    assert!(home["data"].get("previous_range").is_some());
     assert_eq!(home["data"]["lifetime"]["error_count"], 1);
     assert_eq!(home["data"]["lifetime"]["wallet_currency"], "USD");
     assert_eq!(

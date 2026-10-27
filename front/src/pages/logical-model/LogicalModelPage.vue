@@ -170,7 +170,7 @@ async function submitForm(): Promise<void> {
     state-mode="inline"
     page-class="app-page--fill"
     shell-class="app-page-shell--fill"
-    content-class="app-section--fill space-y-4"
+    content-class="app-section--fill"
   >
     <template #navigation><CatalogViewTabs model-value="logical" /></template>
     <template #actions>
@@ -196,7 +196,7 @@ async function submitForm(): Promise<void> {
       </div>
     </template>
 
-    <div class="relative">
+    <div class="relative w-full sm:max-w-sm">
       <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
       <Input v-model="query" :placeholder="$t('logicalModelPage.searchPlaceholder')" class="pl-9" />
     </div>

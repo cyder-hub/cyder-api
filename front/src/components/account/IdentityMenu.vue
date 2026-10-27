@@ -3,7 +3,7 @@ import { RouteName } from "@/router/route-names";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
-import { Check, Languages, LogOut, Settings, Shield, UserRound } from "lucide-vue-next";
+import { Check, Languages, LogOut, Settings, UserRound } from "lucide-vue-next";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -59,9 +59,6 @@ async function handleLogout() {
       <DropdownMenuGroup>
         <DropdownMenuItem v-if="route.name !== RouteName.AccountProfile" @select="router.push({ name: RouteName.AccountProfile })">
           <UserRound />{{ t("account.title") }}
-        </DropdownMenuItem>
-        <DropdownMenuItem v-if="mayEnterManagementRoute(auth.subject, true, RouteName.Dashboard) && !route.matched.some((record) => record.meta.requiresManagement)" @select="router.push({ name: RouteName.Dashboard })">
-          <Shield />{{ t("account.enterAdmin") }}
         </DropdownMenuItem>
         <DropdownMenuItem v-if="mayEnterManagementRoute(auth.subject, true, RouteName.Settings) && route.name !== RouteName.Settings" @select="router.push({ name: RouteName.Settings })">
           <Settings />{{ t("settingsPage.title") }}

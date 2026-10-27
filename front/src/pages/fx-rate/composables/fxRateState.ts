@@ -144,7 +144,7 @@ export function formatFxDecimal(
   return `${negative ? "-" : ""}${whole}${fraction ? `.${fraction}` : ""}${truncated ? "…" : ""}`;
 }
 
-export function fxSourceLabelKey(source: "ECB" | "MANUAL"): string {
+export function fxSourceLabelKey(source: "ECB" | "MANUAL"): `fxRatePage.sources.${"ECB" | "MANUAL"}` {
   return `fxRatePage.sources.${source}`;
 }
 

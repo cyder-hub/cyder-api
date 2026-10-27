@@ -32,7 +32,7 @@
         <div v-if="details.caseId" class="flex justify-between gap-3"><dt>{{ $t('recordV2.diagnosticCase') }}</dt><dd class="text-right">{{ $t(`providerEditPage.diagnostics.case.${details.caseId}`) }}</dd></div>
         <div v-if="details.api" class="flex justify-between gap-3"><dt>{{ $t('providerEditPage.diagnostics.api') }}</dt><dd class="truncate font-mono">{{ details.api }}</dd></div>
         <div v-if="details.credential" class="flex justify-between gap-3"><dt>{{ $t('providerEditPage.diagnostics.credential') }}</dt><dd class="truncate">{{ details.credential }}</dd></div>
-        <div v-if="!details.result && details.elapsedMs !== undefined" class="flex justify-between gap-3"><dt>{{ $t('providerEditPage.diagnostics.elapsed') }}</dt><dd>{{ details.elapsedMs }} ms</dd></div>
+        <div v-if="!details.result && details.elapsedMs !== undefined" class="flex justify-between gap-3"><dt>{{ $t('providerEditPage.diagnostics.elapsed') }}</dt><dd>{{ formatSeconds(Math.round(details.elapsedMs)) }} s</dd></div>
       </dl>
       <p v-if="details?.message" class="break-words text-red-600">{{ details.message }}</p>
       <DiagnosticResultFacts v-if="details" :status="executionStatus" :result="details.result" />
@@ -41,6 +41,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatSeconds } from "@/utils/exactAmounts";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Activity, CircleCheck, CircleMinus, CircleX, Clock3, Info, Loader2 } from "lucide-vue-next";

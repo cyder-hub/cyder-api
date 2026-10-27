@@ -15,7 +15,7 @@ use cyder_domain::{
 };
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfCreditPlan {
     pub enabled: bool,
     pub mode: CreditReplenishmentMode,
@@ -56,6 +56,25 @@ pub(crate) struct SelfCreditTransaction {
 #[derive(Debug, Serialize)]
 pub(crate) struct SelfCreditTransactions {
     pub items: Vec<SelfCreditTransaction>,
+    pub next_cursor: Option<String>,
+    pub as_of_ms: i64,
+    pub limit: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SelfCreditChange {
+    pub id: String,
+    pub kind: CreditTransactionKind,
+    pub amount_picos: String,
+    pub balance_before_picos: String,
+    pub balance_after_picos: String,
+    pub currency: AccountCurrency,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct SelfCreditChanges {
+    pub items: Vec<SelfCreditChange>,
     pub next_cursor: Option<String>,
     pub as_of_ms: i64,
     pub limit: i64,
@@ -104,6 +123,54 @@ fn parse_position(
 }
 
 impl SelfAccountService {
+    pub(crate) async fn credit_changes(
+        &self,
+        subject: &SelfSubject,
+        cursor: Option<&str>,
+        limit: i64,
+    ) -> Result<SelfCreditChanges, SelfAccountError> {
+        if !(1..=100).contains(&limit) {
+            return Err(SelfAccountError::Invalid);
+        }
+        let now = Utc::now().timestamp_millis();
+        let (as_of_ms, after) = match cursor {
+            Some(value) => {
+                let (snapshot, position) = parse_position(value, now, "f1")?;
+                (snapshot, Some(position))
+            }
+            None => (now, None),
+        };
+        let page = UserSelfCreditRepository::changes(
+            &self.database,
+            subject.user_id(),
+            as_of_ms,
+            after,
+            limit,
+        )
+        .await
+        .map_err(read_error)?;
+        Ok(SelfCreditChanges {
+            items: page
+                .items
+                .into_iter()
+                .map(|row| SelfCreditChange {
+                    id: row.id.to_string(),
+                    kind: row.kind,
+                    amount_picos: row.amount_picos.to_string(),
+                    balance_before_picos: row.balance_before_picos.to_string(),
+                    balance_after_picos: row.balance_after_picos.to_string(),
+                    currency: page.currency,
+                    created_at: row.created_at,
+                })
+                .collect(),
+            next_cursor: page
+                .next
+                .map(|position| format!("f1:{as_of_ms}:{}:{}", position.created_at, position.id)),
+            as_of_ms,
+            limit,
+        })
+    }
+
     pub(crate) async fn credit_summary(
         &self,
         subject: &SelfSubject,
@@ -293,6 +360,9 @@ mod tests {
         assert!(parse_position("v1:100:1:2", 100, "c1").is_err());
         assert!(parse_position("c1:100:1:2", 100, "v1").is_err());
         assert!(parse_position("c1:100:1:2", 100, "c1").is_ok());
+        assert!(parse_position("f1:100:1:2", 100, "f1").is_ok());
+        assert!(parse_position("v1:100:1:2", 100, "f1").is_err());
+        assert!(parse_position("f1:100:1:2", 100, "v1").is_err());
         assert_eq!(
             parse_position("v1:100:1:9223372036854775807", 100, "v1").unwrap(),
             (
@@ -335,6 +405,36 @@ mod tests {
             "revision",
         ] {
             assert!(!keys.contains_key(field));
+        }
+    }
+
+    #[test]
+    fn funding_changes_expose_only_exact_balance_movements_and_posting_time() {
+        let value = serde_json::to_value(SelfCreditChange {
+            id: i64::MAX.to_string(),
+            kind: CreditTransactionKind::ManualDeduct,
+            amount_picos: "-9007199254740993".into(),
+            balance_before_picos: "1".into(),
+            balance_after_picos: "-9007199254740992".into(),
+            currency: AccountCurrency::Usd,
+            created_at: 100,
+        })
+        .unwrap();
+        assert_eq!(value.as_object().unwrap().len(), 7);
+        assert_eq!(value["balance_before_picos"], "1");
+        assert_eq!(value["balance_after_picos"], "-9007199254740992");
+        assert_eq!(value["amount_picos"], "-9007199254740993");
+        for hidden in [
+            "user_id",
+            "plan_version_id",
+            "operator",
+            "reason",
+            "request_id",
+            "cycle",
+            "local_cycle_key",
+            "timezone",
+        ] {
+            assert!(value.get(hidden).is_none(), "{hidden}");
         }
     }
 }

@@ -16,6 +16,18 @@ use super::UserRepositoryError;
 
 pub struct UserKeyRepository;
 
+#[derive(Clone, Debug, PartialEq, Eq, QueryableByName, serde::Serialize)]
+pub struct UserKeySummary {
+    #[diesel(sql_type=BigInt)]
+    pub total: i64,
+    #[diesel(sql_type=BigInt)]
+    pub active: i64,
+    #[diesel(sql_type=BigInt)]
+    pub expiring: i64,
+    #[diesel(sql_type=Nullable<BigInt>)]
+    pub next_expires_at: Option<i64>,
+}
+
 /// A current personal-console session, captured after browser authorization.
 /// Each write rechecks its User/epoch and session under the existing locks.
 /// No Deserialize: a Key payload cannot supply or widen its ownership.
@@ -71,6 +83,7 @@ pub struct UserKeySnapshot {
     pub key_mask: String,
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
+    pub created_at: i64,
     pub secret_tuple_complete: bool,
     pub secret_key_fingerprint: Option<String>,
 }
@@ -115,6 +128,8 @@ struct KeyRow {
     is_enabled: bool,
     #[diesel(sql_type = Nullable<BigInt>)]
     expires_at: Option<i64>,
+    #[diesel(sql_type = BigInt)]
+    created_at: i64,
     #[diesel(sql_type = Bool)]
     secret_tuple_complete: bool,
     #[diesel(sql_type = Nullable<Text>)]
@@ -135,6 +150,7 @@ impl From<KeyRow> for UserKeySnapshot {
             key_mask: row.key_mask,
             is_enabled: row.is_enabled,
             expires_at: row.expires_at,
+            created_at: row.created_at,
             secret_tuple_complete: row.secret_tuple_complete,
             secret_key_fingerprint: row.secret_key_fingerprint,
         }
@@ -194,7 +210,7 @@ macro_rules! check_key_capacity {
     }};
 }
 
-const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,c.id AS credential_id,k.revision,k.name,k.description,c.key_mask,k.is_enabled,k.expires_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_format_version IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL AND ";
+const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,c.id AS credential_id,k.revision,k.name,k.description,c.key_mask,k.is_enabled,k.expires_at,k.created_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_format_version IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL AND ";
 
 fn map_key_error(error: DieselError) -> UserRepositoryError {
     match error {
@@ -430,6 +446,28 @@ impl UserKeyRepository {
                 })
             })
             .await
+    }
+
+    pub async fn summary_for_user(
+        database: &DatabaseRuntime,
+        user_id: i64,
+        now_ms: i64,
+    ) -> Result<UserKeySummary, UserRepositoryError> {
+        if user_id <= 0 || now_ms < 0 {
+            return Err(UserRepositoryError::InvalidSearch(
+                "invalid User Key summary".into(),
+            ));
+        }
+        let soon = now_ms.saturating_add(7 * 86_400_000);
+        // SQLite assigns parameter slots in first-appearance order, including SELECT expressions.
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                diesel_async::RunQueryDsl::get_result::<UserKeySummary>(
+                    diesel::sql_query("SELECT COUNT(*) AS total,COUNT(CASE WHEN k.is_enabled AND (k.expires_at IS NULL OR k.expires_at>$1) AND EXISTS(SELECT 1 FROM api_key_credential c WHERE c.api_key_id=k.id AND c.revoked_at IS NULL) THEN 1 END) AS active,COUNT(CASE WHEN k.is_enabled AND k.expires_at>$1 AND k.expires_at<=$2 AND EXISTS(SELECT 1 FROM api_key_credential c WHERE c.api_key_id=k.id AND c.revoked_at IS NULL) THEN 1 END) AS expiring,MIN(CASE WHEN k.is_enabled AND k.expires_at>$1 AND EXISTS(SELECT 1 FROM api_key_credential c WHERE c.api_key_id=k.id AND c.revoked_at IS NULL) THEN k.expires_at END) AS next_expires_at FROM api_key k WHERE k.user_id=$3 AND k.revoked_at IS NULL")
+                        .bind::<BigInt,_>(now_ms).bind::<BigInt,_>(soon).bind::<BigInt,_>(user_id), &mut **conn,
+                ).await.map_err(UserRepositoryError::from)
+            })
+        })).await
     }
 
     pub async fn list_for_user(

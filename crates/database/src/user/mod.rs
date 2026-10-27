@@ -41,7 +41,7 @@ pub mod v2;
 mod wallet;
 pub use key::{
     CreateUserKeyInput, PersonalKeySession, UpdateUserKeyInput, UserKeyPage, UserKeyRepository,
-    UserKeySnapshot,
+    UserKeySnapshot, UserKeySummary,
 };
 pub use request::{UserRequestAttribution, UserResourceCounts};
 pub use search::{UserSearch, UserSearchPage};

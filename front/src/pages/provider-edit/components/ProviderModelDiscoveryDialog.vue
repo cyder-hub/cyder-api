@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Download, Loader2, Plus, RefreshCw } from "lucide-vue-next";
@@ -170,10 +171,10 @@ onBeforeUnmount(invalidate);
         <p v-if="definition?.model_discovery.supported && options.length === 0" class="text-sm text-gray-600">{{ $t("modelDiscovery.noCredential") }}</p>
         <section v-if="result" class="space-y-3" aria-live="polite">
           <div class="flex flex-wrap items-center gap-2"><Badge variant="outline">{{ $t(`modelDiscovery.completeness.${result.completeness}`) }}</Badge><span class="text-xs text-gray-500">{{ $t("modelDiscovery.readSummary", { count: result.models.length, pages: result.pages_read, duplicates: result.duplicates }) }}</span></div>
-          <p class="text-xs leading-5 text-gray-500">{{ $t("modelDiscovery.directoryHint") }}</p>
+          <HelpHint :label="$t('common.details')" :content="$t('modelDiscovery.directoryHint')" />
           <p v-if="result.reason" role="alert" class="text-sm text-red-700">{{ $t(`modelDiscovery.reasons.${result.reason}`) }}</p>
           <p v-if="result.upstream_status !== null" class="text-xs text-gray-600">{{ $t("modelDiscovery.upstreamStatus", { status: result.upstream_status }) }}</p>
-          <p v-if="result.completeness === 'INCOMPLETE'" class="text-sm text-gray-600">{{ $t("modelDiscovery.incompleteHint") }}</p>
+          <HelpHint v-if="result.completeness === 'INCOMPLETE'" :label="$t('common.details')" :content="$t('modelDiscovery.incompleteHint')" />
           <p v-if="result.missing_ids" class="text-sm text-gray-600">{{ $t("modelDiscovery.missingIds", { count: result.missing_ids }) }}</p>
           <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
             <div class="flex-1 space-y-1.5"><Label for="discovery-search">{{ $t("modelDiscovery.search") }}</Label><Input id="discovery-search" v-model="search" :placeholder="$t('modelDiscovery.searchPlaceholder')" /></div>
@@ -192,7 +193,7 @@ onBeforeUnmount(invalidate);
       <p v-if="needsReload" role="alert" class="text-sm text-gray-600">{{ $t("modelDiscovery.savedContextChanged") }}</p>
       <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
       <DialogFooter class="sticky -bottom-4 flex-col border-t border-gray-100 bg-white pt-3 sm:-bottom-6 sm:flex-col">
-        <div class="w-full space-y-1 text-xs leading-5 text-gray-600"><p>{{ $t("modelDiscovery.defaultImpact") }}</p><p>{{ $t("modelDiscovery.defaultPriceHint") }}</p></div>
+        <div class="w-full space-y-1 text-xs leading-5 text-gray-600"><p>{{ $t("modelDiscovery.defaultImpact") }}</p><HelpHint :label="$t('common.details')" :content="$t('modelDiscovery.defaultPriceHint')" /></div>
         <div class="flex w-full flex-col gap-2 sm:flex-row sm:justify-end"><Button v-if="!saved && !busy" variant="outline" @click="load"><RefreshCw />{{ $t("modelDiscovery.reload") }}</Button><Button variant="outline" @click="open = false">{{ $t(busy ? 'modelDiscovery.cancel' : 'common.close') }}</Button><Button :disabled="!canAdd || !!busy" @click="add"><Loader2 v-if="busy === 'import'" class="animate-spin" /><Plus v-else />{{ $t("modelDiscovery.addSelected", { count: selected.size }) }}</Button></div>
       </DialogFooter>
     </DialogContent>

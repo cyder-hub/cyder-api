@@ -157,13 +157,13 @@ try {
   assert.equal(await tab.eval("[...document.querySelectorAll('[data-self-keys] button')].some((node) => node.textContent.trim() === 'Rotate' && !node.disabled)"), true);
   await navigate("/app/account/models");
   await waitFor("Boolean(document.querySelector('[data-self-models]'))", "Alice models");
-  const visibleModelCount = await tab.eval("document.querySelectorAll('[data-self-models] article').length");
-  const paidModelCount = aliceModels.items.filter((item) => item.billing === "PAID").length;
-  const priceEntryCount = await tab.eval("[...document.querySelectorAll('[data-self-models] article button')].filter((node) => node.textContent.trim() === 'Price details').length");
-  assert.equal(priceEntryCount, visibleModelCount, "every visible model exposes the main-call and tool wallet explanation");
+  const visibleModelCount = await tab.eval("document.querySelectorAll('[data-self-models] [data-model-card]').length");
+  const paidModelCount = aliceModels.items.filter((item) => item.billing !== "FREE" && item.scenes.some(scene => scene.status === "METERED")).length;
+  const priceEntryCount = await tab.eval("[...document.querySelectorAll('[data-self-models] [data-model-card] button')].filter((node) => node.textContent.trim() === 'Price details').length");
+  assert.equal(priceEntryCount, paidModelCount, "only metered wallet prices expose price details");
   if (visibleModelCount > 0) {
     await tab.eval("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value) => { window.__copiedModelName = value; } } })");
-    await tab.eval("[...document.querySelectorAll('[data-self-models] article:first-child button')].find((node) => node.textContent.trim() === 'Copy').click()");
+    await tab.eval("document.querySelector('[data-self-models] [data-model-card] [data-copy-model-name]').click()");
     await waitFor("typeof window.__copiedModelName === 'string'", "direct model name copy");
     const copiedName = await tab.eval("window.__copiedModelName");
     assert.ok(aliceModels.items.some((item) => item.direct_names.includes(copiedName)), "only a server-authorized direct identity is copied");

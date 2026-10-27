@@ -180,6 +180,56 @@ async fn ledger(database: &TestDatabase) {
     );
     assert!(view.items.iter().all(|row| row.amount_picos != 0));
     assert!(!format!("{view:?}").contains("SECRET_ADMIN"));
+    let funding = UserSelfCreditRepository::changes(
+        &database.runtime(),
+        a.user_id,
+        NOW + 86_400_001,
+        None,
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(funding.items.len(), 2);
+    assert_eq!(funding.items[0].kind, CreditTransactionKind::PeriodicGrant);
+    assert_eq!(funding.items[0].balance_before_picos, 50_000_000);
+    assert_eq!(funding.items[0].balance_after_picos, 150_000_000);
+    assert_eq!(funding.items[1].kind, CreditTransactionKind::ManualSet);
+    assert_eq!(funding.items[1].balance_before_picos, -130_000_000);
+    assert_eq!(funding.items[1].balance_after_picos, 50_000_000);
+    let next_funding = UserSelfCreditRepository::changes(
+        &database.runtime(),
+        a.user_id,
+        NOW + 86_400_001,
+        funding.next,
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(next_funding.items.len(), 2);
+    assert!(next_funding.next.is_none());
+    for item in funding.items.iter().chain(next_funding.items.iter()) {
+        assert_eq!(
+            item.balance_before_picos.checked_add(item.amount_picos),
+            Some(item.balance_after_picos)
+        );
+        assert!(!matches!(
+            item.kind,
+            CreditTransactionKind::CostDebit | CreditTransactionKind::OpeningGrant
+        ));
+    }
+    assert!(
+        UserSelfCreditRepository::changes(
+            &database.runtime(),
+            b.user_id,
+            NOW + 86_400_001,
+            None,
+            50
+        )
+        .await
+        .unwrap()
+        .items
+        .is_empty()
+    );
     let foreign = UserSelfCreditRepository::transactions(
         &database.runtime(),
         b.user_id,

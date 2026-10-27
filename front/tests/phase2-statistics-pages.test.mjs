@@ -21,7 +21,7 @@ function page() { const value=totals();return {view:"REQUEST",metric:"VALUATION"
 
 test("paired database quality oracle supplies two aggregate ratios and one paired cache denominator", () => {
   assert.equal(operations.outputRateText(golden.generation_output_rate,"en-US"),"57.14");
-  assert.equal(operations.outputRateText(golden.end_to_end_output_rate,"en-US"),"60.00");
+  assert.equal(operations.outputRateText(golden.end_to_end_output_rate,"en-US"),"60");
   assert.equal(exact.formatRatioPercent(golden.cache_ratio.read_tokens,golden.cache_ratio.total_input_tokens,2),"13.33%");
   assert.equal(golden.generation_output_rate.valid_samples,"1");assert.equal(golden.end_to_end_output_rate.valid_samples,"3");
   assert.equal(golden.generation_output_rate.not_applicable_samples,"2");assert.equal(golden.end_to_end_output_rate.not_applicable_samples,"0");
@@ -73,7 +73,7 @@ test("real statistics evidence setup exposes both rates and only three native ga
   const exports={},modules={vue,"vue-i18n":{useI18n:()=>({t:key=>key,locale:vue.ref("en")})},"@/utils/statisticsPresentation":presentation,"@/utils/exactAmounts":exact,"@/utils/operationsStatisticsPresentation":operations};
   runInContext(ts.transpileModule(script,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,createContext({exports,require:name=>modules[name]??{}}));
   const value=page(),view=exports.default.setup({page:value},{expose(){}});
-  assert.deepEqual(plain(view.outputRates.value.map(rate=>[rate.key,rate.text])),[["generation_output_rate","57.14"],["end_to_end_output_rate","60.00"]]);
+  assert.deepEqual(plain(view.outputRates.value.map(rate=>[rate.key,rate.text])),[["generation_output_rate","57.14"],["end_to_end_output_rate","60"]]);
   assert.deepEqual(plain(view.gapKeys),["unpriced","unknown_usage","uncertain_settlement"]);
   assert.equal(view.cache.value,"0.00%");
   assert.doesNotMatch(source,/missing_fx|pending_settlement|pending_projection|unclassified_policy|quality\.output_rate/);
@@ -81,7 +81,7 @@ test("real statistics evidence setup exposes both rates and only three native ga
 
 test("personal totals retain saved lower bounds and exact partial zero debits with valid zero cache", () => {
   const value={requests:{total:"1"},tokens:{known_token_lower_bound:quantity("18446744073709551614"),input:quantity("3"),output:quantity("4"),cache_ratio:{read_tokens:"0",total_input_tokens:"100",valid_samples:"1"}},wallet:{currency:"CNY",known_debit_picos:"0",complete_debit_picos:null,known_requests:"1",unknown_requests:"0",partial_requests:"1"}};
-  assert.equal(statisticsTokenTotal(value).known_sum,"18446744073709551614");assert.equal(statisticsTokenText(statisticsTokenTotal(value),"1",true,"unknown","en-US"),"18,446,744,073,709,551,614");
-  assert.equal(statisticsWalletText(value,true,"unknown"),"CNY 0.00");assert.equal(statisticsCacheRatio(value),"0.0%");
+  assert.equal(statisticsTokenTotal(value).known_sum,"18446744073709551614");assert.equal(statisticsTokenText(statisticsTokenTotal(value),"1",true,"unknown","en-US"),"18,446,744.074 T");
+  assert.equal(statisticsWalletText(value,true,"unknown"),"CNY 0.000");assert.equal(statisticsCacheRatio(value),"0.0%");
   value.wallet.known_requests="0";assert.equal(statisticsWalletText(value,true,"unknown"),"CNY unknown");
 });

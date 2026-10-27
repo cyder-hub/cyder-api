@@ -172,7 +172,7 @@ pub(super) fn page(
     });
     Ok(json!({
         "schema_version":1,"definition":OperationsDefinition::CURRENT,"timezone":plan.timezone.name(),"snapshot_ms":plan.snapshot_ms,
-        "resources":{"providers":v.resources.providers,"models":v.resources.models,"users":v.resources.users,"enabled_users":v.resources.enabled_users},
+        "resources":{"providers":v.resources.providers,"models":v.resources.models,"logical_models":v.resources.logical_models,"rate_cards":v.resources.rate_cards,"user_groups":v.resources.user_groups,"users":v.resources.users,"enabled_users":v.resources.enabled_users},
         "lifetime":{"request_count":v.lifetime.request_count.to_string(),"success_count":v.lifetime.success_count.to_string(),"error_count":v.lifetime.error_count.to_string(),"cancelled_count":v.lifetime.cancelled_count.to_string(),
             "input_sum":v.lifetime.input_sum.to_string(),"known_token_lower_bound":v.lifetime.known_token_lower_bound.to_string(),"cache_read_input_sum":v.lifetime.cache_read_input_sum.to_string(),"output_sum":v.lifetime.output_sum.to_string(),
             "cache_ratio_read_sum":v.lifetime.cache_ratio_read_sum.to_string(),"cache_ratio_input_sum":v.lifetime.cache_ratio_input_sum.to_string(),"cache_ratio_valid_count":v.lifetime.cache_ratio_valid_count.to_string()},

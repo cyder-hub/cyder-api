@@ -23,6 +23,7 @@ export function createSelfStatisticsState(deps: SelfStatisticsDependencies, chan
   let usageRequest: AbortController | null = null;
   let contextRequest: AbortController | null = null;
   let usageSignature = "";
+  let contextSignature = "";
 
   async function load(): Promise<void> {
     if (deps.blocked()) return;
@@ -50,9 +51,12 @@ export function createSelfStatisticsState(deps: SelfStatisticsDependencies, chan
 
   async function options(reset = true): Promise<void> {
     if (deps.blocked()) return;
-    contextRequest?.abort();const current = new AbortController();contextRequest = current;
-    const generation = deps.generation();
     const input: SelfStatisticsContextInput = { preset: state.preset, kind: state.optionKind, search: state.optionSearch.trim(), limit: 20, offset: reset ? 0 : state.options.length };
+    const signature = JSON.stringify(input);
+    if (contextRequest && signature === contextSignature) return;
+    contextRequest?.abort();const current = new AbortController();contextRequest = current;
+    contextSignature = signature;
+    const generation = deps.generation();
     state.optionsLoading = true; state.optionsFailed = false; state.optionsReason = "UNAVAILABLE"; if (reset) { state.options = []; state.optionTotal = 0; } changed();
     try {
       const value = await deps.context(input, current.signal);

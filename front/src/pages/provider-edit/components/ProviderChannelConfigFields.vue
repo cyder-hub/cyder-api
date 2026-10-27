@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -192,9 +193,7 @@ function updateChannelType(value: unknown): void {
         <Label for="channel-use-proxy" class="cursor-pointer text-gray-700">
           {{ t("providerEditPage.labelUseProxy") }}
         </Label>
-        <p class="mt-1 text-xs text-gray-500">
-          {{ t("providerEditPage.channel.proxyHelp") }}
-        </p>
+        <HelpHint :label="$t('common.details')" :content="t('providerEditPage.channel.proxyHelp')" />
       </div>
       <Switch id="channel-use-proxy" v-model="draft.use_proxy" />
     </div>
@@ -207,9 +206,7 @@ function updateChannelType(value: unknown): void {
         <Label for="channel-enforce-parameter-support" class="cursor-pointer text-gray-700">
           {{ t("providerEditPage.channel.options.enforceParameterSupport") }}
         </Label>
-        <p id="channel-enforce-parameter-support-help" class="mt-1 text-xs leading-5 text-gray-500">
-          {{ t("providerEditPage.channel.options.enforceParameterSupportHelp") }}
-        </p>
+        <HelpHint :label="$t('common.details')" :content="t('providerEditPage.channel.options.enforceParameterSupportHelp')" />
       </div>
       <Switch
         id="channel-enforce-parameter-support"

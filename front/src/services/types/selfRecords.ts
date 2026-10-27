@@ -54,10 +54,12 @@ export interface SelfRecordOption {
   kind: "PHYSICAL" | "LOGICAL";
   id: string;
   name: string;
+  provider_id: string | null;
   provider_name: string | null;
 }
 
 export interface SelfRecordOptions {
+  current_items: SelfRecordOption[];
   items: SelfRecordOption[];
   total: number;
   limit: number;

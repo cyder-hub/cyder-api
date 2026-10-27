@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, ref } from "vue";
 import {
   ChevronDown,
@@ -151,7 +152,7 @@ function toggleSpec(selectorId: string): void {
 <template>
   <section
     data-rate-card-editor
-    class="space-y-6 rounded-xl border border-gray-200 bg-white p-4 sm:p-5"
+    class="space-y-6 border-b border-gray-100 pb-5"
   >
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div>
@@ -197,9 +198,7 @@ function toggleSpec(selectorId: string): void {
           <h3 class="text-sm font-semibold text-gray-900">
             {{ $t("rateCardV2.selectorTitle") }}
           </h3>
-          <p class="mt-1 text-xs text-gray-500">
-            {{ $t("rateCardV2.matrixHint") }}
-          </p>
+          <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.matrixHint')" />
         </div>
         <div class="flex w-full gap-2 sm:w-auto">
           <Select
@@ -250,9 +249,7 @@ function toggleSpec(selectorId: string): void {
           class="mt-1.5"
           readonly
         />
-        <p class="mt-1.5 text-xs text-gray-500">
-          {{ $t("rateCardV2.tierBasisAllInputHint") }}
-        </p>
+        <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.tierBasisAllInputHint')" />
       </div>
 
       <div
@@ -293,7 +290,7 @@ function toggleSpec(selectorId: string): void {
 
     <div
       data-rate-card-matrix
-      class="hidden overflow-hidden rounded-lg border border-gray-200 lg:block"
+      class="hidden overflow-hidden border border-gray-200 lg:block"
     >
       <Table class="text-xs">
         <TableHeader>

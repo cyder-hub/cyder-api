@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
@@ -209,20 +210,20 @@ async function handleSave(): Promise<void> {
         <ModelBaseInfoForm v-model:editing-data="draft" :models="modelStore.models" :channel-type="channelType" :provider-key="providerKey" />
         <section v-if="scenes.length" class="mt-5 space-y-3 rounded-xl border border-gray-200 p-4" data-create-accounting>
           <h3 class="text-sm font-semibold text-gray-900">{{ t("rateCardV2.modelBillingTitle") }}</h3>
-          <p class="text-xs leading-5 text-gray-500">{{ t("rateCardV2.modelBillingHint") }}</p>
+          <HelpHint :label="$t('common.details')" :content="t('rateCardV2.modelBillingHint')" />
           <article v-for="scene in scenes" :key="scene" class="space-y-3 border-t border-gray-100 pt-3">
             <h4 class="text-sm font-medium">{{ t(`modelCapabilities.items.${scene}.label`) }}</h4>
             <div class="flex items-start justify-between gap-3">
               <div>
                 <Label :for="`create-wallet-${scene}`">{{ t("rateCardV2.walletDebit") }}</Label>
-                <p class="mt-1 text-xs text-gray-500">{{ t("rateCardV2.walletDebitHint") }}</p>
+                <HelpHint :label="$t('common.details')" :content="t('rateCardV2.walletDebitHint')" />
               </div>
               <Switch :id="`create-wallet-${scene}`" :model-value="requiresWallet(policy(scene).mode)" @update:model-value="setWallet(scene, $event)" />
             </div>
             <div class="flex items-start justify-between gap-3">
               <div>
                 <Label :for="`create-cost-${scene}`">{{ t("rateCardV2.includeCost") }}</Label>
-                <p class="mt-1 text-xs text-gray-500">{{ t("rateCardV2.includeCostHint") }}</p>
+                <HelpHint :label="$t('common.details')" :content="t('rateCardV2.includeCostHint')" />
               </div>
               <Switch :id="`create-cost-${scene}`" :model-value="includesCost(policy(scene).mode)" @update:model-value="setCost(scene, $event)" />
             </div>

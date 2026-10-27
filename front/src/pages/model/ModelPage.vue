@@ -122,7 +122,7 @@ watch(editorOpen, (open) => {
     state-mode="inline"
     page-class="app-page--fill"
     shell-class="app-page-shell--fill"
-    content-class="app-section--fill space-y-4"
+    content-class="app-section--fill"
   >
     <template #navigation>
       <CatalogViewTabs model-value="models" />

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { accountViewPreferenceKey, callableNames, priceState } from "../src/pages/account-model/modelState.ts";
+import { accountViewPreferenceKey, callableNames, hasPriceDetails, priceState } from "../src/pages/account-model/modelState.ts";
 import { selectorId } from "../src/pages/rate-card/composables/pricingProfileEditor.ts";
 
 const row = (overrides = {}) => ({
@@ -33,6 +33,12 @@ test("free models retain the main-call/tool explanation, and missing price stays
   }), "token_input_cache_read");
 });
 
+test("price details are offered only when there is a metered wallet price", () => {
+  assert.equal(hasPriceDetails(row({ billing: "FREE", scenes: [{ status: "FREE" }] })), false);
+  assert.equal(hasPriceDetails(row({ billing: "UNKNOWN", scenes: [{ status: "PRICE_UNAVAILABLE" }] })), false);
+  assert.equal(hasPriceDetails(row({ scenes: [{ status: "METERED" }, { status: "PRICE_UNAVAILABLE" }] })), true);
+});
+
 test("personal model view filters self catalog and clears stale quote content", async () => {
   const [service, page, price, matrix, router] = await Promise.all([
     readFile(new URL("../src/services/selfModels.ts", import.meta.url), "utf8"),
@@ -48,14 +54,18 @@ test("personal model view filters self catalog and clears stale quote content", 
   assert.match(page, /onAccountScopeChange\(clearScope\)/);
   assert.match(page, /priceEpoch\.value \+= 1/);
   assert.match(page, /<SelfPricePopover/);
-  assert.doesNotMatch(page, /hasPriceDetails|v-if="row.billing === 'PAID'"/);
-  assert.match(price, /t\("selfModels.priceNote"\)/);
+  assert.match(page, /v-if="hasPriceDetails\(row\)"/);
+  assert.doesNotMatch(price, /selfModels\.priceNote|effectiveFrom|validUntil|quotedAt/);
   assert.doesNotMatch(price, /v-if="data.scenes.some/);
   assert.match(price, /result\.access_state_id !== props\.accessStateId/);
-  assert.match(price, /<SelfPriceMatrix :scene="scene"/);
+  assert.match(price, /<SelfPriceMatrix\b[^>]*:scene=/);
+  assert.match(matrix, /props\.scene\.profiles/);
+  assert.match(price, /data-self-price-period-info/);
+  assert.doesNotMatch(matrix, /perQuantity|usePricingQuantityText|triggerLabel|dimensionText/);
   assert.doesNotMatch(price + matrix, /JSON\.stringify|describePriceObject/);
   assert.match(price, /@mouseenter="openPrice"/);
   assert.match(price, /@focusin="openOnFocus"/);
   assert.match(price, /@click="openPrice"/);
+  assert.match(price, /@mouseleave="scheduleClose"/);
   assert.match(router, /path: "models"[\s\S]*account-model\/SelfModelPage\.vue/);
 });

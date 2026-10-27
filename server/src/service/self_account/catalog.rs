@@ -22,6 +22,7 @@ use crate::service::{
     },
 };
 
+use super::records::SelfRecordOption;
 use super::{SelfAccountError, SelfAccountService, SelfSubject};
 
 #[derive(Clone, Debug)]
@@ -90,6 +91,29 @@ pub(crate) struct SelfModelPage {
 }
 
 impl SelfAccountService {
+    pub(super) async fn current_record_model_options(
+        &self,
+        subject: &SelfSubject,
+        search: &str,
+    ) -> Result<Vec<SelfRecordOption>, SelfAccountError> {
+        let lease = self
+            .model_access
+            .trusted_lease()
+            .await
+            .map_err(|_| SelfAccountError::Unavailable)?;
+        let catalog = self
+            .catalog
+            .get_models_catalog()
+            .await
+            .map_err(|_| SelfAccountError::Unavailable)?;
+        Ok(build_record_model_options(
+            &catalog,
+            lease.snapshot(),
+            subject.user_id(),
+            search,
+        ))
+    }
+
     pub(crate) async fn list_models(
         &self,
         subject: &SelfSubject,
@@ -175,6 +199,68 @@ impl SelfAccountService {
         let rows = build_visible_model_rows(&catalog, lease.snapshot(), subject.user_id());
         Ok((rows, lease.access_state_id()))
     }
+}
+
+fn build_record_model_options(
+    catalog: &CacheModelsCatalog,
+    access: &GroupAccessSnapshot,
+    user_id: i64,
+    search: &str,
+) -> Vec<SelfRecordOption> {
+    let rows = build_visible_model_rows(catalog, access, user_id);
+    let search = search.trim().to_lowercase();
+    let matches = |name: &str| name.to_lowercase().contains(&search);
+    let visible_names = rows
+        .iter()
+        .flat_map(|row| &row.logical_names)
+        .collect::<BTreeSet<_>>();
+    let mut options = rows
+        .iter()
+        .filter(|row| {
+            row.direct_name.is_some()
+                && (matches(&row.model_name)
+                    || matches(&row.provider_name)
+                    || matches(&row.provider_key))
+        })
+        .map(|row| SelfRecordOption {
+            kind: "PHYSICAL".into(),
+            id: row.model_id.to_string(),
+            name: row.model_name.clone(),
+            provider_id: Some(row.provider_id.to_string()),
+            provider_name: Some(row.provider_name.clone()),
+        })
+        .collect::<Vec<_>>();
+    let logical_by_id = catalog
+        .logical_models
+        .iter()
+        .map(|model| (model.id, model))
+        .collect::<HashMap<_, _>>();
+    let mut logical_options = BTreeMap::new();
+    for name in &catalog.logical_public_names {
+        if !visible_names.contains(&name.public_name) || !matches(&name.public_name) {
+            continue;
+        }
+        if let Some(logical) = logical_by_id.get(&name.logical_model_id) {
+            logical_options
+                .entry(logical.id)
+                .or_insert_with(|| SelfRecordOption {
+                    kind: "LOGICAL".into(),
+                    id: logical.id.to_string(),
+                    name: logical.name.clone(),
+                    provider_id: None,
+                    provider_name: None,
+                });
+        }
+    }
+    options.extend(logical_options.into_values());
+    options.sort_by_cached_key(|option| {
+        (
+            option.name.to_lowercase(),
+            option.kind.clone(),
+            option.id.clone(),
+        )
+    });
+    options
 }
 
 pub(super) fn build_visible_model_rows(
@@ -329,10 +415,10 @@ pub(super) fn build_visible_model_rows(
                 .map(|scene| {
                     let profile = model.billing_profile(scene);
                     let status = match profile {
-                        None => "PRICE_UNAVAILABLE",
+                        None => "FREE",
+                        Some(profile) if !profile.accounting_mode.requires_wallet() => "FREE",
                         Some(profile) if profile.rate_card_id.is_none() => "PRICE_UNAVAILABLE",
-                        Some(profile) if profile.accounting_mode.requires_wallet() => "METERED",
-                        Some(_) => "FREE",
+                        Some(_) => "METERED",
                     };
                     SelfModelScene { scene, status }
                 })
@@ -560,6 +646,93 @@ mod tests {
     }
 
     #[test]
+    fn record_options_include_unused_current_models_and_only_authorized_logical_identities() {
+        let (mut catalog, access) = fixture();
+        catalog.models[0].is_direct_access_enabled = true;
+        let options = build_record_model_options(&catalog, &access, 7, "");
+        assert_eq!(options.len(), 2);
+        let physical = options
+            .iter()
+            .find(|option| option.kind == "PHYSICAL")
+            .unwrap();
+        assert_eq!(physical.id, "3");
+        assert_eq!(physical.name, "physical-chat");
+        assert_eq!(physical.provider_id.as_deref(), Some("1"));
+        let logical = options
+            .iter()
+            .find(|option| option.kind == "LOGICAL")
+            .unwrap();
+        assert_eq!(logical.id, "41");
+        assert_eq!(logical.name, "alias-41");
+        assert!(logical.provider_id.is_none());
+        assert_eq!(
+            build_record_model_options(&catalog, &access, 7, "VISIBLE PROVIDER").len(),
+            1
+        );
+        assert_eq!(
+            build_record_model_options(&catalog, &access, 7, "alias-41").len(),
+            1
+        );
+        assert!(build_record_model_options(&catalog, &access, 7, "alias-42").is_empty());
+        assert!(build_record_model_options(&catalog, &access, 8, "").is_empty());
+        assert!(
+            !serde_json::to_string(&options)
+                .unwrap()
+                .contains("SECRET_UPSTREAM_NAME")
+        );
+    }
+
+    #[test]
+    fn record_directory_is_complete_beyond_the_history_page_limit() {
+        let (mut catalog, mut access) = fixture();
+        catalog.logical_public_names.clear();
+        access.groups[0].rules.clear();
+        access.groups[0].state.default_action = GroupAction::Allow;
+        let mut model = catalog.models[0].clone();
+        model.is_direct_access_enabled = true;
+        catalog.models = (1..=125)
+            .map(|id| {
+                let mut model = model.clone();
+                model.id = id;
+                model.model_name = format!("unused-{id}");
+                model
+            })
+            .collect();
+        assert_eq!(
+            build_record_model_options(&catalog, &access, 7, "").len(),
+            125
+        );
+    }
+
+    #[test]
+    fn record_directory_respects_logical_only_grants_denies_and_disabled_targets() {
+        let (mut catalog, mut access) = fixture();
+        catalog.models[0].is_direct_access_enabled = true;
+        access.groups[0].rules.remove(0);
+        let options = build_record_model_options(&catalog, &access, 7, "");
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].kind, "LOGICAL");
+        assert_eq!(options[0].id, "41");
+        access.groups[0]
+            .rules
+            .push(GroupModelRule::try_new(GroupAction::Deny, GroupRuleTarget::Model(3)).unwrap());
+        assert!(build_record_model_options(&catalog, &access, 7, "").is_empty());
+        for disabled in ["provider", "model", "logical"] {
+            let (mut catalog, access) = fixture();
+            match disabled {
+                "provider" => catalog.providers[0].is_enabled = false,
+                "model" => catalog.models[0].is_enabled = false,
+                "logical" => catalog.logical_models[0].is_enabled = false,
+                _ => unreachable!(),
+            }
+            assert!(
+                build_record_model_options(&catalog, &access, 7, "").is_empty(),
+                "{disabled}"
+            );
+        }
+    }
+
+    #[test]
     fn physical_deny_removes_logical_row_despite_logical_allow() {
         let (catalog, mut access) = fixture();
         access.groups[0].rules[0].effect = GroupAction::Deny;
@@ -567,24 +740,24 @@ mod tests {
     }
 
     #[test]
-    fn non_wallet_modes_without_a_card_remain_unknown_in_personal_models() {
+    fn non_wallet_modes_without_a_card_are_free_in_personal_models() {
         for mode in [AccountingMode::ValuationOnly, AccountingMode::CostOnly] {
             let (mut catalog, access) = fixture();
             catalog.models[0].billing_profiles[0].accounting_mode = mode;
             catalog.models[0].billing_profiles[0].rate_card_id = None;
             let rows = build_visible_model_rows(&catalog, &access, 7);
-            assert_eq!(rows[0].billing, ModelBillingClass::Unknown);
-            assert_eq!(rows[0].scenes[0].status, "PRICE_UNAVAILABLE");
+            assert_eq!(rows[0].billing, ModelBillingClass::Free);
+            assert_eq!(rows[0].scenes[0].status, "FREE");
         }
     }
 
     #[test]
-    fn missing_main_profile_is_unknown_and_a_priced_tool_does_not_change_main_wallet_class() {
+    fn missing_main_profile_is_free_and_a_priced_tool_does_not_change_main_wallet_class() {
         let (mut catalog, access) = fixture();
         catalog.models[0].billing_profiles.clear();
         let rows = build_visible_model_rows(&catalog, &access, 7);
-        assert_eq!(rows[0].billing, ModelBillingClass::Unknown);
-        assert_eq!(rows[0].scenes[0].status, "PRICE_UNAVAILABLE");
+        assert_eq!(rows[0].billing, ModelBillingClass::Free);
+        assert_eq!(rows[0].scenes[0].status, "FREE");
         let (mut catalog, access) = fixture();
         catalog.models[0].billing_profiles[0].accounting_mode = AccountingMode::CostOnly;
         catalog.models[0].default_image_tool_model_id = Some(4);
@@ -599,8 +772,8 @@ mod tests {
         catalog.models.push(tool);
         let rows = build_visible_model_rows(&catalog, &access, 7);
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].billing, ModelBillingClass::Unknown);
-        assert_eq!(rows[0].scenes[0].status, "PRICE_UNAVAILABLE");
+        assert_eq!(rows[0].billing, ModelBillingClass::Free);
+        assert_eq!(rows[0].scenes[0].status, "FREE");
         assert_eq!(rows[0].scenes.len(), 1);
         assert_eq!(rows[0].scenes[0].scene, BillingScene::Conversation);
     }

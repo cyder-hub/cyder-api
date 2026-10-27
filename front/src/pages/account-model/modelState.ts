@@ -17,3 +17,7 @@ export function priceState(scenes: Pick<SelfScenePrice, "status">[]): "FREE" | "
 export function accountViewPreferenceKey(userId: number): string {
   return `cyder:self-model-view:${userId}`;
 }
+
+export function hasPriceDetails(row: SelfModelRow): boolean {
+  return row.billing !== "FREE" && row.scenes.some((scene) => scene.status === "METERED");
+}

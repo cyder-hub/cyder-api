@@ -3,7 +3,7 @@ import type { SelfQueryReason } from "../../services/types/selfErrors";
 import type { SelfCreditSummary, SelfCreditTransactions } from "../../services/types/selfCredit";
 
 export interface SelfCreditDependencies {
-  summary(signal: AbortSignal,parent?:string): Promise<SelfCreditSummary>;
+  summary?(signal: AbortSignal,parent?:string): Promise<SelfCreditSummary>;
   transactions(cursor: string | null, signal: AbortSignal,parent?:string): Promise<SelfCreditTransactions>;
   generation(): number;
   blocked(): boolean;
@@ -31,13 +31,14 @@ export function createSelfCreditState(deps: SelfCreditDependencies, changed: () 
   let ledgerRequest: AbortController | null = null;
 
   async function summary(): Promise<void> {
-    if (deps.blocked() || state.summaryLoading) return;
+    const read = deps.summary;
+    if (!read || deps.blocked() || state.summaryLoading) return;
     const current = new AbortController(); summaryRequest = current;
     const generation = deps.generation(); state.summaryLoading = true; state.summaryFailed = false; state.summaryReason = "UNAVAILABLE"; changed();
     const measurement = deps.beginMeasurement?.() ?? null;
     let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
     try {
-      const value = await deps.summary(current.signal,measurement?.parent_id);
+      const value = await read(current.signal,measurement?.parent_id);
       if (!current.signal.aborted && summaryRequest === current && generation === deps.generation() && !deps.blocked()) { measurement?.ready();state.summary = value; outcome = "SUCCESS"; }
     } catch (error) { if (!current.signal.aborted && summaryRequest === current && generation === deps.generation() && !deps.blocked()) { outcome="FAILURE";state.summaryFailed = true; state.summaryReason = selfQueryReason(error); } }
     finally { if (summaryRequest === current) { summaryRequest = null; state.summaryLoading = false; changed(); } measurement?.finish(outcome); }

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createSelfStatisticsState } from "../src/pages/account-statistics/statisticsState.ts";
 import { SELF_STATISTICS_PRESETS } from "../src/services/types/selfStatistics.ts";
-import { statisticsTokenTotal, statisticsTokenText, statisticsWalletText, statisticsCacheRatio, statisticsTrendSeries, statisticsRecordQuery } from "../src/pages/account-statistics/statisticsPresentation.ts";
+import { statisticsTokenMetric, statisticsTokenTotal, statisticsTokenText, statisticsWalletText, statisticsCacheRatio, statisticsTrendSeries, statisticsTimestamp, statisticsTrendTooltip } from "../src/pages/account-statistics/statisticsPresentation.ts";
 import { recordFiltersFromQuery } from "../src/pages/account-record/recordState.ts";
 
 const quantity = (sum = "0", known = 0, unknown = 0) => ({ known_sum: sum, known_samples: String(known), unknown_samples: String(unknown) });
@@ -24,6 +24,23 @@ function harness() {
     context: (input, signal) => { const work = pending(); contexts.push({ input, signal, work }); return work.promise; } });
   return { controller, calls, contexts, generation: () => ++generation, block: (value) => { blocked = value; } };
 }
+
+test("statistics timestamps use the query timezone and fixed calendar format without a zone suffix", () => {
+  const instant = Date.parse("2026-10-26T16:04:09Z");
+  assert.equal(statisticsTimestamp(instant, "UTC"), "2026-10-26 16:04:09");
+  assert.equal(statisticsTimestamp(instant, "Asia/Shanghai"), "2026-10-27 00:04:09");
+  assert.equal(statisticsTimestamp(Date.parse("2026-11-01T05:30:00Z"), "America/New_York"), "2026-11-01 01:30:00");
+  assert.equal(statisticsTimestamp(Date.parse("2026-11-01T06:30:00Z"), "America/New_York"), "2026-11-01 01:30:00");
+  assert.equal(statisticsTimestamp(NaN, "UTC"), "/");
+});
+
+test("trend tooltip escapes HTML while preserving exact quantities", () => {
+  const tooltip = statisticsTrendTooltip("2026-10-27 00:04:09", [{ label: '<img src=x onerror="alert(1)"> & \'tokens\'', value: "9.01 B", detail: "≥9,007,199,254,740,993" }, { label: "Output tokens", value: "0.00" }]);
+  assert.ok(tooltip.includes("2026-10-27 00:04:09"));
+  assert.ok(tooltip.includes("≥9,007,199,254,740,993"));
+  assert.ok(tooltip.includes("&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; &#39;tokens&#39;"));
+  assert.ok(!tooltip.includes("<img"));
+});
 
 test("manual statistics refresh rejects duplicate reads while changed filters cancel old work",async()=>{
   const h=harness(),first=h.controller.load();await h.controller.load();
@@ -133,7 +150,7 @@ test("historical options use bounded 20-row pages and preserve search on next pa
 
 test("whole-request Token total is exact and excludes duplicate cache components", () => {
   const value = totals(); assert.equal(statisticsTokenTotal(value).known_sum, "9007199254741000");
-  assert.equal(statisticsTokenText(statisticsTokenTotal(value), 1, true, "unknown", "en-US"), "9,007,199,254,741,000");
+  assert.equal(statisticsTokenText(statisticsTokenTotal(value), 1, true, "unknown", "en-US"), "9,007.199 T");
   assert.equal(statisticsCacheRatio(value), "50.0%");
   value.tokens.cache_ratio.valid_samples = "0"; assert.equal(statisticsCacheRatio(value), null);
 });
@@ -146,17 +163,40 @@ test("token evidence distinguishes unknown, known zero and partial lower bounds"
 });
 
 test("wallet precision preserves one pico, very large values and User currency", () => {
-  const value = totals(); assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.000000000001");
+  const value = totals(); assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.000");
   value.wallet.complete_debit_picos = "12000000000000000000";
-  assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 12000000.00");
+  assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 12000000.000");
+  value.wallet.complete_debit_picos = "1";
+  assert.equal(statisticsWalletText(value, true, "unknown", false), "CNY 0.000000000001", "per-model totals preserve every posted pico");
 });
 
 test("wallet unknown amounts remain unknown while posted debits stay exact despite incomplete settlement", () => {
   const value = totals(); value.wallet.complete_debit_picos = null; value.wallet.known_requests = 0;
   assert.equal(statisticsWalletText(value, true, "unknown"), "CNY unknown");
-  value.wallet.known_requests = "1"; value.wallet.partial_requests = "1"; assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.000000000001");
-  value.wallet.complete_debit_picos = "0"; assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.00");
-  assert.equal(statisticsWalletText(value, false, "unknown"), "≥CNY 0.00");
+  value.wallet.known_requests = "1"; value.wallet.partial_requests = "1"; assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.000");
+  value.wallet.complete_debit_picos = "0"; assert.equal(statisticsWalletText(value, true, "unknown"), "CNY 0.000");
+  assert.equal(statisticsWalletText(value, false, "unknown"), "≥CNY 0.000");
+});
+
+test("token trend series keep input, output and request totals independent and exact", () => {
+  const value = page();
+  const point = value.trend[0].totals;
+  point.tokens.input = quantity("2000000000", 1);
+  point.tokens.output = quantity("3000000000", 1);
+  point.tokens.known_token_lower_bound = quantity("5000000000", 1);
+  assert.equal(statisticsTokenMetric(point, "INPUT_TOKENS"), point.tokens.input);
+  assert.equal(statisticsTokenMetric(point, "OUTPUT_TOKENS"), point.tokens.output);
+  assert.equal(statisticsTokenMetric(point, "TOKENS"), point.tokens.known_token_lower_bound);
+  assert.equal(statisticsTokenMetric(point, "WALLET"), null);
+  assert.deepEqual(statisticsTrendSeries(value, "INPUT_TOKENS"), [2000000000]);
+  assert.deepEqual(statisticsTrendSeries(value, "OUTPUT_TOKENS"), [3000000000]);
+  assert.deepEqual(statisticsTrendSeries(value, "TOKENS"), [5000000000]);
+  point.tokens.output.unknown_samples = "1";
+  assert.deepEqual(statisticsTrendSeries(value, "OUTPUT_TOKENS"), [null]);
+  assert.deepEqual(statisticsTrendSeries(value, "INPUT_TOKENS"), [2000000000]);
+  point.wallet.complete_debit_picos = null;
+  point.wallet.known_debit_picos = "1234567890123";
+  assert.deepEqual(statisticsTrendSeries(value, "WALLET"), [1.234567890123]);
 });
 
 test("unknown quantities stay gaps and failed fact queries never render data", () => {
@@ -165,14 +205,7 @@ test("unknown quantities stay gaps and failed fact queries never render data", (
   value.trend[0].totals.tokens.known_token_lower_bound.unknown_samples = "1"; assert.deepEqual(statisticsTrendSeries(value, "TOKENS"), [null]);
   assert.deepEqual(statisticsTrendSeries(value, "FAILED"), [1]);
   value.query_complete = false;
-  for (const metric of ["REQUESTS", "SUCCESS", "FAILED", "TOKENS", "WALLET"]) assert.deepEqual(statisticsTrendSeries(value, metric), [null]);
-});
-
-test("record deep links preserve exact milliseconds, wide IDs, Key and operation", () => {
-  const filters = { model: { kind: "LOGICAL", id: "9223372036854775807" }, api_key_id: "9007199254740993", operation: "COUNT_TOKENS" };
-  const query = statisticsRecordQuery(page(), filters);
-  assert.deepEqual(recordFiltersFromQuery(query), { logical_model_id: filters.model.id, api_key_id: filters.api_key_id, operation: "COUNT_TOKENS", received_at_from: 1001, received_at_to: 2003 });
-  assert.deepEqual(statisticsRecordQuery(page(), { model: { kind: "PHYSICAL", id: "4" } }), { received_at_from: "1001", received_at_to: "2003", model_id: "4" });
+  for (const metric of ["REQUESTS", "SUCCESS", "FAILED", "INPUT_TOKENS", "OUTPUT_TOKENS", "TOKENS", "WALLET"]) assert.deepEqual(statisticsTrendSeries(value, metric), [null]);
 });
 
 test("record URL boundary rejects ownership, malformed IDs, duplicate values and inverted time", () => {

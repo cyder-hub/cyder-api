@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { knownTokenTotal, selfBaseUrls, selfTrendSeries, tokenEvidenceIncomplete, walletText } from "../src/pages/account-home/homePresentation.ts";
+import { homeUsageChange, knownTokenTotal, selfBaseUrls, selfTrendSeries, tokenEvidenceIncomplete, walletText } from "../src/pages/account-home/homePresentation.ts";
 
 const totals = (requestCount, input, output, wallet, currency = "USD") => ({
   request_count: requestCount, success_count: requestCount, error_count: 0, cancelled_count: 0,
@@ -31,7 +31,7 @@ test("home presentation keeps unknown distinct from zero and formats only one wa
   assert.equal(tokenEvidenceIncomplete(unknown), true);
   const known = totals(1, "9007199254740993", "7", "0.000000000001", "CNY");
   assert.equal(knownTokenTotal(known), "9007199254741000");
-  assert.equal(walletText(known), "CNY 0.000000000001");
+  assert.equal(walletText(known), "CNY 0.000");
 });
 
 test("five-minute trend follows the returned today window and preserves real zeroes", () => {
@@ -70,7 +70,26 @@ test("account switching clears home data and discards an old request", async () 
     readFile(new URL("../src/App.vue", import.meta.url), "utf8"),
   ]);
   assert.match(page, /onAccountScopeChange\(\(\) => \{\s*pause\(\);\s*overview\.value = null;\s*statistics\.value = null;/);
-  assert.match(page, /current\.signal\.aborted \|\| controller !== current/);
+  assert.match(page, /!current\.signal\.aborted && overviewRequest === current/);
+  assert.match(page, /!current\.signal\.aborted && statisticsRequest === current/);
+  assert.match(page, /generation === currentAccountGeneration\(\)/);
   assert.match(page, /document\.visibilityState !== "visible"/);
   assert.match(app, /:key="accountGeneration"/);
+});
+
+test("home changes preserve exact complete facts and handle empty or zero baselines", () => {
+  const previous = { ...totals(10, "90071992547409930000", "20", "0.000000000001"), wallet_debit_complete:true };
+  const current = { ...totals(15, "180143985094819860000", "10", "0.000000000002"), wallet_debit_complete:true };
+  assert.equal(homeUsageChange(current, previous, "requests"), "+50.00%");
+  assert.equal(homeUsageChange(current, previous, "input"), "+100.00%");
+  assert.equal(homeUsageChange(current, previous, "output"), "−50.00%");
+  assert.equal(homeUsageChange(current, previous, "money"), "+100.00%");
+  assert.equal(homeUsageChange({...current,input_tokens_unknown_samples:1},previous,"input"),null);
+  assert.equal(homeUsageChange(current,{...previous,wallet_debit_complete:false},"money"),null);
+  assert.equal(homeUsageChange(current,{...previous,wallet_currency:"CNY"},"money"),null);
+  assert.equal(homeUsageChange(current,null,"requests"),null);
+  const zero = {...totals(0,"0","0","0"),wallet_debit_complete:true};
+  assert.equal(homeUsageChange(zero,zero,"requests"),"0.00%");
+  assert.equal(homeUsageChange(current,zero,"requests"),"NEW");
+  assert.equal(homeUsageChange(zero,previous,"requests"),"−100.00%");
 });

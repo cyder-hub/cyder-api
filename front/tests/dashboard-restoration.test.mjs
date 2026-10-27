@@ -16,7 +16,7 @@ test("dashboard home uses one statistics response for four simultaneous groups a
   const [page, home, group, fx, service, types] = await Promise.all([
     read("src/pages/dashboard/DashboardPage.vue"),
     read("src/pages/dashboard/components/DashboardHomeOverview.vue"),
-    read("src/pages/dashboard/components/HomeChartGroup.vue"),
+    read("src/components/OperationsChartGroup.vue"),
     read("src/pages/dashboard/components/DashboardFxRates.vue"),
     read("src/services/statistics.ts"),
     read("src/services/types/statistics.ts"),
@@ -38,7 +38,7 @@ test("dashboard home uses one statistics response for four simultaneous groups a
   assert.match(group, /props\.page\.models\.items/);
   assert.match(group,/selectedMoney\(row\.current/);
   assert.doesNotMatch(fx, /setInterval|setTimeout|visibilitychange/);
-  assert.match(fx, /data-fx-refresh/);
+  assert.doesNotMatch(fx, /data-fx-refresh|common\.refresh/);
   assert.match(service, /const BASE = "\/api\/admin\/statistics"/);
   assert.match(service, /request\.post\(`\$\{BASE\}\/home`/);
   assert.match(types,/type StatisticsPage = import\("\.\/operationsStatistics"\)\.OperationsStatisticsPage/);

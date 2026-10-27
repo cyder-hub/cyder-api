@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { RouteName } from "@/router/route-names";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -108,7 +109,7 @@ async function submit(): Promise<void> {
         ><ArrowLeft />{{ $t("rateCardNewPage.back") }}</Button
       ></template
     >
-    <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+    <section class="border-b border-gray-100 pb-5">
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
           <Label for="rate-card-name">{{ $t("rateCardNewPage.name") }}</Label
@@ -159,9 +160,7 @@ async function submit(): Promise<void> {
           />
         </div>
       </div>
-      <p class="mt-4 text-xs text-gray-500">
-        {{ $t("rateCardV2.identityImmutable") }}
-      </p>
+      <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.identityImmutable')" />
     </section>
 
     <RateCardVersionEditor

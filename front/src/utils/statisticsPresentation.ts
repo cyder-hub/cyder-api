@@ -7,6 +7,11 @@ import { formatPicoAmountString, picosToChartNumber } from "./exactAmounts.ts";
 
 export type StatisticsDisplayState = "UNKNOWN" | "PARTIAL" | "COMPLETE";
 
+/** Rendering-only fill; saved Unknown/partial coverage remains unchanged. */
+export function zeroFilledSeries(values: (number | null | undefined)[]): number[] {
+  return values.length ? values.map(value => value != null && Number.isFinite(value) ? value : 0) : [0, 0];
+}
+
 export function tokenValueState(
   knownLowerBound: string,
   quantities: StatisticsKnownQuantity[],
@@ -61,7 +66,7 @@ export function ttftTrendSeries(trend: StatisticsPage["current"]["trend"]): (num
   return trend.map((point) => {
     const timing = point.totals.quality.ttft;
     if (BigInt(timing.valid_samples) === 0n) return null;
-    const value = Number(timing.sum_ms) / Number(timing.valid_samples);
+    const value = Number(timing.sum_ms) / Number(timing.valid_samples) / 1000;
     return Number.isFinite(value) ? value : null;
   });
 }

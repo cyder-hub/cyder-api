@@ -124,7 +124,7 @@ export interface OperationsStatisticsPage {
   schema_version:1; definition:OperationsDefinition; timezone:string; snapshot_ms:number;
   view:OperationsView; grouping:OperationsGrouping; metric:import("./statistics").StatisticsMoneyMetric; filters:OperationsFilters;
   granularity:import("./statistics").StatisticsGranularity;
-  resources:{providers:number;models:number;users:number;enabled_users:number};
+  resources:{providers:number;models:number;logical_models:number;rate_cards:number;user_groups:number;users:number;enabled_users:number};
   lifetime:{request_count:string;success_count:string;error_count:string;cancelled_count:string;input_sum:string;known_token_lower_bound:string;cache_read_input_sum:string;output_sum:string;cache_ratio_read_sum:string;cache_ratio_input_sum:string;cache_ratio_valid_count:string};
   include_usage_details:boolean;
   current:OperationsPeriod; previous:OperationsPeriod | null;

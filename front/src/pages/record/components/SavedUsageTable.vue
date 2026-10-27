@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TokenAmount from "@/components/TokenAmount.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,7 @@ function unit(row: SavedUsageRow) {
           <Popover v-if="row.issues.length"><PopoverTrigger as-child><Button variant="ghost" size="sm" class="mt-1 h-auto px-0 py-1 text-xs">{{ t('recordV22.priceIssues') }}</Button></PopoverTrigger><PopoverContent class="text-xs"><ul class="flex flex-col gap-1"><li v-for="(issue, index) in row.issues" :key="index">{{ t(`recordV22.issues.${issue.code}`) }}</li></ul></PopoverContent></Popover>
           <p v-if="row.unknownReason" class="mt-1 text-muted-foreground">{{ label(row.unknownReason) }}</p>
         </TableCell>
-        <TableCell class="font-mono">{{ row.quantity === null ? t("recordV22.unknownQuantity") : formatIntegerString(row.quantity, locale) }}</TableCell>
+        <TableCell class="font-mono"><TokenAmount v-if="row.measure === 'TOKEN'" :value="row.quantity" /><span v-else>{{ row.quantity === null ? t("recordV22.unknownQuantity") : formatIntegerString(row.quantity, locale) }}</span></TableCell>
         <TableCell v-if="showPrices" class="whitespace-nowrap font-mono"><template v-if="row.price">{{ price(row.price.unit_amount_picos) }} · {{ unit(row) }}</template><span v-else>{{ t("recordV22.noSavedPrice") }}</span></TableCell>
         <TableCell v-if="showPrices" class="whitespace-nowrap font-mono">{{ row.price ? price(row.price.amount_picos) : t("recordV22.noSavedPrice") }}</TableCell>
       </TableRow></TableBody>

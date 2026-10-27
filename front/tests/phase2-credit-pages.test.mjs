@@ -133,12 +133,12 @@ test("cycle failures retry independently, unavailable pages do nothing and refre
   assert.equal(h.requests.length, 2);
 });
 
-test("cycle HTTP and page remain session-bound and display only retained execution fields", async () => {
+test("cycle API remains session-bound while home funding history hides execution metadata", async () => {
   const calls = [], service = await execute("services/selfCredit.ts", { "./http": { request: { get: (...args) => { calls.push(plain(args)); return Promise.resolve(cycles()); } } } });
   await service.getSelfCreditCycles("opaque-cursor");
   assert.equal(calls[0][0], "/api/me/credit-account/cycles"); assert.deepEqual(calls[0][1].params, { cursor: "opaque-cursor", limit: 50 });
-  const page = await read("pages/account-credit/SelfCreditCycles.vue");
-  for (const field of ["executed_at", "plan_version_id", "balance_before_picos", "amount_picos", "starts_at", "ends_at"]) assert.ok(page.includes(`row.${field}`), field);
-  assert.doesNotMatch(page, /user_id|api\/admin|balance_after|granted_amount_picos|scheduled_at|setInterval/);
-  assert.match(page, /md:hidden/); assert.match(page, /<Pagination/);
+  const page = await read("pages/account-home/SelfBalanceChanges.vue");
+  for (const field of ["created_at", "balance_before_picos", "balance_after_picos", "amount_picos"]) assert.ok(page.includes(`row.${field}`), field);
+  assert.doesNotMatch(page, /user_id|api\/admin|plan_version_id|local_cycle_key|granted_amount_picos|scheduled_at|setInterval/);
+  assert.match(page, /<DialogContent/); assert.match(page, /getSelfCreditChanges/);
 });

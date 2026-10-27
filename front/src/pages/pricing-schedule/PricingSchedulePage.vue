@@ -47,23 +47,23 @@ onBeforeUnmount(() => store.stop());
     <template #actions><Button @click="router.push({ name: RouteName.PricingScheduleNew })"><Plus />{{ $t("pricingSchedulePage.create") }}</Button></template>
     <template #loading><div class="flex justify-center py-16"><Loader2 class="animate-spin" /></div></template>
     <template #error="{ error: pageError }"><div role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{{ pageError }}<Button class="ml-3" variant="outline" @click="syncAndLoad">{{ $t("common.retry") }}</Button></div></template>
-    <section class="rounded-xl border border-gray-200 bg-white p-4">
+    <section class="border-b border-gray-100 pb-4">
       <div class="flex flex-wrap items-end gap-3">
         <div class="min-w-52 flex-1 sm:max-w-sm"><Label for="schedule-search">{{ $t("pricingSchedulePage.search") }}</Label><div class="relative mt-1.5"><Search class="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-gray-400" /><Input id="schedule-search" v-model="search" class="pl-9" @keyup.enter="apply()" /></div></div>
         <div class="flex min-h-10 items-center gap-2"><Checkbox id="schedule-archived" :model-value="includeArchived" @update:model-value="includeArchived = $event === true" /><Label for="schedule-archived">{{ $t("pricingSchedulePage.includeArchived") }}</Label></div>
         <Button variant="outline" @click="apply()">{{ $t("pricingSchedulePage.apply") }}</Button>
       </div>
     </section>
-    <template #empty><div class="rounded-xl border border-dashed border-gray-300 py-16 text-center"><CalendarDays class="mx-auto size-10 text-gray-400" /><p class="mt-3 text-sm text-gray-600">{{ $t("pricingSchedulePage.empty") }}</p></div></template>
+    <template #empty><div class="py-16 text-center"><CalendarDays class="mx-auto size-10 text-gray-400" /><p class="mt-3 text-sm text-gray-600">{{ $t("pricingSchedulePage.empty") }}</p></div></template>
     <div class="space-y-3 md:hidden">
-      <section v-for="item in store.list.items" :key="item.id" class="rounded-xl border border-gray-200 bg-white p-4">
+      <section v-for="item in store.list.items" :key="item.id" class="border-b border-gray-100 pb-4">
         <div class="flex items-start justify-between gap-2"><h2 class="min-w-0 break-words font-semibold">{{ item.name }}</h2><Badge v-if="item.archived_at !== null" variant="secondary">{{ $t("pricingSchedulePage.archived") }}</Badge></div>
 
         <p class="mt-3 text-sm text-gray-600">{{ $t("pricingSchedulePage.current") }}: {{ item.effective_version_id ? formatTimestamp(item.versions.find(version => version.id === item.effective_version_id)!.effective_from) : $t("pricingSchedulePage.none") }} · {{ $t("pricingSchedulePage.future") }}: {{ item.future_version_id ? formatTimestamp(item.versions.find(version => version.id === item.future_version_id)!.effective_from) : $t("pricingSchedulePage.none") }}</p>
         <Button class="mt-3 w-full" variant="outline" @click="router.push({ name: RouteName.PricingScheduleEdit, params: { id: item.id } })">{{ $t("pricingSchedulePage.open") }}</Button>
       </section>
     </div>
-    <div class="hidden overflow-x-auto rounded-xl border border-gray-200 bg-white md:block">
+    <div class="hidden overflow-x-auto border border-gray-200 bg-white md:block">
       <Table><TableHeader><TableRow><TableHead>{{ $t("pricingScheduleEditor.name") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.current") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.future") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.references") }}</TableHead><TableHead>{{ $t("pricingSchedulePage.updated") }}</TableHead><TableHead /></TableRow></TableHeader><TableBody>
         <TableRow v-for="item in store.list.items" :key="item.id"><TableCell><div class="font-medium">{{ item.name }} <Badge v-if="item.archived_at !== null" variant="secondary">{{ $t("pricingSchedulePage.archived") }}</Badge></div></TableCell><TableCell>{{ item.effective_version_id ? formatTimestamp(item.versions.find(version => version.id === item.effective_version_id)!.effective_from) : $t("pricingSchedulePage.none") }}</TableCell><TableCell>{{ item.future_version_id ? formatTimestamp(item.versions.find(version => version.id === item.future_version_id)!.effective_from) : $t("pricingSchedulePage.none") }}</TableCell><TableCell>{{ item.current_reference_count }} / {{ item.future_reference_count }}</TableCell><TableCell>{{ formatTimestamp(item.updated_at) }}</TableCell><TableCell><Button variant="outline" size="sm" @click="router.push({ name: RouteName.PricingScheduleEdit, params: { id: item.id } })">{{ $t("pricingSchedulePage.open") }}</Button></TableCell></TableRow>
       </TableBody></Table>

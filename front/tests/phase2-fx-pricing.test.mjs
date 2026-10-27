@@ -145,7 +145,7 @@ test("fixed units are shared by editing, previews, personal prices and simulatio
   assert.deepEqual(plain(unit("token_input_uncached")), ["rateCardV2.perTokens", "1000000"]);
   assert.deepEqual(plain(unit("image_final")), ["rateCardV2.perImages", "1"]);
   assert.deepEqual(plain(unit("request")), ["rateCardV2.perRequest", "1"]);
-  for (const file of ["pages/rate-card/components/RateCardVersionEditor.vue", "pages/rate-card/components/RateCardPriceMatrix.vue", "pages/account-model/SelfPriceMatrix.vue", "components/pricing/PriceSimulationDialog.vue"]) {
+  for (const file of ["pages/rate-card/components/RateCardVersionEditor.vue", "pages/rate-card/components/RateCardPriceMatrix.vue", "components/pricing/PriceSimulationDialog.vue"]) {
     const source = await readFile(new URL(`../src/${file}`, import.meta.url), "utf8");
     assert.match(source, /usePricingQuantityText/); assert.doesNotMatch(source, /pricing_quantity|item\.pricingQuantity/);
   }

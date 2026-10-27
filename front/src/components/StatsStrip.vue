@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TokenAmount from "@/components/TokenAmount.vue";
+import HelpHint from "@/components/HelpHint.vue";
 import type { HTMLAttributes } from "vue";
 import { AlertCircle, Loader2 } from "lucide-vue-next";
 
@@ -9,6 +11,8 @@ export interface StatsStripItem {
   label: string;
   value: string | number;
   secondary?: string | null;
+  tokenValue?: string | null;
+  partial?: boolean;
   title?: string | null;
   tone?: "default" | "success" | "warning" | "danger" | "muted";
   mono?: boolean;
@@ -56,7 +60,7 @@ function valueClass(item: StatsStripItem) {
     v-if="props.loading"
     :class="
       cn(
-        'flex items-center justify-center rounded-lg border border-dashed border-gray-200 bg-white py-10 text-sm text-gray-500',
+        'flex items-center justify-center py-10 text-sm text-gray-500',
         props.class,
       )
     "
@@ -82,7 +86,7 @@ function valueClass(item: StatsStripItem) {
     v-else-if="!props.items.length"
     :class="
       cn(
-        'rounded-lg border border-dashed border-gray-200 bg-white px-4 py-8 text-center text-sm text-gray-500',
+        'py-8 text-center text-sm text-gray-500',
         props.class,
       )
     "
@@ -96,7 +100,7 @@ function valueClass(item: StatsStripItem) {
     v-else
     :class="
       cn(
-        'grid gap-px overflow-hidden rounded-lg border border-gray-200 bg-gray-100',
+        'grid gap-x-6 gap-y-3',
         props.gridClass,
         props.class,
       )
@@ -105,14 +109,14 @@ function valueClass(item: StatsStripItem) {
     <div
       v-for="item in props.items"
       :key="item.key"
-      :title="item.title || undefined"
-      class="min-w-0 bg-white px-4 py-3"
+      class="min-w-0 border-b border-gray-100 py-3"
     >
-      <dt class="truncate text-[11px] font-medium uppercase tracking-wide text-gray-500">
-        {{ item.label }}
+      <dt class="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-gray-500">
+        <span class="min-w-0 truncate">{{ item.label }}</span>
+        <HelpHint v-if="item.title" :label="item.label" :content="item.title" class="size-5" />
       </dt>
       <dd :class="valueClass(item)">
-        {{ item.value }}
+        <TokenAmount v-if="'tokenValue' in item" :value="item.tokenValue" :partial="item.partial" /><span v-else>{{ item.value }}</span>
       </dd>
       <dd
         v-if="item.secondary"

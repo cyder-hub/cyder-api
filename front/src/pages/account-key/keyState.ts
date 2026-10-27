@@ -26,7 +26,14 @@ export function buildSelfKeyCreate(
   const normalizedName = name.trim();
   const normalizedDescription = description.trim();
   if (!normalizedName || [...normalizedName].length > 120 || [...normalizedDescription].length > 500) return null;
-  const expiry = expiryLocal ? new Date(expiryLocal).getTime() : null;
+  let expiry: number | null = null;
+  if (expiryLocal) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryLocal)) return null;
+    const [year, month, day] = expiryLocal.split("-").map(Number) as [number, number, number];
+    const end = new Date(year, month - 1, day, 23, 59, 59, 0);
+    if (end.getFullYear() !== year || end.getMonth() !== month - 1 || end.getDate() !== day) return null;
+    expiry = end.getTime();
+  }
   if (expiry !== null && (!Number.isSafeInteger(expiry) || expiry <= nowMs)) return null;
   return {
     name: normalizedName,

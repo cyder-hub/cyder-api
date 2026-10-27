@@ -242,7 +242,7 @@ test("invalid custom time leaves the applied range in place and exposes DST offs
 
 test("exact money and ratio text retain values above Number safe integer; chart conversion is separate", () => {
   assert.equal(formatPicoAmountString("90071992547409931234567890", "USD"), "USD 90071992547409.93123456789");
-  assert.equal(formatPicoAmountString("0", "EUR"), "EUR 0.00");
+  assert.equal(formatPicoAmountString("0", "EUR"), "EUR 0");
   assert.equal(formatIntegerString("9007199254740993", "en-US"), "9,007,199,254,740,993");
   assert.equal(formatRatioPercent("50", "100"), "50.0%");
   assert.equal(formatRatioPercent("0", "0"), null);

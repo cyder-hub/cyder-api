@@ -94,6 +94,7 @@ pub(crate) struct SelfRecordDetail {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfRecordOptions {
+    pub current_items: Vec<SelfRecordOption>,
     pub items: Vec<SelfRecordOption>,
     pub total: i64,
     pub limit: i64,
@@ -105,6 +106,7 @@ pub(crate) struct SelfRecordOption {
     pub kind: String,
     pub id: String,
     pub name: String,
+    pub provider_id: Option<String>,
     pub provider_name: Option<String>,
 }
 
@@ -161,6 +163,10 @@ impl SelfAccountService {
         limit: i64,
         offset: i64,
     ) -> Result<SelfRecordOptions, SelfAccountError> {
+        if !(1..=100).contains(&limit) || offset < 0 || search.len() > 100 {
+            return Err(SelfAccountError::Invalid);
+        }
+        let current_items = self.current_record_model_options(subject, &search).await?;
         let options = RequestQueryRepositoryV22::user_filter_options(
             &self.database,
             subject.user_id(),
@@ -171,6 +177,7 @@ impl SelfAccountService {
         .await
         .map_err(read_error)?;
         Ok(SelfRecordOptions {
+            current_items,
             items: options
                 .items
                 .into_iter()
@@ -178,6 +185,7 @@ impl SelfAccountService {
                     kind: item.kind,
                     id: item.id.to_string(),
                     name: item.name,
+                    provider_id: item.provider_id.map(|id| id.to_string()),
                     provider_name: item.provider_name,
                 })
                 .collect(),

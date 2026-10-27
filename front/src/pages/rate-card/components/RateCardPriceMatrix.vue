@@ -154,7 +154,7 @@ function triggerLabel(item: PriceItem): string | null {
     <div v-if="sharedScheduleId !== null" class="text-xs text-gray-500"><RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: sharedScheduleId } }">{{ $t("rateCardV3.scheduleReference", { id: sharedScheduleId }) }}</RouterLink><p class="mt-1">{{ $t("rateCardV3.currentVsRequest") }}</p></div>
 
     <div
-      class="hidden overflow-hidden rounded-lg border border-gray-200 md:block"
+      class="hidden overflow-hidden border border-gray-200 md:block"
     >
       <Table class="text-xs">
         <TableHeader>

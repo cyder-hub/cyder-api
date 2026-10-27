@@ -7,7 +7,7 @@ use cyder_domain::{
     cost::rate_card::{
         v2::PriceSelectorV2,
         v5::{PriceBandV5, UnitPriceV5},
-        v5::{SelectedPriceProfileV5, TierModeV5},
+        v5::{PriceProfileV5, SelectedPriceProfileV5, TierModeV5},
     },
     model::BillingScene,
     usage::v2::{UsageComponentIdentity, UsageComponentRole},
@@ -35,9 +35,20 @@ pub(crate) struct SelfScenePrice {
     pub rate_card_version_id: Option<i64>,
     pub rate_card_effective_from: Option<i64>,
     pub schedule_version_id: Option<i64>,
+    pub schedule_name: Option<String>,
+    pub schedule_description: Option<String>,
     pub selected_profile: Option<String>,
     pub adjustment_factor_ppm: Option<i64>,
     pub valid_until: Option<i64>,
+    pub tier_basis: Option<Value>,
+    pub bands: Vec<SelfPriceBand>,
+    pub profiles: Vec<SelfPriceProfile>,
+    pub calendar: Option<cyder_domain::cost::pricing_schedule::PricingSchedulePayloadV1>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SelfPriceProfile {
+    pub kind: &'static str,
     pub tier_basis: Option<Value>,
     pub bands: Vec<SelfPriceBand>,
 }
@@ -74,11 +85,15 @@ impl SelfScenePrice {
             rate_card_version_id: None,
             rate_card_effective_from: None,
             schedule_version_id: None,
+            schedule_name: None,
+            schedule_description: None,
             selected_profile: None,
             adjustment_factor_ppm: None,
             valid_until,
             tier_basis: None,
             bands: Vec::new(),
+            profiles: Vec::new(),
+            calendar: None,
         }
     }
     fn free(scene: BillingScene) -> Self {
@@ -128,19 +143,18 @@ impl SelfAccountService {
         for visible in row.scenes {
             let scene = visible.scene;
             let Some(binding) = model.billing_profile(scene) else {
-                scenes.push(SelfScenePrice::unavailable(scene, None));
+                scenes.push(SelfScenePrice::free(scene));
                 continue;
             };
-            let Some(rate_card_id) = binding.rate_card_id else {
-                scenes.push(SelfScenePrice::unavailable(scene, None));
-                continue;
-            };
-            // FREE is the existing personal wallet policy, never a fabricated
-            // valuation amount. Missing bindings above remain unavailable.
+            // Personal billing describes wallet debit, independently of cost pricing.
             if !binding.accounting_mode.requires_wallet() {
                 scenes.push(SelfScenePrice::free(scene));
                 continue;
             }
+            let Some(rate_card_id) = binding.rate_card_id else {
+                scenes.push(SelfScenePrice::unavailable(scene, None));
+                continue;
+            };
             let identity = UsageComponentIdentity::new(
                 1,
                 UsageComponentRole::Primary,
@@ -168,10 +182,35 @@ impl SelfAccountService {
                     continue;
                 }
             };
-            scenes.push(
-                project_price(scene, quoted_at, resolved)
-                    .unwrap_or_else(|_| SelfScenePrice::unavailable(scene, None)),
-            );
+            let schedule = resolved
+                .price
+                .schedule()
+                .map(|value| (value.schedule_id, value.version_id));
+            let mut projected = match project_price(scene, quoted_at, resolved) {
+                Ok(value) => value,
+                Err(_) => {
+                    scenes.push(SelfScenePrice::unavailable(scene, None));
+                    continue;
+                }
+            };
+            if let Some((schedule_id, version_id)) = schedule {
+                let timeline = match self
+                    .catalog
+                    .get_pricing_schedule_timeline(schedule_id, quoted_at)
+                    .await
+                {
+                    Ok((value, _)) => value,
+                    Err(_) => {
+                        scenes.push(SelfScenePrice::unavailable(scene, None));
+                        continue;
+                    }
+                };
+                if project_calendar(&mut projected, &timeline, quoted_at, version_id).is_err() {
+                    scenes.push(SelfScenePrice::unavailable(scene, None));
+                    continue;
+                }
+            }
+            scenes.push(projected);
         }
         Ok(SelfModelPrices {
             model_id,
@@ -180,6 +219,27 @@ impl SelfAccountService {
             scenes,
         })
     }
+}
+
+fn project_calendar(
+    scene: &mut SelfScenePrice,
+    timeline: &cyder_domain::cost::pricing_schedule::v2::PricingScheduleAggregateV2,
+    quoted_at: i64,
+    expected_version_id: i64,
+) -> Result<(), SelfAccountError> {
+    let version = timeline
+        .effective_version(quoted_at)
+        .map_err(|_| SelfAccountError::Unavailable)?;
+    if version.id != expected_version_id {
+        return Err(SelfAccountError::Unavailable);
+    }
+    let payload = version
+        .validated_payload()
+        .map_err(|_| SelfAccountError::Unavailable)?;
+    scene.calendar = Some(payload.payload().clone());
+    scene.schedule_name = Some(timeline.root.name.clone());
+    scene.schedule_description = timeline.root.description.clone();
+    Ok(())
 }
 
 fn project_price(
@@ -203,6 +263,14 @@ fn project_price(
     }
     .to_owned();
     let factor = price.adjustment.map(|value| value.factor_ppm);
+    let profiles = if let Some(periodic) = &price.rate_card.pricing().payload().scheduled {
+        vec![
+            project_profile("PERIODIC_DEFAULT", &periodic.default_profile, factor)?,
+            project_profile("PERIODIC_ALTERNATE", &periodic.alternate_profile, factor)?,
+        ]
+    } else {
+        vec![project_profile("STANDARD", profile, factor)?]
+    };
     let bands = std::iter::once(&profile.base)
         .chain(profile.tiers.iter())
         .map(|band| project_band(band, factor))
@@ -214,6 +282,8 @@ fn project_price(
         rate_card_version_id: Some(price.version_id()),
         rate_card_effective_from: Some(price.rate_card.effective_from()),
         schedule_version_id: price.schedule().map(|value| value.version_id),
+        schedule_name: None,
+        schedule_description: None,
         selected_profile: Some(selected),
         adjustment_factor_ppm: factor,
         valid_until: resolved.valid_until,
@@ -221,6 +291,25 @@ fn project_price(
             serde_json::to_value(cyder_domain::usage::v2::TOKEN_INPUT_TOTAL).expect("typed key")
         }),
         bands,
+        profiles,
+        calendar: None,
+    })
+}
+
+fn project_profile(
+    kind: &'static str,
+    profile: &PriceProfileV5,
+    factor: Option<i64>,
+) -> Result<SelfPriceProfile, SelfAccountError> {
+    Ok(SelfPriceProfile {
+        kind,
+        tier_basis: (profile.tier_mode == TierModeV5::InputTotalTokens).then(|| {
+            serde_json::to_value(cyder_domain::usage::v2::TOKEN_INPUT_TOTAL).expect("typed key")
+        }),
+        bands: std::iter::once(&profile.base)
+            .chain(profile.tiers.iter())
+            .map(|band| project_band(band, factor))
+            .collect::<Result<Vec<_>, _>>()?,
     })
 }
 
@@ -325,7 +414,7 @@ fn adjusted_unit(amount: i64, factor: Option<i64>) -> Result<i64, SelfAccountErr
 
 #[cfg(test)]
 mod tests {
-    use super::{adjusted_unit, next_v2_profile_boundary, project_price};
+    use super::{adjusted_unit, next_v2_profile_boundary, project_calendar, project_price};
     use crate::service::rating_context::ValuationPriceResolution;
     use cyder_domain::{
         cost::{
@@ -342,6 +431,158 @@ mod tests {
         model::BillingScene,
         usage::v2::TOKEN_INPUT_STANDARD,
     };
+
+    #[test]
+    fn periodic_quote_contains_both_adjusted_profiles_of_the_effective_card() {
+        use cyder_domain::cost::{
+            pricing_schedule::{
+                BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1,
+                ValidatedPricingScheduleV1,
+                v2::{PricingScheduleAggregateV2, PricingScheduleRootV2, PricingScheduleVersionV2},
+            },
+            rate_card::v5::{
+                PriceBandV5, PriceItemV5, PriceProfileV5, PricingPayloadV5, ScheduledPricingV5,
+                TierModeV5, UnitPriceV5, ValidatedPricingPayloadV5,
+            },
+        };
+        let calendar = ValidatedPricingScheduleV1::try_new(PricingSchedulePayloadV1 {
+            timezone: "UTC".into(),
+            rules: vec![BaseRuleV1 {
+                rule_key: "morning".into(),
+                name: "Morning".into(),
+                day_kind: BaseDayKindV1::EveryDay,
+                intervals: vec![MinuteIntervalV1 {
+                    start_minute: 0,
+                    end_minute: 1,
+                }],
+            }],
+            include_dates: vec![],
+            exclude_dates: vec![],
+        })
+        .unwrap();
+        let version = PricingScheduleVersionV2 {
+            id: 70,
+            schedule_id: 71,
+            effective_from: 0,
+            created_at: 0,
+            cancelled_at: None,
+            cancellation_reason: None,
+            schema_version: 1,
+            canonical_payload: calendar.canonical().to_owned(),
+            payload_digest: calendar.digest(),
+        };
+        let profile = |amount_picos| PriceProfileV5 {
+            tier_mode: TierModeV5::None,
+            base: PriceBandV5 {
+                min_basis_quantity: 0,
+                items: vec![PriceItemV5 {
+                    selector: PriceSelectorV2::Usage {
+                        key: TOKEN_INPUT_STANDARD,
+                    },
+                    unit_price: UnitPriceV5::Flat { amount_picos },
+                    charge_trigger: None,
+                }],
+            },
+            tiers: vec![],
+        };
+        let pricing = ValidatedPricingPayloadV5::try_new(
+            BillingScene::Conversation,
+            Some(71),
+            PricingPayloadV5 {
+                standard: None,
+                scheduled: Some(ScheduledPricingV5 {
+                    default_profile: profile(1_000_000_000_000),
+                    alternate_profile: profile(500_000_000_000),
+                }),
+            },
+        )
+        .unwrap();
+        let card = crate::service::rating_context::ResolvedRateCardV5::try_new(
+            10,
+            11,
+            0,
+            CurrencyCode::parse("USD").unwrap(),
+            pricing.clone(),
+            Some(&version),
+            BillingScene::Conversation,
+            5,
+        )
+        .unwrap();
+        let mut projected = project_price(
+            BillingScene::Conversation,
+            5,
+            ValuationPriceResolution {
+                price: crate::service::rating_context::FrozenValuationPriceV5 {
+                    rate_card: card,
+                    adjustment: Some(FrozenPricingAdjustmentV2::try_new(30, 20, 900_000).unwrap()),
+                    dispatch_price_issues: vec![],
+                },
+                valid_until: Some(60_000),
+            },
+        )
+        .unwrap();
+        let timeline = PricingScheduleAggregateV2 {
+            root: PricingScheduleRootV2 {
+                id: 71,
+                name: "Working hours".into(),
+                description: Some("Shared periodic prices".into()),
+                revision: 0,
+                created_at: 0,
+                updated_at: 0,
+                archived_at: None,
+            },
+            versions: vec![
+                version.clone(),
+                PricingScheduleVersionV2 {
+                    id: 72,
+                    effective_from: 10,
+                    ..version.clone()
+                },
+            ],
+        };
+        timeline.validate(5).unwrap();
+        project_calendar(&mut projected, &timeline, 5, 70).unwrap();
+        assert_eq!(projected.schedule_name.as_deref(), Some("Working hours"));
+        assert_eq!(
+            projected.schedule_description.as_deref(),
+            Some("Shared periodic prices")
+        );
+        assert_eq!(projected.calendar.as_ref(), Some(calendar.payload()));
+        assert!(project_calendar(&mut projected.clone(), &timeline, 10, 70).is_err());
+        assert!(project_calendar(&mut projected.clone(), &timeline, 5, 72).is_err());
+        assert_eq!(
+            projected.selected_profile.as_deref(),
+            Some("PERIODIC_ALTERNATE")
+        );
+        assert_eq!(projected.profiles.len(), 2);
+        assert_eq!(projected.profiles[0].kind, "PERIODIC_DEFAULT");
+        assert_eq!(
+            projected.profiles[0].bands[0].items[0]
+                .flat_amount_picos
+                .as_deref(),
+            Some("900000000000")
+        );
+        assert_eq!(projected.profiles[1].kind, "PERIODIC_ALTERNATE");
+        assert_eq!(
+            projected.profiles[1].bands[0].items[0]
+                .flat_amount_picos
+                .as_deref(),
+            Some("450000000000")
+        );
+        assert!(
+            crate::service::rating_context::ResolvedRateCardV5::try_new(
+                10,
+                11,
+                10,
+                CurrencyCode::parse("USD").unwrap(),
+                pricing,
+                Some(&version),
+                BillingScene::Conversation,
+                5
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn adjustment_keeps_exact_decimal_picos_and_half_up_rounding() {

@@ -4,5 +4,5 @@ import { selfNavItems } from "@/router/nav-items";
 </script>
 
 <template>
-  <ConsoleShell :items="selfNavItems" :show-sections="false" />
+  <ConsoleShell :items="selfNavItems" />
 </template>

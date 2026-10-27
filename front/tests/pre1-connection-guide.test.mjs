@@ -126,7 +126,7 @@ test("network failure has retry while unknown choices cannot issue a lookup", as
 test("copies exact complete code, installation and run text using the current language", async () => {
   const h = harness(); await ready(h); h.controller.selectLanguage("typescript"); const expected = h.controller.example();
   for (const field of ["code", "install", "run"]) { assert.equal(await h.controller.copy(field), "copied"); assert.equal(h.copies.at(-1), expected[field]); }
-  assert.ok(h.copies[0].includes("YOUR_API_KEY")); assert.match(h.copies[1], /openai@7.27.0/);
+  assert.ok(h.copies[0].includes("process.env.CYDER_API_KEY")); assert.match(h.copies[1], /openai@7.27.0/);
 });
 
 test("copy completion after language, name or account change cannot publish old feedback", async () => {
@@ -148,15 +148,17 @@ test("unsupported route contracts and empty shapes have a safe unavailable state
   }
 });
 
-test("all four card/table name lists use shared controls and a text-only scoped dialog", async () => {
+test("card/table share aligned copy controls and one connection entry, with horizontal selections and code only", async () => {
   const page = await readFile(new URL("../src/pages/account-model/SelfModelPage.vue", import.meta.url), "utf8");
   const guide = await readFile(new URL("../src/pages/account-model/SelfConnectionGuide.vue", import.meta.url), "utf8");
-  assert.equal((page.match(/data-open-connection/g) ?? []).length, 4); assert.match(page, /openGuide\(row, entry.name\)/);
-  assert.match(guide, /<DialogTitle>/); assert.match(guide, /<SelectGroup>/); assert.match(guide, /<TabsList>/); assert.match(guide, /<TabsContent/);
-  assert.match(guide, /overflow-auto/); assert.match(guide, /data-connection-copy/); assert.match(guide, /onAccountScopeChange\(close\)/);
+  assert.equal((page.match(/data-open-connection/g) ?? []).length, 2); assert.match(page, /openGuide\(row\)/);
+  assert.equal((page.match(/<SelfModelNames/g) ?? []).length, 2);
+  assert.match(guide, /<DialogTitle>/); assert.match(guide, /<RadioGroup /); assert.match(guide, /orientation="horizontal"/);
+  assert.doesNotMatch(guide, /<Select|<Tabs|data-connection-install|data-connection-run|selfConnection\.asOf/);
+  assert.match(guide, /overflow-y-auto/); assert.match(guide, /data-connection-copy/); assert.match(guide, /onAccountScopeChange\(close\)/);
   assert.doesNotMatch(guide, /v-html|eval\(|new Function|fetch\(/); assert.match(guide, /origin: \(\) => window.location.origin/);
   assert.doesNotMatch(guide, /setInterval|setTimeout|visibilitychange/);
-  assert.match(guide, /data-connection-refresh/);
+  assert.doesNotMatch(guide, /data-connection-refresh|common\.refresh/);
 });
 
 

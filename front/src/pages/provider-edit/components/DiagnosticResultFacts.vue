@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatSeconds } from "@/utils/exactAmounts";
 import { computed } from "vue";
 import { RouterLink } from "vue-router";
 import { useI18n } from "vue-i18n";
@@ -36,7 +37,7 @@ const cost = computed(() => {
       <div><dt class="text-gray-500">{{ t(`${key}.cost`) }}</dt><dd class="break-words font-mono">{{ cost }}</dd></div>
       <div v-if="facts.inputTokens !== null"><dt class="text-gray-500">{{ t(`${key}.inputTokens`) }}</dt><dd>{{ facts.inputTokens }}</dd></div>
       <div v-if="facts.outputTokens !== null"><dt class="text-gray-500">{{ t(`${key}.outputTokens`) }}</dt><dd>{{ facts.outputTokens }}</dd></div>
-      <div v-if="facts.elapsedMs !== null"><dt class="text-gray-500">{{ t(`${key}.elapsed`) }}</dt><dd>{{ facts.elapsedMs }} ms</dd></div>
+      <div v-if="facts.elapsedMs !== null"><dt class="text-gray-500">{{ t(`${key}.elapsed`) }}</dt><dd>{{ formatSeconds(Math.round(facts.elapsedMs)) }} s</dd></div>
     </dl>
     <p v-if="facts.receipt === 'UNKNOWN'" class="text-xs text-gray-600">{{ t(`${key}.unknownReceiptMeaning`) }}</p>
     <div v-if="facts.requestIds.length" class="flex flex-wrap gap-2">

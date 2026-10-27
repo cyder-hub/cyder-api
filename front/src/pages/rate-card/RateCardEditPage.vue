@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -199,7 +200,7 @@ onBeforeRouteLeave(
         <Loader2 class="animate-spin" /></div
     ></template>
     <template v-if="detail">
-      <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+      <section class="border-b border-gray-100 pb-5">
         <div
           class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
         >
@@ -228,7 +229,7 @@ onBeforeRouteLeave(
 
       <section
         data-rate-card-current
-        class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5"
+        class="space-y-4 border-b border-gray-100 pb-5"
       >
         <div
           class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
@@ -237,9 +238,7 @@ onBeforeRouteLeave(
             <h2 class="text-base font-semibold text-gray-900">
               {{ $t("rateCardEditPage.timeline.currentTitle") }}
             </h2>
-            <p class="mt-1 text-sm text-gray-500">
-              {{ $t("rateCardEditPage.timeline.currentHint") }}
-            </p>
+            <HelpHint :label="$t('common.details')" :content="$t('rateCardEditPage.timeline.currentHint')" />
           </div>
           <Button
             v-if="lifecycle?.currentVersion && lifecycle.canCreateVersion"

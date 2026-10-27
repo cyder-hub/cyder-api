@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { useAppI18n } from "@/i18n";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
@@ -197,7 +198,7 @@ onBeforeUnmount(() => { disposed = true; controller?.abort(); editing.value = nu
     <div class="space-y-5">
       <div class="border-b border-gray-100 pb-4 text-sm">
         <p class="font-medium text-gray-900">{{ t("userGroups.currentDefault") }}: {{ defaultName }}</p>
-        <p class="mt-1 text-xs text-gray-500">{{ t("userGroups.defaultHelp") }}</p>
+        <HelpHint :label="$t('common.details')" :content="t('userGroups.defaultHelp')" />
       </div>
       <p v-if="data.total === 0" class="py-10 text-center text-sm text-gray-500">{{ t("userGroups.empty") }}</p>
       <div v-for="group in data.groups" :key="group.id" class="flex flex-col gap-3 border-b border-gray-100 pb-4 sm:flex-row sm:items-center sm:justify-between">

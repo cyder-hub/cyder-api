@@ -521,10 +521,12 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     assert!(options.items.iter().any(|item| item.kind == "PHYSICAL"
         && item.name == "retained-physical"
         && item.provider_name.as_deref() == Some("Read Provider")
+        && item.provider_id == Some(1)
         && item.id == 20));
     assert!(options.items.iter().any(|item| item.kind == "LOGICAL"
         && item.name == "old-logical-public"
         && item.provider_name.is_none()
+        && item.provider_id.is_none()
         && item.id == 40));
     assert!(
         !options
@@ -583,6 +585,17 @@ async fn assert_user_request_reads(database: &TestDatabase) {
     .unwrap();
     assert_eq!(searched.total, 1);
     assert_eq!(searched.items[0].kind, "LOGICAL");
+    let provider_search = RequestQueryRepositoryV22::user_filter_options(
+        &runtime,
+        a.user_id,
+        "Read Provider".into(),
+        20,
+        0,
+    )
+    .await
+    .unwrap();
+    assert_eq!(provider_search.total, 1);
+    assert_eq!(provider_search.items[0].provider_id, Some(1));
     assert_eq!(
         RequestQueryRepositoryV22::user_filter_options(&runtime, b.user_id, String::new(), 20, 0)
             .await
@@ -735,12 +748,18 @@ async fn assert_user_request_reads(database: &TestDatabase) {
             end_ms: 180_000,
         },
     ];
-    let a_home =
-        StatisticsRepository::personal_facts_home(&runtime, a.user_id, 0, 180_000, buckets.clone())
-            .await
-            .unwrap();
+    let a_home = StatisticsRepository::personal_facts_home(
+        &runtime,
+        a.user_id,
+        0,
+        180_000,
+        buckets.clone(),
+        None,
+    )
+    .await
+    .unwrap();
     let b_home =
-        StatisticsRepository::personal_facts_home(&runtime, b.user_id, 0, 180_000, buckets)
+        StatisticsRepository::personal_facts_home(&runtime, b.user_id, 0, 180_000, buckets, None)
             .await
             .unwrap();
     assert_eq!(a_home.lifetime.requests.total_count().unwrap(), 2);
@@ -763,6 +782,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
             start_ms: 86_400_000,
             end_ms: 86_580_000,
         }],
+        None,
     )
     .await
     .unwrap();
@@ -779,6 +799,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
                 start_ms: 0,
                 end_ms: 180_000
             }],
+            None,
         )
         .await
         .is_err()
@@ -792,6 +813,7 @@ async fn assert_user_request_reads(database: &TestDatabase) {
             start_ms: 0,
             end_ms: 180_000,
         }],
+        None,
     )
     .await
     .unwrap();

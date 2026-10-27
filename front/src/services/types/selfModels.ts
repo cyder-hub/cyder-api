@@ -49,11 +49,15 @@ export interface SelfScenePrice {
   rate_card_version_id: number | null;
   rate_card_effective_from: number | null;
   schedule_version_id: number | null;
+  schedule_name: string | null;
+  schedule_description: string | null;
   selected_profile: string | null;
   adjustment_factor_ppm: number | null;
   valid_until: number | null;
   tier_basis: UsageQuantityKey | null;
   bands: Array<{ min_basis_quantity: string; items: SelfPriceItem[] }>;
+  profiles: Array<{ kind: "STANDARD" | "PERIODIC_DEFAULT" | "PERIODIC_ALTERNATE"; tier_basis: UsageQuantityKey | null; bands: SelfScenePrice["bands"] }>;
+  calendar: import("@/pages/pricing-schedule/composables/scheduleEditor").SchedulePayload | null;
 }
 
 export interface SelfModelPrices {

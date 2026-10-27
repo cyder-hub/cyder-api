@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { RouteName } from "@/router/route-names";
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -192,15 +193,13 @@ onMounted(() => {
 
 <template>
   <section
-    class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5"
+    class="space-y-4 border-b border-gray-100 pb-5"
   >
     <div>
       <h2 class="text-base font-semibold text-gray-900">
         {{ $t("rateCardV2.modelBillingTitle") }}
       </h2>
-      <p class="mt-1 text-sm text-gray-500">
-        {{ $t("rateCardV2.modelBillingHint") }}
-      </p>
+      <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.modelBillingHint')" />
     </div>
     <p
       v-if="!scenes.length"
@@ -250,7 +249,7 @@ onMounted(() => {
           <div class="flex items-start justify-between gap-3">
             <div class="space-y-1">
               <Label :for="`wallet-${scene}`">{{ $t("rateCardV2.walletDebit") }}</Label>
-              <p class="text-xs leading-5 text-gray-500">{{ $t("rateCardV2.walletDebitHint") }}</p>
+              <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.walletDebitHint')" />
             </div>
             <Switch
               :id="`wallet-${scene}`"
@@ -261,7 +260,7 @@ onMounted(() => {
           <div class="flex items-start justify-between gap-3 border-t border-gray-100 pt-3">
             <div class="space-y-1">
               <Label :for="`cost-${scene}`">{{ $t("rateCardV2.includeCost") }}</Label>
-              <p class="text-xs leading-5 text-gray-500">{{ $t("rateCardV2.includeCostHint") }}</p>
+              <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.includeCostHint')" />
             </div>
             <Switch
               :id="`cost-${scene}`"

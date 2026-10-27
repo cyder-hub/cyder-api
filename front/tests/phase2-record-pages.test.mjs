@@ -8,6 +8,7 @@ import * as vue from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { useRecordList } from "../src/pages/record/composables/useRecordList.ts";
 import * as usage from "../src/pages/record/composables/recordUsageCost.ts";
+import * as selfBilling from "../src/pages/account-record/billingPresentation.ts";
 import { calculateRecordTokensPerSecond as speed, calculateRecordCacheRate as cache, buildRecordTimingMetrics as timing, buildRecordUsageMetrics } from "../src/pages/record/composables/recordListPresentation.ts";
 import { DEFAULT_RECORD_FILTERS, buildRecordListParams, parseRecordRouteState, mergeRecordFiltersIntoQuery, validRecordMoneyFilters } from "../src/pages/record/composables/useRecordQuery.ts";
 import { buildRecordListQuery } from "../src/services/query.ts";
@@ -72,15 +73,18 @@ test("saved usage pagination bounds rendered rows and resets when the selected r
   props.owner = { usage: [] }; await vue.nextTick(); assert.equal(view.page.value, 1); assert.equal(view.visibleRows.value.length, 0);
 });
 
-test("personal billing renders only safe owners and hides non-wallet price columns", async () => {
+test("personal billing renders only safe owners with missing prices kept unavailable", async () => {
   const billing = vue.reactive({ usage: [], images: [], pricing: null, request_charge: null, tool: null });
-  const module = await component("pages/account-record/WalletPricingComponents.vue", { vue, "@/i18n": { useAppI18n: () => i18n } });
+  const module = await component("pages/account-record/WalletPricingComponents.vue", { vue, "vue-i18n": { useI18n: () => i18n }, "./billingPresentation": selfBilling });
   const view = module.setup({ billing }, { expose() {} });
   assert.equal(view.owners.value.length, 1); assert.equal(view.owners.value[0].value.pricing, null);
   billing.tool = { usage: [], images: [], pricing: { wallet_amount_picos: "0", wallet_currency: "USD", wallet_settlement_status: "UNSETTLED" } };
   assert.equal(view.owners.value.length, 2); assert.equal(view.owners.value[1].charge, null);
   const source = await read("src/pages/account-record/WalletPricingComponents.vue");
-  assert.match(source, /:show-prices="owner.value.pricing !== null"/);
+  assert.equal(view.unitPrice("2.00"), "2");
+  assert.equal(view.unitPrice(null), "/");
+  assert.doesNotMatch(source, /noSavedPrice|rateCardV2.perTokens/);
+  assert.match(source, /hasPricingAdjustment\(owner.value.pricing\)/);
   assert.doesNotMatch(source, /cost_amount|cost_status|rate_card_version_id|billing_profile_version_id|fx_rate_fact_id|api\/admin|fetch\(/);
 });
 
@@ -96,7 +100,7 @@ test("retained22 and current23 details share the exact HTTP golden saved-price s
     const amounts = usage.savedOwnerSubtotals(golden.billing, "RATED", golden.billing.request_charge);
     assert.deepEqual(amounts, golden.pricing);
     const view = requestFinancialPresentation({ ...golden, wallet_currency_code: "USD", pricing_usd_amount_picos: "10", cost_usd_amount_picos: "10", wallet_usd_amount_picos: "0", pricing_status: "RATED", cost_status: "RATED", wallet_settlement_status: "NOT_REQUIRED" });
-    assert.equal(view.valuation.amount, "USD 0.00000000001"); assert.equal(view.cost.amount, view.valuation.amount); assert.equal(view.wallet.amount, "USD 0.00");
+    assert.equal(view.valuation.amount, "USD 0.00000000001"); assert.equal(view.cost.amount, view.valuation.amount); assert.equal(view.wallet.amount, "USD 0");
   }
   const rust = await read("../server/tests/database_refactor_phase2_http/records.rs");
   assert.match(rust, /include_str!\([\s\S]*phase3-record-detail.json/);

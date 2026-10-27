@@ -49,10 +49,10 @@ test("unknown console envelopes never classify messages or manufacture historica
   assert.equal(selfQueryReason({ response: { status: 404, data: { code: 1427 } } }), "TIMEOUT");
 });
 
-test("error navigation is fixed to self Keys, models and credit pages", () => {
+test("error navigation is fixed to self Keys, models and account home", () => {
   assert.equal(selfErrorDestination("CHECK_KEYS"), RouteName.SelfKeys);
   assert.equal(selfErrorDestination("VIEW_MODELS"), RouteName.SelfModels);
-  assert.equal(selfErrorDestination("VIEW_CREDIT"), RouteName.SelfCredit);
+  assert.equal(selfErrorDestination("VIEW_CREDIT"), RouteName.Account);
   for (const value of ["CHECK_REQUEST", "WAIT_AND_RETRY", "CONTACT_ADMIN", "ROTATE_KEY", "EXECUTE_PROXY", "Provider", "https://private.invalid"]) assert.equal(selfErrorDestination(value), null);
 });
 

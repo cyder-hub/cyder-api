@@ -44,7 +44,7 @@ const capabilities = computed(() =>
 <template>
   <section
     data-rate-card-version-timeline
-    class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5"
+    class="space-y-4 border-b border-gray-100 pb-5"
   >
     <div>
       <h2 class="text-base font-semibold text-gray-900">

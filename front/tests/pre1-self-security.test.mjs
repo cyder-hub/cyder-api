@@ -176,7 +176,7 @@ test("closing or unmounting during setup or confirmation prevents late secrets a
 test("personal and management surfaces mount one shared security component without granting ordinary users management", async () => {
   const read = (path) => readFile(new URL(`../src/${path}`, import.meta.url), "utf8");
   const [account, settings, password, auth, login] = await Promise.all([read("pages/account/AccountPage.vue"), read("pages/settings/SettingsPage.vue"), read("components/account/ChangePasswordDialog.vue"), read("services/auth.ts"), read("pages/login/LoginPage.vue")]);
-  assert.match(account, /<SecurityPage \/>/); assert.match(settings, /<SecurityPage v-if="mayPerformUserOperation\(auth.subject, 'SELF_TOTP'\)"/);
+  assert.match(account, /<SecurityPage embedded \/>/); assert.match(settings, /<SecurityPage v-if="mayPerformUserOperation\(auth.subject, 'SELF_TOTP'\)"/);
   assert.doesNotMatch(account, /\/api\/admin|ManagerReauthDialog/);
   assert.doesNotMatch(password, /role === "admin"|: "disabled"/);
   assert.match(auth, /assertAccountGeneration\(generation\);[\s\S]*return action\(approval_ticket\)/);

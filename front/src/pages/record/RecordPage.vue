@@ -1,6 +1,6 @@
 <template>
-  <div class="app-page app-page--fill flex h-full min-h-0 flex-col overflow-hidden">
-    <div ref="listScrollElement" class="app-page-shell app-page-shell--fill min-h-0 flex-1 overflow-y-auto" data-record-scroll-root @scroll.passive="rememberScroll">
+  <div ref="pageElement" class="app-page">
+    <div class="app-page-shell" data-record-scroll-root>
       <div class="app-section app-section--fill min-h-full gap-4 sm:gap-6">
         <PageHeader :title="t('recordPage.title')" />
         <Button v-if="statisticsBacklink" as-child variant="outline" class="self-start" data-statistics-backlink><RouterLink :to="{name:RouteName.UsageStatistics,query:statisticsBacklink}">{{ t('operationsStatistics.backToStatistics') }}</RouterLink></Button>
@@ -143,6 +143,7 @@ const statisticsBacklink=computed(()=>statisticsBacklinkQuery(route.query.statis
 const recordHistoryScope=computed(()=>buildOperationsHistoryScope(parseRecordRouteState(route.query).filters));
 const authStore = useAuthStore();
 const listScrollElement = ref<HTMLElement | null>(null);
+const pageElement = ref<HTMLElement | null>(null);
 const advancedFiltersOpen = ref(false);
 const selectedRequestId = ref("");
 const activeRecordTab = ref<RecordTab>("overview");
@@ -440,6 +441,8 @@ watch([selectedRequestId, activeRecordTab, () => detail.record.value?.operation]
 });
 
 onMounted(async () => {
+  listScrollElement.value = pageElement.value?.closest<HTMLElement>("[data-page-scroll-root]") ?? null;
+  listScrollElement.value?.addEventListener("scroll", rememberScroll, { passive: true });
   void loadFilterOptions();
   await normalizeRoute();
   if (disposed) return;
@@ -449,6 +452,7 @@ onMounted(async () => {
   await restoreScroll();
 });
 onBeforeUnmount(() => {
+  listScrollElement.value?.removeEventListener("scroll", rememberScroll);
   disposed = true;
   detail.dispose();
   diagnostics.dispose();

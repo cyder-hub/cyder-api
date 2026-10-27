@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed } from "vue";
 import { Plus, Trash2 } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
@@ -136,7 +137,7 @@ function setDefaultAmount(
       </div>
     </fieldset>
 
-    <div class="hidden overflow-hidden rounded-lg border border-gray-200 md:block">
+    <div class="hidden overflow-hidden border border-gray-200 md:block">
       <Table class="text-xs">
         <TableHeader>
           <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
@@ -456,9 +457,7 @@ function setDefaultAmount(
         />
         <span>
           <span class="font-medium">{{ $t("rateCardV2.unmatchedDefault") }}</span>
-          <span class="mt-1 block text-xs text-gray-500">
-            {{ $t("rateCardV2.unmatchedDefaultHint") }}
-          </span>
+          <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.unmatchedDefaultHint')" />
         </span>
       </label>
       <Button

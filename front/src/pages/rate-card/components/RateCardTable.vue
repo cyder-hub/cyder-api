@@ -28,7 +28,7 @@ function effectiveFrom(card: RateCardDetail): string {
 </script>
 <template>
   <div
-    class="app-table-region overflow-hidden rounded-xl border border-gray-200 bg-white"
+    class="app-table-region overflow-hidden border border-gray-200 bg-white"
   >
     <Table scroll
       ><TableHeader sticky

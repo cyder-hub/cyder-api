@@ -15,6 +15,8 @@ use cyder_domain::credit::{cycle_containing, next_cycle, v2::*};
 use std::sync::Arc;
 
 pub struct UserSelfCreditRepository;
+mod changes;
+pub use changes::{UserSelfCreditChange, UserSelfCreditChangesPage};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UserSelfCreditSummary {
     pub currency: AccountCurrency,

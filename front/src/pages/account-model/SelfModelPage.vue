@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { createInitialRead } from "@/services/initialRead";
-import { Loader2,RefreshCw } from "lucide-vue-next";
 import SelfErrorNotice from "@/components/account/SelfErrorNotice.vue";
 import { selfQueryReason } from "@/services/selfErrors";
 import type { SelfQueryReason } from "@/services/types/selfErrors";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { Grid2X2, List, X } from "lucide-vue-next";
 import { useAuthStore } from "@/store/authStore";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useAppI18n } from "@/i18n";
 import { accountVerificationState, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
@@ -19,7 +21,8 @@ import { listSelfModels } from "@/services/selfModels";
 import type { SelfModelPage, SelfModelRow } from "@/services/types/selfModels";
 import { toastController } from "@/services/uiFeedback";
 import { copyText } from "@/utils/clipboard";
-import { accountViewPreferenceKey, callableNames } from "./modelState";
+import { accountViewPreferenceKey, callableNames, hasPriceDetails } from "./modelState";
+import SelfModelNames from "./SelfModelNames.vue";
 import SelfPricePopover from "./SelfPricePopover.vue";
 import SelfConnectionGuide from "./SelfConnectionGuide.vue";
 
@@ -40,13 +43,18 @@ const failureReason = ref<SelfQueryReason>("UNAVAILABLE");
 const failed = ref(false);
 const priceEpoch = ref(0);
 const connectionGuide = ref<InstanceType<typeof SelfConnectionGuide> | null>(null);
-function openGuide(row: SelfModelRow, name: string): void { void connectionGuide.value?.open(names(row), name); }
+function openGuide(row: SelfModelRow): void {
+  const entries = names(row);
+  if (entries[0]) void connectionGuide.value?.open(entries, entries[0].name);
+}
 let controller: AbortController | null = null;
 let readSignature = "";
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 const hasFilters = computed(() => Boolean(search.value || providerIds.value.length || billing.value !== "ALL" || onlyLogical.value));
 function viewKey(): string | null { return auth.subject ? accountViewPreferenceKey(auth.subject.user_id) : null; }
-function setMode(next: "cards" | "table"): void {
+function setMode(next: unknown): void {
+  if (next !== "cards" && next !== "table") return;
   mode.value = next;
   const key = viewKey();
   if (key) try { localStorage.setItem(key, next); } catch { /* Browser storage may be unavailable. */ }
@@ -86,7 +94,20 @@ async function load(): Promise<void> {
   }
 }
 function filterChanged(): void { connectionGuide.value?.close(); page.value = 1; catalog.value = null; priceEpoch.value += 1; void load(); }
-function applySearch(): void { search.value = searchDraft.value.trim(); filterChanged(); }
+function cancelSearch(): void { if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; } }
+function applySearch(): void {
+  cancelSearch();
+  const next = searchDraft.value.trim();
+  if (next === search.value) return;
+  search.value = next;
+  filterChanged();
+}
+function scheduleSearch(value: string | number): void {
+  searchDraft.value = String(value);
+  cancelSearch();
+  if (searchDraft.value.trim() !== search.value) searchTimer = setTimeout(applySearch, 300);
+}
+function clearSearch(): void { searchDraft.value = ""; applySearch(); }
 function chooseBilling(value: string): void { billing.value = value as typeof billing.value; filterChanged(); }
 function toggleProvider(id: number, checked: boolean): void {
   providerIds.value = checked ? [...providerIds.value, id] : providerIds.value.filter((value) => value !== id);
@@ -94,6 +115,7 @@ function toggleProvider(id: number, checked: boolean): void {
 }
 function toggleLogical(checked: boolean): void { onlyLogical.value = checked; filterChanged(); }
 function reset(): void {
+  cancelSearch();
   search.value = ""; searchDraft.value = ""; providerIds.value = []; billing.value = "ALL"; onlyLogical.value = false;
   filterChanged();
 }
@@ -103,6 +125,7 @@ async function copyName(name: string): Promise<void> {
   else toastController.error(t("selfModels.copyFailed"));
 }
 function clearScope(): void {
+  cancelSearch();
   failed.value = false; failureReason.value = "UNAVAILABLE";
   connectionGuide.value?.close();
   controller?.abort(); catalog.value = null; providers.value = []; priceEpoch.value += 1;
@@ -110,7 +133,7 @@ function clearScope(): void {
 }
 const stopScope = onAccountScopeChange(clearScope);
 const initialRead=createInitialRead(load,()=>accountVerificationState().pending);
-const stopVerification = onAccountVerificationChange((state) => { if (state.pending) {controller?.abort();controller=null;loading.value=false;connectionGuide.value?.close();priceEpoch.value++;} else initialRead(); });
+const stopVerification = onAccountVerificationChange((state) => { if (state.pending) {cancelSearch();controller?.abort();controller=null;loading.value=false;connectionGuide.value?.close();priceEpoch.value++;} else initialRead(); });
 onMounted(() => {
   const key = viewKey();
   if (key) try { mode.value = localStorage.getItem(key) === "table" ? "table" : "cards"; } catch { mode.value = "cards"; }
@@ -122,25 +145,77 @@ function names(row: SelfModelRow): ReturnType<typeof callableNames> { return cal
 </script>
 
 <template>
-  <div class="app-page"><div class="app-page-shell space-y-4" data-self-models>
-    <div class="flex flex-wrap items-end gap-3 border-b border-gray-100 pb-4">
-      <Button variant="outline" size="sm" :disabled="loading" @click="load"><Loader2 v-if="loading" class="animate-spin" /><RefreshCw v-else />{{t('common.refresh')}}</Button>
-      <div class="min-w-44 flex-1 sm:max-w-72"><label for="self-model-search" class="mb-1 block text-xs text-gray-500">{{ t("selfModels.search") }}</label><Input id="self-model-search" v-model="searchDraft" maxlength="100" :placeholder="t('selfModels.searchPlaceholder')" @keydown.enter="applySearch" /></div>
-      <Button variant="outline" size="sm" @click="applySearch">{{ t("selfModels.search") }}</Button>
-      <Popover><PopoverTrigger as-child><Button variant="outline" size="sm">{{ t("selfModels.providers", { count: providerIds.length }) }}</Button></PopoverTrigger><PopoverContent class="max-h-72 w-64 space-y-2 overflow-y-auto"><label v-for="provider in providers" :key="provider.id" class="flex cursor-pointer items-center gap-2 text-sm"><Checkbox :model-value="providerIds.includes(provider.id)" @update:model-value="toggleProvider(provider.id, Boolean($event))" /><span class="min-w-0 break-words">{{ provider.name }}</span></label><p v-if="!providers.length" class="text-xs text-gray-500">{{ t("selfModels.noProviders") }}</p></PopoverContent></Popover>
-      <div class="w-36"><Select :model-value="billing" @update:model-value="chooseBilling(String($event))"><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ALL">{{ t("selfModels.allBilling") }}</SelectItem><SelectItem value="FREE">{{ t("selfModels.free") }}</SelectItem><SelectItem value="PAID">{{ t("selfModels.paid") }}</SelectItem></SelectContent></Select></div>
+  <div class="app-page"><div class="app-page-shell" data-self-models>
+    <div class="flex flex-wrap items-center gap-3 border-b pb-4" data-model-filters>
+      <Popover>
+        <PopoverTrigger as-child><Button variant="outline" class="h-9">{{ t("selfModels.providers", { count: providerIds.length }) }}</Button></PopoverTrigger>
+        <PopoverContent class="flex max-h-72 w-64 flex-col gap-2 overflow-y-auto" align="start">
+          <label v-for="provider in providers" :key="provider.id" class="flex cursor-pointer items-center gap-2 text-sm"><Checkbox :model-value="providerIds.includes(provider.id)" @update:model-value="toggleProvider(provider.id, Boolean($event))" /><span class="min-w-0 break-words">{{ provider.name }}</span></label>
+          <p v-if="!providers.length" class="text-xs text-muted-foreground">{{ t("selfModels.noProviders") }}</p>
+        </PopoverContent>
+      </Popover>
+      <Select :model-value="billing" @update:model-value="chooseBilling(String($event))">
+        <SelectTrigger class="h-9 w-36" :aria-label="t('selfModels.billing')"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectGroup><SelectItem value="ALL">{{ t("selfModels.allBilling") }}</SelectItem><SelectItem value="FREE">{{ t("selfModels.free") }}</SelectItem><SelectItem value="PAID">{{ t("selfModels.paid") }}</SelectItem></SelectGroup></SelectContent>
+      </Select>
       <label class="flex cursor-pointer items-center gap-2 text-sm"><Checkbox :model-value="onlyLogical" @update:model-value="toggleLogical(Boolean($event))" />{{ t("selfModels.onlyLogical") }}</label>
-      <Button variant="ghost" size="sm" :disabled="!hasFilters" @click="reset">{{ t("selfModels.reset") }}</Button>
-      <div class="ml-auto flex gap-1"><Button size="sm" :variant="mode === 'cards' ? 'secondary' : 'ghost'" @click="setMode('cards')">{{ t("selfModels.cards") }}</Button><Button size="sm" :variant="mode === 'table' ? 'secondary' : 'ghost'" @click="setMode('table')">{{ t("selfModels.table") }}</Button></div>
+      <div class="relative min-w-48 flex-1 sm:ml-auto sm:max-w-80">
+        <Input id="self-model-search" :model-value="searchDraft" maxlength="100" class="h-9 pr-9" :aria-label="t('selfModels.search')" :placeholder="t('selfModels.searchPlaceholder')" @update:model-value="scheduleSearch" @keydown.enter="applySearch" />
+        <Button v-if="searchDraft" variant="ghost" size="icon" class="absolute right-0.5 top-0.5 size-8 text-muted-foreground" :aria-label="t('common.clear')" @click="clearSearch"><X class="size-3.5" /></Button>
+      </div>
+      <Button variant="ghost" size="sm" :disabled="!hasFilters && !searchDraft" @click="reset">{{ t("selfModels.reset") }}</Button>
+      <ToggleGroup type="single" :model-value="mode" variant="outline" size="sm" @update:model-value="setMode">
+        <ToggleGroupItem value="cards" :aria-label="t('selfModels.cards')" class="size-9 px-0"><Grid2X2 class="size-4" /></ToggleGroupItem>
+        <ToggleGroupItem value="table" :aria-label="t('selfModels.table')" class="size-9 px-0"><List class="size-4" /></ToggleGroupItem>
+      </ToggleGroup>
     </div>
     <SelfErrorNotice v-if="failed" context="query" :reason="failureReason" :title="t('selfModels.loadFailed')" retry-read @retry="load" />
-    <p v-if="loading" role="status" class="py-8 text-center text-sm text-gray-500">{{ t("common.loading") }}</p>
+    <p v-if="loading" role="status" class="py-8 text-center text-sm text-muted-foreground">{{ t("common.loading") }}</p>
     <template v-else-if="catalog">
-      <p v-if="catalog.total === 0" class="py-12 text-center text-sm text-gray-500">{{ t("selfModels.empty") }}</p>
+      <p v-if="catalog.total === 0" class="py-12 text-center text-sm text-muted-foreground">{{ t("selfModels.empty") }}</p>
       <template v-else>
-        <div v-if="mode === 'cards'" class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3"><article v-for="row in catalog.items" :key="row.model_id" class="min-w-0 rounded-lg border border-gray-200 bg-white p-4"><div class="flex flex-wrap items-start justify-between gap-2"><div class="min-w-0"><p class="text-xs text-gray-500">{{ row.provider_name }}</p><h2 class="mt-1 break-words text-sm font-semibold">{{ row.model_name }}</h2></div><Badge :variant="row.billing === 'PAID' ? 'secondary' : 'outline'">{{ t(row.billing === 'PAID' ? 'selfModels.paid' : row.billing === 'FREE' ? 'selfModels.free' : 'selfModels.unknown') }}</Badge></div><div class="mt-3 flex flex-wrap gap-1"><Badge v-for="scene in row.scenes" :key="scene.scene" variant="outline">{{ t(`modelCapabilities.items.${scene.scene}.label`) }} · {{ t(`selfModels.priceStatus.${scene.status}`) }}</Badge></div><div class="mt-3 space-y-2"><div v-for="entry in names(row).slice(0, 3)" :key="`${entry.kind}:${entry.name}`" class="flex min-w-0 items-center justify-between gap-2 text-xs"><span class="min-w-0 break-all font-mono">{{ entry.name }}</span><Button variant="ghost" size="sm" class="shrink-0" @click="copyName(entry.name)">{{ t("selfModels.copy") }}</Button><Button variant="outline" size="sm" class="shrink-0" @click="openGuide(row, entry.name)" data-open-connection>{{ t("selfConnection.open") }}</Button></div><Popover v-if="names(row).length > 3"><PopoverTrigger as-child><Button variant="ghost" size="sm">{{ t("selfModels.moreNames", { count: names(row).length - 3 }) }}</Button></PopoverTrigger><PopoverContent class="max-h-64 w-[min(20rem,calc(100vw-2rem))] space-y-2 overflow-y-auto"><div v-for="entry in names(row).slice(3)" :key="`${entry.kind}:${entry.name}`" class="flex items-center justify-between gap-2 text-xs"><span class="min-w-0 break-all font-mono">{{ entry.name }}</span><Button variant="ghost" size="sm" class="shrink-0" @click="copyName(entry.name)">{{ t("selfModels.copy") }}</Button><Button variant="outline" size="sm" class="shrink-0" @click="openGuide(row, entry.name)" data-open-connection>{{ t("selfConnection.open") }}</Button></div></PopoverContent></Popover><p v-if="!names(row).length" class="text-xs text-gray-500">{{ t("selfModels.noCallableNames") }}</p></div><div class="mt-4 border-t border-gray-100 pt-3"><SelfPricePopover :key="`${row.model_id}:${catalog.access_state_id}:${priceEpoch}`" :model-id="row.model_id" :access-state-id="catalog.access_state_id" @stale="load" /></div></article></div>
-        <div v-else class="app-table-region"><Table scroll><TableHeader><TableRow><TableHead>{{ t("selfModels.provider") }}</TableHead><TableHead>{{ t("selfModels.model") }}</TableHead><TableHead>{{ t("selfModels.billing") }}</TableHead><TableHead>{{ t("selfModels.callNames") }}</TableHead><TableHead>{{ t("selfModels.price") }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="row in catalog.items" :key="row.model_id"><TableCell class="max-w-40 break-words">{{ row.provider_name }}</TableCell><TableCell class="max-w-48 break-words font-medium">{{ row.model_name }}</TableCell><TableCell><Badge :variant="row.billing === 'PAID' ? 'secondary' : 'outline'">{{ t(row.billing === 'PAID' ? 'selfModels.paid' : row.billing === 'FREE' ? 'selfModels.free' : 'selfModels.unknown') }}</Badge></TableCell><TableCell class="min-w-48 max-w-80"><div class="space-y-1"><div v-for="entry in names(row).slice(0, 2)" :key="`${entry.kind}:${entry.name}`" class="flex items-center justify-between gap-2"><span class="min-w-0 break-all font-mono text-xs">{{ entry.name }}</span><Button variant="ghost" size="sm" @click="copyName(entry.name)">{{ t("selfModels.copy") }}</Button><Button variant="outline" size="sm" class="shrink-0" @click="openGuide(row, entry.name)" data-open-connection>{{ t("selfConnection.open") }}</Button></div><Popover v-if="names(row).length > 2"><PopoverTrigger as-child><Button variant="ghost" size="sm">{{ t("selfModels.moreNames", { count: names(row).length - 2 }) }}</Button></PopoverTrigger><PopoverContent class="max-h-64 w-72 space-y-2 overflow-y-auto"><div v-for="entry in names(row).slice(2)" :key="`${entry.kind}:${entry.name}`" class="flex items-center justify-between gap-2"><span class="min-w-0 break-all font-mono text-xs">{{ entry.name }}</span><Button variant="ghost" size="sm" @click="copyName(entry.name)">{{ t("selfModels.copy") }}</Button><Button variant="outline" size="sm" class="shrink-0" @click="openGuide(row, entry.name)" data-open-connection>{{ t("selfConnection.open") }}</Button></div></PopoverContent></Popover></div></TableCell><TableCell><SelfPricePopover :key="`${row.model_id}:${catalog.access_state_id}:${priceEpoch}`" :model-id="row.model_id" :access-state-id="catalog.access_state_id" @stale="load" /></TableCell></TableRow></TableBody></Table></div>
-        <div class="flex items-center justify-between gap-3 border-t border-gray-100 pt-3 text-sm"><span class="text-gray-500">{{ t("selfModels.pageCount", { page, total: catalog.total }) }}</span><div class="flex gap-2"><Button variant="outline" size="sm" :disabled="page <= 1" @click="changePage(page - 1)">{{ t("selfModels.previous") }}</Button><Button variant="outline" size="sm" :disabled="page * PAGE_SIZE >= catalog.total" @click="changePage(page + 1)">{{ t("selfModels.next") }}</Button></div></div>
+        <div v-if="mode === 'cards'" class="grid auto-rows-fr grid-cols-[repeat(auto-fill,minmax(min(100%,17rem),1fr))] items-stretch gap-3">
+          <Card v-for="row in catalog.items" :key="row.model_id" class="h-full min-w-0 gap-2 rounded-lg py-3 shadow-none" data-model-card>
+            <CardHeader class="gap-2 px-3">
+              <div class="flex items-center justify-between gap-2">
+                <p class="min-w-0 truncate text-xs text-muted-foreground">{{ row.provider_name }}</p>
+                <Badge v-if="row.billing !== 'UNKNOWN'" variant="secondary" class="shrink-0 rounded-sm px-1.5 text-[11px] font-normal">{{ t(row.billing === 'FREE' ? 'selfModels.free' : 'selfModels.paid') }}</Badge>
+              </div>
+              <CardTitle class="min-w-0 text-sm leading-5">
+                <button v-if="row.direct_name && row.direct_names.includes(row.direct_name)" type="button" class="max-w-full cursor-pointer break-all text-left font-mono font-semibold decoration-foreground/40 underline-offset-4 transition-colors hover:text-foreground/70 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" :aria-label="`${t('selfModels.copy')}: ${row.direct_name}`" :data-copy-model-name="row.direct_name" data-model-name-kind="direct" @click="copyName(row.direct_name)">{{ row.direct_name }}</button>
+                <span v-else class="break-all font-mono">{{ row.model_name }}</span>
+              </CardTitle>
+            </CardHeader>
+            <CardContent v-if="names(row).some(entry => entry.name !== row.direct_name)" class="px-3">
+              <SelfModelNames :names="names(row).filter(entry => entry.name !== row.direct_name)" :limit="4" @copy="copyName" />
+            </CardContent>
+            <CardFooter class="mt-auto justify-between gap-2 px-3 pt-1">
+              <div class="flex min-w-0 flex-wrap gap-1"><Badge v-for="scene in row.scenes" :key="scene.scene" variant="outline" class="rounded-sm px-1.5 text-[10px] font-normal text-muted-foreground">{{ t(`modelCapabilities.items.${scene.scene}.label`) }}</Badge></div>
+              <div class="flex shrink-0 items-center gap-1">
+                <SelfPricePopover v-if="hasPriceDetails(row)" :key="`${row.model_id}:${catalog.access_state_id}:${priceEpoch}`" :model-id="row.model_id" :access-state-id="catalog.access_state_id" @stale="load" />
+                <Button variant="outline" size="sm" class="h-7 px-2 text-xs" :disabled="!names(row).length" @click="openGuide(row)" data-open-connection>{{ t("selfConnection.open") }}</Button>
+              </div>
+            </CardFooter>
+          </Card>
+        </div>
+        <div v-else class="app-table-region">
+          <Table scroll>
+            <TableHeader><TableRow><TableHead>{{ t("selfModels.provider") }}</TableHead><TableHead>{{ t("selfModels.model") }}</TableHead><TableHead>{{ t("selfModels.billing") }}</TableHead><TableHead class="w-[40%]">{{ t("selfModels.callNames") }}</TableHead><TableHead class="text-right">{{ t("common.actions") }}</TableHead></TableRow></TableHeader>
+            <TableBody>
+              <TableRow v-for="row in catalog.items" :key="row.model_id">
+                <TableCell class="max-w-40 break-words align-top pt-4">{{ row.provider_name }}</TableCell>
+                <TableCell class="max-w-48 break-words align-top pt-4 font-medium">{{ row.model_name }}</TableCell>
+                <TableCell class="align-top pt-4"><Badge v-if="row.billing !== 'UNKNOWN'" variant="secondary">{{ t(row.billing === 'FREE' ? 'selfModels.free' : 'selfModels.paid') }}</Badge><span v-else class="text-muted-foreground">/</span></TableCell>
+                <TableCell class="min-w-56 max-w-96 align-top"><SelfModelNames :names="names(row)" :limit="2" @copy="copyName" /></TableCell>
+                <TableCell class="align-top pt-3"><div class="flex justify-end gap-2">
+                  <SelfPricePopover v-if="hasPriceDetails(row)" :key="`${row.model_id}:${catalog.access_state_id}:${priceEpoch}`" :model-id="row.model_id" :access-state-id="catalog.access_state_id" @stale="load" />
+                  <Button variant="outline" size="sm" :disabled="!names(row).length" @click="openGuide(row)" data-open-connection>{{ t("selfConnection.open") }}</Button>
+                </div></TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+        <div class="flex items-center justify-between gap-3 border-t pt-3 text-sm"><span class="text-muted-foreground">{{ t("selfModels.pageCount", { page, total: catalog.total }) }}</span><div v-if="catalog.total > PAGE_SIZE" class="flex gap-2"><Button variant="outline" size="sm" :disabled="page <= 1" @click="changePage(page - 1)">{{ t("selfModels.previous") }}</Button><Button variant="outline" size="sm" :disabled="page * PAGE_SIZE >= catalog.total" @click="changePage(page + 1)">{{ t("selfModels.next") }}</Button></div></div>
       </template>
     </template>
     <SelfConnectionGuide ref="connectionGuide" :access-state-id="catalog?.access_state_id ?? null" @stale="load" />

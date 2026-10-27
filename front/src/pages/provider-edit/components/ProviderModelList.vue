@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+  <section class="space-y-4 border-b border-gray-100 pb-5">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <SectionHeader
         :title="$t('providerEditPage.sectionModels')"

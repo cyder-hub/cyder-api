@@ -85,7 +85,7 @@ test("quality ratios retain wide integer accuracy and never invent a zero-denomi
 
 test("comparison preserves signed exact money and refuses business changes with incomplete coverage", () => {
   const money=comparisonText({absolute:{negative:true,magnitude:"9007199254740993001"},relative:{change:{negative:true,magnitude:"1"},baseline:"3"},unavailable:null},"money","en-US");
-  assert.equal(money.absolute,"−USD 9007199.254740993001");
+  assert.equal(money.absolute,"−USD 9007199.255");
   assert.equal(money.percent,"−33.33%");
   assert.deepEqual(comparisonText({absolute:{negative:false,magnitude:'10'},relative:null,unavailable:'ZERO_BASELINE'},'count','en-US'),{absolute:'+10',percent:null,unavailable:'ZERO_BASELINE'});
   for(const reason of ["INCOMPLETE_COVERAGE","MISSING_METRIC","ZERO_BASELINE"]) {
@@ -95,8 +95,8 @@ test("comparison preserves signed exact money and refuses business changes with 
 });
 
 test("approximate quality exposes bucket bounds, overflow and low-sample evidence", () => {
-  assert.deepEqual(quantileRange({lower_ms:900,upper_ms:945,overflow:false,unstable:true,sample_count:1,rank:1},"en-US"),{text:"≈ 900–945 ms",overflow:false,unstable:true});
-  assert.deepEqual(quantileRange({lower_ms:86400001,upper_ms:null,overflow:true,unstable:false,sample_count:1000,rank:990},"en-US"),{text:"≥ 86,400,001 ms",overflow:true,unstable:false});
+  assert.deepEqual(quantileRange({lower_ms:900,upper_ms:945,overflow:false,unstable:true,sample_count:1,rank:1},"en-US"),{text:"≈ 0.9–0.945 s",overflow:false,unstable:true});
+  assert.deepEqual(quantileRange({lower_ms:86400001,upper_ms:null,overflow:true,unstable:false,sample_count:1000,rank:990},"en-US"),{text:"≥ 86400.001 s",overflow:true,unstable:false});
   assert.equal(quantileRange(null),null);
 });
 

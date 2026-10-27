@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { formatPicoAmountString } from "@/utils/exactAmounts";
+import HelpHint from "@/components/HelpHint.vue";
+import { formatAggregatePicoAmount } from "@/utils/exactAmounts";
 import { RouteName } from "@/router/route-names";
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -166,15 +167,15 @@ onMounted(async () => {
       </form>
     </template>
     <template #error="{ error: message }"><div role="alert" class="space-y-3 rounded-lg border p-5 text-sm text-red-700">{{ message }}<Button variant="outline" @click="load">{{ t("userPage.retry") }}</Button></div></template>
-    <template #empty><p class="rounded-lg border border-gray-200 p-8 text-center text-sm text-gray-500">{{ t("userPage.empty") }}</p></template>
+    <template #empty><p class="py-12 text-center text-sm text-gray-500">{{ t("userPage.empty") }}</p></template>
     <div class="space-y-3">
       <div class="hidden grid-cols-[minmax(0,1.4fr)_8rem_11rem_8rem] gap-4 border-b border-gray-200 px-3 pb-2 text-xs font-medium text-gray-500 sm:grid">
         <span>{{ t("userPage.user") }}</span><span>{{ t("userPage.status") }}</span><span>{{ t("userPage.balance") }}</span><span></span>
       </div>
-      <div v-for="user in data.items" :key="user.id" class="grid gap-3 rounded-lg border border-gray-200 p-3 sm:grid-cols-[minmax(0,1.4fr)_8rem_11rem_8rem] sm:items-center sm:gap-4">
+      <div v-for="user in data.items" :key="user.id" class="grid gap-3 border-b border-gray-100 py-4 sm:grid-cols-[minmax(0,1.4fr)_8rem_11rem_8rem] sm:items-center sm:gap-4">
         <div class="min-w-0"><div class="truncate font-medium text-gray-900">{{ user.nickname }}</div><div class="truncate text-xs text-gray-500">{{ user.username }} · {{ t(`account.${user.role}Role`) }}</div></div>
         <div class="text-sm" :class="user.is_enabled ? 'text-gray-700' : 'text-gray-400'">{{ t(user.is_enabled ? "userPage.enabled" : "userPage.disabled") }}</div>
-        <div class="text-sm tabular-nums text-gray-700">{{ formatPicoAmountString(user.wallet.available_amount_picos, user.wallet.currency_code) }}</div>
+        <div class="text-sm tabular-nums text-gray-700">{{ formatAggregatePicoAmount(user.wallet.available_amount_picos, user.wallet.currency_code) }}</div>
         <Button variant="outline" size="sm" @click="openUser(user)">{{ t("userPage.open") }}</Button>
       </div>
       <div class="flex items-center justify-between gap-3 text-sm text-gray-500"><span>{{ t("userPage.pageCount", { from: page * USER_PAGE_SIZE + 1, to: Math.min((page + 1) * USER_PAGE_SIZE, data.total), total: data.total }) }}</span>
@@ -184,7 +185,7 @@ onMounted(async () => {
     <template #modals>
       <Dialog :open="createOpen" @update:open="createOpen = $event"><DialogContent><DialogHeader><DialogTitle>{{ t("userPage.create") }}</DialogTitle></DialogHeader>
         <form id="create-user-form" class="space-y-4" @submit.prevent="submitCreate">
-          <div><Label for="new-username">{{ t("userPage.username") }}</Label><Input id="new-username" v-model="username" required maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" pattern="[a-z0-9_-]{1,64}" class="mt-1" /><p class="mt-1 text-xs text-gray-500">{{ t("userPage.usernameHelp") }}</p></div>
+          <div><Label for="new-username">{{ t("userPage.username") }}</Label><Input id="new-username" v-model="username" required maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" pattern="[a-z0-9_-]{1,64}" class="mt-1" /><HelpHint :label="$t('common.details')" :content="t('userPage.usernameHelp')" /></div>
           <div><Label for="new-nickname">{{ t("userPage.nickname") }}</Label><Input id="new-nickname" v-model="nickname" required class="mt-1" /></div>
           <div><Label for="new-currency">{{ t("userPage.currency") }}</Label><Select v-if="currency" v-model="currency"><SelectTrigger id="new-currency" class="mt-1 w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="CNY">CNY</SelectItem><SelectItem value="USD">USD</SelectItem></SelectContent></Select><p v-else class="mt-1 text-sm text-gray-600">{{ t(currencyLoading ? 'common.loading' : 'userPage.defaultCurrencyUnavailable') }}</p><Button v-if="currencyError" type="button" variant="outline" size="sm" class="mt-2" @click="loadDefaultCurrency">{{ t("userPage.retry") }}</Button></div>
           <CreditMoneyInput v-if="currency" id="new-balance" v-model="openingBalance" :label="t('userPage.openingBalance')" :currency="currency" required />

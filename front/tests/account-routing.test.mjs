@@ -41,19 +41,22 @@ test("the browser base, menu, shared shell, and personal routes keep ordinary us
   for (const child of ["statistics", "credit", "records", "models", "keys", "profile"]) {
     assert.match(router, new RegExp(`path: "${child}"`));
   }
+  assert.match(router, /path: "credit",\s*redirect: \{ name: RouteName.Account \}/);
+  assert.doesNotMatch(router, /SelfCreditPage|RouteName.SelfCredit/);
   assert.match(router, /name: RouteName.AccountProfile/);
   assert.match(router, /path: "\/admin"[\s\S]*requiresManagement: true/);
   assert.match(router, /name: RouteName.User,[\s\S]*?requiresAdmin: true/);
   assert.match(router, /mayEnterManagementRoute\(authStore\.subject, requiresManagement, to\.name\)/);
   assert.match(router, /name: RouteName.Forbidden/);
-  assert.match(menu, /mayEnterManagementRoute\(auth\.subject, true, RouteName\.Dashboard\)/);
-  assert.match(menu, /name: RouteName.Dashboard/);
+  assert.match(shell, /mayEnterManagementRoute\(auth\.subject, true, RouteName\.Dashboard\)/);
+  assert.match(shell, /name: RouteName.Dashboard/);
   assert.match(menu, /name: RouteName.AccountProfile/);
   assert.match(login, /onSuccess: \(\) => router\.replace\(\{ name: RouteName.Account \}\)/);
   assert.match(loginForm, /autocomplete="username"/);
   assert.match(account, /auth\.subject\?\.username/);
   assert.doesNotMatch(account, /\/api\/admin|listUsers|listUserKeys|getUserPlan|getTotpStatus/);
-  assert.match(shell, /id="app-page-actions"/);
+  assert.doesNotMatch(shell, /app-page-actions/);
+  assert.match(shell, /data-console-switch/);
   assert.match(shell, /<Sheet v-model:open="isMobileNavOpen">/);
   assert.match(accountLayout, /<ConsoleShell :items="selfNavItems"/);
   assert.doesNotMatch(shell + accountLayout + selfService, /\/api\/admin|ManagerReauthDialog/);

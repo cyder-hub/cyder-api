@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed } from "vue";
 import { useAppI18n } from "@/i18n";
 import { Input } from "@/components/ui/input";
@@ -44,52 +45,36 @@ function update(field: "prefix" | "suffix", value: string | number): void {
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-      <div class="flex flex-col gap-1.5">
-        <Label :for="`${idPrefix}-prefix`">{{
-          t("sensitiveContent.prefix")
-        }}</Label
-        ><Input
-          :id="`${idPrefix}-prefix`"
-          :model-value="modelValue.prefix"
+  <div class="flex flex-col gap-3">
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <div
+        v-for="field in ['prefix', 'suffix'] as const"
+        :key="field"
+        class="flex min-w-0 flex-col gap-1.5"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <Label :for="`${idPrefix}-${field}`">{{
+            t(`sensitiveContent.${field}`)
+          }}</Label
+          ><span class="text-[10px] text-muted-foreground">{{
+            t("sensitiveContent.bytes", {
+              count: utf8Bytes(modelValue[field]),
+              max: limits.affix_bytes,
+            })
+          }}</span>
+        </div>
+        <Input
+          :id="`${idPrefix}-${field}`"
+          :model-value="modelValue[field]"
           autocomplete="off"
           spellcheck="false"
           :aria-invalid="error === 'AFFIX_BYTES'"
-          @update:model-value="update('prefix', $event)"
+          class="h-8 text-xs"
+          @update:model-value="update(field, $event)"
         />
-        <p class="text-xs text-muted-foreground">
-          {{
-            t("sensitiveContent.bytes", {
-              count: utf8Bytes(modelValue.prefix),
-              max: limits.affix_bytes,
-            })
-          }}
-        </p>
-      </div>
-      <div class="flex flex-col gap-1.5">
-        <Label :for="`${idPrefix}-suffix`">{{
-          t("sensitiveContent.suffix")
-        }}</Label
-        ><Input
-          :id="`${idPrefix}-suffix`"
-          :model-value="modelValue.suffix"
-          autocomplete="off"
-          spellcheck="false"
-          :aria-invalid="error === 'AFFIX_BYTES'"
-          @update:model-value="update('suffix', $event)"
-        />
-        <p class="text-xs text-muted-foreground">
-          {{
-            t("sensitiveContent.bytes", {
-              count: utf8Bytes(modelValue.suffix),
-              max: limits.affix_bytes,
-            })
-          }}
-        </p>
       </div>
     </div>
-    <div class="flex flex-col gap-1.5">
+    <div class="flex items-center justify-between gap-3">
       <Label :for="`${idPrefix}-digest`">{{
         t("sensitiveContent.digestLength")
       }}</Label
@@ -101,7 +86,7 @@ function update(field: "prefix" | "suffix", value: string | number): void {
             digest_length: Number($event) as DigestLength,
           })
         "
-        ><SelectTrigger :id="`${idPrefix}-digest`" class="w-full"
+        ><SelectTrigger :id="`${idPrefix}-digest`" class="h-8 w-24 text-xs"
           ><SelectValue /></SelectTrigger
         ><SelectContent
           ><SelectGroup
@@ -115,14 +100,20 @@ function update(field: "prefix" | "suffix", value: string | number): void {
         ></Select
       >
     </div>
-    <p class="text-xs text-muted-foreground">
-      {{ t("sensitiveContent.affixHelp") }}
-    </p>
-    <div class="flex flex-col gap-1">
-      <p class="text-xs font-medium">
-        {{ t("sensitiveContent.markerFormat") }}
-      </p>
-      <p class="break-all font-mono text-xs" data-marker-format>
+    <div class="flex min-w-0 flex-col gap-1">
+      <div class="flex items-center gap-1 text-xs">
+        <span class="font-medium">{{ t("sensitiveContent.markerFormat") }}</span
+        ><HelpHint :label="t('sensitiveContent.hashSettings')" class="size-5"
+          ><div class="flex flex-col gap-2">
+            <p>{{ t("sensitiveContent.affixHelp") }}</p>
+            <p>{{ t("sensitiveContent.hashHelp") }}</p>
+          </div></HelpHint
+        >
+      </div>
+      <p
+        class="break-all font-mono text-xs text-muted-foreground"
+        data-marker-format
+      >
         {{ affixes[0]
         }}{{
           t("sensitiveContent.digestPlaceholder", {
@@ -131,10 +122,7 @@ function update(field: "prefix" | "suffix", value: string | number): void {
         }}{{ affixes[1] }}
       </p>
     </div>
-    <p class="text-xs text-muted-foreground">
-      {{ t("sensitiveContent.hashHelp") }}
-    </p>
-    <p v-if="error" role="alert" class="text-sm text-destructive">
+    <p v-if="error" role="alert" class="text-xs text-destructive">
       {{ t(`sensitiveContent.validation.${error}`) }}
     </p>
   </div>

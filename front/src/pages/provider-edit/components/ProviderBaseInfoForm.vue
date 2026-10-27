@@ -416,7 +416,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="space-y-5 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+  <section class="space-y-5 border-b border-gray-100 pb-5">
     <SectionHeader
       :title="editingData.id ? t('providerEditPage.sections.provider.title') : t('providerEditPage.sections.quickStart.title')"
       :help="editingData.id ? t('providerEditPage.sections.provider.description') : t('providerEditPage.sections.quickStart.description')"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { parseDate, today, getLocalTimeZone, type DateValue } from "@internationalized/date";
@@ -111,7 +112,7 @@ defineExpose({ validate, payload });
 
 <template>
   <div data-schedule-editor class="space-y-6">
-    <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+    <section class="border-b border-gray-100 pb-5">
       <h2 class="text-base font-semibold text-gray-900">{{ t("pricingScheduleEditor.details") }}</h2>
       <div class="mt-4 grid gap-4 sm:grid-cols-2">
         <div>
@@ -135,9 +136,9 @@ defineExpose({ validate, payload });
       </div>
     </section>
 
-    <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+    <section class="border-b border-gray-100 pb-5">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div><h2 class="text-base font-semibold text-gray-900">{{ t("pricingScheduleEditor.rules") }}</h2><p class="mt-1 text-sm text-gray-500">{{ t("pricingScheduleEditor.rulesHelp") }}</p></div>
+        <div><h2 class="text-base font-semibold text-gray-900">{{ t("pricingScheduleEditor.rules") }}</h2><HelpHint :label="$t('common.details')" :content="t('pricingScheduleEditor.rulesHelp')" /></div>
         <Button variant="outline" :disabled="disabled || draft.rules.length >= 64" @click="addRule"><Plus class="size-4" />{{ t("pricingScheduleEditor.addRule") }}</Button>
       </div>
       <p v-if="issueAt('rules')" role="alert" class="mt-2 text-sm text-red-700">{{ issueText("rules") }}</p>
@@ -160,22 +161,22 @@ defineExpose({ validate, payload });
             </div>
             <p v-if="issueAt(`rules.${ruleIndex}.intervals`)" role="alert" class="text-xs text-red-700">{{ issueText(`rules.${ruleIndex}.intervals`) }}</p>
             <Button variant="outline" size="sm" :disabled="disabled" @click="addInterval(rule)"><Plus class="size-4" />{{ t("pricingScheduleEditor.addInterval") }}</Button>
-            <p class="text-xs text-gray-500">{{ t("pricingScheduleEditor.intervalHelp") }}</p>
+            <HelpHint :label="$t('common.details')" :content="t('pricingScheduleEditor.intervalHelp')" />
           </div>
         </div>
       </div>
     </section>
 
     <section class="grid gap-4 lg:grid-cols-2">
-      <div class="min-w-0 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+      <div class="min-w-0 border-b border-gray-100 pb-5">
         <h2 class="text-base font-semibold text-gray-900">{{ t("pricingScheduleEditor.excludeDates") }}</h2>
-        <p class="mt-1 text-sm text-gray-500">{{ t("pricingScheduleEditor.excludeHelp") }}</p>
+        <HelpHint :label="$t('common.details')" :content="t('pricingScheduleEditor.excludeHelp')" />
         <Popover v-model:open="excludeOpen"><PopoverTrigger as-child><Button class="mt-3" variant="outline" :disabled="disabled"><CalendarDays class="size-4" />{{ t("pricingScheduleEditor.pickDates") }}</Button></PopoverTrigger><PopoverContent class="w-auto max-w-[calc(100vw-1rem)] overflow-auto p-0" align="start"><div class="p-2"><Calendar :model-value="excludeDates" multiple layout="month-and-year" :default-placeholder="initialPlaceholder" :locale="locale" @update:model-value="updateExcluded" /></div><div class="border-t p-2 text-right"><Button size="sm" @click="excludeOpen = false">{{ t("pricingScheduleEditor.done") }}</Button></div></PopoverContent></Popover>
         <div class="mt-3 flex flex-wrap gap-2"><div v-for="(date, index) in sortedExcludes" :key="date" class="inline-flex min-h-9 items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-2 text-sm"><span>{{ formatDateLabel(date, locale) }}</span><Button variant="ghost" size="icon-sm" :disabled="disabled" :aria-label="t('pricingScheduleEditor.removeDate', { date })" @click="removeExclude(date)"><X class="size-3.5" /></Button><span v-if="issueAt(`exclude_dates.${index}`)" role="alert" class="text-red-700">{{ issueText(`exclude_dates.${index}`) }}</span></div></div>
       </div>
-      <div class="min-w-0 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+      <div class="min-w-0 border-b border-gray-100 pb-5">
         <h2 class="text-base font-semibold text-gray-900">{{ t("pricingScheduleEditor.includeDates") }}</h2>
-        <p class="mt-1 text-sm text-gray-500">{{ t("pricingScheduleEditor.includeHelp") }}</p>
+        <HelpHint :label="$t('common.details')" :content="t('pricingScheduleEditor.includeHelp')" />
         <div v-if="draft.rules.length > 1" class="mt-3 max-w-sm"><Label for="include-rule">{{ t("pricingScheduleEditor.includeRule") }}</Label><Select v-model="selectedRuleKey" :disabled="disabled"><SelectTrigger id="include-rule" class="mt-1.5 w-full"><SelectValue :placeholder="t('pricingScheduleEditor.chooseRule')" /></SelectTrigger><SelectContent><SelectItem v-for="rule in draft.rules" :key="rule.rule_key" :value="rule.rule_key">{{ rule.name || rule.rule_key }}</SelectItem></SelectContent></Select></div>
         <Popover v-model:open="includeOpen"><PopoverTrigger as-child><Button class="mt-3" variant="outline" :disabled="disabled || !includeRuleKey"><CalendarDays class="size-4" />{{ t("pricingScheduleEditor.pickDates") }}</Button></PopoverTrigger><PopoverContent class="w-auto max-w-[calc(100vw-1rem)] overflow-auto p-0" align="start"><div class="p-2"><Calendar :model-value="includeDatesForRule" multiple layout="month-and-year" :default-placeholder="initialPlaceholder" :locale="locale" @update:model-value="updateIncluded" /></div><p v-if="pickerError" role="alert" class="px-3 pb-2 text-xs text-red-700">{{ t(`pricingScheduleEditor.errors.${pickerError}`) }}</p><div class="border-t p-2 text-right"><Button size="sm" @click="includeOpen = false">{{ t("pricingScheduleEditor.done") }}</Button></div></PopoverContent></Popover>
         <div class="mt-3 space-y-2"><div v-for="(entry, index) in sortedIncludes" :key="entry.date" class="flex flex-wrap items-center gap-2 rounded-md border border-gray-200 bg-gray-50 p-2 text-sm"><span>{{ formatDateLabel(entry.date, locale) }}</span><Select :model-value="entry.rule_key" :disabled="disabled" @update:model-value="setIncludeRule(entry.date, $event)"><SelectTrigger :data-schedule-field="`include_dates.${index}`" class="min-w-32 max-w-full flex-1 bg-white"><SelectValue :placeholder="t('pricingScheduleEditor.chooseRule')" /></SelectTrigger><SelectContent><SelectItem v-for="rule in draft.rules" :key="rule.rule_key" :value="rule.rule_key">{{ rule.name || rule.rule_key }}</SelectItem></SelectContent></Select><Button variant="ghost" size="icon-sm" :disabled="disabled" :aria-label="t('pricingScheduleEditor.removeDate', { date: entry.date })" @click="removeInclude(entry.date)"><X class="size-4" /></Button><p v-if="draft.exclude_dates.includes(entry.date)" class="basis-full text-xs text-amber-700">{{ t("pricingScheduleEditor.exclusionWins") }}</p><p v-if="issueAt(`include_dates.${index}`)" role="alert" class="basis-full text-xs text-red-700">{{ issueText(`include_dates.${index}`) }}</p></div></div>
@@ -183,9 +184,9 @@ defineExpose({ validate, payload });
     </section>
     <p v-if="issueAt('dates')" role="alert" class="text-sm text-red-700">{{ issueText("dates") }}</p>
 
-    <section class="rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+    <section class="border-b border-gray-100 pb-5">
       <h2 class="text-base font-semibold text-gray-900">{{ t("pricingScheduleEditor.preview") }}</h2>
-      <p class="mt-1 text-sm text-gray-500">{{ t("pricingScheduleEditor.previewHelp") }}</p>
+      <HelpHint :label="$t('common.details')" :content="t('pricingScheduleEditor.previewHelp')" />
       <div class="mt-3 flex flex-wrap items-end gap-2"><div class="min-w-56 flex-1 sm:max-w-xs"><Label for="schedule-preview-at">{{ t("pricingScheduleEditor.previewAt") }} ({{ browserZone }})</Label><Input id="schedule-preview-at" v-model="previewAt" type="datetime-local" class="mt-1.5" :disabled="disabled" /></div><Button :disabled="disabled || previewLoading" @click="requestPreview">{{ t("pricingScheduleEditor.runPreview") }}</Button></div>
       <p v-if="previewInputError" role="alert" class="mt-2 text-xs text-red-700">{{ t("pricingScheduleEditor.errors.previewAt") }}</p>
       <p v-if="previewError" role="alert" class="mt-2 text-sm text-red-700">{{ previewError }}</p>

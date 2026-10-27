@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { AlertTriangle, Loader2, RefreshCcw } from "lucide-vue-next";
+import { AlertTriangle, Loader2 } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import type { LogicalPublicNameRegistryReport } from "@/services/types";
 
 defineProps<{
@@ -15,17 +14,13 @@ defineEmits<{ refresh: [] }>();
 </script>
 
 <template>
-  <section class="space-y-4 rounded-xl border border-gray-200 bg-white p-4 sm:p-5">
+  <section class="space-y-4 border-b border-gray-100 pb-5">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0">
         <h2 class="text-base font-semibold text-gray-900">{{ $t("logicalModelPage.registry.title") }}</h2>
-        <p class="mt-1 text-sm leading-5 text-gray-500">{{ $t("logicalModelPage.registry.description") }}</p>
+
       </div>
-      <Button variant="outline" size="sm" class="w-full sm:w-auto" :disabled="loading" @click="$emit('refresh')">
-        <Loader2 v-if="loading" class="mr-1.5 h-4 w-4 animate-spin" />
-        <RefreshCcw v-else class="mr-1.5 h-4 w-4" />
-        {{ $t("common.refresh") }}
-      </Button>
+
     </div>
 
     <div v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-sm text-red-700">

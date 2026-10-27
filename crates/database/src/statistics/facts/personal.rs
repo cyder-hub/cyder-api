@@ -16,7 +16,8 @@ use cyder_domain::{
     enums::RequestRecordStatus,
     statistics::{
         StatisticsRange, StatisticsTimezone, comparison::OperationsComparisonPlan, operations::*,
-        self_statistics::*, v22::PersonalTotalsV22 as SelfStatisticsTotals,
+        quality::OperationsQualityTotals, self_statistics::*,
+        v22::PersonalTotalsV22 as SelfStatisticsTotals,
     },
 };
 use diesel::{
@@ -40,6 +41,8 @@ pub struct FactPersonalHome {
     pub query_complete: bool,
     pub lifetime: SelfStatisticsTotals,
     pub today: SelfStatisticsTotals,
+    pub previous: Option<SelfStatisticsTotals>,
+    pub quality: OperationsQualityTotals,
     pub trend: Vec<SelfStatisticsTotals>,
 }
 #[derive(QueryableByName)]
@@ -106,6 +109,9 @@ impl FactSnapshot {
 struct Period {
     totals: SelfStatisticsTotals,
     lifetime: SelfStatisticsTotals,
+    previous: SelfStatisticsTotals,
+    previous_range: Option<StatisticsRange>,
+    quality: OperationsQualityTotals,
     trend: Vec<SelfStatisticsTotals>,
 }
 impl Period {
@@ -123,8 +129,17 @@ impl Period {
             self.lifetime.merge(value).map_err(integrity)?;
         }
         let at = source.request.dimensions().received_at;
+        if self
+            .previous_range
+            .is_some_and(|range| range.start_ms <= at && at < range.end_ms)
+        {
+            self.previous.merge(value).map_err(integrity)?;
+        }
         if query.from_ms <= at && at < query.to_ms {
             self.totals.merge(value).map_err(integrity)?;
+            if lifetime && source.request.dimensions().status == RequestRecordStatus::Success {
+                self.quality.merge(&source.quality).map_err(integrity)?;
+            }
             let index = query.buckets.partition_point(|b| b.end_ms <= at);
             self.trend
                 .get_mut(index)
@@ -157,7 +172,16 @@ impl Page {
                 continue;
             };
             row.totals.merge(value).map_err(integrity)?;
-            if let Some(label) = cell.label {
+            if let Some(mut label) = cell.label {
+                if matches!(group, OperationsGroup::Physical(_))
+                    && let Some(provider) = source
+                        .request
+                        .primary
+                        .as_ref()
+                        .and_then(|owner| owner.provider.name.as_ref())
+                {
+                    label.name = format!("{provider}/{}", label.name);
+                }
                 self.labels
                     .entry(group)
                     .and_modify(|v| v.merge_latest(&label))
@@ -187,6 +211,8 @@ impl Page {
 struct Snapshot {
     usage: FactPersonalUsage,
     lifetime: SelfStatisticsTotals,
+    previous: Option<SelfStatisticsTotals>,
+    quality: OperationsQualityTotals,
 }
 impl StatisticsRepository {
     pub async fn personal_facts_usage(
@@ -197,6 +223,7 @@ impl StatisticsRepository {
             database,
             query,
             false,
+            None,
             #[cfg(any(test, feature = "test-support"))]
             None,
         )
@@ -210,7 +237,7 @@ impl StatisticsRepository {
         barrier: super::FactReadBarrier,
     ) -> Result<FactPersonalUsage, PersistenceError> {
         Ok(
-            Self::personal_facts_inner(database, query, false, Some(barrier))
+            Self::personal_facts_inner(database, query, false, None, Some(barrier))
                 .await?
                 .usage,
         )
@@ -221,6 +248,7 @@ impl StatisticsRepository {
         from_ms: i64,
         to_ms: i64,
         buckets: Vec<StatisticsBucketRange>,
+        previous: Option<StatisticsRange>,
     ) -> Result<FactPersonalHome, PersistenceError> {
         let snapshot = Self::personal_facts_inner(
             database,
@@ -240,6 +268,7 @@ impl StatisticsRepository {
                 },
             },
             true,
+            previous,
             #[cfg(any(test, feature = "test-support"))]
             None,
         )
@@ -248,6 +277,8 @@ impl StatisticsRepository {
             query_complete: true,
             lifetime: snapshot.lifetime,
             today: snapshot.usage.totals,
+            previous: snapshot.previous,
+            quality: snapshot.quality,
             trend: snapshot.usage.trend,
         })
     }
@@ -255,9 +286,15 @@ impl StatisticsRepository {
         database: &DatabaseRuntime,
         query: StatisticsSelfUsageQuery,
         lifetime: bool,
+        previous: Option<StatisticsRange>,
         #[cfg(any(test, feature = "test-support"))] barrier: Option<super::FactReadBarrier>,
     ) -> Result<Snapshot, PersistenceError> {
         query.validate()?;
+        if previous.is_some_and(|range| {
+            range.start_ms < 0 || range.start_ms >= range.end_ms || range.end_ms > query.from_ms
+        }) {
+            return Err(integrity("invalid personal comparison range"));
+        }
         let budget = database.clone();
         database.run_db(DatabaseWorkload::Foreground,move|connection|Box::pin(async move {
             let postgres=matches!(&*connection,RuntimeConnection::Postgres(_));
@@ -285,14 +322,14 @@ impl StatisticsRepository {
                     }
                     let selected=selection(&query,OperationsGrouping::Physical);
                     let plan=if lifetime {FactReadPlan::lifetime_until(selected,query.to_ms)?} else {FactReadPlan::ranges(selected,vec![range])?.with_usage()}.for_user(query.user_id)?;
-                    let (period,mut pages)=scan::fold_connection(conn,&budget,plan,(Period {totals:zero(currency),lifetime:zero(currency),trend:vec![zero(currency);query.buckets.len()]},pages),|state,source| {
+                    let (period,mut pages)=scan::fold_connection(conn,&budget,plan,(Period {totals:zero(currency),lifetime:zero(currency),previous:zero(currency),previous_range:previous,quality:OperationsQualityTotals::default(),trend:vec![zero(currency);query.buckets.len()]},pages),|state,source| {
                         let value=source.personal_totals(currency)?;
                         state.0.fold(&source,value,&query,lifetime)?;
                         for page in &mut state.1 {page.fold(&source,value)?;}
                         Ok(())
                     }).await?;
                     let logical=pages.pop().expect("logical page").finish();let physical=pages.pop().expect("physical page").finish();
-                    Ok(Snapshot {usage:FactPersonalUsage {query_complete:true,wallet_currency:currency,totals:period.totals,trend:period.trend,physical,logical},lifetime:period.lifetime})
+                    Ok(Snapshot {usage:FactPersonalUsage {query_complete:true,wallet_currency:currency,totals:period.totals,trend:period.trend,physical,logical},lifetime:period.lifetime,previous:previous.map(|_|period.previous),quality:period.quality})
                 }).await
             })
         })).await

@@ -49,7 +49,7 @@
             <CompactValue :label="t('recordPage.detail.fields.apiKey')" :value="`${record.api_key_name} · ${record.api_key_mask}`" mono />
             <CompactValue v-if="record.provider_name" :label="t('recordPage.detail.fields.provider')" :value="record.provider_name" />
             <CompactValue :label="t('recordV22.upstreamReportedModel')" :value="record.upstream_reported_model ?? '—'" />
-            <CompactValue v-if="usageSummary(record)" :label="t('recordPage.table.usage')" :value="usageSummary(record)" mono />
+            <CompactValue v-if="usageSummary(record)" :label="t('recordPage.table.usage')" :value="usageSummary(record)" :detail="usageSummary(record, true)" mono />
             <CompactValue :label="t('recordPage.table.duration')" :value="timingSummary(record)" mono />
             <CompactValue :label="t(`recordV22.metrics.${moneyMetric}`)" :value="cost(record)" mono />
             <CompactValue :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
@@ -104,7 +104,7 @@
               <TableCell :data-response-transform-status="record.response_transform_status"><Badge variant="outline">{{ transformStatus(record.response_transform_status) }}</Badge></TableCell>
               <TableCell class="max-w-44 break-words text-xs">{{ record.upstream_reported_model ?? "—" }}</TableCell>
               <TableCell class="text-xs">
-                <p v-if="usageSummary(record)" class="whitespace-nowrap font-mono text-foreground">{{ usageSummary(record) }}</p>
+                <p v-if="usageSummary(record)" class="whitespace-nowrap font-mono text-foreground"><HelpHint text :label="t('recordPage.table.usage')" :content="usageSummary(record, true)" class="h-auto w-auto justify-start p-0 text-inherit hover:bg-transparent"><template #icon>{{ usageSummary(record) }}</template></HelpHint></p>
               </TableCell>
               <TableCell class="whitespace-nowrap font-mono text-xs">{{ timingSummary(record) }}</TableCell>
               <TableCell class="whitespace-nowrap font-mono text-xs">{{ cost(record) }}</TableCell>
@@ -178,6 +178,8 @@ import {
   buildRecordTimingMetrics,
   buildRecordUsageMetrics,
 } from "../composables/recordListPresentation";
+import HelpHint from "@/components/HelpHint.vue";
+import { formatIntegerString, formatTps } from "@/utils/exactAmounts";
 import RecordModelIdentityHint from "./RecordModelIdentityHint.vue";
 import RecordDiagnosticHint from "./RecordDiagnosticHint.vue";
 
@@ -193,7 +195,7 @@ const props = withDefaults(defineProps<{
 }>(), { moneyMetric: "VALUATION" });
 defineEmits<{ open: [requestId: string]; page: [page: number]; retry: [] }>();
 
-const { t, te } = useI18n();
+const { t, te, locale } = useI18n();
 const enumLabel = (value: string | null) => {
   if (!value) return t("common.notAvailable");
   const key = `recordPage.diagnostics.enum.${value}`;
@@ -207,10 +209,10 @@ const identityText = (
   record: RequestRecordListItem,
   key: "logicalModelName" | "physicalModelName" | "upstreamModelName",
 ) => modelIdentity(record)[key] ?? "";
-const usageSummary = (record: RequestRecordListItem) =>
+const usageSummary = (record: RequestRecordListItem, exact = false) =>
   [
     ...buildRecordUsageMetrics(record)
-      .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: integer(item.value) })),
+      .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: !exact && (item.key === "inputTokens" || item.key === "outputTokens") ? formatIntegerString(String(item.value), locale.value) ?? integer(item.value) : integer(item.value) })),
     (() => {
       const rate = calculateRecordCacheRate(
         record.known_cache_read_input_tokens,
@@ -223,7 +225,7 @@ const timingSummary = (record: RequestRecordListItem) =>
   buildRecordTimingMetrics(record)
     .map((item) => item.unit === "ms"
       ? t(`recordV2.timingMetric.${item.key}`, { value: formatMilliseconds(item.value) })
-      : t(`recordV2.timingMetric.${item.key}`, { value: item.value >= 0.1 ? item.value.toFixed(1) : item.value.toPrecision(2) }))
+      : t(`recordV2.timingMetric.${item.key}`, { value: formatTps(item.value) }))
     .join(" · ");
 const cost = (record: RequestRecordListItem) => {
   const summary = requestMoney(record, props.moneyMetric);
@@ -232,11 +234,11 @@ const cost = (record: RequestRecordListItem) => {
 };
 
 const CompactValue = defineComponent({
-  props: { label: { type: String, required: true }, value: { type: String, required: true }, mono: { type: Boolean, default: false } },
+  props: { label: { type: String, required: true }, value: { type: String, required: true }, mono: { type: Boolean, default: false }, detail: { type: String, default: "" } },
   setup(props) {
     return () => h("div", { class: "min-w-0" }, [
       h("dt", { class: "text-muted-foreground" }, props.label),
-      h("dd", { class: ["mt-1 break-words", props.mono && "font-mono"] }, props.value),
+      h("dd", { class: ["mt-1 break-words", props.mono && "font-mono"] }, props.detail ? h(HelpHint, {text:true,label:props.label,content:props.detail,class:"h-auto w-auto p-0 text-inherit hover:bg-transparent"}, {icon:()=>props.value}) : props.value),
     ]);
   },
 });

@@ -48,8 +48,8 @@ test("every registered management destination has a fixed permission; unknown ro
 
 test("manager navigation includes its groups and excludes account management, wallet and Keys", () => {
   const names = permittedManagementItems(navItems, subject("manager")).map((x) => x.name);
-  assert.deepEqual(names, [RouteName.Dashboard, RouteName.OperationAudit, RouteName.Record, RouteName.UsageStatistics, RouteName.Provider, RouteName.UserGroups, RouteName.RateCard]);
-  assert.equal(permittedManagementItems(navItems, subject("admin")).length, 8);
+  assert.deepEqual(names, [RouteName.Dashboard, RouteName.ProviderRuntime, RouteName.OperationAudit, RouteName.Record, RouteName.UsageStatistics, RouteName.Provider, RouteName.UserGroups, RouteName.RateCard]);
+  assert.equal(permittedManagementItems(navItems, subject("admin")).length, 9);
   assert.deepEqual(permittedManagementItems(navItems, subject("user")), []);
   assert.deepEqual(permittedManagementItems(navItems, null), []);
 });

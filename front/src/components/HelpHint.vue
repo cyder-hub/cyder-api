@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { HTMLAttributes } from "vue";
-import { computed, ref } from "vue";
+import { computed, nextTick, onUnmounted, ref } from "vue";
 import { Info } from "lucide-vue-next";
 
 import {
@@ -11,6 +11,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { cn } from "@/utils/cn";
 
+defineOptions({ inheritAttrs: false });
+
 const props = withDefaults(
   defineProps<{
     label?: string;
@@ -19,6 +21,7 @@ const props = withDefaults(
     align?: "start" | "center" | "end";
     class?: HTMLAttributes["class"];
     contentClass?: HTMLAttributes["class"];
+    text?: boolean;
   }>(),
   {
     label: "Help",
@@ -31,6 +34,8 @@ const props = withDefaults(
 );
 
 const open = ref(false);
+let closeTimer: ReturnType<typeof setTimeout> | undefined;
+onUnmounted(() => clearTimeout(closeTimer));
 const hasFinePointer = computed(() => {
   if (typeof window === "undefined" || !window.matchMedia) {
     return false;
@@ -39,6 +44,7 @@ const hasFinePointer = computed(() => {
 });
 
 function showOnHover() {
+  clearTimeout(closeTimer);
   if (hasFinePointer.value) {
     open.value = true;
   }
@@ -46,8 +52,18 @@ function showOnHover() {
 
 function hideOnHover() {
   if (hasFinePointer.value) {
-    open.value = false;
+    closeTimer = setTimeout(() => { open.value = false; }, 150);
   }
+}
+
+function showOnFocus(event: FocusEvent) {
+  if ((event.target as HTMLElement).matches(":focus-visible")) open.value = true;
+}
+
+function showOnClick() {
+  clearTimeout(closeTimer);
+  // Clicking an already hovered trigger must keep its details available.
+  void nextTick(() => { open.value = true; });
 }
 
 function handleKeydown(event: KeyboardEvent) {
@@ -61,19 +77,24 @@ function handleKeydown(event: KeyboardEvent) {
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
       <Button
+        v-bind="$attrs"
         variant="ghost"
         size="icon-sm"
         :aria-label="props.label"
+        data-help-hint
+        :style="props.text ? { font: 'inherit' } : undefined"
         :class="
           cn(
             'size-7 shrink-0 text-gray-400 hover:text-gray-700',
+            props.text && 'h-auto w-auto sm:h-auto sm:w-auto',
             props.class,
           )
         "
-        @focus="open = true"
+        @focus="showOnFocus"
+        @click.stop="showOnClick"
         @mouseenter="showOnHover"
         @mouseleave="hideOnHover"
-        @keydown="handleKeydown"
+        @keydown.stop="handleKeydown"
       >
         <slot name="icon"><Info class="h-4 w-4" aria-hidden="true" /></slot>
       </Button>
@@ -89,6 +110,8 @@ function handleKeydown(event: KeyboardEvent) {
       "
       @mouseenter="showOnHover"
       @mouseleave="hideOnHover"
+      @open-auto-focus.prevent
+      @close-auto-focus.prevent
     >
       <slot>
         {{ props.content }}

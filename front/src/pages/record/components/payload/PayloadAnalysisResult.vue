@@ -64,9 +64,7 @@
         <p class="font-medium text-gray-800">
           {{ t(`recordPage.payload.workbench.sideBySide.${String(result.reason)}`) }}
         </p>
-        <p v-if="result.reason === 'cross-wire'" class="mt-1 text-xs leading-5 text-gray-500">
-          {{ t("recordPage.payload.workbench.transformHint") }}
-        </p>
+        <HelpHint v-if="result.reason === 'cross-wire'" :label="$t('common.details')" :content="t('recordPage.payload.workbench.transformHint')" />
       </div>
       <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div v-for="side in ['left', 'right']" :key="side" class="min-w-0 space-y-2">
@@ -200,6 +198,7 @@
 </template>
 
 <script setup lang="ts">
+import HelpHint from "@/components/HelpHint.vue";
 import { computed, ref, watch } from "vue";
 import { Copy, Download } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";

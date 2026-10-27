@@ -171,7 +171,7 @@ function cloneSelection(selection: StatisticsSelection): StatisticsSelection {
   return { time, filters: { ...selection.filters }, metric: selection.metric,includeUsageDetails:selection.includeUsageDetails ?? false,view:selection.view ?? "REQUEST",grouping:selection.grouping ?? "PHYSICAL",order:selection.order ?? "REQUESTS",modelPage:{...(selection.modelPage ?? {limit:50,offset:0})} };
 }
 
-function absoluteTimeDraft(range: StatisticsRange, timezone: string): StatisticsCustomTime {
+export function absoluteTimeDraft(range: StatisticsRange, timezone: string): StatisticsCustomTime {
   const endpoint = (ms: number) => {
     const parts = new Intl.DateTimeFormat("en-CA",{timeZone:timezone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(new Date(ms));
     const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(p=>p.type===type)!.value;

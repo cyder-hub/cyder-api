@@ -14,7 +14,7 @@ const target = (id: number) => props.models.find((model) => model.id === id);
 </script>
 
 <template>
-  <div class="app-table-region overflow-hidden rounded-lg border border-gray-200 bg-white">
+  <div class="app-table-region overflow-hidden border border-gray-200 bg-white">
     <Table scroll>
       <TableHeader sticky>
         <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">

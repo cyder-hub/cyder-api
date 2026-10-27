@@ -10,7 +10,7 @@ export function formatPicoAmountString(
   const absolute = integer < 0n ? -integer : integer;
   const whole = absolute / PICOS_PER_UNIT;
   const fraction = (absolute % PICOS_PER_UNIT).toString().padStart(12, "0").replace(/0+$/, "");
-  const decimal = `${sign}${whole}${fraction ? `.${fraction}` : ".00"}`;
+  const decimal = `${sign}${whole}${fraction ? `.${fraction}` : ""}`;
   return currency ? `${currency} ${decimal}` : decimal;
 }
 
@@ -23,6 +23,56 @@ export function picosToChartNumber(amountPicos: string | null): number | null {
 export function formatIntegerString(value: string | null | undefined, locale?: string): string | null {
   if (value == null || !/^-?\d+$/.test(value)) return null;
   return new Intl.NumberFormat(locale).format(BigInt(value));
+}
+
+/** Decimal SI units; keep arithmetic exact even beyond JavaScript's safe integers. */
+function compactCount(value: string | number | bigint | null | undefined, minimumUnit: "K" | "M", locale?: string): string | null {
+  if (value == null || !/^\d+$/.test(String(value))) return null;
+  const count = BigInt(value);
+  const units = [[1_000_000_000_000n, "T"], [1_000_000_000n, "B"], [1_000_000n, "M"], ...(minimumUnit === "K" ? [[1_000n, "K"] as const] : [])] as const;
+  const [divisor, unit] = units.find(([threshold]) => count >= threshold) ?? [1n, ""];
+  const thousandths = (count * 1000n + divisor / 2n) / divisor;
+  const whole = formatIntegerString(String(thousandths / 1000n), locale)!;
+  const decimal = new Intl.NumberFormat(locale).formatToParts(1.1).find(part => part.type === "decimal")?.value ?? ".";
+  const fraction = String(thousandths % 1000n).padStart(3, "0").replace(/0+$/, "");
+  return `${whole}${fraction ? decimal + fraction : ""}${unit ? `${minimumUnit === "K" ? " " : ""}${unit}` : ""}`;
+}
+
+export function formatTokenCount(value: string | number | bigint | null | undefined, locale?: string): string | null {
+  return compactCount(value, "K", locale);
+}
+
+export function formatRequestCount(value: string | number | bigint | null | undefined, locale?: string): string | null {
+  return compactCount(value, "M", locale);
+}
+
+/** Aggregate money is rounded in picos; per-model and per-request money stays exact. */
+export function formatAggregatePicoAmount(amountPicos: string | null | undefined, currency?: string | null): string | null {
+  if (amountPicos == null || !/^-?\d+$/.test(amountPicos)) return null;
+  const value = BigInt(amountPicos);
+  const absolute = value < 0n ? -value : value;
+  const thousandths = (absolute + 500_000_000n) / 1_000_000_000n;
+  const amount = `${value < 0n && thousandths > 0n ? "-" : ""}${thousandths / 1000n}.${String(thousandths % 1000n).padStart(3, "0")}`;
+  return currency ? `${currency} ${amount}` : amount;
+}
+
+export function formatAggregateDecimalAmount(value: string | null | undefined, currency?: string | null): string | null {
+  if (value == null || !/^-?\d+(?:\.\d{1,12})?$/.test(value)) return null;
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const picos = (BigInt(whole!) * PICOS_PER_UNIT + BigInt(fraction.padEnd(12, "0"))) * (value.startsWith("-") ? -1n : 1n);
+  return formatAggregatePicoAmount(String(picos), currency);
+}
+
+export function formatSeconds(milliseconds: string | number | null | undefined, samples: string | number = 1): string | null {
+  if (milliseconds == null || !/^\d+$/.test(String(milliseconds)) || !/^\d+$/.test(String(samples)) || BigInt(samples) === 0n) return null;
+  const roundedMs = (BigInt(milliseconds) * 2n + BigInt(samples)) / (2n * BigInt(samples));
+  const fraction = String(roundedMs % 1000n).padStart(3, "0").replace(/0+$/, "");
+  return `${roundedMs / 1000n}${fraction ? `.${fraction}` : ""}`;
+}
+
+export function formatTps(value: number | string | null | undefined): string | null {
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) < 0) return null;
+  return Number(value).toFixed(2).replace(/\.?0+$/, "");
 }
 
 export function formatRatioPercent(

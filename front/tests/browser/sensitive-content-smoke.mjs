@@ -1262,8 +1262,8 @@ try {
       `document.querySelectorAll('[data-self-record-item]')[${index}].click()`,
     );
     await waitFor(
-      `document.querySelector('[data-sensitive-summary-status]')?.textContent.includes(${JSON.stringify(label)})`,
-      "self summary status",
+      label ? `document.querySelector('[data-sensitive-summary-status]')?.textContent.includes(${JSON.stringify(label)})` : "Boolean(document.querySelector('[data-self-record-key]')) && !document.querySelector('[data-sensitive-content-summary]')",
+      "self matched-only summary",
     );
     assert.equal(
       await tab.eval(
@@ -1290,18 +1290,7 @@ try {
   const safeSelfText = await tab.eval(
     "document.querySelector('[data-sensitive-content-summary]').textContent",
   );
-  await tab.send("Input.dispatchKeyEvent", {
-    type: "keyDown",
-    key: "Escape",
-    code: "Escape",
-    windowsVirtualKeyCode: 27,
-  });
-  await tab.send("Input.dispatchKeyEvent", {
-    type: "keyUp",
-    key: "Escape",
-    code: "Escape",
-    windowsVirtualKeyCode: 27,
-  });
+  await click("[data-self-record-close]");
   await waitFor(
     "!document.querySelector('[data-sensitive-content-summary]')",
     "self detail closes",
@@ -1318,7 +1307,7 @@ try {
     "document.querySelectorAll('[data-self-record-item]').length === 3",
     "reloaded records",
   );
-  await openOwnDetail(unmatchedDetail, "Evaluated, no match");
+  await openOwnDetail(unmatchedDetail, null);
   await navigate("/app/account");
   await logoutBrowser();
   await login("admin", adminPassword);

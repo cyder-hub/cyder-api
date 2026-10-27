@@ -8,7 +8,7 @@ const page = (total, max, canCreate = total < max) => ({ items: [], total,
   max_keys_per_user: max, policy_revision: 1, can_create: canCreate });
 const key = { id: 1, name: "k", description: null, revision: 2,
   key_mask: "cyder****1234", is_enabled: true,
-  expires_at: null, status: "ACTIVE", can_rotate: true };
+  created_at: 1790000000000, expires_at: null, status: "ACTIVE", can_rotate: true };
 
 test("Key capacity distinguishes at-limit creation from over-limit rotation", () => {
   assert.equal(keyCapacity(page(4, 5)), "AVAILABLE");
@@ -27,6 +27,20 @@ test("Key creation leaves expiry empty until explicitly chosen and validates fut
     { name: "label", description: "note", expires_at: null });
   assert.equal(buildSelfKeyCreate("label", "", "1970-01-01T00:00", 1_000), null);
   assert.equal(buildSelfKeyCreate(" ", "", "", 1_000), null);
+});
+
+test("Key dates expire at local 23:59:59 and reject past or invalid dates", () => {
+  const now = new Date(2026, 9, 27, 12, 0, 0).getTime();
+  for (const [date, end] of [
+    ["2026-10-27", new Date(2026, 9, 27, 23, 59, 59, 0)],
+    ["2026-10-28", new Date(2026, 9, 28, 23, 59, 59, 0)],
+    ["2028-02-29", new Date(2028, 1, 29, 23, 59, 59, 0)],
+  ]) {
+    assert.equal(buildSelfKeyCreate("label", "", date, now)?.expires_at, end.getTime());
+  }
+  for (const date of ["2026-10-26", "2027-02-29", "2026-02-30", "2026-13-01", "2026-00-01", "2026-10-00", "2026-10-27T12:00", "not-a-date"])
+    assert.equal(buildSelfKeyCreate("label", "", date, now), null, date);
+  assert.equal(buildSelfKeyCreate("label", "", "2026-10-27", new Date(2026, 9, 27, 23, 59, 59).getTime()), null);
 });
 
 test("clearing the success dialog destroys the secret and ignores a late response", () => {

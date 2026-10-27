@@ -25,8 +25,8 @@ test("prices and legacy settlement projections cannot invent an actual debit", (
 test("known zero actual debit survives every settlement completeness state independently", () => {
   for (const status of ["SETTLED", "PARTIALLY_SETTLED", "UNSETTLED", "NOT_REQUIRED"]) {
     const wallet = requestFinancialPresentation(record({ wallet_currency_code: "USD", wallet_amount_picos: "0", wallet_usd_amount_picos: "0", wallet_settlement_status: status })).wallet;
-    assert.equal(wallet.amount, "USD 0.00");
-    assert.equal(wallet.usd, "USD 0.00");
+    assert.equal(wallet.amount, "USD 0");
+    assert.equal(wallet.usd, "USD 0");
     assert.equal(wallet.complete, status === "SETTLED" || status === "NOT_REQUIRED");
   }
 });

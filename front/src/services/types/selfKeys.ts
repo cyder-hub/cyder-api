@@ -8,6 +8,7 @@ export interface SelfKey {
   key_mask: string;
   is_enabled: boolean;
   expires_at: number | null;
+  created_at: number;
   status: SelfKeyStatus;
   can_rotate: boolean;
 }

@@ -5,11 +5,14 @@ use std::collections::BTreeSet;
 
 use cyder_database::{
     statistics::StatisticsRepository,
-    user::{UserKeyRepository, UserRepository},
+    user::{UserKeyRepository, UserKeySummary, UserRepository},
     user_key_policy::UserKeyPolicyRepository,
 };
 use cyder_domain::statistics::{
-    StatisticsGranularity, StatisticsPreset, StatisticsRange, StatisticsTimezone,
+    StatisticsGranularity, StatisticsPreset, StatisticsTimezone,
+    comparison::OperationsComparisonPlan,
+    operations::*,
+    quality::{OperationsQualityTotals, QualityRatio},
 };
 use serde::Serialize;
 
@@ -26,6 +29,8 @@ pub(crate) struct SelfOverview {
     pub visible_provider_count: usize,
     pub visible_model_count: usize,
     pub browser_origin: Option<String>,
+    pub key_status: UserKeySummary,
+    pub credit_plan: Option<super::credit::SelfCreditPlan>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -38,6 +43,10 @@ pub(crate) struct SelfHomeStatistics {
     pub query_complete: bool,
     pub lifetime: SelfHomeTotals,
     pub today: SelfHomeTotals,
+    pub previous: Option<SelfHomeTotals>,
+    pub previous_range: Option<cyder_domain::statistics::StatisticsRange>,
+    pub comparison_adjusted: bool,
+    pub performance: SelfHomePerformance,
     pub trend: Vec<SelfHomePoint>,
 }
 
@@ -55,6 +64,48 @@ pub(crate) struct SelfHomeTotals {
     pub wallet_debit_known: Option<String>,
     pub wallet_debit_state: &'static str,
     pub wallet_debit_unknown_count: u64,
+    pub wallet_debit_complete: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct SelfHomePerformance {
+    pub average_ttft_ms: Option<String>,
+    pub average_duration_ms: Option<String>,
+    pub output_tokens_per_second: Option<String>,
+    pub ttft_samples: u64,
+    pub duration_samples: u64,
+    pub output_rate_samples: u64,
+}
+
+fn ratio_text(value: Option<QualityRatio>) -> Result<Option<String>, SelfAccountError> {
+    value
+        .map(|ratio| {
+            let scaled = ratio
+                .numerator
+                .checked_mul(100)
+                .and_then(|v| v.checked_add(ratio.denominator / 2))
+                .and_then(|v| v.checked_div(ratio.denominator))
+                .ok_or(SelfAccountError::Unavailable)?;
+            Ok(format!("{}.{:02}", scaled / 100, scaled % 100))
+        })
+        .transpose()
+}
+impl SelfHomePerformance {
+    fn from_domain(value: OperationsQualityTotals) -> Result<Self, SelfAccountError> {
+        Ok(Self {
+            average_ttft_ms: ratio_text(value.ttft.histogram.mean_ms())?,
+            average_duration_ms: ratio_text(value.total_duration.histogram.mean_ms())?,
+            output_tokens_per_second: ratio_text(
+                value
+                    .output_rate
+                    .tokens_per_second()
+                    .map_err(|_| SelfAccountError::Unavailable)?,
+            )?,
+            ttft_samples: value.ttft.histogram.snapshot().count,
+            duration_samples: value.total_duration.histogram.snapshot().count,
+            output_rate_samples: value.output_rate.valid_samples,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -75,9 +126,13 @@ impl SelfAccountService {
         let account = UserRepository::get(&self.database, subject.user_id())
             .await
             .map_err(|_| SelfAccountError::Unavailable)?;
-        let keys = UserKeyRepository::list_for_user(&self.database, subject.user_id(), 1, 0)
-            .await
-            .map_err(|_| SelfAccountError::Unavailable)?;
+        let keys = UserKeyRepository::summary_for_user(
+            &self.database,
+            subject.user_id(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+        .map_err(|_| SelfAccountError::Unavailable)?;
         let policy = UserKeyPolicyRepository::get(&self.database)
             .await
             .map_err(|_| SelfAccountError::Unavailable)?;
@@ -86,10 +141,11 @@ impl SelfAccountService {
             .iter()
             .map(|model| model.provider_id)
             .collect::<BTreeSet<_>>();
+        let credit = self.credit_summary(subject).await?;
         let admission = account.admission_policy.governance();
         Ok(SelfOverview {
-            balance_picos: account.wallet.amounts().available().to_string(),
-            currency: account.wallet.currency().as_str().to_owned(),
+            balance_picos: credit.balance_picos,
+            currency: credit.currency.as_str().to_owned(),
             rate_limit_rpm: admission.rate_limit_rpm(),
             max_concurrent_requests: admission.max_concurrent_requests(),
             key_count: keys.total,
@@ -97,6 +153,8 @@ impl SelfAccountService {
             visible_provider_count: providers.len(),
             visible_model_count: models.len(),
             browser_origin: browser_origin.map(str::to_owned),
+            key_status: keys,
+            credit_plan: credit.plan,
         })
     }
 
@@ -106,8 +164,22 @@ impl SelfAccountService {
         timezone: StatisticsTimezone,
         snapshot_ms: i64,
     ) -> Result<SelfHomeStatistics, SelfAccountError> {
-        let range = StatisticsRange::from_preset(StatisticsPreset::Today, timezone, snapshot_ms)
-            .map_err(|_| SelfAccountError::Unavailable)?;
+        let comparison = OperationsComparisonPlan::for_preset(
+            StatisticsPreset::Today,
+            timezone,
+            snapshot_ms,
+            OperationsSelection {
+                view: OperationsView::Request,
+                grouping: OperationsGrouping::Physical,
+                money_metric: OperationsMoneyMetric::WalletDebit,
+                filters: OperationsFilters {
+                    user_id: Some(subject.user_id()),
+                    ..Default::default()
+                },
+            },
+        )
+        .map_err(|_| SelfAccountError::Unavailable)?;
+        let range = comparison.current;
         let display = crate::service::metrics::statistics::plan_display_buckets(
             range,
             timezone,
@@ -127,6 +199,7 @@ impl SelfAccountService {
             range.start_ms,
             range.end_ms,
             buckets,
+            comparison.previous,
         )
         .await
         .map_err(|_| SelfAccountError::Unavailable)?;
@@ -139,6 +212,10 @@ impl SelfAccountService {
             query_complete: snapshot.query_complete,
             lifetime: SelfHomeTotals::from_db(snapshot.lifetime)?,
             today: SelfHomeTotals::from_db(snapshot.today)?,
+            previous: snapshot.previous.map(SelfHomeTotals::from_db).transpose()?,
+            previous_range: comparison.previous,
+            comparison_adjusted: comparison.adjustments != Default::default(),
+            performance: SelfHomePerformance::from_domain(snapshot.quality)?,
             trend: display
                 .into_iter()
                 .zip(snapshot.trend)
@@ -195,6 +272,10 @@ impl SelfHomeTotals {
             } else {
                 "UNKNOWN"
             },
+            wallet_debit_complete: value.wallet.known_requests == request_count
+                && value.wallet.unknown_requests == 0
+                && value.wallet.pending_requests == 0
+                && value.wallet.partial_requests == 0,
             wallet_debit_unknown_count: value
                 .wallet
                 .unknown_requests
@@ -220,4 +301,39 @@ pub(super) fn format_picos_i128(value: i128) -> String {
     )
     .trim_end_matches('0')
     .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cyder_domain::statistics::quality::{QualityOutputRate, QualitySample};
+
+    #[test]
+    fn home_performance_uses_valid_sample_means_and_weighted_generation_rate() {
+        let mut quality = OperationsQualityTotals::default();
+        quality.ttft.add(QualitySample::Valid(10)).unwrap();
+        quality.ttft.add(QualitySample::Valid(30)).unwrap();
+        quality.ttft.add(QualitySample::Missing).unwrap();
+        quality
+            .total_duration
+            .add(QualitySample::Valid(201))
+            .unwrap();
+        quality.output_rate = QualityOutputRate {
+            output_tokens: 29,
+            interval_ms: 150,
+            valid_samples: 1,
+            ..Default::default()
+        };
+        let value = SelfHomePerformance::from_domain(quality).unwrap();
+        assert_eq!(value.average_ttft_ms.as_deref(), Some("20.00"));
+        assert_eq!(value.average_duration_ms.as_deref(), Some("201.00"));
+        assert_eq!(value.output_tokens_per_second.as_deref(), Some("193.33"));
+        assert_eq!(value.ttft_samples, 2);
+        let empty = SelfHomePerformance::from_domain(Default::default()).unwrap();
+        assert!(
+            empty.average_ttft_ms.is_none()
+                && empty.average_duration_ms.is_none()
+                && empty.output_tokens_per_second.is_none()
+        );
+    }
 }

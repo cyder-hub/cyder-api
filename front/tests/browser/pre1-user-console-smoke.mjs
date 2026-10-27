@@ -90,7 +90,7 @@ try {
   console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("real success/error/cancel/unknown evidence", "actual wallet debit and owned ledger association", "Bob HTTP isolation");
 
   const tab = await env.tab(); testTab = tab;
-  const pageContracts = [["", "[data-self-home]"],["credit", "[data-self-credit-summary]"],["statistics", "[data-self-statistics-totals]"],["records", "[data-self-records]"],["models", "[data-self-models]"],["keys", "[data-self-keys]"],["sensitive-content", "[data-self-sensitive-content]"],["profile", "#security"]];
+  const pageContracts = [["", "[data-self-home]"],["statistics", "[data-self-statistics-totals]"],["records", "[data-self-records]"],["models", "[data-self-models]"],["keys", "[data-self-keys]"],["sensitive-content", "[data-self-sensitive-content]"],["profile", "#security"]];
   for (const actor of actors) {
     await tab.viewport(1440, 1000); await tab.login(actor.name, actor.password);
     for (const [width, height] of report.viewports) {
@@ -113,7 +113,7 @@ try {
     await tab.logout();
   }
   assert.deepEqual(tab.errors, []);
-  console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("three roles/eight personal pages/desktop and mobile");
+  console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("three roles/seven personal pages including profile/desktop and mobile");
 
   await tab.login("jointalice", alice.password);
   for (const [width, height] of report.viewports) {
@@ -123,33 +123,26 @@ try {
     const readCount = () => tab.requests.filter(({ url }) => url.includes("/api/me/models/connection?")).length;
     const before = readCount(), generatedBefore = calls.length;
     for (const language of ["cURL", "Python", "TypeScript"]) {
-      await tab.click("[data-self-connection-guide] [role=tab]", language);
+      await tab.click(`[data-connection-language] [role=radio][value="${language.toLowerCase()}"]`);
       await tab.wait("Boolean(document.querySelector('[data-connection-code]'))", `${language} source`);
-      const code = await tab.eval("document.querySelector('[data-connection-code]').textContent"); assert.match(code, /YOUR_API_KEY/);
+      const code = await tab.eval("document.querySelector('[data-connection-code]').textContent"); assert.match(code, /CYDER_API_KEY/);
       await tab.click("[data-connection-copy]");
       try { await tab.wait(`navigator.clipboard.readText().then(value => value === ${JSON.stringify(code)})`, "native clipboard exact source"); }
       catch (error) {
         report.clipboard_observation = await tab.eval(`navigator.clipboard.readText().then(value => ({ language: ${JSON.stringify(language)}, expected_length: ${code.length}, actual_length: value.length, first_difference: [...value].findIndex((char,index) => char !== [...${JSON.stringify(code)}][index]), focused: document.hasFocus(), visibility: document.visibilityState, copied_toast: document.body.innerText.includes(${JSON.stringify(messages.selfConnection.copied)}) }))`);
         throw error;
       }
-      if (language !== "cURL") {
-        for (const [selector, label] of [["[data-connection-install]",messages.selfConnection.copyInstall],["[data-connection-run]",messages.selfConnection.copyRun]]) {
-          const command = await tab.eval(`document.querySelector(${JSON.stringify(selector)}).textContent`);
-          await tab.click("[data-self-connection-guide] button", label); await tab.wait(`navigator.clipboard.readText().then(value => value === ${JSON.stringify(command)})`, "native clipboard exact command");
-        }
-      }
+      assert.equal(await tab.eval("document.querySelectorAll('[data-connection-install], [data-connection-run]').length"), 0);
     }
-    await tab.select("#connection-mode", messages.selfConnection.stream);
+    await tab.click('[data-connection-mode] [role=radio][value="stream"]');
     await tab.wait("document.querySelector('[data-connection-code]')?.textContent.includes('stream')", "stream template");
-    await tab.select("#connection-cell", messages.selfRecords.protocolValue.OPENAI + " · " + messages.selfRecords.operationValue.EMBEDDING);
-    assert.equal(await tab.eval("document.querySelector('#connection-mode').textContent.includes('Ordinary')"), true, "utility resets stream mode");
+    await tab.click('[data-connection-cell] [role=radio][value="OPENAI:EMBEDDING"]');
+    assert.equal(await tab.eval("document.querySelector('[data-connection-mode] [value=ordinary]')?.getAttribute('aria-checked') === 'true'"), true, "utility resets stream mode");
     assert.equal(readCount(), before, "local cell/mode/language choices do not query capabilities");
     assert.equal(calls.length, generatedBefore, "guide and clipboard do not invoke inference");
     for (const name of [direct + "-fast", "joint-logic", direct]) {
-      await tab.click("#connection-name");
-      const label = await tab.eval(`[...document.querySelectorAll('[role=option]')].find(node => node.textContent.trim().startsWith(${JSON.stringify(name + " ·")}))?.textContent.trim()`);
-      assert.ok(label, `name option ${name}`); await tab.click("[role=option]", label);
-      await tab.wait(`document.querySelector('[data-connection-name]')?.textContent.trim() === ${JSON.stringify(name)} && Boolean(document.querySelector('[data-connection-code]'))`, "exact selected name source");
+      await tab.click(`[data-connection-name] [role=radio][value="${name.replaceAll('"', '\\"')}"]`);
+      await tab.wait(`document.querySelector('[data-connection-name] [aria-checked="true"]')?.value === ${JSON.stringify(name)} && Boolean(document.querySelector('[data-connection-code]'))`, "exact selected name source");
       const requests = tab.requests.filter(({ url }) => url.includes("/api/me/models/connection?")); assert.equal(new URL(requests.at(-1).url).searchParams.get("name"), name);
       const code = await tab.eval("document.querySelector('[data-connection-code]').textContent"); assert.ok(code.includes(name), "whole selected name reaches source");
     }
@@ -180,7 +173,7 @@ try {
   await tab.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   await tab.wait("!document.querySelector('[data-slot=sheet-content]')", "record drawer dismissed");
   await tab.logout();
-  console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("native clipboard/source/install/run", "direct/suffix/Logical exact names", "local guide selection without inference", "historical/current failure separation");
+  console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("native clipboard/source only", "direct/suffix/Logical exact names", "local guide selection without inference", "historical/current failure separation");
 
   // Role changes invalidate old access while preserving the User's assets.
   const managerBefore = ok(await api("GET", `/api/admin/user/${manager.user.id}`, undefined, access), "manager before downgrade");

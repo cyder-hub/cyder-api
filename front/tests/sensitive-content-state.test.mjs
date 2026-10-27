@@ -390,7 +390,7 @@ test("personal policy commands opt out of auth replay and page teardown has no d
   assert.match(nav, /RouteName.SelfSensitiveContent/);
   assert.match(page, /onAccountScopeChange\(clearSensitive\)/);
   assert.match(page, /onBeforeRouteLeave\(clearSensitive\)/);
-  assert.match(page, /if \(state\.pending\) clearSensitive\(\)/);
+  assert.match(page, /if \(state\.pending \|\| state\.failed\) clearSensitive\(\)/);
   assert.match(sheet, /: null;[\s\S]*flush: "sync"/);
   assert.doesNotMatch(
     page + service + sheet,

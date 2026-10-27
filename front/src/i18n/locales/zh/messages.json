@@ -1185,6 +1185,7 @@
   "account": {
     "title": "我的账户",
     "enterAdmin": "进入管理后台",
+    "enterAccount": "进入用户后台",
     "nickname": "姓名",
     "username": "用户名",
     "role": "角色",
@@ -1206,18 +1207,22 @@
     "credit": "我的额度"
   },
   "selfKeys": {
+    "keyMask": "Key",
+    "createdAt": "创建时间",
+    "statusLabel": "状态",
+    "neverExpires": "长期有效",
     "title": "我的 API 密钥",
     "create": "创建密钥",
     "name": "名称",
-    "description": "备注",
+    "description": "描述",
     "expiresAt": "有效期至",
-    "expiryHelp": "可留空表示不过期；填写时必须晚于当前时间。",
+    "expiryHelp": "可留空表示不过期；所选日期按本地时间 23:59:59 到期。",
     "capacity": "已使用 {count} / {max} 个密钥",
     "atLimit": "已达上限：不能创建新密钥，但可轮换已有密钥。",
     "overLimit": "超过当前上限：数量降至上限以内前，不能创建或轮换。",
     "empty": "尚无密钥。",
     "loadFailed": "无法加载密钥。",
-    "invalidDraft": "请输入不超过 120 字的名称、不超过 500 字的备注，并检查有效期晚于当前时间。",
+    "invalidDraft": "请输入不超过 120 字的名称、不超过 500 字的备注，并选择今天或以后的有效日期。",
     "rotate": "轮换",
     "revoke": "撤销",
     "rotateConfirm": "轮换 {name}？",
@@ -1239,6 +1244,28 @@
     }
   },
   "selfHome": {
+    "features": {
+      "successRate": "今日成功率",
+      "errors": "今日失败",
+      "cancelled": "今日取消",
+      "ttft": "平均首 Token 耗时",
+      "duration": "平均总耗时",
+      "outputRate": "输出速度",
+      "successHelp": "今日成功请求数 ÷ 今日请求总数；总数包含失败和取消的请求。",
+      "ttftHelp": "今日成功对话请求，从上游请求发出到首个 Token 的平均耗时；有效样本 {count}。缺失里程碑不计入。",
+      "durationHelp": "今日成功请求从接收到完成的平均总耗时；有效样本 {count}。",
+      "rateHelp": "今日合格成功流式主请求的 Σ(输出 Token−1) × 1000 ÷ Σ(总耗时−首 Token 时刻)；有效样本 {count}。",
+      "activeKeys": "有效 / 全部密钥",
+      "keyCapacity": "当前有 {count} 个密钥，最多允许 {max} 个；有效密钥须启用、未到期且有有效凭据。",
+      "expiringKeys": "7 天内到期 {count} 个",
+      "nextExpiry": "最近到期时间",
+      "creditPlan": "余额补给计划",
+      "comparison": "较昨日同期",
+      "comparisonHelp": "今日数据下方显示相较昨日同一时刻的变化，按系统时区计算；昨日为零且今日有值时显示“新增”。Token 或扣费不完整时显示“/”。",
+      "comparisonUnavailable": "昨日同期范围不可用。",
+      "calendarAdjusted": "该比较范围已按夏令时或日历边界调整。",
+      "newActivity": "新增"
+    },
     "account": "账户信息",
     "balance": "可用余额",
     "keys": "API 密钥",
@@ -1282,6 +1309,16 @@
       "openai": "OpenAI 与 Responses",
       "anthropic": "Anthropic",
       "gemini": "Gemini"
+    },
+    "plan": {
+      "none": "无",
+      "fixed": "{interval}固定发放 {amount} {currency}",
+      "target": "{interval}补充至 {amount} {currency}",
+      "cny": "元",
+      "usd": "美元",
+      "changes": "余额变动",
+      "noChanges": "暂无余额变动",
+      "balanceChange": "余额变化"
     }
   },
   "selfWalletPricing": {
@@ -1309,8 +1346,18 @@
     }
   },
   "selfRecords": {
+    "tps": "TPS",
+    "totalDuration": "总耗时",
+    "ttft": "首 Token",
+    "input": "输入",
+    "output": "输出",
+    "cacheRate": "缓存率",
+    "inputOutputCache": "输入 / 输出 · 缓存率",
+    "usagePricing": "用量与计价",
+    "apiKey": "API Key",
+    "timeOfDay": "时间",
     "all": "全部",
-    "model": "真实模型",
+    "model": "模型",
     "logical": "逻辑模型",
     "status": "状态",
     "source": "请求来源",
@@ -1321,16 +1368,16 @@
     "advanced": "高级筛选",
     "apply": "应用筛选",
     "reset": "重置",
-    "searchModels": "搜索历史模型",
+    "searchModels": "搜索模型",
     "search": "搜索",
-    "moreModels": "加载更多模型",
+    "moreModels": "加载更多历史模型",
     "optionsFailed": "无法加载模型选项。",
     "loadFailed": "无法加载个人记录。",
     "empty": "没有符合条件的记录。",
     "unknown": "未知",
     "tokens": "输入 / 输出 Token",
     "duration": "耗时",
-    "debit": "实际钱包扣费",
+    "debit": "金额",
     "time": "时间",
     "pageCount": "第 {page} 页 · 共 {total} 条",
     "previous": "上一页",
@@ -1376,15 +1423,29 @@
     },
     "linkedFilters": "来自统计的筛选",
     "linkedPeriod": "统计时间范围",
-    "unavailable": "此请求记录已不可用或不属于当前账户；实际钱包变动仍以账本为准。"
+    "unavailable": "此请求记录已不可用或不属于当前账户；实际钱包变动仍以账本为准。",
+    "physicalModels": "物理模型",
+    "logicalModels": "逻辑模型",
+    "unknownProvider": "未知渠道",
+    "noModels": "没有匹配的模型",
+    "chooseDate": "选择日期",
+    "clearDate": "清除{label}",
+    "timeUnit": {
+      "hour": "小时",
+      "minute": "分钟",
+      "second": "秒"
+    }
   },
   "selfModels": {
+    "priceName": "名称",
+    "priceValue": "价格",
+    "periodInfo": "价格周期",
     "search": "搜索",
     "searchPlaceholder": "模型或逻辑名称",
     "providers": "渠道（{count}）",
     "noProviders": "没有可见渠道。",
     "allBilling": "全部计费",
-    "free": "主调用不扣钱包",
+    "free": "免费",
     "paid": "付费",
     "onlyLogical": "仅带逻辑名称",
     "reset": "重置",
@@ -1422,7 +1483,8 @@
     "perUnit": "每 {quantity} 个计价单位",
     "unknownSpec": "未指定图片规格",
     "unmatchedUnpriced": "未配置价格",
-    "priceNote": "此处仅说明主调用钱包条件。图片工具按其自身配置另计，不代表工具一定收费、启用或获授权；实际扣款取决于已记录用量、阶梯和规格。",
+    "requestUnit": "次",
+    "imageUnit": "张",
     "unknown": "未知",
     "priceStatus": {
       "FREE": "主调用不扣钱包",
@@ -2943,7 +3005,8 @@
     "previous": "上一页",
     "next": "下一页",
     "add": "添加",
-    "open": "打开"
+    "open": "打开",
+    "details": "详情"
   },
   "loginPage": {
     "passwordResetTotp": "重置密码会保留验证器绑定。请使用新密码及当前验证码登录。",
@@ -4783,7 +4846,7 @@
       "ttft": "TTFT {value}",
       "tps": "TPS {value}",
       "total": "总计 {value}",
-      "approximateTps": "≈{value} tokens/s"
+      "approximateTps": "≈{value} tok/s"
     },
     "pageCount": "本页 {count} 条请求",
     "previous": "上一页",
@@ -4926,7 +4989,11 @@
     "topFive": "渠道 / 模型组合 TOP5",
     "fastestTtft": "平均 TTFT 最快 TOP5",
     "deleted": "（已删除）",
-    "factQueryComplete": "事实查询已完成"
+    "factQueryComplete": "事实查询已完成",
+    "basicInfo": "基本信息",
+    "logicalModels": "逻辑模型",
+    "rateCards": "价格卡",
+    "userGroups": "用户组"
   },
   "usageStatistics": {
     "modelsOrdered": "模型页 · 按{order}排序",
@@ -5025,7 +5092,10 @@
       "RANGE_TOO_LARGE": "时间范围超过允许上限。",
       "INVALID_BOUNDS": "结束时间必须晚于开始时间。",
       "INVALID_TIMEZONE": "应用时区暂不可用。"
-    }
+    },
+    "custom": "自定义",
+    "editCustom": "调整自定义时间范围",
+    "customHelp": "选择开始和结束日期、时间，使用应用时区。"
   },
   "dashboardV2": {
     "requests": "今日请求",
@@ -5068,23 +5138,23 @@
     "title": "敏感内容防护",
     "presets": "预置规则",
     "exactRules": "精确词条",
-    "providers": "Provider 排除",
+    "providers": "跳过的渠道",
     "preview": "文本预览",
     "enabled": "启用",
     "disabled": "未启用规则",
     "active": "防护已启用",
     "revision": "已保存版本 {revision}",
-    "unsaved": "草稿尚未保存",
+    "unsaved": "未保存",
     "bytes": "{count} / {max} UTF-8 字节",
     "action": "动作",
     "mode": "替换模式",
-    "original": "原文",
+    "original": "匹配文本",
     "target": "替换文本",
     "customText": "自定义替换文本",
     "prefix": "前缀",
     "suffix": "后缀",
-    "digestLength": "摘要字符数",
-    "hashSettings": "标记设置",
+    "digestLength": "标记长度",
+    "hashSettings": "替换设置",
     "markerFormat": "标记格式",
     "digestPlaceholder": "[SHA-256：{length} 位十六进制]",
     "affixHelp": "两项均为空时使用整对默认值。任一非空时完整使用输入的整对，另一项为空或含空白时也保留。",
@@ -5092,7 +5162,7 @@
     "customAmbiguity": "本次请求中的完整自定义标记均会还原，包括输入中已有或模型独立输出的同文，无法区分其来源。",
     "scopeHelp": "覆盖受支持的会话文本、工具 JSON 字符串值及 schema 的 title/description 注释；媒体、签名绑定内容、身份与 schema 结构约束不处理。改写、编码或截短的标记可能保持原样。",
     "artifactHelp": "Cyder 仍接收原文并在响应中为你还原。策略加密不代表请求 Artifact 加密，Artifact 沿用既有访问权限。",
-    "presetsHelp": "七类固定格式识别默认停用，识别规则由软件维护，不能在此编辑。所有修改保留在草稿中，保存后才生效。",
+    "presetsHelp": "启用后识别对应格式，可选择替换或拦截。修改后与精确词条、渠道排除一起保存。",
     "addExact": "新建精确词条",
     "editExact": "编辑精确词条",
     "applyDraft": "应用到草稿",
@@ -5100,13 +5170,13 @@
     "empty": "尚无精确词条。",
     "targetAfterSave": "保存后计算",
     "loadFailed": "无法加载你的防护策略。",
-    "providerHelp": "选中的 Provider 对所有模型跳过防护；新 Provider 自动纳入。排除项绑定稳定身份，改名不改变范围。",
+    "providerHelp": "选中的渠道及其所有模型会跳过敏感内容防护。修改后需点击“保存全部”才生效。",
     "unavailableProvider": "不可见或已删除的 Provider（ID {id}）：可移除排除项",
-    "noProviders": "暂无可见 Provider 或已保存的排除项。",
+    "noProviders": "暂无可选渠道。",
     "previewHelp": "预览使用当前草稿和后端匹配引擎，不保存、不调用 Provider、不创建请求记录，也不能预测模型是否保留标记。",
     "previewText": "测试文本",
-    "previewProvider": "模拟 Provider",
-    "includedProvider": "范围内 Provider",
+    "previewProvider": "预览渠道",
+    "includedProvider": "不排除（默认）",
     "previewTooLarge": "测试文本超过 UTF-8 字节上限。",
     "previewFailed": "预览失败，请检查草稿、预算和服务状态。",
     "previewCounts": "候选 {candidates} · 替换 {replacements} · 映射 {mappings} · 还原 {restorations}",
@@ -5116,12 +5186,12 @@
     "runPreview": "运行预览",
     "exactNumber": "精确规则 {number}",
     "actions": {
-      "REPLACE": "替换并还原",
-      "BLOCK": "阻断请求"
+      "REPLACE": "替换",
+      "BLOCK": "拦截"
     },
     "modes": {
-      "HASH": "SHA-256 标记",
-      "CUSTOM": "完全自定义文本"
+      "HASH": "自动生成标记",
+      "CUSTOM": "自定义文本"
     },
     "messages": {
       "SAVED": "策略已保存，新请求使用此版本。",
@@ -5173,7 +5243,22 @@
       "gitlab_token": "glpat- 后接 20 位凭证字符",
       "aws_access_key_id": "已知前缀与固定 20 字符格式"
     },
-    "help": "防护边界说明"
+    "help": "防护边界说明",
+    "enabledCount": "启用 {count} 条规则",
+    "saveAll": "保存全部",
+    "saveTogether": "预置规则、精确词条和渠道排除统一保存。词条编辑器中的确认仅更新当前草稿，点击“保存全部”后才生效。",
+    "discard": "撤销未保存更改",
+    "ruleWarnings": "规则详情",
+    "addToList": "加入列表",
+    "confirmEdit": "确认修改",
+    "searchProviders": "搜索渠道",
+    "messageTitles": {
+      "SAVED": "已保存",
+      "CONFLICT": "配置已变更",
+      "UNCERTAIN": "请核对当前配置",
+      "INVALID": "检查未通过",
+      "READBACK_FAILED": "无法确认保存结果"
+    }
   },
   "sensitiveSummary": {
     "title": "敏感内容防护",
@@ -5392,20 +5477,19 @@
     "search": "搜索历史选项",
     "more": "加载更多",
     "help": "数据说明",
-    "records": "查看对应记录",
     "trend": "用量趋势",
     "bucket": "时间段",
     "unknown": "未知",
     "unknownModel": "未知模型",
     "direct": "物理直调",
-    "wallet": "实际钱包扣款",
+    "wallet": "金额",
     "cacheRatio": "缓存读取占比",
     "empty": "此范围没有记录",
     "loadFailed": "统计加载失败，请重试",
     "optionsFailed": "历史选项加载失败，请重试",
     "building": "本次事实查询未完成，请重试。",
     "lagging": "近期事实尚在汇总，已知结果可能继续更新。",
-    "evidenceHelp": "只统计本人的历史请求。Token 按请求整体口径计数；钱包金额仅为实际扣款。≥ 表示已知下界，未知值不会作为零绘制。分组共用同一份汇总和趋势。",
+    "evidenceHelp": "只统计本人的历史请求。金额为钱包扣款，使用钱包币种；≥ 表示已知下界。图表缺失值按 0 补齐，悬停可查看已记录数据。",
     "presets": {
       "TODAY": "今天",
       "YESTERDAY": "昨天",
@@ -5443,8 +5527,10 @@
       "REQUESTS": "请求数",
       "SUCCESS": "成功数",
       "FAILED": "失败数（含取消）",
-      "TOKENS": "输入与输出 Token",
-      "WALLET": "实际钱包扣款"
+      "TOKENS": "Token 总数",
+      "WALLET": "金额",
+      "INPUT_TOKENS": "输入 Token",
+      "OUTPUT_TOKENS": "输出 Token"
     },
     "projection": {
       "READY": "已更新",
@@ -5452,7 +5538,12 @@
       "LAGGING": "汇总中"
     },
     "asOf": "快照截止：{time}",
-    "updatedAt": "汇总更新：{time}"
+    "updatedAt": "汇总更新：{time}",
+    "trends": {
+      "REQUESTS": "请求",
+      "TOKENS": "Token",
+      "WALLET": "金额"
+    }
   },
   "selfCredit": {
     "balance": "当前余额",
@@ -5534,10 +5625,9 @@
     "cell": "协议与操作",
     "shape": "输入与输出",
     "mode": "响应模式",
+    "language": "语言",
     "ordinary": "普通",
     "stream": "流式",
-    "help": "帮助",
-    "helpText": "请在本地将 YOUR_API_KEY 替换为已签发的 Key。示例反映当前配置与组权限；实际调用仍校验凭据、余额、限额和正文兼容性。控制台仅生成文本。",
     "install": "安装",
     "copyInstall": "复制安装命令",
     "code": "代码 · {file}",
@@ -5599,7 +5689,7 @@
     "help": {
       "CHECK_KEYS": "到本人 Key 页面检查有效期和凭据状态。轮换前请确认影响。",
       "VIEW_MODELS": "检查当前模型目录及完整调用名支持的能力。",
-      "VIEW_CREDIT": "到本人额度页面查看当前余额和已记账交易。",
+      "VIEW_CREDIT": "到首页查看当前余额和补给计划。",
       "CHECK_REQUEST": "检查输入、模型操作、请求体大小、客户端超时和取消行为。本页面不会重新提交请求。",
       "WAIT_AND_RETRY": "稍后手动重新加载页面，或先检查当前权限和余额，再发送新的推理请求。新的推理请求可能计费，此处不会自动重试。",
       "CONTACT_ADMIN": "请自行联系管理员；有真实关联 Request ID 时可提供下方 ID。此按钮不会发送消息。"

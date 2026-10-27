@@ -19,12 +19,11 @@ withDefaults(
   {
     description: "",
     help: "",
-    helpLabel: "Page help",
+    helpLabel: "",
     loading: false,
     error: null,
     empty: false,
-    headerClass:
-      "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between",
+    headerClass: "",
     pageClass: "",
     shellClass: "",
     contentClass: "",
@@ -36,6 +35,8 @@ withDefaults(
 <template>
   <div class="app-page" :class="pageClass">
     <div class="app-page-shell" :class="shellClass">
+      <slot name="navigation" />
+
       <PageHeader
         :title="title"
         :help="help"
@@ -45,12 +46,10 @@ withDefaults(
         <template v-if="$slots.help" #help>
           <slot name="help" />
         </template>
-        <template #actions>
+        <template v-if="$slots.actions" #actions>
           <slot name="actions" />
         </template>
       </PageHeader>
-
-      <slot name="navigation" />
 
       <div class="app-section" :class="contentClass">
         <template v-if="stateMode === 'inline'">

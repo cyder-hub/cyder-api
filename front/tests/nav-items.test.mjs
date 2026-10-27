@@ -24,7 +24,9 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
 
   const byName = new Map(navItems.map((item) => [item.name, item]));
 
-  assert.equal(byName.has(RouteName.ProviderRuntime), false);
+  assert.equal(byName.get(RouteName.ProviderRuntime)?.section, "operations");
+  assert.equal(byName.get(RouteName.ProviderRuntime)?.navKey, "providerRuntime");
+  assert.equal(byName.get(RouteName.ProviderRuntime)?.i18nKey, "sidebar.providerRuntime");
   assert.equal(byName.has("Cost"), false);
   assert.equal(byName.has(RouteName.FxRate), false);
   assert.equal(byName.get(RouteName.Record)?.section, "traffic");
@@ -44,10 +46,10 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
 
 test("personal navigation includes sensitive content and no administrator links", () => {
   assert.deepEqual(selfNavItems.map((item) => item.name), [
-    RouteName.Account, RouteName.SelfStatistics, RouteName.SelfCredit, RouteName.SelfRecords, RouteName.SelfModels, RouteName.SelfKeys,
+    RouteName.Account, RouteName.SelfStatistics, RouteName.SelfRecords, RouteName.SelfModels, RouteName.SelfKeys,
     RouteName.SelfSensitiveContent,
   ]);
-  assert.equal(new Set(selfNavItems.map((item) => item.navKey)).size, 7);
+  assert.equal(new Set(selfNavItems.map((item) => item.navKey)).size, 6);
   assert.ok(selfNavItems.every((item) => item.i18nKey.startsWith("selfConsole.") || item.i18nKey === "sensitiveContent.title"));
   assert.ok(selfNavItems.every((item) => !navItems.some((adminItem) => adminItem.name === item.name)));
 });
@@ -59,7 +61,8 @@ test("router defaults to Account while administration keeps workflow metadata", 
   assert.equal(routerSource.includes("@/pages/Index.vue"), false);
   assert.doesNotMatch(routerSource, /RouteName\.Cost|path:\s*"cost"/);
   assert.match(routerSource, /path:\s*"usage-statistics"[\s\S]*name:\s*RouteName.UsageStatistics[\s\S]*navKey:\s*"usageStatistics"/);
-  assert.match(routerSource, /path:\s*"provider\/runtime"[\s\S]*redirect:\s*\{ name:\s*RouteName.Dashboard, hash:\s*"#runtime" \}/);
+  assert.match(routerSource, /path:\s*"provider\/runtime"[\s\S]*component:\s*\(\) => import\("@\/pages\/provider-runtime\/ProviderRuntimePage.vue"\)/);
+  assert.match(routerSource, /name: RouteName.ProviderRuntime,[\s\S]*?navKey: "providerRuntime", navGroup: "operations"/);
   assert.match(routerSource, /path:\s*"fx-rate"[\s\S]*name:\s*RouteName.FxRate/);
   assert.match(routerSource, /name:\s*RouteName.FxRate[\s\S]*redirect:\s*\(to\)\s*=>[\s\S]*name:\s*RouteName.Settings[\s\S]*query:\s*to\.query/);
   assert.doesNotMatch(routerSource, /navKey:\s*"cost"/);

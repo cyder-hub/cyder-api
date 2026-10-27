@@ -13,8 +13,8 @@ onMounted(async () => { await nextTick(); if (route.hash === "#security") docume
 
 <template>
   <div class="app-page">
-  <div class="app-page-shell app-page-shell--narrow space-y-8">
-    <section class="rounded-lg border border-gray-200 bg-white px-4 py-2 sm:px-6">
+  <div class="app-page-shell app-page-shell--narrow">
+    <section class="border-b border-gray-100">
       <dl class="divide-y divide-gray-100 text-sm">
         <div class="flex flex-col gap-1 py-4 sm:flex-row sm:items-center sm:justify-between">
           <dt class="text-gray-500">{{ t("account.nickname") }}</dt>
@@ -34,7 +34,7 @@ onMounted(async () => { await nextTick(); if (route.hash === "#security") docume
         </div>
       </dl>
     </section>
-    <SecurityPage />
+    <SecurityPage embedded />
   </div>
   </div>
 </template>

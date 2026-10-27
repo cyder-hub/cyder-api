@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { RouterLink, useRoute, useRouter } from "vue-router";
 import { SlidersHorizontal } from "lucide-vue-next";
 import { useMediaQuery } from "@vueuse/core";
+import HelpHint from "@/components/HelpHint.vue";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -99,9 +100,9 @@ onUnmounted(() => { stopScope(); state.dispose(); });
       </div>
       <div v-if="filters.from_ms !== undefined || filters.to_ms !== undefined" class="flex flex-wrap gap-3 text-sm text-muted-foreground"><span v-if="filters.from_ms !== undefined">{{ t('operationAudit.from') }} {{ formatTime(filters.from_ms) }}</span><span v-if="filters.to_ms !== undefined">{{ t('operationAudit.to') }} {{ formatTime(filters.to_ms) }}</span></div>
       <div v-if="optionsError" class="flex flex-wrap items-center gap-2 text-sm" role="alert"><p>{{ t('operationAudit.optionsError') }}</p><Button variant="outline" size="sm" @click="state.loadOptions">{{ t('operationAudit.retryOptions') }}</Button></div>
-      <p v-if="options.actors_truncated || options.targets_truncated" class="text-xs text-muted-foreground">{{ t('operationAudit.truncated') }}</p>
+      <HelpHint v-if="options.actors_truncated || options.targets_truncated" :label="t('operationAudit.more')" :content="t('operationAudit.truncated')" />
       <template v-if="!loading && !error">
-        <div class="min-w-0 overflow-hidden rounded-lg border">
+        <div class="min-w-0 overflow-hidden border">
           <Table class="w-full table-fixed"><TableHeader><TableRow><TableHead class="hidden w-40 md:table-cell">{{ t('operationAudit.time') }}</TableHead><TableHead>{{ t('operationAudit.kind') }}</TableHead><TableHead class="hidden w-40 lg:table-cell">{{ t('operationAudit.actor') }}</TableHead><TableHead class="w-28 sm:w-44">{{ t('operationAudit.result') }}</TableHead><TableHead class="w-16"><span class="sr-only">{{ t('operationAudit.detail') }}</span></TableHead></TableRow></TableHeader>
             <TableBody><TableEmpty v-if="page.items.length === 0" :colspan="5" class="whitespace-normal"><p data-audit-empty>{{ t('operationAudit.empty') }}</p></TableEmpty>
               <TableRow v-for="item in page.items" :key="item.id" :data-audit-id="item.id">

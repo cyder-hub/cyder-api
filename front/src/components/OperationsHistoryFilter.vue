@@ -2,7 +2,7 @@
 import { computed, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Field, FieldLabel, FieldDescription } from "@/components/ui/field";
-import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
+import { Select, SelectTrigger, SelectValue, SelectContent, SelectGroup, SelectItem } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
@@ -23,6 +23,10 @@ const historyScope=computed<OperationsOptionsRequest|null>(()=>props.scope ?? (p
 const options=computed(()=>props.selected && !items.value.some(item=>item.id===props.selected)
   ? [{id:props.selected,name:null},...items.value] : items.value);
 
+const selectedLabel = computed(() => props.selected
+  ? options.value.find(item => item.id === props.selected)?.name ?? `#${props.selected}`
+  : t('usageStatistics.allEntities'));
+
 watch(()=>[historyScope.value,props.scopeKey,props.kind,props.disabled] as const,()=>{
   const key=JSON.stringify([props.kind,props.scopeKey ?? historyScope.value,historyScope.value?.expected_definition,historyScope.value?.range?.start_ms]);
   state.updateScope(historyScope.value ? {...historyScope.value,kind:props.kind} : null,key,!!props.disabled);
@@ -34,10 +38,10 @@ onUnmounted(()=>state.dispose());
   <Field class="min-w-0" :data-history-kind="kind">
     <FieldLabel :for="`history-${kind}`">{{ label }}</FieldLabel>
     <div class="flex min-w-0 gap-2">
-      <div class="min-w-0 flex-1 [&>[data-slot=native-select-wrapper]]:w-full"><NativeSelect :id="`history-${kind}`" class="min-w-0 w-full" :disabled="disabled || !historyScope" :model-value="selected ?? 'ALL'" @update:model-value="emit('select', $event === 'ALL' ? undefined : String($event))">
-        <NativeSelectOption value="ALL">{{ t('usageStatistics.allEntities') }}</NativeSelectOption>
-        <NativeSelectOption v-for="item in options" :key="item.id" :value="item.id">{{ item.name ?? `#${item.id}` }}</NativeSelectOption>
-      </NativeSelect></div>
+      <div class="min-w-0 flex-1"><Select :disabled="disabled || !historyScope" :model-value="selected ?? 'ALL'" @update:model-value="emit('select', $event === 'ALL' ? undefined : String($event))"><SelectTrigger :id="`history-${kind}`" class="w-full"><SelectValue>{{ selectedLabel }}</SelectValue></SelectTrigger><SelectContent><SelectGroup>
+        <SelectItem value="ALL">{{ t('usageStatistics.allEntities') }}</SelectItem>
+        <SelectItem v-for="item in options" :key="item.id" :value="item.id" :data-history-id="item.id">{{ item.name ?? `#${item.id}` }}</SelectItem>
+      </SelectGroup></SelectContent></Select></div>
       <Popover>
         <PopoverTrigger as-child><Button variant="outline" size="sm" :disabled="disabled || !historyScope" :aria-label="t('operationsStatistics.searchIdentity', {name:label})">{{ t('usageStatistics.search') }}</Button></PopoverTrigger>
         <PopoverContent align="end" class="w-72 max-w-[calc(100vw-2rem)]">

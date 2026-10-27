@@ -1,7 +1,6 @@
 /** Stable destinations for in-app navigation. URL paths live in router/index.ts. */
 export const RouteName = {
   Account: "Account",
-  SelfCredit: "SelfCredit",
   SelfStatistics: "SelfStatistics",
   SelfRecords: "SelfRecords",
   SelfModels: "SelfModels",

@@ -1,5 +1,6 @@
 import type { Component } from "vue";
 import {
+  Activity,
   BadgeDollarSign,
   ChartNoAxesCombined,
   ClipboardList,
@@ -32,11 +33,10 @@ export const navSectionOrder: NavSection[] = [
 export const selfNavItems: NavItem[] = [
   { name: RouteName.Account, navKey: "selfHome", i18nKey: "selfConsole.home", icon: House, section: "operations" },
   { name: RouteName.SelfStatistics, navKey: "selfStatistics", i18nKey: "selfConsole.statistics", icon: ChartNoAxesCombined, section: "operations" },
-  { name: RouteName.SelfCredit, navKey: "selfCredit", i18nKey: "selfConsole.credit", icon: BadgeDollarSign, section: "operations" },
-  { name: RouteName.SelfRecords, navKey: "selfRecords", i18nKey: "selfConsole.records", icon: ClipboardList, section: "operations" },
-  { name: RouteName.SelfModels, navKey: "selfModels", i18nKey: "selfConsole.models", icon: Server, section: "operations" },
-  { name: RouteName.SelfKeys, navKey: "selfKeys", i18nKey: "selfConsole.keys", icon: KeyRound, section: "operations" },
-  { name: RouteName.SelfSensitiveContent, navKey: "selfSensitiveContent", i18nKey: "sensitiveContent.title", icon: ShieldCheck, section: "operations" },
+  { name: RouteName.SelfRecords, navKey: "selfRecords", i18nKey: "selfConsole.records", icon: ClipboardList, section: "traffic" },
+  { name: RouteName.SelfModels, navKey: "selfModels", i18nKey: "selfConsole.models", icon: Server, section: "resources" },
+  { name: RouteName.SelfKeys, navKey: "selfKeys", i18nKey: "selfConsole.keys", icon: KeyRound, section: "resources" },
+  { name: RouteName.SelfSensitiveContent, navKey: "selfSensitiveContent", i18nKey: "sensitiveContent.title", icon: ShieldCheck, section: "governance" },
 ];
 
 export const navItems: NavItem[] = [
@@ -45,6 +45,13 @@ export const navItems: NavItem[] = [
     navKey: "dashboard",
     i18nKey: "sidebar.dashboard",
     icon: LayoutDashboard,
+    section: "operations",
+  },
+  {
+    name: RouteName.ProviderRuntime,
+    navKey: "providerRuntime",
+    i18nKey: "sidebar.providerRuntime",
+    icon: Activity,
     section: "operations",
   },
   {

@@ -448,7 +448,7 @@ onMounted(load);
         <div v-else-if="usageError" class="flex items-center gap-2 text-sm text-gray-600"><span>{{ t("userPage.usageUnavailable") }}</span><Button variant="outline" size="sm" @click="loadUsage(user.id)">{{ t("userPage.retry") }}</Button></div>
         <div v-else-if="usage" class="grid gap-3 sm:grid-cols-3">
           <div class="py-3"><p class="text-xs text-gray-500">{{ t("usageStatistics.cards.requests") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ formattedCount(usage.current.totals.requests.total) }}</p></div>
-          <div class="py-3"><p class="text-xs text-gray-500">{{ t("userPage.knownTokens") }}</p><p class="mt-1 text-lg font-semibold tabular-nums"><TokenAmount :value="usageTokens?.known" :partial="usageTokens?.partial" /></p></div>
+          <div class="py-3"><p class="text-xs text-gray-500">{{ t("userPage.knownTokens") }}</p><p class="mt-1 text-lg font-semibold tabular-nums"><TokenAmount :value="usageTokens?.known" /></p></div>
           <div class="py-3"><p class="text-xs text-gray-500">{{ t("userPage.knownWalletDebit") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ usageWalletDebit ?? t("homeStats.noValidData") }}<span v-if="usageWalletPartial" class="ml-1 text-xs font-normal text-amber-700">{{ t("homeStats.partial") }}</span></p></div>
         </div>
       </section>

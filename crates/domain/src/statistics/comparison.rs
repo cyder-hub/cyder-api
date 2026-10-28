@@ -2,10 +2,11 @@
 //! Custom input keeps strict DST validation; only automatic calendar inference
 //! resolves ambiguous/nonexistent local times and reports its adjustments.
 
-mod calendar;
+pub(super) mod calendar;
 mod coverage;
 
 use chrono::{Duration, Offset, TimeZone};
+use serde::Serialize;
 use thiserror::Error;
 
 use super::{
@@ -17,7 +18,7 @@ use super::{
 use calendar::*;
 pub use coverage::*;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ComparisonAdjustments {
     pub ambiguous_offset_resolved: bool,
     pub nonexistent_time_shifted: bool,
@@ -25,7 +26,7 @@ pub struct ComparisonAdjustments {
     pub length_differs: bool,
 }
 impl ComparisonAdjustments {
-    fn include(&mut self, other: Self) {
+    pub(super) fn include(&mut self, other: Self) {
         self.ambiguous_offset_resolved |= other.ambiguous_offset_resolved;
         self.nonexistent_time_shifted |= other.nonexistent_time_shifted;
         self.end_clamped_to_period |= other.end_clamped_to_period;
@@ -33,7 +34,8 @@ impl ComparisonAdjustments {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ComparisonPreviousUnavailable {
     BeforeEpoch,
     EmptyCalendarPeriod,

@@ -2,8 +2,8 @@
 
 Cyder has one immutable admin and fixed manager/user identities. All three
 sign in to `/app/account` and use
-six personal pages: **Home** (`/app/account`), **My records**
-(`/app/account/records`), **My statistics** (`/app/account/statistics`),
+six personal pages: **Account overview** (`/app/account`), **Request records**
+(`/app/account/records`), **Usage analysis** (`/app/account/statistics`),
 **Channels and models** (`/app/account/models`),
 **API Keys** (`/app/account/keys`), and **Sensitive content**
 (`/app/account/sensitive-content`). Their profile/password page is
@@ -75,51 +75,97 @@ excluded from the self list and free a slot.
 
 ## Reading the personal pages
 
-Home shows the current User's wallet currency/balance, shared RPM and
-concurrency, Key count/capacity, authorized Provider/Model counts, today and
-lifetime requests/tokens/actual wallet debit, and five-minute today buckets
-in the application timezone. If retained usage/debit evidence is incomplete, known totals are lower bounds
-and unknown values remain labeled unknown. They are not inferred as free or
-zero. The personal statistics endpoint does not expose global ranks or global
-projection queue counts.
+Account overview, Usage analysis and Request records keep their existing paths
+under `/app/account`, `/app/account/statistics` and `/app/account/records`.
+Request records retain their existing filtering, pagination and detail behavior.
 
-The separate whole-request statistics API is `POST /api/me/statistics/usage`,
-with `GET /api/me/statistics/context` for paged, searchable own-Key options,
-including revoked and never-used Keys independently of the selected period.
-Model selection reuses the request-record complete authorized directory and own
-history supplement; operation selection uses the fixed operation enum. Both APIs are shared by all enabled browser identities
-and bind ownership to their live session. Only today, yesterday, last seven or
-30 days, this month and last month are accepted. One response includes the
-summary, trend and both physical/Logical pages; display grouping does not alter
-filters or totals. All tools belong to their request's frozen PRIMARY row;
-wallet amounts are actual debit, with explicit incomplete/unknown/partial
-coverage. Model options merge the authorized directory with retained frozen names;
-Key options cover this User’s full credential history. IDs and wide sums are strings. These APIs share
-the administrator statistics query budget and return `no-store` with safe
-busy/timeout feedback. The dedicated `/app/account/statistics` page defaults to today and physical
-models. Its display grouping switches the two returned pages locally, independently
-of the model filter type. Historical model/Key/operation filters remain active
-across grouping and SQL paging. Exact labels use integer arithmetic; chart
-coordinates alone use floating point, with gaps for unknown data.
-“View matching records” carries the exact returned range and all active filters
-to `/app/account/records`, including historical revoked Keys. Mobile views use
-stacked group summaries and a bounded chart. Account changes cancel reads and
-clear cached page state, options and selections; verification hides prior data. See [account API](openapi/self-account.openapi.yaml)
-and [usage accounting](home-usage-accounting.md).
+Account overview shows the current User's wallet currency/balance, replenishment
+plan and shared RPM/concurrency limits. These are shared account limits, not
+current occupancy. Resources show active/total and expiring owned Keys,
+authorized model count, and a selectable visible Base URL with copy. General is
+the default `/ai`; OpenAI/Responses share `/ai/openai`, followed by Anthropic and
+Gemini roots. Configured browser origin takes precedence over browser origin.
 
-Home renders its account and usage frames immediately. `GET /api/me/overview`
-and `GET /api/me/statistics/home` load independently; each region fills as soon
-as its own response arrives, with local skeletons and scoped error retries. The
-fast overview does not aggregate historical requests. There is no separate
-credit page or navigation entry; `/app/account/credit` redirects to Home.
+`GET /api/me/overview`, `GET /api/me/statistics/today` and
+`GET /api/me/statistics/lifetime` fill independently, with local skeletons,
+errors and retries. Account and today start first; retained-history totals begin
+when a read slot is free. Today has requests, authoritative whole-request total
+Tokens (input/output as secondary detail), wallet debit and success rate.
+Cumulative usage shows retained requests, total/input/output Tokens, valid paired
+cache rate and debit. It is independent of analysis filters. Desktop places
+account/resources side by side, then today and cumulative usage; mobile orders
+account, today, resources, cumulative usage. Overview has no chart or comparison.
 
-The Home replenishment plan shows “None” when missing or disabled. An enabled
-plan shows only the interval and fixed grant or top-up target. An information
-icon reveals the stored next execution time and optional balance cap; the UI
-shows local timestamps without a timezone label. The plan's history icon opens
-a read-only dialog containing time, change type, and exact before/change/after
-amounts. Rule versions, local cycle keys, administrator notes and request debit
-rows are omitted. Request spending remains visible in My records.
+Usage analysis defaults to the last seven days and physical model grouping.
+Eight presets include last 1H/24H, today/yesterday, seven/30 days and this/last
+month. Custom dates include both ends, at most 31 natural dates, with no future
+date, using the server's configured timezone; drafts require Apply and the
+selector shows both applied dates. Model, owned Key and operation filters are
+directly visible. Key options
+include revoked and never-used Keys independently of dates; models merge the
+authorized directory and retained own history. Load more retains the submitted
+search, independently of unsubmitted text edits. Each custom-date opening reads
+fresh server calendar metadata through the page's shared read queue, so a mounted
+page can select the new server day after midnight. This does not replace the
+displayed result anchor or reload facts; date-boundary failures retry in the
+dialog, and closing it cancels the read.
+
+Pure `POST /api/me/statistics/resolve` supplies the whole-second anchor and
+current/previous ranges. `POST /api/me/statistics/current`, `/previous` and
+`/models` are independent data blocks. Current summary, direct request/Token/
+performance details and all three trends share one snapshot; other blocks share the
+business scope and accept brief differences from late commits. Four core
+values compare with the prior period: requests, known saved total Tokens,
+actual wallet debit and success rate. Partial Token coverage does not block a
+comparison of those saved totals; entirely unavailable usage stays incomparable.
+Calendar selections use complete prior periods: today compares with all of
+yesterday, this month with all of last month, and seven/30-day or custom ranges
+with the preceding complete calendar dates. Current data ends at the query
+cutoff; last 1H/24H retain adjacent rolling windows. All changes use signed relative
+percentages, including success rate: a zero baseline with activity is +100%,
+activity falling to zero is -100%, and two zeroes are +0%. The main success rate
+remains labeled No requests for an empty period; comparison treats that rate
+as zero. Success, error and cancellation are separate request results.
+
+Three charts directly show requests (total/success/error/cancelled), input/output
+Tokens and wallet-currency debit from that same response. Distinct colored solid
+lines, matching legends and hover markers identify each metric. A single-bucket
+chart has a visible point; multi-bucket lines show points on hover. Missing or
+unknown chart values render as zero, and hover and accessible data show that same
+zero. Known quantities and actual posted amounts stay plotted as saved; this
+display rule does not alter source facts, summary totals or comparisons. An absent
+cache-write category displays zero; explicitly unknown detail samples retain
+their state. Hover shows each exact value
+once, with `YYYY-MM-DD` for day buckets and `YYYY-MM-DD hh:mm:ss` for finer buckets.
+An offset note disambiguates intraday ranges crossing a timezone offset change.
+Numeric displays omit repeated lower-bound prefixes and partial-only hover
+triggers; a number's exact value hover contains only the full number. The
+seven-column model detail supports
+physical/Logical grouping, descending requests/total Tokens/debit and 50-row
+paging; these changes read models alone and retain the anchor and filters.
+The business model filter remains independent of display grouping. Amounts are
+wallet-currency actual postings with explicit coverage, wide values are exact
+strings, and only chart coordinates use floating point.
+
+Personal controls round-trip through whitelisted URL fields. Refresh/re-entry
+resolves relative time afresh; same-page table history preserves the
+anchor, while changed time or business filters start a new round. Anchors,
+results, names and credentials are not persisted in the URL or localStorage.
+Each page limits all data reads, including option searches and funding-dialog
+pages/retries, to two in flight. Block failures recover locally. Hiding the page
+cancels unfinished reads; same-account verification/visibility recovery resumes
+only interrupted work. Account/role changes clear all owned data and controls;
+verification hides prior data. There is no polling or refresh button.
+See [account API](openapi/self-account.openapi.yaml) and
+[usage accounting](home-usage-accounting.md).
+
+The overview replenishment plan shows Not enabled when missing or disabled.
+An enabled plan shows its interval and fixed grant or target, with the next
+scheduled time directly visible when present. An information icon shows an
+optional balance cap. The history icon opens a read-only dialog of saved
+funding/adjustment time, type and exact before/change/after amounts. Rule versions,
+cycle keys, administrator notes and request debit rows are omitted. Request
+spending stays in Request records. `/app/account/credit` redirects to overview.
 
 `GET /api/me/credit-account/changes` reads only the authenticated User's actual
 periodic grants and administrator add/deduct/set transactions. Before and after
@@ -136,13 +182,13 @@ Existing read-only summary, transaction and cycle APIs remain available, but
 are not separate personal pages. Saving a plan does not enable it; User and
 plan enable flags remain separate. See [upgrade behavior](database-refactor-phase2-upgrade.md).
 
-Home copies four base URLs: aggregate `/ai`, `/ai/openai`, `/ai/anthropic`,
+Account overview copies four base URLs: aggregate `/ai`, `/ai/openai`, `/ai/anthropic`,
 and `/ai/gemini`. It uses configured `manager_auth.browser_origin` when valid,
 otherwise the current browser origin. Unversioned routes are recommended;
 Responses is at `/ai/openai/responses` or `/ai/responses`. The displayed base
 is a convenience, not a credential or proof of public reachability.
 
-My records reads retained requests by current User identity, even when the
+Request records reads retained requests by current User identity, even when the
 Key is revoked or a current model is deleted or no longer authorized. Its
 model selector combines the complete current authorized physical/Logical Model
 directory (including unused models) with a paginated supplement of the User's
@@ -236,15 +282,15 @@ Each displayed direct, suffix or Logical name in the model directory has a
 table views. The dialog queries that exact name, defaults to Conversation or the
 first available operation, and shows only that name's current protocols, shapes
 and ordinary/streaming modes. Language changes regenerate text locally. Copy
-buttons copy the complete code, install or run instructions; the console never
+buttons copy the complete code; the console never
 calls a model or retrieves a real Key for the example.
 
 Closing the dialog, changing the account/role, re-verifying the account, changing
 directory filters/page, or observing a changed opaque access_state_id clears its draft and
-aborts pending reads. While open and visible, it rechecks connection conditions
-every sixty seconds; a changed target/access/capability clears the old example
-and shows a safe explanation before an explicit re-read. Hidden tabs pause and
-hide the old code. Late reads and clipboard feedback cannot install stale data
+aborts pending reads. Selecting a name or explicitly retrying rechecks connection
+conditions; an unavailable or changed target/access/capability clears the old
+example and shows a safe explanation. There is no background recheck timer.
+Account verification hides old code. Late reads and clipboard feedback cannot install stale data
 for a newer name, selection or account. The clipboard API cannot revoke text
 already accepted by the browser. Mobile code panels scroll internally, while the
 selectors and copy/close controls remain accessible.
@@ -375,7 +421,7 @@ availability. Cancellation does not by itself prove the final charge.
 | `UPSTREAM`, `GATEWAY` | `CONTACT_ADMIN` |
 | `CANCELLED` | `CHECK_REQUEST`, `CONTACT_ADMIN` |
 
-`CHECK_KEYS`, `VIEW_MODELS` and `VIEW_CREDIT` (Home balance) navigate to existing personal
+`CHECK_KEYS`, `VIEW_MODELS` and `VIEW_CREDIT` (Account overview balance) navigate to existing personal
 pages. Key rotation still requires the normal Key page confirmation.
 `CHECK_REQUEST`, `WAIT_AND_RETRY` and `CONTACT_ADMIN` open manual guidance.
 They never submit inference, rotate a Key, send a notification or contact the

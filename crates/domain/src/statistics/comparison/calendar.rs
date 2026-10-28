@@ -21,7 +21,7 @@ fn choose(result: LocalResult<DateTime<Tz>>, preferred: i32) -> Option<(i64, boo
     }
 }
 
-pub(super) fn infer_local(
+pub(in crate::statistics) fn infer_local(
     timezone: StatisticsTimezone,
     local: NaiveDateTime,
     preferred: i32,
@@ -98,7 +98,7 @@ fn previous_month_first(date: NaiveDate) -> Result<NaiveDate, StatisticsTimeErro
     NaiveDate::from_ymd_opt(year, month, 1).ok_or(StatisticsTimeError::InvalidBounds)
 }
 
-pub(super) fn previous_month_bounds(
+pub(in crate::statistics) fn previous_month_bounds(
     timezone: StatisticsTimezone,
     start: DateTime<Tz>,
     end: DateTime<Tz>,

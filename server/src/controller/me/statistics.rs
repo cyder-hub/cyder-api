@@ -20,20 +20,19 @@ use crate::{
         query_read::QueryReadError,
         self_account::{
             SelfAccountError,
-            statistics::{
-                SelfStatisticsContextInput, SelfStatisticsContextPlan, SelfStatisticsPlan,
-                SelfStatisticsUsageInput,
-            },
+            statistics::{SelfStatisticsContextInput, SelfStatisticsContextPlan},
         },
     },
     utils::HttpResult,
 };
 
+mod blocks;
+pub(super) use blocks::{current, lifetime, models, previous, resolve, today};
+
 fn parameters(state: &AppState) -> Result<(StatisticsTimezone, i64), Response> {
     let timezone = StatisticsTimezone::from_server_config(state.timezone())
         .map_err(|_| self_account_error(SelfAccountError::Unavailable))?;
-    // A fixed one-second as_of makes coalesced reads share the exact range.
-    // The response returns this boundary; it never claims a later cutoff.
+    // Resolve and independent reads use an explicit whole-second boundary.
     let as_of_ms = chrono::Utc::now().timestamp_millis().max(0) / 1000 * 1000;
     Ok((timezone, as_of_ms))
 }
@@ -47,48 +46,6 @@ fn query_error(error: QueryReadError) -> Response {
         }
     };
     self_query_error(StatusCode::SERVICE_UNAVAILABLE, code, message)
-}
-
-pub(super) async fn usage(
-    State(state): State<Arc<AppState>>,
-    OriginalUri(uri): OriginalUri,
-    headers: HeaderMap,
-    request: Result<Json<SelfStatisticsUsageInput>, JsonRejection>,
-) -> Response {
-    let subject = match self_subject(&state, &headers).await {
-        Ok(subject) => subject,
-        Err(error) => return error,
-    };
-    if uri.query().is_some() {
-        return invalid_request();
-    }
-    let request = match body(request) {
-        Ok(request) => request,
-        Err(error) => return error,
-    };
-    let (timezone, as_of_ms) = match parameters(&state) {
-        Ok(values) => values,
-        Err(error) => return error,
-    };
-    let plan = match SelfStatisticsPlan::resolve(&subject, request, timezone, as_of_ms) {
-        Ok(values) => values,
-        Err(error) => return self_account_error(error),
-    };
-    let service = state.self_account();
-    match state
-        .metrics()
-        .read_statistics(|| async move {
-            let response = service
-                .usage_statistics(plan)
-                .await
-                .map_err(|error| error.to_string())?;
-            serde_json::to_value(response).map_err(|error| error.to_string())
-        })
-        .await
-    {
-        Ok(value) => no_store(HttpResult::new((*value).clone()).into_response()),
-        Err(error) => query_error(error),
-    }
 }
 
 pub(super) async fn context(

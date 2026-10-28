@@ -333,7 +333,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     );
     for path in [
         "/api/me/overview",
-        "/api/me/statistics/home",
+        "/api/me/statistics/lifetime",
         "/api/me/credit-account/changes",
     ] {
         assert_eq!(
@@ -345,7 +345,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     }
     for path in [
         "/api/me/overview?user_id=1",
-        "/api/me/statistics/home?user_id=1",
+        "/api/me/statistics/lifetime?user_id=1",
     ] {
         assert_eq!(
             send(&router, request(Method::GET, path, Some(user_access), None))
@@ -856,7 +856,11 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     .await;
     assert_eq!(status, StatusCode::OK, "{visible_overview}");
     assert_eq!(visible_overview["data"]["visible_model_count"], 1);
-    assert_eq!(visible_overview["data"]["visible_provider_count"], 1);
+    assert!(
+        visible_overview["data"]
+            .get("visible_provider_count")
+            .is_none()
+    );
     assert!(
         !visible_models
             .to_string()
@@ -966,7 +970,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         &router,
         request(
             Method::GET,
-            "/api/me/statistics/home",
+            "/api/me/statistics/lifetime",
             Some(user_access),
             None,
         ),
@@ -974,37 +978,27 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     .await;
     assert_eq!(status, StatusCode::OK, "{home}");
     assert!(no_store);
-    assert_eq!(home["data"]["lifetime"]["request_count"], 1);
-    assert!(home["data"]["performance"]["average_ttft_ms"].is_null());
-    assert!(home["data"]["performance"]["average_duration_ms"].is_null());
-    assert!(home["data"]["performance"]["output_tokens_per_second"].is_null());
-    assert!(home["data"].get("previous").is_some());
-    assert!(home["data"].get("previous_range").is_some());
-    assert_eq!(home["data"]["lifetime"]["error_count"], 1);
-    assert_eq!(home["data"]["lifetime"]["wallet_currency"], "USD");
-    assert_eq!(
-        home["data"]["lifetime"]["wallet_debit_state"],
-        "KNOWN_LOWER_BOUND"
-    );
-    assert_eq!(home["data"]["lifetime"]["wallet_debit_known"], "0");
-    assert_eq!(home["data"]["lifetime"]["wallet_debit_unknown_count"], 0);
-    // A saved zero lower bound is distinct from the still-unknown complete usage.
-    assert_eq!(home["data"]["lifetime"]["input_tokens_known"], "0");
-    assert_eq!(home["data"]["lifetime"]["input_tokens_unknown_samples"], 1);
-    assert!(home["data"]["projection"].get("pending_count").is_none());
+    assert_eq!(home["data"]["request_count"], "1");
+    assert!(home["data"].get("performance").is_none());
+    assert!(home["data"].get("previous").is_none());
+    assert_eq!(home["data"]["wallet"]["currency"], "USD");
+    assert_eq!(home["data"]["wallet"]["known_debit_picos"], "0");
+    assert_eq!(home["data"]["wallet"]["unknown_requests"], "0");
+    assert_eq!(home["data"]["input_tokens"]["known_sum"], "0");
+    assert_eq!(home["data"]["input_tokens"]["unknown_samples"], "1");
     assert!(!home.to_string().contains("other-private"));
     let (status, admin_home, _) = send(
         &router,
         request(
             Method::GET,
-            "/api/me/statistics/home",
+            "/api/me/statistics/lifetime",
             Some(admin_access),
             None,
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{admin_home}");
-    assert_eq!(admin_home["data"]["lifetime"]["request_count"], 0);
+    assert_eq!(admin_home["data"]["request_count"], "0");
     assert_eq!(
         own_records["data"]["items"][0]["request_id"],
         "00000000-0000-0000-0000-000000008001"
@@ -1038,16 +1032,16 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
         &router,
         request(
             Method::POST,
-            "/api/me/statistics/usage",
+            "/api/me/statistics/current",
             Some(user_access),
-            Some(json!({"preset":"LAST_SEVEN_DAYS"})),
+            Some(json!({"time":{"kind":"PRESET","preset":"LAST_SEVEN_DAYS"},"as_of_ms":chrono::Utc::now().timestamp_millis()/1000*1000})),
         ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{usage}");
-    assert_eq!(usage["data"]["totals"]["wallet"]["known_debit_picos"], "0");
-    assert_eq!(usage["data"]["totals"]["wallet"]["unknown_requests"], "0");
-    assert_eq!(usage["data"]["totals"]["wallet"]["partial_requests"], "1");
+    assert_eq!(usage["data"]["summary"]["wallet"]["known_debit_picos"], "0");
+    assert_eq!(usage["data"]["summary"]["wallet"]["unknown_requests"], "0");
+    assert_eq!(usage["data"]["summary"]["wallet"]["partial_requests"], "1");
     for forbidden in [
         "SECRET_",
         "other-private",

@@ -189,6 +189,8 @@ pub struct PersonalTotalsV22 {
     pub tokens: super::TokenTotals,
     pub wallet: super::self_statistics::SelfStatisticsWalletTotals,
     pub usage: RequestUsageTotalsV22,
+    /// A known whole-request lower bound need not be complete usage evidence.
+    pub token_partial_requests: u64,
     pub output_rates: RequestOutputRatesV22,
 }
 #[derive(Debug, thiserror::Error)]
@@ -207,6 +209,10 @@ impl PersonalTotalsV22 {
         next.tokens.merge(other.tokens)?;
         next.wallet.merge(other.wallet)?;
         next.usage.merge(&other.usage)?;
+        next.token_partial_requests = next
+            .token_partial_requests
+            .checked_add(other.token_partial_requests)
+            .ok_or(StatisticsArithmeticError::Overflow)?;
         next.output_rates.merge(other.output_rates)?;
         *self = next;
         Ok(())
@@ -282,6 +288,26 @@ impl RequestOutputRatesV22 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn personal_partial_usage_counts_merge_without_losing_zero_lower_bounds() {
+        let mut totals = super::PersonalTotalsV22 {
+            token_partial_requests: 1,
+            ..Default::default()
+        };
+        totals.merge(totals).unwrap();
+        assert_eq!(totals.token_partial_requests, 2);
+        assert_eq!(totals.usage.known_token_lower_bound.known_sum, 0);
+        let old = totals;
+        assert!(
+            totals
+                .merge(super::PersonalTotalsV22 {
+                    token_partial_requests: u64::MAX,
+                    ..Default::default()
+                })
+                .is_err()
+        );
+        assert_eq!(totals, old);
+    }
     use super::*;
     use crate::request_evidence::v22::{NonnegativeV22, UsageStatusV22};
     fn n(value: i64) -> Option<NonnegativeV22> {

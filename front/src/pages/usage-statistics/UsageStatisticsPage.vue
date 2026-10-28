@@ -65,7 +65,7 @@ const cards = computed<MetricCard[]>(() => {
   const tokenTotal = tokenValueState(usage.known_token_lower_bound.known_sum, [usage.known_token_lower_bound]);
   const tokenDetail = (label: string, quantity: typeof usage.input_tokens) => {
     const state = tokenValueState(quantity.known_sum, [quantity]);
-    return {label, value: available ? state.known : null, tokens: true, hint: state.partial ? t("homeStats.partial") : undefined};
+    return {label, value: available ? state.known : null, tokens: true};
   };
   const money = selectedMoney(page.current.totals, page.metric);
 
@@ -77,13 +77,13 @@ const cards = computed<MetricCard[]>(() => {
     ], series: requestTrendSeries(page.current.trend).total },
     { key: "tokens", title: t("usageStatistics.cards.tokens"), tokens: true,
       primary: available ? tokenTotal.known : null,
-      note: !available ? t("statisticsV22.usageDetailsHelp") : tokenTotal.partial ? t("homeStats.partial") : undefined,
+      note: !available ? t("statisticsV22.usageDetailsHelp") : undefined,
       details: [tokenDetail(t("homeStats.totalInput"), usage.input_tokens), tokenDetail(t("homeStats.output"), usage.output_tokens), tokenDetail(t("homeStats.cacheRead"), usage.cache_read_input_tokens),
         ...(page.include_usage_details ? [tokenDetail(t("homeStats.uncachedInput"),page.current.totals.tokens.uncached_input),tokenDetail(t("homeStats.cacheWrite"),page.current.totals.tokens.cache_write_input)] : [])],
       series: page.current.trend.map(point => available ? quantityChartValue(point.totals.usage.known_token_lower_bound) : 0) },
     {key:"money",title:t(`usageStatistics.metrics.${page.metric}`),primary: formatAggregatePicoAmount(money.known_usd_picos,"USD") ?? "USD 0.000",
       details:Object.entries(money.source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,value])=>({label:currency,value:formatAggregatePicoAmount(value,currency)})),
-      note:!money.complete ? t("homeStats.partial") : undefined,series:moneyTrendSeries(page.current.trend,page.metric)},
+      series:moneyTrendSeries(page.current.trend,page.metric)},
     ...(page.view === "REQUEST" ? [{ key: "latency", title: t("usageStatistics.cards.latency"), primary: average(page.current.totals.quality.total_duration.sum_ms, page.current.totals.quality.total_duration.valid_samples), details: [
       {label:t("homeStats.averageTtft"),value:average(page.current.totals.quality.ttft.sum_ms,page.current.totals.quality.ttft.valid_samples)},
       {label:t("homeStats.validSamples"),value:integer(page.current.totals.quality.ttft.valid_samples)},

@@ -1,17 +1,17 @@
 #!/usr/bin/env node
 
-// Built Vue + production process/22-step SQLite + three roles + a loopback mock.
+// Built Vue + production process/30-step SQLite + three roles + a loopback mock.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { productionConsole, root, wait, delay, database, totp } from "./helpers/productionConsole.mjs";
+import { productionConsole, root, wait, delay, database, totp, createCurrentRateCard, initializeFx } from "./helpers/productionConsole.mjs";
 import { hostedToolFixture, assertJointStatistics } from "./fixtures/pre1HostedTool.mjs";
 
 const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
 const env = await productionConsole({ controlledClock: true });
 const { api, ok } = env;
-const report = { passed: false, browser: env.version, production_router: true, sqlite_steps: 22, viewports: [[1440,1000],[390,844]], checks: [] };
+const report = { passed: false, browser: env.version, production_router: true, sqlite_steps: 30, viewports: [[1440,1000],[390,844]], checks: [] };
 const calls = [], active = new Set();
 let mockFailure = null, testTab = null;
 const upstream = createServer(async (request, response) => {
@@ -42,11 +42,12 @@ try {
   const adminPassword = "PRE1 joint administrator password 123";
   const admin = ok(await api("POST", "/api/auth/bootstrap", { password: adminPassword }), "bootstrap");
   let access = admin.access_token;
+  await initializeFx(env, access);
   const approve = async (scope) => ok(await api("POST", "/api/auth/reauth", { scope, method: "password", password: adminPassword }, access), scope).approval_ticket;
   async function createUser(username) { return ok(await api("POST", "/api/admin/user", { username, nickname: username, currency_code: "USD", opening_balance_micros: 1_000_000, approval_ticket: await approve("user_create") }, access), "create User"); }
   const group = ok(await api("POST", "/api/admin/user-groups", { name: "Joint access", default_action: "ALLOW", rules: [], is_enabled: true }, access), "group");
   const alice = await createUser("jointalice"), bob = await createUser("jointbob"), manager = await createUser("jointmanager");
-  async function membership(id, groups) { const path = `/api/admin/user/${id}/groups`, current = ok(await api("GET", path, undefined, access), "membership"); ok(await api("PUT", path, { expected_access_revision: current.access_revision, group_ids: groups }, access), "set membership"); }
+  async function membership(id, groups) { const path = `/api/admin/user/${id}/groups`, current = ok(await api("GET", path, undefined, access), "membership"); ok(await api("PATCH", path, { add_group_ids: groups.filter(id=>!current.group_ids.includes(id)), remove_group_ids: current.group_ids.filter(id=>!groups.includes(id)) }, access), "set membership"); }
   for (const id of [admin.subject.user_id, alice.user.id, manager.user.id]) await membership(id, [group.state.id]);
   const roleInput = (user, role, approval_ticket) => ({ role, expected_revision: user.revision, expected_credential_revision: user.credential_revision, approval_ticket });
   ok(await api("POST", `/api/admin/user/${manager.user.id}/role`, roleInput(manager.user, "manager", await approve("user_role_change")), access), "manager role");
@@ -59,7 +60,7 @@ try {
   const logical = ok(await api("POST", "/api/admin/logical_model", { public_name: "joint-logic", target_model_id: model.id, is_enabled: true, capability_policy: { mode: "FOLLOW_TARGET" } }, actors[1].access), "Logical Model");
   ok(await api("POST", `/api/admin/provider/${provider.id}/models/${model.id}/request-patches`, { provider_id: provider.id, model_id: model.id, request_contract: "CHAT_COMPLETIONS", suffix: "fast", enabled: true, expose_in_models: true, rules: [{ placement: "BODY", target: "/temperature", operation: "SET", value_json: 0.2 }] }, actors[1].access), "manager suffix");
   const usageKey = (direction, cache) => ({ measure: "TOKEN", direction, modality: "TEXT", cache, purpose: "STANDARD", scope: "COMPONENT" });
-  const card = ok(await api("POST", "/api/admin/rate-card", { name: "Joint wallet", scene: "CONVERSATION", currency_code: "USD", effective_from: Date.now()-172_800_000, pricing_schema_version: 3, pricing: { standard: { tier_basis: null, base: { min_basis_quantity: 0, items: [["INPUT","UNCACHED"],["OUTPUT","NOT_APPLICABLE"]].map(([direction, cache]) => ({ selector: { kind: "USAGE", key: usageKey(direction, cache) }, unit_price: { mode: "FLAT", amount_picos: 1_000_000_000, pricing_quantity: 1 }, charge_trigger: null })) }, tiers: [] }, scheduled: null } }, access), "wallet card");
+  const card = await createCurrentRateCard(env, access, { name: "Joint wallet", scene: "CONVERSATION", currency_code: "USD", pricing_schema_version: 5, pricing: { standard: { tier_mode: "NONE", base: { min_basis_quantity: "0", items: [["INPUT","UNCACHED"],["OUTPUT","NOT_APPLICABLE"]].map(([direction, cache]) => ({ selector: { kind: "USAGE", key: usageKey(direction, cache) }, unit_price: { mode: "FLAT", amount_picos: "1000000000000000" }, charge_trigger: null })) }, tiers: [] }, scheduled: null } });
   ok(await api("PUT", `/api/admin/model/${model.id}/billing-profile/CONVERSATION`, { expected_revision: 0, accounting_mode: "WALLET_AND_COST", rate_card_id: card.id }, access), "wallet profile");
   const key = ok(await api("POST", "/api/me/keys", { name: "Alice joint Key" }, actors[2].access), "Alice Key");
   const direct = "joint-provider/org/中文-v1";
@@ -78,7 +79,8 @@ try {
   assert.equal(records.items.filter((row) => row.received_at < beforeAdvance-23*60*60*1000).length, 5, "the child wall clock changed actual ingress timestamps");
   assert.equal(records.items.filter((row) => row.received_at >= beforeAdvance).length, 1);
   assert.deepEqual(new Set(records.items.map((row) => row.status)), new Set(["SUCCESS", "ERROR", "CANCELLED"]));
-  assert.ok(records.items.some((row) => row.usage.unknown_quantity_count > 0));
+  const unknownUsage = records.items.find(row => row.requested_model_name === direct + "-fast").usage;
+  assert.equal(unknownUsage.status, "FINAL_PARTIAL"); assert.equal(unknownUsage.known_input_tokens, null); assert.equal(unknownUsage.known_output_tokens, null);
   assert.doesNotMatch(JSON.stringify(records), /SECRET_UPSTREAM|synthetic-upstream/);
   const ledger = ok(await api("GET", "/api/me/credit-account/transactions", undefined, actors[2].access), "actual ledger");
   assert.ok(ledger.items.some((row) => row.kind === "COST_DEBIT" && row.request_id));
@@ -86,7 +88,7 @@ try {
   assert.equal((await api("GET", `/api/me/request-records/${records.items[0].request_id}`, undefined, bobAccess)).status, 404);
   report.statistics = await assertJointStatistics(env, actors[2].access, alice.user.id, toolFixture.toolId, 6);
   report.controlled_clock = "child process realtime only; forward advance; monotonic clocks unchanged";
-  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT COUNT(*) FROM __diesel_schema_migrations').fetchone()[0]))"); assert.equal(schema, 25);
+  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT COUNT(*) FROM __diesel_schema_migrations').fetchone()[0]))"); assert.equal(schema, 30);
   console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("real success/error/cancel/unknown evidence", "actual wallet debit and owned ledger association", "Bob HTTP isolation");
 
   const tab = await env.tab(); testTab = tab;
@@ -150,15 +152,18 @@ try {
     await tab.screenshot(`user-${width}-guide`); await tab.click("[data-self-connection-guide] button", messages.common.close);
     await tab.wait("!document.querySelector('[data-self-connection-guide]')", "guide cleanup");
   }
-  // Real 60-second directory polling retires an open guide after access changes.
+  // A requested capability read retires old examples after access changes.
   await tab.viewport(1440, 1000); await tab.navigate("/app/account/models"); await tab.wait("Boolean(document.querySelector('[data-open-connection]'))", "guide before access change");
   await tab.click("[data-open-connection]"); await tab.wait("Boolean(document.querySelector('[data-connection-code]'))", "guide before current group removal");
   await membership(alice.user.id, []);
-  await wait(async () => await tab.eval(`!document.querySelector('[data-self-connection-guide]') && document.body.innerText.includes(${JSON.stringify(messages.selfConnection.errors.changed)})`), "visible 60-second access poll clears guide with safe explanation", 75_000);
+  await tab.click(`[data-connection-name] [role=radio][value="${direct + '-fast'}"]`);
+  await tab.wait(`!document.querySelector('[data-connection-code]') && document.querySelector('[data-self-connection-guide] [role=alert]')?.textContent.includes(${JSON.stringify(messages.selfConnection.errors.unavailable)})`, "next capability read clears revoked model code");
+  await tab.click('[data-self-connection-guide] [role=alert] button', messages.common.retry);
+  await tab.wait(`!document.querySelector('[data-self-connection-guide]') && document.body.innerText.includes(${JSON.stringify(messages.selfConnection.errors.changed)})`, "explicit retry refreshes access and clears guide with safe explanation");
   assert.equal(await tab.eval("Boolean(document.querySelector('[data-open-connection]'))"), false);
   assert.equal((await api("GET", `/api/me/models/connection?name=${encodeURIComponent(direct)}`, undefined, actors[2].access)).status, 404);
   await membership(alice.user.id, [group.state.id]);
-  console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("real visible access revision poll clears guide with safe explanation");
+  console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("requested capability read hides revoked code and explicit retry refreshes directory access with safe explanation");
   const errorRecord = records.items.find((row) => row.status === "ERROR");
   await tab.navigate(`/app/account/records?request_id=${errorRecord.request_id}`);
   await tab.wait("Boolean(document.querySelector('[data-self-error-context=history]'))", "historical failure guidance");
@@ -177,7 +182,7 @@ try {
 
   // Role changes invalidate old access while preserving the User's assets.
   const managerBefore = ok(await api("GET", `/api/admin/user/${manager.user.id}`, undefined, access), "manager before downgrade");
-  const assetSnapshot = () => database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);u=int(sys.argv[2]);print(json.dumps({'keys':c.execute('SELECT COUNT(*) FROM api_key WHERE user_id=?',(u,)).fetchone()[0],'balance':c.execute('SELECT CAST(p.available_amount_picos AS TEXT) FROM credit_account a JOIN credit_balance_projection p ON p.credit_account_id=a.id WHERE a.user_id=?',(u,)).fetchone()[0]}))", [String(manager.user.id)]);
+  const assetSnapshot = () => database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);u=int(sys.argv[2]);print(json.dumps({'keys':c.execute('SELECT COUNT(*) FROM api_key WHERE user_id=?',(u,)).fetchone()[0],'balance':c.execute('SELECT CAST(available_amount_picos AS TEXT) FROM credit_account WHERE user_id=?',(u,)).fetchone()[0]}))", [String(manager.user.id)]);
   const assets = assetSnapshot(); await tab.login("jointmanager", manager.password);
   await tab.navigate("/app/admin/settings"); await tab.wait("Boolean(document.querySelector('#model-diagnostics'))", "manager before role change");
   ok(await api("POST", `/api/admin/user/${manager.user.id}/role`, roleInput(managerBefore, "user", await approve("user_role_change")), access), "downgrade");
@@ -196,7 +201,7 @@ try {
   await other.navigate("/app/account/models"); await other.wait("Boolean(document.querySelector('[data-open-connection]'))", "other Alice tab");
   let paused; const held = new Promise((yes) => { paused = yes; });
   other.ws.addEventListener("message", (event) => { const msg = JSON.parse(event.data); if (msg.method === "Fetch.requestPaused") paused(msg.params.requestId); });
-  await other.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/me/statistics/usage", requestStage: "Response" }] });
+  await other.send("Fetch.enable", { patterns: [{ urlPattern: "*/api/me/statistics/current", requestStage: "Response" }] });
   await other.navigate("/app/account/statistics"); const heldId = await Promise.race([held, delay(20_000).then(() => { throw new Error("statistics response interception was not reached"); })]);
   await tab.send("Page.bringToFront"); await tab.logout(); await tab.login("jointbob", bob.password);
   // Abort can invalidate a paused CDP request; either outcome must keep it off UI.

@@ -87,21 +87,16 @@ const server = createServer(async (request, response) => {
     }
     if (pathname === "/api/me/overview") return json(response, 200, {
       balance_picos: "0", currency: "USD", rate_limit_rpm: null, max_concurrent_requests: null,
-      key_count: 0, max_keys_per_user: 5, visible_provider_count: 0, visible_model_count: 0,
+      key_count: 0, max_keys_per_user: 5, visible_model_count: 0,
       key_status: { total:0, active:0, expiring:0, next_expires_at:null }, credit_plan:null,
       browser_origin: null,
     });
-    if (pathname === "/api/me/statistics/home") {
-      const totals = { request_count: 0, success_count: 0, error_count: 0, cancelled_count: 0,
-        input_tokens_known: "0", input_tokens_unknown_samples: 0, output_tokens_known: "0",
-        output_tokens_unknown_samples: 0, wallet_currency: "USD", wallet_debit_known: "0",
-        wallet_debit_state: "NO_REQUESTS", wallet_debit_unknown_count: 0, wallet_debit_complete: true };
-      return json(response, 200, { timezone: "UTC", snapshot_ms: Date.now(), today_start_ms: 0,
-        today_end_ms: Date.now(), granularity: "FIVE_MINUTE", query_complete:true,
-        previous:totals, previous_range:{start_ms:0,end_ms:1}, comparison_adjusted:false,
-        performance:{average_ttft_ms:null,average_duration_ms:null,output_tokens_per_second:null,ttft_samples:0,duration_samples:0,output_rate_samples:0},
-        projection: { mode: "READY", last_success_at: null, data_updated_at: null },
-        today: totals, lifetime: totals, trend: [] });
+    if (["/api/me/statistics/today", "/api/me/statistics/lifetime"].includes(pathname)) {
+      const token = { known_sum: "0", known_samples: "0", unknown_samples: "0", partial_samples: "0" };
+      const wallet = { currency:"USD",known_debit_picos:"0",known_debit:"0",complete_debit_picos:"0",state:"NO_REQUESTS",known_requests:"0",unknown_requests:"0",partial_requests:"0" };
+      const metadata = { timezone:"UTC",as_of_ms:Math.floor(Date.now()/1000)*1000,range:{start_ms:0,end_ms:Date.now()},query_complete:true };
+      return json(response,200,pathname.endsWith('/today') ? {...metadata,summary:{request_count:"0",success_count:"0",total_tokens:token,wallet},input_tokens:token,output_tokens:token}
+        : {...metadata,request_count:"0",total_tokens:token,input_tokens:token,output_tokens:token,wallet,cache_ratio:{read_tokens:"0",total_input_tokens:"0",valid_samples:"0"}});
     }
     if (pathname === "/api/me/models") return json(response, 200, {
       items: [

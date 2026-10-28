@@ -36,23 +36,29 @@ print(json.dumps({'components':components,'debits':debits}));c.close()`, [record
 
 export async function assertJointStatistics(env, userAccess, userId, toolId, requestCount) {
   const { api, ok } = env;
-  let usage;
-  await wait(async () => {
-    usage = ok(await api("POST", "/api/me/statistics/usage", { preset: "LAST_SEVEN_DAYS" }, userAccess), "real request statistics");
-    return usage.query_complete && usage.totals.requests.total === String(requestCount);
-  }, "real writer personal projection coverage");
+  async function readCurrent(preset) {
+    const time=ok(await api("POST","/api/me/statistics/resolve",{time:{kind:"PRESET",preset}},userAccess),"owned time");
+    const input={time:time.time,as_of_ms:time.as_of_ms};
+    return {input,value:ok(await api("POST","/api/me/statistics/current",input,userAccess),"real current statistics")};
+  }
+  let usage,input;
+  await wait(async()=>{
+    const current=await readCurrent("LAST_SEVEN_DAYS");usage=current.value;input=current.input;
+    return usage.query_complete && usage.requests.total===String(requestCount);
+  },"real writer personal fact coverage");
   const debits = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps([str(r[0]) for r in c.execute(\"SELECT t.amount_picos FROM credit_transaction t WHERE t.user_id=? AND t.kind='COST_DEBIT'\",(int(sys.argv[2]),))]))", [String(userId)]);
   const total = -debits.reduce((sum, value) => sum+BigInt(value), 0n);
-  assert.equal(usage.totals.wallet.known_debit_picos, total.toString());
-  for (const grouping of [usage.physical, usage.logical]) {
-    assert.equal(grouping.items.reduce((sum, row) => sum+BigInt(row.totals.requests.total), 0n).toString(), String(requestCount));
-    assert.equal(grouping.items.reduce((sum, row) => sum+BigInt(row.totals.wallet.known_debit_picos), 0n).toString(), total.toString());
+  assert.equal(usage.summary.wallet.known_debit_picos, total.toString());
+  const pages=[];
+  for(const grouping of ["PHYSICAL","LOGICAL"]) {
+    const page=ok(await api("POST","/api/me/statistics/models",{...input,grouping},userAccess),"owned model page").models;pages.push(page);
+    assert.equal(page.items.reduce((sum,row)=>sum+BigInt(row.requests.total),0n).toString(),String(requestCount));
+    assert.equal(page.items.reduce((sum,row)=>sum+BigInt(row.wallet.known_debit_picos),0n).toString(),total.toString());
   }
-  assert.equal(usage.physical.items.some((row) => row.id === toolId), false, "tool remains a leaf within its primary request group");
-  assert.equal(usage.totals.requests.success, "4"); assert.equal(usage.totals.requests.error, "1"); assert.equal(usage.totals.requests.cancelled, "1");
-  const today = ok(await api("POST", "/api/me/statistics/usage", { preset: "TODAY" }, userAccess), "today after controlled advance");
-  const yesterday = ok(await api("POST", "/api/me/statistics/usage", { preset: "YESTERDAY" }, userAccess), "yesterday real terminals");
-  assert.equal(today.totals.requests.total, "1"); assert.equal(yesterday.totals.requests.total, "5");
-  assert.equal(today.totals.wallet.known_debit_picos, "3000000000"); assert.equal(yesterday.totals.wallet.known_debit_picos, "11000000000");
-  return { actual_debit_picos: total.toString(), request_count: requestCount, physical_count: usage.physical.total, logical_count: usage.logical.total };
+  assert.equal(pages[0].items.some(row=>row.id===toolId),false,"tool remains within its primary request group");
+  assert.equal(usage.requests.success,"4");assert.equal(usage.requests.error,"1");assert.equal(usage.requests.cancelled,"1");
+  const today=(await readCurrent("TODAY")).value,yesterday=(await readCurrent("YESTERDAY")).value;
+  assert.equal(today.requests.total,"1");assert.equal(yesterday.requests.total,"5");
+  assert.equal(today.summary.wallet.known_debit_picos,"3000000000");assert.equal(yesterday.summary.wallet.known_debit_picos,"11000000000");
+  return { actual_debit_picos: total.toString(), request_count: requestCount, physical_count: pages[0].total, logical_count: pages[1].total };
 }

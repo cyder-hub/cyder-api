@@ -11,8 +11,8 @@ use cyder_database::{
     },
     statistics::{
         StatisticsBucketRange, StatisticsOperationsOrder, StatisticsOperationsPage,
-        StatisticsOperationsQuery, StatisticsRepository, StatisticsSelfPage,
-        StatisticsSelfUsageQuery,
+        StatisticsOperationsQuery, StatisticsRepository, StatisticsSelfCurrentQuery,
+        StatisticsSelfModelsQuery, StatisticsSelfPage, StatisticsSelfRangeQuery,
     },
     terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
     test_support::{phase2_source28_postgres as pg, phase3_terminal as fixture},
@@ -45,26 +45,22 @@ async fn scoped_read(
     observation.finish_caller()
 }
 
-fn personal() -> StatisticsSelfUsageQuery {
-    StatisticsSelfUsageQuery {
-        user_id: 7,
-        from_ms: 1000,
-        to_ms: 2000,
-        filters: Default::default(),
+fn personal() -> StatisticsSelfCurrentQuery {
+    StatisticsSelfCurrentQuery {
+        scope: StatisticsSelfRangeQuery {
+            user_id: 7,
+            range: StatisticsRange {
+                start_ms: 1000,
+                end_ms: 2000,
+            },
+            filters: Default::default(),
+        },
         buckets: (0..20)
             .map(|i| StatisticsBucketRange {
                 start_ms: 1000 + i * 50,
                 end_ms: 1050 + i * 50,
             })
             .collect(),
-        physical_page: StatisticsSelfPage {
-            limit: 50,
-            offset: 0,
-        },
-        logical_page: StatisticsSelfPage {
-            limit: 50,
-            offset: 0,
-        },
     }
 }
 
@@ -97,30 +93,63 @@ fn management(details: bool) -> StatisticsOperationsQuery {
 async fn read(runtime: &DatabaseRuntime, operation: &str, rows: i64) {
     let q = personal();
     match operation {
-        "home" => {
-            let result = StatisticsRepository::personal_facts_home(
-                runtime, 7, q.from_ms, q.to_ms, q.buckets,
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.lifetime.requests.total_count().unwrap(), rows as u64);
-            assert_eq!(
-                result.today.requests.total_count().unwrap(),
-                (rows - rows / 4) as u64
-            );
+        "today" => {
+            let result = StatisticsRepository::personal_facts_today(runtime, 7, q.scope.range)
+                .await
+                .unwrap();
+            assert_eq!(result.requests.total().unwrap(), (rows - rows / 4) as u64);
         }
-        "personal" => {
-            let result = StatisticsRepository::personal_facts_usage(runtime, q)
+        "lifetime" => {
+            let result = StatisticsRepository::personal_facts_lifetime(runtime, 7, 2000)
+                .await
+                .unwrap();
+            assert_eq!(result.requests.total().unwrap(), rows as u64);
+        }
+        "current" => {
+            let result = StatisticsRepository::personal_facts_current(runtime, q)
                 .await
                 .unwrap();
             assert_eq!(
                 result.totals.requests.total_count().unwrap(),
                 (rows - rows / 4) as u64
             );
-            assert_eq!(result.physical.items.len(), 1);
-            assert_eq!(result.logical.items.len(), 1);
-            assert_eq!(result.physical.items[0].totals, result.totals);
-            assert_eq!(result.logical.items[0].totals, result.totals);
+        }
+        "previous" => {
+            let result = StatisticsRepository::personal_facts_previous(
+                runtime,
+                StatisticsSelfRangeQuery {
+                    range: StatisticsRange {
+                        start_ms: 0,
+                        end_ms: 1000,
+                    },
+                    ..q.scope
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.requests.total().unwrap(), (rows / 4) as u64);
+        }
+        "models" => {
+            let result = StatisticsRepository::personal_facts_models(
+                runtime,
+                StatisticsSelfModelsQuery {
+                    scope: q.scope,
+                    grouping: Default::default(),
+                    order: Default::default(),
+                    page: StatisticsSelfPage::default(),
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.models.items.len(), 1);
+            assert_eq!(
+                result.models.items[0]
+                    .totals
+                    .requests
+                    .total_count()
+                    .unwrap(),
+                (rows - rows / 4) as u64
+            );
         }
         "management" | "management_details" => {
             let result = StatisticsRepository::operations_facts_snapshot(
@@ -301,7 +330,15 @@ async fn benchmark(db: TestDatabase) {
         if db.database_url().starts_with("postgres") {
             db.execute_batch("ANALYZE").await.unwrap();
         }
-        for operation in ["home", "personal", "management", "management_details"] {
+        for operation in [
+            "today",
+            "lifetime",
+            "current",
+            "previous",
+            "models",
+            "management",
+            "management_details",
+        ] {
             // First read is separate; three repeats are samples, never labelled P95.
             for sample in 0..4 {
                 let mut result = measured(&runtime, operation, rows, false).await;

@@ -2,8 +2,9 @@
 use cyder_database::{
     TestDatabase,
     statistics::{
-        StatisticsOperationsOrder, StatisticsOperationsPage, StatisticsOperationsQuery,
-        StatisticsRepository, facts::FactOperationsSnapshot,
+        StatisticsBucketRange, StatisticsOperationsOrder, StatisticsOperationsPage,
+        StatisticsOperationsQuery, StatisticsRepository, StatisticsSelfCurrentQuery,
+        StatisticsSelfRangeQuery, facts::FactOperationsSnapshot,
     },
     terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
     test_support::{phase2_source28_postgres as pg, phase3_terminal as fixture},
@@ -14,6 +15,31 @@ use cyder_domain::{
         StatisticsRange, StatisticsTimezone, comparison::OperationsComparisonPlan, operations::*,
     },
 };
+
+#[path = "phase2_statistics/personal_models.rs"]
+mod personal_models;
+use personal_models::{model_rankings, model_wide_rankings, wallet_currency_rankings};
+
+fn personal_query(from_ms: i64, to_ms: i64) -> StatisticsSelfCurrentQuery {
+    StatisticsSelfCurrentQuery {
+        scope: StatisticsSelfRangeQuery {
+            user_id: 7,
+            range: StatisticsRange {
+                start_ms: from_ms,
+                end_ms: to_ms,
+            },
+            filters: Default::default(),
+        },
+        buckets: if from_ms == to_ms {
+            vec![]
+        } else {
+            vec![StatisticsBucketRange {
+                start_ms: from_ms,
+                end_ms: to_ms,
+            }]
+        },
+    }
+}
 
 fn query(
     view: OperationsView,
@@ -226,6 +252,45 @@ async fn wide_output(db: TestDatabase) {
             2
         );
     }
+    db.execute_batch("INSERT INTO credit_account VALUES(7,'USD',0,0,0,0,1)")
+        .await
+        .unwrap();
+    for summary in [
+        StatisticsRepository::personal_facts_today(
+            &db.runtime(),
+            7,
+            StatisticsRange {
+                start_ms: 0,
+                end_ms: 1000,
+            },
+        )
+        .await
+        .unwrap(),
+        StatisticsRepository::personal_facts_lifetime(&db.runtime(), 7, 1000)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(summary.requests.total().unwrap(), 2);
+        assert_eq!(
+            summary.usage.known_token_lower_bound.known_sum,
+            2 * output as u128
+        );
+        assert_eq!(summary.usage.output_tokens.known_sum, 2 * output as u128);
+    }
+    let current =
+        StatisticsRepository::personal_facts_current(&db.runtime(), personal_query(0, 1000))
+            .await
+            .unwrap();
+    assert_eq!(
+        current.totals.usage.known_token_lower_bound.known_sum,
+        2 * output as u128
+    );
+    assert_eq!(current.trend[0], current.totals);
+    let previous =
+        StatisticsRepository::personal_facts_previous(&db.runtime(), personal_query(0, 1000).scope)
+            .await
+            .unwrap();
+    assert_eq!(previous.usage, current.totals.usage);
     assert!(db.runtime().close_and_drain().await.completed);
 }
 
@@ -481,6 +546,68 @@ async fn rates_and_cache(db: TestDatabase) {
             .end_to_end_output_rate
             .valid_samples,
         0
+    );
+    db.execute_batch("INSERT INTO credit_account VALUES(7,'USD',0,0,0,0,1)")
+        .await
+        .unwrap();
+    for summary in [
+        StatisticsRepository::personal_facts_today(
+            &db.runtime(),
+            7,
+            StatisticsRange {
+                start_ms: 0,
+                end_ms: 1000,
+            },
+        )
+        .await
+        .unwrap(),
+        StatisticsRepository::personal_facts_lifetime(&db.runtime(), 7, 1000)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(summary.requests, value.current.totals.totals.requests);
+        assert_eq!(summary.usage.output_tokens.known_sum, 20);
+        assert_eq!(
+            summary.usage, value.current.totals.totals.usage,
+            "ordinary summaries preserve known and unknown coverage"
+        );
+        assert_eq!(
+            (
+                summary.usage.cache_ratio.read_tokens,
+                summary.usage.cache_ratio.total_input_tokens,
+                summary.usage.cache_ratio.valid_components
+            ),
+            (60, 450, 4)
+        );
+        assert_eq!(summary.wallet.complete_debit_picos(), Some(0));
+    }
+    let current =
+        StatisticsRepository::personal_facts_current(&db.runtime(), personal_query(0, 1000))
+            .await
+            .unwrap();
+    assert_eq!(current.totals.requests.total_count().unwrap(), 5);
+    assert_eq!(current.totals.usage, value.current.totals.totals.usage);
+    assert_eq!(current.trend[0], current.totals);
+    assert_eq!(current.quality.total_duration.histogram.snapshot().count, 3);
+    assert_eq!(
+        current.quality.total_duration.histogram.snapshot().sum_ms,
+        185
+    );
+    assert_eq!(current.quality.ttft.histogram.snapshot().count, 2);
+    assert_eq!(current.quality.ttft.histogram.snapshot().sum_ms, 40);
+    assert_eq!(
+        (
+            current.quality.output_rate.output_tokens,
+            current.quality.output_rate.interval_ms
+        ),
+        (4, 70)
+    );
+    assert_eq!(
+        (
+            current.quality.end_to_end_output_rate.output_tokens,
+            current.quality.end_to_end_output_rate.interval_ms
+        ),
+        (9, 150)
     );
     assert!(db.runtime().close_and_drain().await.completed);
 }
@@ -779,7 +906,7 @@ async fn concurrent_snapshot(db: TestDatabase) {
 async fn combined_personal_pages(db: TestDatabase) {
     use cyder_database::{
         runtime::{DatabaseMeasurement, query_read::QueryReadScope},
-        statistics::{StatisticsBucketRange, StatisticsSelfPage, StatisticsSelfUsageQuery},
+        statistics::{StatisticsSelfModelsQuery, StatisticsSelfPage},
     };
     use std::time::Duration;
     fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
@@ -799,27 +926,10 @@ async fn combined_personal_pages(db: TestDatabase) {
     let runtime = db.runtime();
     let measurement = DatabaseMeasurement::default();
     runtime.set_test_measurement(Some(measurement.clone()));
-    let mut personal = StatisticsSelfUsageQuery {
-        user_id: 7,
-        from_ms: 0,
-        to_ms: 1000,
-        filters: Default::default(),
-        buckets: vec![StatisticsBucketRange {
-            start_ms: 0,
-            end_ms: 1000,
-        }],
-        physical_page: StatisticsSelfPage {
-            limit: 1,
-            offset: 0,
-        },
-        logical_page: StatisticsSelfPage {
-            limit: 1,
-            offset: 0,
-        },
-    };
+    let personal = personal_query(0, 1000);
     let budget = QueryReadScope::new(&runtime, Duration::from_secs(30)).unwrap();
     let value = budget
-        .scope(StatisticsRepository::personal_facts_usage(
+        .scope(StatisticsRepository::personal_facts_current(
             &runtime,
             personal.clone(),
         ))
@@ -827,8 +937,6 @@ async fn combined_personal_pages(db: TestDatabase) {
         .unwrap();
     assert_eq!(value.totals.requests.total_count().unwrap(), count);
     assert_eq!(value.trend[0], value.totals);
-    assert_eq!(value.physical.items[0].totals, value.totals);
-    assert_eq!(value.logical.items[0].totals, value.totals);
     assert_eq!(
         value.totals.wallet.known_debit_picos,
         i128::from(count * 10 + count.div_ceil(7))
@@ -836,19 +944,76 @@ async fn combined_personal_pages(db: TestDatabase) {
     assert_eq!(
         measurement.snapshot().source_assemblies,
         count,
-        "one fact read serves all three views"
+        "current totals and trend share one fact read"
     );
     assert!(measurement.snapshot().statistics_max_batch_rows <= 512);
 
-    personal.physical_page.offset = 1;
-    personal.logical_page.offset = 1;
-    let empty = StatisticsRepository::personal_facts_usage(&runtime, personal.clone())
+    for lifetime in [false, true] {
+        measurement.reset();
+        let summary = if lifetime {
+            StatisticsRepository::personal_facts_lifetime(&runtime, 7, 1000)
+                .await
+                .unwrap()
+        } else {
+            StatisticsRepository::personal_facts_today(
+                &runtime,
+                7,
+                StatisticsRange {
+                    start_ms: 0,
+                    end_ms: 1000,
+                },
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(summary.requests.total().unwrap(), count);
+        assert_eq!(summary.usage, value.totals.usage);
+        assert_eq!(summary.wallet, value.totals.wallet);
+        assert_eq!(measurement.snapshot().source_assemblies, count);
+        assert_eq!(measurement.snapshot().statistics_batches, 2);
+        assert_eq!(measurement.snapshot().statistics_max_batch_rows, 512);
+        assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+        assert_eq!(
+            measurement.snapshot().reads,
+            5,
+            "currency and two bounded ID/native batches, without ranking"
+        );
+    }
+
+    for grouping in [
+        cyder_domain::statistics::self_statistics::SelfStatisticsGrouping::Physical,
+        cyder_domain::statistics::self_statistics::SelfStatisticsGrouping::Logical,
+    ] {
+        let query = StatisticsSelfModelsQuery {
+            scope: personal.scope.clone(),
+            grouping,
+            order: Default::default(),
+            page: StatisticsSelfPage {
+                limit: 1,
+                offset: 0,
+            },
+        };
+        let page = StatisticsRepository::personal_facts_models(&runtime, query.clone())
+            .await
+            .unwrap();
+        assert_eq!(page.models.items[0].totals.requests, value.totals.requests);
+        assert_eq!(page.models.items[0].totals.usage, value.totals.usage);
+        assert_eq!(page.models.items[0].totals.wallet, value.totals.wallet);
+        let empty = StatisticsRepository::personal_facts_models(
+            &runtime,
+            StatisticsSelfModelsQuery {
+                page: StatisticsSelfPage {
+                    limit: 1,
+                    offset: 1,
+                },
+                ..query
+            },
+        )
         .await
         .unwrap();
-    assert_eq!(empty.totals, value.totals);
-    assert_eq!(empty.physical.total, 1);
-    assert!(empty.physical.items.is_empty());
-    assert!(empty.logical.items.is_empty());
+        assert_eq!(empty.models.total, 1);
+        assert!(empty.models.items.is_empty());
+    }
 
     measurement.reset();
     let mut management = query(
@@ -884,10 +1049,8 @@ async fn combined_personal_pages(db: TestDatabase) {
     let barrier = cyder_database::statistics::facts::FactReadBarrier::default();
     let entered = barrier.clone();
     let read_runtime = runtime.clone();
-    personal.physical_page.offset = 0;
-    personal.logical_page.offset = 0;
     let mut read = tokio::spawn(async move {
-        StatisticsRepository::personal_facts_usage_with_test_barrier(
+        StatisticsRepository::personal_facts_current_with_test_barrier(
             &read_runtime,
             personal,
             entered,
@@ -906,8 +1069,7 @@ async fn combined_personal_pages(db: TestDatabase) {
     barrier.release();
     let old = read.await.unwrap().unwrap();
     assert_eq!(old.totals.requests.total_count().unwrap(), count);
-    assert_eq!(old.physical.items[0].totals, old.totals);
-    assert_eq!(old.logical.items[0].totals, old.totals);
+    assert_eq!(old.trend[0], old.totals);
     assert!(runtime.close_and_drain().await.completed);
 }
 
@@ -972,6 +1134,26 @@ async fn byte_bounded_pages(db: TestDatabase) {
     assert_eq!(measurement.snapshot().statistics_batches, 3);
     assert_eq!(measurement.snapshot().statistics_max_batch_rows, 1);
     assert!(measurement.snapshot().statistics_max_billing_bytes <= 8 * 1024 * 1024);
+    db.execute_batch("INSERT INTO credit_account VALUES(7,'USD',0,0,0,0,1)")
+        .await
+        .unwrap();
+    measurement.reset();
+    let current = StatisticsRepository::personal_facts_current(&runtime, personal_query(0, 1000))
+        .await
+        .unwrap();
+    assert_eq!(current.totals.requests.total_count().unwrap(), 3);
+    assert_eq!(current.trend[0], current.totals);
+    assert_eq!(measurement.snapshot().statistics_batches, 3);
+    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 1);
+    assert!(measurement.snapshot().statistics_max_billing_bytes <= 8 * 1024 * 1024);
+    measurement.reset();
+    let previous =
+        StatisticsRepository::personal_facts_previous(&runtime, personal_query(0, 1000).scope)
+            .await
+            .unwrap();
+    assert_eq!(previous.requests.total().unwrap(), 3);
+    assert_eq!(measurement.snapshot().statistics_batches, 1);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
     // A legal single body exceeding the preferred page budget remains readable.
     db.execute_transactional_fixture_batch(format!("{drop}; UPDATE request_record_data SET billing_json=billing_json || {spaces} WHERE request_record_id=34000; {restore};")).await.unwrap();
     measurement.reset();
@@ -1105,50 +1287,91 @@ async fn personal_home_additions(db: TestDatabase) {
     let runtime = db.runtime();
     let measurement = DatabaseMeasurement::default();
     runtime.set_test_measurement(Some(measurement.clone()));
-    let home = StatisticsRepository::personal_facts_home(
+    let today = StatisticsRepository::personal_facts_today(
         &runtime,
         7,
-        200,
-        600,
-        vec![StatisticsBucketRange {
+        StatisticsRange {
             start_ms: 200,
             end_ms: 600,
-        }],
-        Some(StatisticsRange {
-            start_ms: 0,
-            end_ms: 200,
-        }),
+        },
     )
     .await
     .unwrap();
-    assert_eq!(home.today.requests.total_count().unwrap(), 2);
-    assert_eq!(home.previous.unwrap().requests.total_count().unwrap(), 1);
-    assert_eq!(home.lifetime.requests.total_count().unwrap(), 3);
-    assert_eq!(home.quality.total_duration.histogram.snapshot().count, 1);
-    assert_eq!(home.quality.total_duration.histogram.snapshot().sum_ms, 200);
-    assert_eq!(home.quality.ttft.histogram.snapshot().sum_ms, 40);
-    assert_eq!(home.quality.output_rate.valid_samples, 1);
-    assert_eq!(home.quality.output_rate.output_tokens, 29);
-    assert_eq!(home.quality.output_rate.interval_ms, 150);
+    assert_eq!(today.requests.total().unwrap(), 2);
+    assert_eq!(measurement.snapshot().source_assemblies, 2);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    let lifetime = StatisticsRepository::personal_facts_lifetime(&runtime, 7, 600)
+        .await
+        .unwrap();
+    assert_eq!(lifetime.requests.total().unwrap(), 3);
+    measurement.reset();
+    let current = StatisticsRepository::personal_facts_current(&runtime, personal_query(200, 600))
+        .await
+        .unwrap();
+    assert_eq!(
+        current.totals.requests.total_count().unwrap(),
+        today.requests.total().unwrap()
+    );
+    assert_eq!(current.totals.usage, today.usage);
+    assert_eq!(current.totals.wallet, today.wallet);
+    assert_eq!(current.totals.tokens.uncached_input.known_sum, 0);
+    assert_eq!(
+        current.totals.tokens.uncached_input.known_samples, 2,
+        "current loads detailed token leaves, unlike ordinary home summaries"
+    );
+    assert_eq!(current.trend[0], current.totals);
+    assert_eq!(current.quality.total_duration.histogram.snapshot().count, 1);
+    assert_eq!(
+        current.quality.total_duration.histogram.snapshot().sum_ms,
+        200
+    );
+    assert_eq!(current.quality.ttft.histogram.snapshot().sum_ms, 40);
+    assert_eq!(current.quality.output_rate.valid_samples, 1);
+    assert_eq!(current.quality.output_rate.output_tokens, 29);
+    assert_eq!(current.quality.output_rate.interval_ms, 150);
     assert_eq!(
         measurement.snapshot().source_assemblies,
-        3,
-        "home current, previous, performance and lifetime share one fact scan"
+        2,
+        "current never scans lifetime or previous"
     );
+    assert_eq!(
+        measurement.snapshot().reads,
+        3,
+        "no model ranking or other period queries"
+    );
+    measurement.reset();
+    let previous =
+        StatisticsRepository::personal_facts_previous(&runtime, personal_query(0, 200).scope)
+            .await
+            .unwrap();
+    assert_eq!(previous.requests.total().unwrap(), 1);
+    assert_eq!(measurement.snapshot().source_assemblies, 1);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    for current_scope in [true, false] {
+        let mut filtered = personal_query(0, 600);
+        filtered.scope.filters.api_key_id = Some(99);
+        if current_scope {
+            let filtered = StatisticsRepository::personal_facts_current(&runtime, filtered)
+                .await
+                .unwrap();
+            assert_eq!(filtered.totals.requests.total_count().unwrap(), 0);
+        } else {
+            let filtered = StatisticsRepository::personal_facts_previous(&runtime, filtered.scope)
+                .await
+                .unwrap();
+            assert_eq!(filtered.requests.total().unwrap(), 0);
+        }
+    }
+    let empty = StatisticsRepository::personal_facts_current(&runtime, personal_query(200, 200))
+        .await
+        .unwrap();
+    assert_eq!(empty.totals.requests.total_count().unwrap(), 0);
+    assert!(empty.trend.is_empty());
+    assert_eq!(empty.quality.total_duration.histogram.snapshot().count, 0);
     assert!(
-        StatisticsRepository::personal_facts_home(
+        StatisticsRepository::personal_facts_previous(
             &runtime,
-            7,
-            200,
-            600,
-            vec![StatisticsBucketRange {
-                start_ms: 200,
-                end_ms: 600
-            }],
-            Some(StatisticsRange {
-                start_ms: 100,
-                end_ms: 300
-            })
+            personal_query(0, 33 * 86_400_000).scope
         )
         .await
         .is_err()
@@ -1180,8 +1403,8 @@ async fn personal_home_additions(db: TestDatabase) {
 
 async fn personal_model_labels(db: TestDatabase) {
     use cyder_database::statistics::{
-        StatisticsBucketRange, StatisticsSelfHistoryOptionsQuery, StatisticsSelfOptionKind,
-        StatisticsSelfPage, StatisticsSelfUsageQuery,
+        StatisticsSelfHistoryOptionsQuery, StatisticsSelfModelsQuery, StatisticsSelfOptionKind,
+        StatisticsSelfPage,
     };
     fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
     persist(
@@ -1195,28 +1418,32 @@ async fn personal_model_labels(db: TestDatabase) {
     .await
     .unwrap();
     let runtime = db.runtime();
-    let usage = StatisticsRepository::personal_facts_usage(
-        &runtime,
-        StatisticsSelfUsageQuery {
-            user_id: 7,
-            from_ms: 0,
-            to_ms: 1000,
-            filters: Default::default(),
-            buckets: vec![StatisticsBucketRange {
-                start_ms: 0,
-                end_ms: 1000,
-            }],
-            physical_page: StatisticsSelfPage::default(),
-            logical_page: StatisticsSelfPage::default(),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        usage.physical.items[0].name.as_deref(),
-        Some("Native terminal/native-terminal")
-    );
-    assert_eq!(usage.logical.items[0].name, None);
+    for grouping in [
+        cyder_domain::statistics::self_statistics::SelfStatisticsGrouping::Physical,
+        cyder_domain::statistics::self_statistics::SelfStatisticsGrouping::Logical,
+    ] {
+        let page = StatisticsRepository::personal_facts_models(
+            &runtime,
+            StatisticsSelfModelsQuery {
+                scope: personal_query(0, 1000).scope,
+                grouping,
+                order: Default::default(),
+                page: StatisticsSelfPage::default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page.models.items[0].name.as_deref(),
+            if grouping
+                == cyder_domain::statistics::self_statistics::SelfStatisticsGrouping::Physical
+            {
+                Some("Native terminal/native-terminal")
+            } else {
+                None
+            }
+        );
+    }
     for search in [
         "Native terminal/",
         "native-terminal",
@@ -1321,6 +1548,633 @@ async fn personal_key_directory(db: TestDatabase) {
     assert!(runtime.close_and_drain().await.completed);
 }
 
+async fn personal_ordinary_summaries(db: TestDatabase) {
+    use cyder_database::{error::PersistenceError, runtime::DatabaseMeasurement};
+    use cyder_domain::{enums::RequestRecordStatus, enums::UpstreamOutcome};
+    fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
+    db.execute_transactional_fixture_batch("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(8,'summary-other','Other',TRUE,0,1,1,'user',NULL,'00000000-0000-4000-8000-000000000002',0);
+        INSERT INTO api_key(id,user_id,name,is_enabled,revision,created_at,updated_at) VALUES(60,8,'other',TRUE,0,1,1);
+        INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,created_at) VALUES(600,60,'summary-other-key','masked',1);
+        INSERT INTO credit_account VALUES(8,'CNY',0,0,0,0,1);").await.unwrap();
+    for (id, at, owner, status) in [
+        (39300, 100, 7, RequestRecordStatus::Success),
+        (39301, 200, 7, RequestRecordStatus::Success),
+        (39302, 300, 7, RequestRecordStatus::Error),
+        (39303, 400, 7, RequestRecordStatus::Cancelled),
+        (39304, 500, 7, RequestRecordStatus::Success),
+        (39305, 250, 8, RequestRecordStatus::Success),
+    ] {
+        let value = fixture::input_with_output(id, AccountingMode::WalletAndCost, None, 3);
+        let mut graph = value.terminal().input().clone();
+        graph.artifacts.clear();
+        graph.record.received_at = at;
+        graph.record.persisted_at = at + graph.record.total_duration_ms;
+        graph.record.status = status;
+        graph.record.upstream_outcome = if status == RequestRecordStatus::Success {
+            UpstreamOutcome::Succeeded
+        } else {
+            UpstreamOutcome::Failed
+        };
+        graph.data.detail_json.upstream_request_sent_at = Some(at);
+        if owner == 8 {
+            graph.record.user_id =
+                cyder_domain::request_evidence::v22::FactIdV22::try_new(8).unwrap();
+            graph.record.api_key_id =
+                cyder_domain::request_evidence::v22::FactIdV22::try_new(60).unwrap();
+            graph.record.api_key_credential_id =
+                cyder_domain::request_evidence::v22::FactIdV22::try_new(600).unwrap();
+        }
+        let pricing = if owner == 8 {
+            use cyder_domain::{
+                cost::rating::v22::FrozenRequestPricingV22, request_evidence::v22::MoneyCurrencyV22,
+            };
+            let context = value.pricing().unwrap();
+            Some(
+                FrozenRequestPricingV22::try_new(
+                    100,
+                    context.primary().clone(),
+                    context.tool().cloned(),
+                    Some(MoneyCurrencyV22::Cny),
+                    context.fx(),
+                )
+                .unwrap(),
+            )
+        } else {
+            value.pricing().cloned()
+        };
+        persist(
+            &db,
+            fixture::rated_input(graph, value.usage().clone(), pricing),
+        )
+        .await;
+    }
+    let runtime = db.runtime();
+    let measurement = DatabaseMeasurement::default();
+    runtime.set_test_measurement(Some(measurement.clone()));
+    let range = StatisticsRange {
+        start_ms: 200,
+        end_ms: 500,
+    };
+    let today = StatisticsRepository::personal_facts_today(&runtime, 7, range)
+        .await
+        .unwrap();
+    assert!(today.query_complete);
+    assert_eq!(today.range, range);
+    assert_eq!(
+        (
+            today.requests.success,
+            today.requests.error,
+            today.requests.cancelled
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(today.usage.known_token_lower_bound.known_sum, 9);
+    assert_eq!(today.usage.output_tokens.known_sum, 9);
+    assert_eq!(today.wallet.known_debit_picos, 30);
+    assert_eq!(today.wallet.partial_requests, 3);
+    assert_eq!(today.wallet.complete_debit_picos(), None);
+    assert_eq!(
+        measurement.snapshot().source_assemblies,
+        3,
+        "today excludes retained history, upper bound and other Users"
+    );
+    assert_eq!(
+        measurement.snapshot().reads,
+        3,
+        "only currency, range IDs and one ordinary batch, no ranking"
+    );
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    measurement.reset();
+    let lifetime = StatisticsRepository::personal_facts_lifetime(&runtime, 7, 500)
+        .await
+        .unwrap();
+    assert_eq!(
+        lifetime.range,
+        StatisticsRange {
+            start_ms: 0,
+            end_ms: 500
+        }
+    );
+    assert_eq!(lifetime.requests.total().unwrap(), 4);
+    assert_eq!(lifetime.wallet.known_debit_picos, 40);
+    assert_eq!(lifetime.wallet.partial_requests, 4);
+    assert_eq!(measurement.snapshot().source_assemblies, 4);
+    assert_eq!(measurement.snapshot().reads, 3);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    let other = StatisticsRepository::personal_facts_today(&runtime, 8, range)
+        .await
+        .unwrap();
+    assert_eq!(other.requests.total().unwrap(), 1);
+    assert_eq!(
+        other.wallet.currency,
+        Some(cyder_domain::credit::AccountCurrency::Cny)
+    );
+    assert_eq!(other.wallet.known_debit_picos, 70);
+    let empty = StatisticsRepository::personal_facts_today(
+        &runtime,
+        7,
+        StatisticsRange {
+            start_ms: 200,
+            end_ms: 200,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(empty.requests.total().unwrap(), 0);
+    assert_eq!(empty.wallet.complete_debit_picos(), Some(0));
+    for invalid in [
+        StatisticsRange {
+            start_ms: -1,
+            end_ms: 500,
+        },
+        StatisticsRange {
+            start_ms: 500,
+            end_ms: 200,
+        },
+        StatisticsRange {
+            start_ms: 0,
+            end_ms: 33 * 86_400_000,
+        },
+    ] {
+        assert!(
+            StatisticsRepository::personal_facts_today(&runtime, 7, invalid)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        StatisticsRepository::personal_facts_lifetime(&runtime, 0, 500)
+            .await
+            .is_err()
+    );
+    assert!(
+        StatisticsRepository::personal_facts_lifetime(&runtime, 7, -1)
+            .await
+            .is_err()
+    );
+
+    let postgres = db.database_url().starts_with("postgres");
+    let (drop_data, restore_data, drop_ledger, restore_ledger) = if postgres {
+        (
+            "DROP TRIGGER trg_phase2_request_record_data_immutable ON request_record_data",
+            "CREATE TRIGGER trg_phase2_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
+            "DROP TRIGGER trg_phase2_credit_transaction_immutable ON credit_transaction",
+            "CREATE TRIGGER trg_phase2_credit_transaction_immutable BEFORE UPDATE OR DELETE ON credit_transaction FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
+        )
+    } else {
+        (
+            "DROP TRIGGER trg_phase2_request_record_data_immutable_update",
+            "CREATE TRIGGER trg_phase2_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
+            "DROP TRIGGER trg_phase2_credit_transaction_immutable_update",
+            "CREATE TRIGGER trg_phase2_credit_transaction_immutable_update BEFORE UPDATE ON credit_transaction BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
+        )
+    };
+    db.execute_transactional_fixture_batch(format!("{drop_data}; UPDATE request_record_data SET billing_json='{{\"pricing_at\":100,\"pricing_at\":100}}'; {restore_data};")).await.unwrap();
+    assert_eq!(
+        StatisticsRepository::personal_facts_today(&runtime, 7, range)
+            .await
+            .unwrap(),
+        today
+    );
+    assert_eq!(
+        StatisticsRepository::personal_facts_lifetime(&runtime, 7, 500)
+            .await
+            .unwrap(),
+        lifetime
+    );
+    assert_eq!(
+        StatisticsRepository::personal_facts_previous(&runtime, personal_query(200, 500).scope)
+            .await
+            .unwrap(),
+        today
+    );
+    assert!(
+        matches!(
+            StatisticsRepository::personal_facts_current(&runtime, personal_query(200, 500)).await,
+            Err(PersistenceError::DatabaseFatal(_))
+        ),
+        "current selects billing details and must reject malformed evidence"
+    );
+    db.execute_transactional_fixture_batch(format!("{drop_ledger}; UPDATE credit_transaction SET amount_picos=-11 WHERE request_record_id=39300; {restore_ledger};")).await.unwrap();
+    assert_eq!(
+        StatisticsRepository::personal_facts_today(&runtime, 7, range)
+            .await
+            .unwrap(),
+        today,
+        "today does not even validate out-of-range history"
+    );
+    assert!(
+        matches!(
+            StatisticsRepository::personal_facts_lifetime(&runtime, 7, 500).await,
+            Err(PersistenceError::DatabaseFatal(_))
+        ),
+        "lifetime retains actual debit integrity validation"
+    );
+    assert!(runtime.close_and_drain().await.completed);
+}
+
+async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
+    use cyder_domain::{
+        cost::{
+            rate_card::{ChargeTrigger, v2::PriceSelectorV2, v5::*},
+            rating::v22::*,
+        },
+        fx::FxRatio,
+        model::BillingScene,
+        request_evidence::v22::*,
+    };
+    let payload = ValidatedPricingPayloadV5::try_new(
+        BillingScene::Conversation,
+        None,
+        PricingPayloadV5 {
+            standard: Some(PriceProfileV5 {
+                tier_mode: TierModeV5::None,
+                base: PriceBandV5 {
+                    min_basis_quantity: 0,
+                    items: vec![PriceItemV5 {
+                        selector: PriceSelectorV2::RequestCount,
+                        unit_price: UnitPriceV5::Flat {
+                            amount_picos: i64::MAX,
+                        },
+                        charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
+                    }],
+                },
+                tiers: vec![],
+            }),
+            scheduled: None,
+        },
+    )
+    .unwrap();
+    fixture::seed_with_pricing(&db, AccountingMode::WalletAndCost, true, payload.clone()).await;
+    let id = |value| FactIdV22::try_new(value).unwrap();
+    let context = FrozenRequestPricingV22::try_new(
+        100,
+        FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
+            model_version_id: id(11),
+            billing_profile_version_id: id(31),
+            scene: BillingScene::Conversation,
+            mode: AccountingMode::WalletAndCost,
+            card: Some(
+                FrozenRateCardV5::try_new(id(101), MoneyCurrencyV22::Usd, payload, 1, None, 100)
+                    .unwrap(),
+            ),
+            adjustment: None,
+            token_contract: TokenPriceContractV22::WireTotals,
+            image_namespaces: ImageSpecNamespacesV22::default(),
+            dispatch_issues: vec![],
+        })
+        .unwrap(),
+        None,
+        Some(MoneyCurrencyV22::Usd),
+        FrozenRequestFxV22::try_new(id(500), FxRatio::try_new(7, 1).unwrap(), 1).unwrap(),
+    )
+    .unwrap();
+    for record in [39400, 39401] {
+        // Each persisted balance is i64; replenish between debits so only the aggregate crosses i64.
+        db.execute_batch(format!("UPDATE credit_account SET available_amount_picos={},consumed_amount_picos=0 WHERE user_id=7", i64::MAX)).await.unwrap();
+        let value = fixture::input(record, AccountingMode::WalletAndCost, None);
+        persist(
+            &db,
+            fixture::rated_input(
+                value.terminal().input().clone(),
+                value.usage().clone(),
+                Some(context.clone()),
+            ),
+        )
+        .await;
+    }
+    let runtime = db.runtime();
+    let range = StatisticsRange {
+        start_ms: 0,
+        end_ms: 1000,
+    };
+    for summary in [
+        StatisticsRepository::personal_facts_today(&runtime, 7, range)
+            .await
+            .unwrap(),
+        StatisticsRepository::personal_facts_lifetime(&runtime, 7, 1000)
+            .await
+            .unwrap(),
+        StatisticsRepository::personal_facts_previous(&runtime, personal_query(0, 1000).scope)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(
+            summary.wallet.complete_debit_picos(),
+            Some(2 * i128::from(i64::MAX))
+        );
+        assert_eq!(summary.wallet.known_requests, 2);
+    }
+    let current = StatisticsRepository::personal_facts_current(&runtime, personal_query(0, 1000))
+        .await
+        .unwrap();
+    assert_eq!(
+        current.totals.wallet.complete_debit_picos(),
+        Some(2 * i128::from(i64::MAX))
+    );
+    assert_eq!(current.trend[0], current.totals);
+    // A saved zero with incomplete settlement remains a known lower bound.
+    let missing = fixture::input(39402, AccountingMode::WalletAndCost, None);
+    let unpriced = FrozenRequestPricingV22::try_new(
+        100,
+        FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
+            model_version_id: id(11),
+            billing_profile_version_id: id(31),
+            scene: BillingScene::Conversation,
+            mode: AccountingMode::WalletAndCost,
+            card: None,
+            adjustment: None,
+            token_contract: TokenPriceContractV22::WireTotals,
+            image_namespaces: ImageSpecNamespacesV22::default(),
+            dispatch_issues: vec![],
+        })
+        .unwrap(),
+        None,
+        Some(MoneyCurrencyV22::Usd),
+        context.fx(),
+    )
+    .unwrap();
+    persist(
+        &db,
+        fixture::rated_input(
+            missing.terminal().input().clone(),
+            missing.usage().clone(),
+            Some(unpriced),
+        ),
+    )
+    .await;
+    // An accounting policy with no wallet debit is a complete, known zero.
+    db.execute_batch("INSERT INTO model_billing_profile_version(id,profile_id,model_id,accounting_mode,rate_card_id,created_at) VALUES(32,30,10,'COST_ONLY',100,1)").await.unwrap();
+    let mut no_debit = context.primary().draft().clone();
+    no_debit.billing_profile_version_id = id(32);
+    no_debit.mode = AccountingMode::CostOnly;
+    let no_debit = FrozenRequestPricingV22::try_new(
+        100,
+        FrozenOwnerPricingV22::try_new(no_debit).unwrap(),
+        None,
+        None,
+        context.fx(),
+    )
+    .unwrap();
+    let value = fixture::input(39403, AccountingMode::CostOnly, None);
+    persist(
+        &db,
+        fixture::rated_input(
+            value.terminal().input().clone(),
+            value.usage().clone(),
+            Some(no_debit),
+        ),
+    )
+    .await;
+    for summary in [
+        StatisticsRepository::personal_facts_today(&runtime, 7, range)
+            .await
+            .unwrap(),
+        StatisticsRepository::personal_facts_lifetime(&runtime, 7, 1000)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(summary.requests.total().unwrap(), 4);
+        assert_eq!(summary.wallet.known_debit_picos, 2 * i128::from(i64::MAX));
+        assert_eq!(summary.wallet.known_requests, 4);
+        assert_eq!(summary.wallet.partial_requests, 1);
+        assert_eq!(summary.wallet.complete_debit_picos(), None);
+        assert_eq!(summary.usage.known_token_lower_bound.known_sum, 0);
+    }
+    assert!(runtime.close_and_drain().await.completed);
+}
+
+async fn personal_current_snapshot(db: TestDatabase) {
+    use cyder_database::{runtime::DatabaseMeasurement, statistics::facts::FactReadBarrier};
+    use cyder_domain::statistics::self_statistics::SelfStatisticsModelFilter;
+    use std::time::Duration;
+    fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
+    fixture::seed_tool(&db).await;
+    persist(&db, fixture::input_with_tool(39500)).await;
+    persist(
+        &db,
+        fixture::input(39501, AccountingMode::WalletAndCost, None),
+    )
+    .await;
+    let runtime = db.runtime();
+    let measurement = DatabaseMeasurement::default();
+    runtime.set_test_measurement(Some(measurement.clone()));
+    let mut query = personal_query(0, 1000);
+    query.buckets = vec![
+        StatisticsBucketRange {
+            start_ms: 0,
+            end_ms: 100,
+        },
+        StatisticsBucketRange {
+            start_ms: 100,
+            end_ms: 1000,
+        },
+    ];
+    query.scope.filters.model = Some(SelfStatisticsModelFilter::Physical { id: 10 });
+    query.scope.filters.api_key_id = Some(50);
+    query.scope.filters.operation = Some(cyder_domain::enums::RequestOperation::Conversation);
+    let barrier = FactReadBarrier::default();
+    let read_runtime = runtime.clone();
+    let read_query = query.clone();
+    let read_barrier = barrier.clone();
+    let mut read = tokio::spawn(async move {
+        StatisticsRepository::personal_facts_current_with_test_barrier(
+            &read_runtime,
+            read_query,
+            read_barrier,
+        )
+        .await
+    });
+    tokio::select! {
+        entered = tokio::time::timeout(Duration::from_secs(10), barrier.entered()) => entered.unwrap(),
+        result = &mut read => panic!("current ended before read snapshot barrier: {result:?}"),
+    }
+    runtime.set_test_measurement(None);
+    persist(
+        &db,
+        fixture::input(39502, AccountingMode::WalletAndCost, None),
+    )
+    .await;
+    runtime.set_test_measurement(Some(measurement.clone()));
+    barrier.release();
+    let current = read.await.unwrap().unwrap();
+    assert_eq!(
+        current.totals.requests.total_count().unwrap(),
+        2,
+        "a tool contributes usage, never another request"
+    );
+    assert_eq!(current.totals.wallet.known_debit_picos, 21);
+    assert_eq!(current.quality.total_duration.histogram.snapshot().count, 2);
+    assert_eq!(current.trend[0].requests.total_count().unwrap(), 0);
+    assert_eq!(
+        current.trend[1], current.totals,
+        "summary, detail and trend remain on the pre-commit snapshot"
+    );
+    assert_eq!(measurement.snapshot().source_assemblies, 2);
+    assert_eq!(
+        measurement.snapshot().reads,
+        3,
+        "one currency read and one ID/native pair"
+    );
+    measurement.reset();
+    let previous = StatisticsRepository::personal_facts_previous(&runtime, query.scope.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        previous.requests.total().unwrap(),
+        3,
+        "independent blocks can see a late commit with the same range"
+    );
+    assert_eq!(previous.wallet.known_debit_picos, 31);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    for filter in [
+        Some(SelfStatisticsModelFilter::Physical { id: 99 }),
+        Some(SelfStatisticsModelFilter::Logical { id: 99 }),
+    ] {
+        let mut filtered = query.clone();
+        filtered.scope.filters.model = filter;
+        assert_eq!(
+            StatisticsRepository::personal_facts_current(&runtime, filtered.clone())
+                .await
+                .unwrap()
+                .totals
+                .requests
+                .total_count()
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            StatisticsRepository::personal_facts_previous(&runtime, filtered.scope)
+                .await
+                .unwrap()
+                .requests
+                .total()
+                .unwrap(),
+            0
+        );
+    }
+    let mut invalid = query;
+    invalid.buckets[1].start_ms = 101;
+    assert!(
+        StatisticsRepository::personal_facts_current(&runtime, invalid)
+            .await
+            .is_err()
+    );
+    assert!(runtime.close_and_drain().await.completed);
+}
+
+async fn personal_partial_token_lower_bounds(db: TestDatabase) {
+    use cyder_domain::{
+        model::BillingScene,
+        request_evidence::v22::UsageStatusV22,
+        statistics::self_statistics::*,
+        usage::{v2::*, v22::*},
+    };
+    fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
+    let value = fixture::input(39900, AccountingMode::WalletAndCost, None);
+    let mut component = UsageComponentObservation::new_all_modality_token_totals(
+        UsageComponentIdentity::new(
+            1,
+            UsageComponentRole::Primary,
+            BillingScene::Conversation,
+            1,
+            10,
+            11,
+            "native-terminal",
+            "upstream",
+        )
+        .unwrap(),
+        UsageProducerProfileV2::OpenAiConversation,
+    )
+    .unwrap();
+    component
+        .observe_quantity(
+            UsageQuantityKey {
+                modality: UsageModality::All,
+                ..TOKEN_OUTPUT_STANDARD
+            },
+            5,
+            UsageQuantitySource::ProviderReported,
+            UsageAccountingRole::Chargeable,
+            UsageObservationSemantics::TerminalAbsolute,
+        )
+        .unwrap();
+    component.observe_terminal();
+    let mut observation = RequestUsageObservation::default();
+    observation.add_component(component).unwrap();
+    let usage = normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+        .unwrap();
+    let partial = fixture::rated_input(
+        value.terminal().input().clone(),
+        usage,
+        value.pricing().cloned(),
+    );
+    assert_eq!(
+        partial.terminal().input().data.usage_status,
+        Some(UsageStatusV22::FinalPartial)
+    );
+    assert_eq!(
+        partial
+            .terminal()
+            .input()
+            .data
+            .known_token_lower_bound
+            .unwrap()
+            .get(),
+        5
+    );
+    persist(&db, partial).await;
+    persist(
+        &db,
+        fixture::input(39901, AccountingMode::WalletAndCost, None),
+    )
+    .await;
+    let runtime = db.runtime();
+    for summary in [
+        StatisticsRepository::personal_facts_today(
+            &runtime,
+            7,
+            StatisticsRange {
+                start_ms: 0,
+                end_ms: 1000,
+            },
+        )
+        .await
+        .unwrap(),
+        StatisticsRepository::personal_facts_lifetime(&runtime, 7, 1000)
+            .await
+            .unwrap(),
+        StatisticsRepository::personal_facts_previous(&runtime, personal_query(0, 1000).scope)
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(summary.usage.known_token_lower_bound.known_sum, 5);
+        assert_eq!(
+            summary.usage.known_token_lower_bound.unknown_samples, 0,
+            "a known lower bound alone cannot prove completeness"
+        );
+        assert_eq!(summary.token_partial_requests, 1);
+    }
+    let current = StatisticsRepository::personal_facts_current(&runtime, personal_query(0, 1000))
+        .await
+        .unwrap();
+    assert_eq!(current.totals.token_partial_requests, 1);
+    assert_eq!(current.trend[0].token_partial_requests, 1);
+    let models = StatisticsRepository::personal_facts_models(
+        &runtime,
+        cyder_database::statistics::StatisticsSelfModelsQuery {
+            scope: personal_query(0, 1000).scope,
+            grouping: SelfStatisticsGrouping::Physical,
+            order: SelfStatisticsModelOrder::TotalTokens,
+            page: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(models.models.items[0].totals.token_partial_requests, 1);
+    assert!(runtime.close_and_drain().await.completed);
+}
+
 async fn fresh_pg() -> TestDatabase {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
     pg::validate_url(&url).unwrap();
@@ -1409,4 +2263,39 @@ paired!(
     sqlite_personal_key_directory_ignores_fact_range,
     postgres17_personal_key_directory_ignores_fact_range,
     personal_key_directory
+);
+paired!(
+    sqlite_personal_today_and_lifetime_are_independent_ordinary_reads,
+    postgres17_personal_today_and_lifetime_are_independent_ordinary_reads,
+    personal_ordinary_summaries
+);
+paired!(
+    sqlite_personal_summaries_preserve_wide_wallet_and_coverage,
+    postgres17_personal_summaries_preserve_wide_wallet_and_coverage,
+    personal_wide_wallet_and_coverage
+);
+paired!(
+    sqlite_personal_current_single_snapshot_and_previous_independence,
+    postgres17_personal_current_single_snapshot_and_previous_independence,
+    personal_current_snapshot
+);
+paired!(
+    sqlite_personal_model_ranks_pages_and_integrity,
+    postgres17_personal_model_ranks_pages_and_integrity,
+    model_rankings
+);
+paired!(
+    sqlite_personal_model_ranks_cross_i64_exactly,
+    postgres17_personal_model_ranks_cross_i64_exactly,
+    model_wide_rankings
+);
+paired!(
+    sqlite_personal_model_ranks_use_wallet_original_currency,
+    postgres17_personal_model_ranks_use_wallet_original_currency,
+    wallet_currency_rankings
+);
+paired!(
+    sqlite_personal_partial_token_lower_bounds_keep_coverage,
+    postgres17_personal_partial_token_lower_bounds_keep_coverage,
+    personal_partial_token_lower_bounds
 );

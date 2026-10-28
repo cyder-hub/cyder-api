@@ -118,9 +118,13 @@ pub(crate) fn create_me_router(state: Arc<AppState>) -> StateRouter {
     create_state_router()
         .route("/me", get(me))
         .route("/me/overview", get(home::overview))
-        .route("/me/statistics/home", get(home::statistics))
-        .route("/me/statistics/usage", post(statistics::usage))
         .route("/me/statistics/context", get(statistics::context))
+        .route("/me/statistics/today", get(statistics::today))
+        .route("/me/statistics/lifetime", get(statistics::lifetime))
+        .route("/me/statistics/resolve", post(statistics::resolve))
+        .route("/me/statistics/current", post(statistics::current))
+        .route("/me/statistics/previous", post(statistics::previous))
+        .route("/me/statistics/models", post(statistics::models))
         .route("/me/credit-account", get(credit::summary))
         .route("/me/credit-account/transactions", get(credit::transactions))
         .route("/me/credit-account/cycles", get(credit::cycles))
@@ -152,9 +156,54 @@ mod contract_tests {
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
         assert!(document["paths"]["/api/me"]["get"].is_mapping());
         assert!(document["paths"]["/api/me/overview"]["get"].is_mapping());
-        assert!(document["paths"]["/api/me/statistics/home"]["get"].is_mapping());
-        assert!(document["paths"]["/api/me/statistics/usage"]["post"].is_mapping());
+        assert!(document["paths"]["/api/me/statistics/home"].is_null());
+        assert!(document["paths"]["/api/me/statistics/usage"].is_null());
         assert!(document["paths"]["/api/me/statistics/context"]["get"].is_mapping());
+        for (path, method) in [
+            ("today", "get"),
+            ("lifetime", "get"),
+            ("resolve", "post"),
+            ("current", "post"),
+            ("previous", "post"),
+            ("models", "post"),
+        ] {
+            assert!(
+                document["paths"][format!("/api/me/statistics/{path}").as_str()][method]
+                    .is_mapping()
+            );
+        }
+        for schema in [
+            "SelfStatisticsReadInput",
+            "SelfStatisticsModelsInput",
+            "SelfStatisticsCurrent",
+            "SelfStatisticsPrevious",
+            "SelfStatisticsModels",
+            "SelfStatisticsToday",
+            "SelfStatisticsLifetime",
+        ] {
+            assert_eq!(
+                document["components"]["schemas"][schema]["additionalProperties"].as_bool(),
+                Some(false)
+            );
+            for hidden in ["user_id", "owner", "provider_id", "cost"] {
+                assert!(document["components"]["schemas"][schema]["properties"][hidden].is_null());
+            }
+        }
+        assert_eq!(
+            document["components"]["schemas"]["SelfStatisticsTimePreset"]["enum"]
+                .as_sequence()
+                .unwrap()
+                .len(),
+            8
+        );
+        assert!(
+            document["components"]["schemas"]["SelfStatisticsCounts"]["properties"]["failed"]
+                .is_null()
+        );
+        assert!(
+            document["components"]["schemas"]["Overview"]["properties"]["visible_provider_count"]
+                .is_null()
+        );
         assert!(document["paths"]["/api/me/performance-events"]["post"].is_mapping());
         for name in [
             "ClientPerformanceBatch",
@@ -168,11 +217,7 @@ mod contract_tests {
             );
         }
         assert!(document["components"]["schemas"]["SelfStatisticsProjection"].is_null());
-        for name in [
-            "SelfStatisticsUsageRequest",
-            "SelfStatisticsFilters",
-            "SelfStatisticsPageInput",
-        ] {
+        for name in ["SelfStatisticsFilters", "SelfStatisticsPageInput"] {
             assert_eq!(
                 document["components"]["schemas"][name]["additionalProperties"].as_bool(),
                 Some(false)
@@ -196,7 +241,7 @@ mod contract_tests {
                 .len(),
             6
         );
-        assert_eq!(document["components"]["schemas"]["SelfStatisticsUsage"]["properties"]["trend"]["maxItems"].as_u64(),Some(1000));
+        assert_eq!(document["components"]["schemas"]["SelfStatisticsCurrent"]["properties"]["trend"]["maxItems"].as_u64(),Some(1000));
         let record_parameters = document["paths"]["/api/me/request-records"]["get"]["parameters"]
             .as_sequence()
             .unwrap();

@@ -14,6 +14,7 @@ pub mod comparison;
 pub mod operations;
 pub mod quality;
 pub mod self_statistics;
+pub mod self_time;
 pub mod v22;
 
 use crate::{
@@ -258,6 +259,7 @@ impl StatisticsRange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum StatisticsGranularity {
+    Minute,
     FiveMinute,
     Hour,
     Day,

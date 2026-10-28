@@ -40,17 +40,19 @@ pub fn plan_display_buckets(
         .ok_or(StatisticsPlanError::InvalidBoundary)?;
     let mut boundaries = Vec::new();
     match granularity {
-        StatisticsGranularity::FiveMinute | StatisticsGranularity::Hour => {
-            let step = if granularity == StatisticsGranularity::FiveMinute {
-                300_000
-            } else {
-                3_600_000
+        StatisticsGranularity::Minute
+        | StatisticsGranularity::FiveMinute
+        | StatisticsGranularity::Hour => {
+            let step = match granularity {
+                StatisticsGranularity::Minute => 60_000,
+                StatisticsGranularity::FiveMinute => 300_000,
+                _ => 3_600_000,
             };
             let local = first.naive_local();
-            let minute = if granularity == StatisticsGranularity::FiveMinute {
-                local.minute() / 5 * 5
-            } else {
-                0
+            let minute = match granularity {
+                StatisticsGranularity::Minute => local.minute(),
+                StatisticsGranularity::FiveMinute => local.minute() / 5 * 5,
+                _ => 0,
             };
             let floor = local
                 .with_minute(minute)

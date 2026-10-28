@@ -35,7 +35,6 @@ const averageTtft = (page: StatisticsPage) => {
   const value = formatSeconds(page.current.totals.quality.ttft.sum_ms, page.current.totals.quality.ttft.valid_samples);
   return value === null ? "/" : `${value} s`;
 };
-const tokenHint = (partial: boolean) => partial ? t("homeStats.partial") : undefined;
 const cards = computed<MetricCard[]>(() => {
   const page = data.value;
   const values = view.value;
@@ -53,10 +52,9 @@ const cards = computed<MetricCard[]>(() => {
     {
       key: "tokens", title: t("homeStats.cards.tokens"),
       primary: values.todayKnownTotal, tokens: true,
-      note: values.tokenPartial ? t("homeStats.partial") : undefined,
       details: [
-        { label: t("homeStats.totalInput"), value: values.todayKnownInput, tokens: true, hint: tokenHint(values.todayInputPartial) },
-        { label: t("homeStats.output"), value: values.todayKnownOutput, tokens: true, hint: tokenHint(values.todayOutputPartial) },
+        { label: t("homeStats.totalInput"), value: values.todayKnownInput, tokens: true },
+        { label: t("homeStats.output"), value: values.todayKnownOutput, tokens: true },
         { label: t("homeStats.lifetimeInput"), value: values.lifetimeInput, tokens: true },
         { label: t("homeStats.lifetimeOutput"), value: values.lifetimeOutput, tokens: true },
       ],
@@ -69,7 +67,7 @@ const cards = computed<MetricCard[]>(() => {
         ? values.sourceAmounts.map(({ currency, picos: amount }) => ({ label: t("homeStats.sourceAmount"), value: picos(amount, currency) }))
         : [{ label: t("homeStats.sourceAmount"), value: picos("0", "USD") }],
       spark: values.moneySpark,
-      note: values.moneyState !== "COMPLETE" ? t(`homeStats.states.${values.moneyState}`) : undefined,
+      note: values.moneyState === "UNKNOWN" ? t("homeStats.states.UNKNOWN") : undefined,
     },
     {
       key: "cache", title: t("homeStats.cards.cache"),

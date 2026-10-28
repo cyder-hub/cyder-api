@@ -260,6 +260,9 @@ pub(super) async fn verify(
                 json!({
                     "providers": scalar(db, "SELECT COUNT(*) AS value FROM provider WHERE deleted_at IS NULL".into()),
                     "models": scalar(db, "SELECT COUNT(*) AS value FROM model WHERE deleted_at IS NULL".into()),
+                    "logical_models": scalar(db, "SELECT COUNT(*) AS value FROM logical_model WHERE deleted_at IS NULL".into()),
+                    "rate_cards": scalar(db, "SELECT COUNT(*) AS value FROM rate_card WHERE archived_at IS NULL".into()),
+                    "user_groups": scalar(db, "SELECT COUNT(*) AS value FROM user_group WHERE deleted_at IS NULL".into()),
                     "users": scalar(db, "SELECT COUNT(*) AS value FROM users".into()),
                     "enabled_users": scalar(db, "SELECT COUNT(*) AS value FROM users WHERE is_enabled=TRUE".into())
                 })

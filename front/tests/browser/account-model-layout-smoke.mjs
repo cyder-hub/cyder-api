@@ -262,11 +262,14 @@ try {
   await tab.click('[data-self-filter="API_KEY"]'); await tab.wait(`Boolean(document.querySelector('[data-self-option="${unusedKey.key.id}"]')) && Boolean(document.querySelector('[data-self-option="${revokedKey.key.id}"]'))`, "unused and revoked own Keys are both selectable");
   await tab.fill('#self-statistics-API_KEY-search', 'Revoked'); await tab.click('[data-self-statistics-options] button[type=submit]');
   await tab.wait("document.querySelectorAll('[data-self-option]').length === 1", "Key search"); await tab.click(`[data-self-option="${revokedKey.key.id}"]`);
+  assert.equal(await tab.eval("Boolean(document.querySelector('[data-self-more-filters]'))"),false);
   await tab.click('[data-self-filter="OPERATION"]'); await tab.wait("document.querySelectorAll('[role=option]').length === 7", "all fixed operations plus All");
   assert.equal(await tab.eval("document.querySelectorAll('[data-slot=select-content] input').length"), 0);
   await tab.click('[role=option]', 'Embeddings');
   await tab.wait("document.querySelector('[data-self-filter=OPERATION]').textContent.includes('Embeddings')", "unused operation selection");
   await tab.wait("!document.querySelector('[data-slot=select-content]') && document.querySelector('[data-self-statistics-totals] dd')?.textContent === '0' && !document.querySelector('[data-self-usage-statistics] [role=status]')", "operation filter settled");
+  await tab.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape'});await tab.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape'});
+  assert.equal(await tab.eval("document.querySelectorAll('[data-self-statistics-chart] canvas').length"),3);
   await tab.screenshot('statistics-all-filters-desktop');
   await tab.viewport(390, 844); await tab.eval("document.querySelector('main').scrollTop = 0");
   assert.equal(await tab.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true);

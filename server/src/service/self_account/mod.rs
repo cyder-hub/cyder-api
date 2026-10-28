@@ -28,7 +28,7 @@ pub(crate) use safe_error::SelfQueryError;
 mod sensitive_content;
 pub(crate) mod statistics;
 pub(crate) use catalog::{ModelBillingClass, SelfModelPage, SelfModelQuery};
-pub(crate) use home::{SelfHomeStatistics, SelfOverview};
+pub(crate) use home::SelfOverview;
 pub(crate) use keys::{CreateSelfKey, SelfKeyError, SelfKeyIssued, SelfKeyPage};
 pub(crate) use pricing::SelfModelPrices;
 pub(crate) use records::{SelfRecordDetail, SelfRecordFilters, SelfRecordOptions, SelfRecordPage};

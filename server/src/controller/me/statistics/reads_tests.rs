@@ -109,20 +109,32 @@ async fn verify(database: &TestDatabase) {
         Arc::new(ClientIdentityResolver::new(&CONFIG.client_identity)),
     )
     .with_state(Arc::clone(&state));
+    for (method, path) in [
+        (Method::GET, "/api/me/statistics/home"),
+        (Method::POST, "/api/me/statistics/usage"),
+    ] {
+        assert_eq!(
+            send(&router, request(method, path, &users[0].0, None))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    let current_input = json!({"time":{"kind":"PRESET","preset":"LAST_SEVEN_DAYS"},"as_of_ms":chrono::Utc::now().timestamp_millis()/1000*1000});
     let initial = send(
         &router,
         request(
             Method::POST,
-            "/api/me/statistics/usage",
+            "/api/me/statistics/current",
             &users[0].0,
-            Some(json!({"preset":"LAST_SEVEN_DAYS"})),
+            Some(current_input.clone()),
         ),
     )
     .await;
     assert_eq!(initial.0, StatusCode::OK, "{initial:?}");
     assert_eq!(initial.1["data"]["query_complete"], true);
     assert_eq!(
-        initial.1["data"]["totals"]["wallet"]["complete_debit_picos"],
+        initial.1["data"]["summary"]["wallet"]["complete_debit_picos"],
         "0"
     );
     for (access, subject, key) in &users {
@@ -130,29 +142,28 @@ async fn verify(database: &TestDatabase) {
             &router,
             request(
                 Method::POST,
-                "/api/me/statistics/usage",
+                "/api/me/statistics/current",
                 access,
-                Some(json!({"preset":"LAST_SEVEN_DAYS"})),
+                Some(current_input.clone()),
             ),
         )
         .await;
         assert_eq!(response.0, StatusCode::OK, "{response:?}");
         let view = &response.1["data"];
-        assert_eq!(view["totals"]["requests"]["total"], "1");
-        assert_eq!(view["totals"]["requests"]["failed"], "1");
-        assert_eq!(view["totals"]["requests"]["cancelled"], "1");
+        assert_eq!(view["requests"]["total"], "1");
+        assert_eq!(view["requests"]["error"], "0");
+        assert!(view["requests"].get("failed").is_none());
+        assert_eq!(view["requests"]["cancelled"], "1");
         assert_eq!(
-            view["totals"]["wallet"]["currency"],
+            view["summary"]["wallet"]["currency"],
             if subject.user_id() == users[0].1.user_id() {
                 "USD"
             } else {
                 "CNY"
             }
         );
-        assert_eq!(view["totals"]["wallet"]["state"], "KNOWN");
-        assert_eq!(view["totals"]["wallet"]["unknown_requests"], "0");
-        assert_eq!(view["physical"]["items"][0]["kind"], "UNKNOWN");
-        assert_eq!(view["logical"]["items"][0]["kind"], "UNKNOWN");
+        assert_eq!(view["summary"]["wallet"]["state"], "KNOWN");
+        assert_eq!(view["summary"]["wallet"]["unknown_requests"], "0");
         assert_eq!(view["query_complete"], true);
         for forbidden in [
             "credential_epoch",
@@ -184,6 +195,124 @@ async fn verify(database: &TestDatabase) {
         assert_eq!(context.1["data"]["options"]["total"], 1);
         assert_eq!(context.1["data"]["options"]["limit"], 20);
         assert_eq!(context.1["data"]["presets"].as_array().unwrap().len(), 6);
+        let started = state.metrics().statistics_query_test_started();
+        let resolved = send(
+            &router,
+            request(
+                Method::POST,
+                "/api/me/statistics/resolve",
+                access,
+                Some(json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(resolved.0, StatusCode::OK, "{resolved:?}");
+        assert_eq!(
+            state.metrics().statistics_query_test_started(),
+            started,
+            "resolve never enters fact-read admission"
+        );
+        let anchor = resolved.1["data"]["as_of_ms"].as_i64().unwrap();
+        assert_eq!(anchor % 1000, 0);
+        assert!(resolved.1["data"].get("current_buckets").is_none());
+        let input = json!({"time":resolved.1["data"]["time"],"as_of_ms":anchor});
+        for path in ["current", "previous", "models"] {
+            let block = send(
+                &router,
+                request(
+                    Method::POST,
+                    &format!("/api/me/statistics/{path}"),
+                    access,
+                    Some(input.clone()),
+                ),
+            )
+            .await;
+            assert_eq!(block.0, StatusCode::OK, "{path}/{block:?}");
+            assert_eq!(block.1["data"]["as_of_ms"], anchor);
+            if path == "previous" {
+                assert_eq!(block.1["data"]["range"], resolved.1["data"]["previous"]);
+            } else {
+                assert_eq!(block.1["data"]["range"], resolved.1["data"]["current"]);
+            }
+            assert!(block.1["data"].get("lifetime").is_none());
+            assert!(block.1["data"].get("physical").is_none());
+            assert!(block.1["data"].get("logical").is_none());
+            if path == "current" {
+                assert_eq!(block.1["data"]["summary"]["request_count"], "1");
+                assert_eq!(block.1["data"]["requests"]["cancelled"], "1");
+                assert!(block.1["data"]["requests"].get("failed").is_none());
+            }
+            if path == "previous" {
+                assert_eq!(block.1["data"]["summary"]["request_count"], "0");
+                assert!(block.1["data"].get("trend").is_none());
+                assert!(block.1["data"].get("tokens").is_none());
+            }
+            if path == "models" {
+                assert_eq!(block.1["data"]["models"]["items"][0]["kind"], "UNKNOWN");
+                assert_eq!(
+                    block.1["data"]["models"]["items"][0]["requests"]["total"],
+                    "1"
+                );
+                assert!(block.1["data"].get("summary").is_none());
+                assert!(block.1["data"].get("trend").is_none());
+            }
+        }
+        for path in ["today", "lifetime"] {
+            let block = send(
+                &router,
+                request(
+                    Method::GET,
+                    &format!("/api/me/statistics/{path}"),
+                    access,
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(block.0, StatusCode::OK, "{path}/{block:?}");
+            assert!(block.1["data"].get("trend").is_none());
+            assert!(block.1["data"].get("performance").is_none());
+            let count = if path == "today" {
+                &block.1["data"]["summary"]["request_count"]
+            } else {
+                &block.1["data"]["request_count"]
+            };
+            assert_eq!(count, "1");
+            assert_eq!(
+                send(
+                    &router,
+                    request(
+                        Method::GET,
+                        &format!("/api/me/statistics/{path}?owner=1"),
+                        access,
+                        None
+                    )
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for (path, mut bad) in [
+            ("current", input.clone()),
+            ("previous", input.clone()),
+            ("models", input.clone()),
+        ] {
+            bad["as_of_ms"] = json!(anchor + 86400000);
+            assert_eq!(
+                send(
+                    &router,
+                    request(
+                        Method::POST,
+                        &format!("/api/me/statistics/{path}"),
+                        access,
+                        Some(bad)
+                    )
+                )
+                .await
+                .0,
+                StatusCode::BAD_REQUEST
+            );
+        }
         let other = if subject.user_id() == users[0].1.user_id() {
             users[1].2.id
         } else {
@@ -193,16 +322,36 @@ async fn verify(database: &TestDatabase) {
             &router,
             request(
                 Method::POST,
-                "/api/me/statistics/usage",
+                "/api/me/statistics/current",
                 access,
                 Some(
-                    json!({"preset":"LAST_SEVEN_DAYS","filters":{"api_key_id":other.to_string()}}),
+                    json!({"time":current_input["time"],"as_of_ms":current_input["as_of_ms"],"filters":{"api_key_id":other.to_string()}}),
                 ),
             ),
         )
         .await;
         assert_eq!(empty.0, StatusCode::OK, "{empty:?}");
-        assert_eq!(empty.1["data"]["totals"]["requests"]["total"], "0");
+        assert_eq!(empty.1["data"]["requests"]["total"], "0");
+        for path in ["current", "previous", "models"] {
+            let mut filtered = input.clone();
+            filtered["filters"] = json!({"api_key_id":other.to_string()});
+            let empty = send(
+                &router,
+                request(
+                    Method::POST,
+                    &format!("/api/me/statistics/{path}"),
+                    access,
+                    Some(filtered),
+                ),
+            )
+            .await;
+            assert_eq!(empty.0, StatusCode::OK, "{empty:?}");
+            if path == "models" {
+                assert_eq!(empty.1["data"]["models"]["total"], 0);
+            } else {
+                assert_eq!(empty.1["data"]["summary"]["request_count"], "0");
+            }
+        }
     }
     for bad in [
         json!({"user_id":users[1].1.user_id()}),
@@ -216,7 +365,7 @@ async fn verify(database: &TestDatabase) {
             &router,
             request(
                 Method::POST,
-                "/api/me/statistics/usage",
+                "/api/me/statistics/current",
                 &users[0].0,
                 Some(bad),
             ),
@@ -247,11 +396,34 @@ async fn verify(database: &TestDatabase) {
         );
     }
     state.auth().logout(&users[0].0).await.unwrap();
+    for (method, path, payload) in [
+        (Method::GET, "today", None),
+        (Method::GET, "lifetime", None),
+        (Method::POST, "resolve", Some(json!({}))),
+        (Method::POST, "current", Some(json!({}))),
+        (Method::POST, "previous", Some(json!({}))),
+        (Method::POST, "models", Some(json!({}))),
+    ] {
+        assert_eq!(
+            send(
+                &router,
+                request(
+                    method,
+                    &format!("/api/me/statistics/{path}"),
+                    &users[0].0,
+                    payload
+                )
+            )
+            .await
+            .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
     for (method, path, body) in [
         (
             Method::POST,
-            "/api/me/statistics/usage",
-            Some(json!({"preset":"LAST_SEVEN_DAYS"})),
+            "/api/me/statistics/current",
+            Some(current_input.clone()),
         ),
         (
             Method::GET,

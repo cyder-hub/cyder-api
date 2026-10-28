@@ -18,61 +18,10 @@ fn subject(user_id: i64, epoch: &str) -> SelfSubject {
 }
 
 #[test]
-fn independent_plans_bind_the_live_subject_and_preserve_exact_dimensions() {
+fn context_preserves_subject_directory_and_bounded_options_without_management_fields() {
     let owner = subject(10, "epoch-a");
     let timezone = StatisticsTimezone::parse("UTC").unwrap();
-    let now = chrono::DateTime::parse_from_rfc3339("2026-10-02T09:00:00Z")
-        .unwrap()
-        .timestamp_millis();
-    let input = || serde_json::from_value::<SelfStatisticsUsageInput>(json!({})).unwrap();
-    let base = SelfStatisticsPlan::resolve(&owner, input(), timezone, now).unwrap();
-    assert_eq!(base.query.user_id, 10);
-    assert_eq!(
-        SelfStatisticsPlan::resolve(&subject(20, "epoch-a"), input(), timezone, now)
-            .unwrap()
-            .query
-            .user_id,
-        20
-    );
-    assert_eq!(
-        SelfStatisticsPlan::resolve(&subject(10, "epoch-b"), input(), timezone, now)
-            .unwrap()
-            .query
-            .user_id,
-        10
-    );
-    assert_ne!(
-        SelfStatisticsPlan::resolve(&owner, input(), timezone, now + 1000)
-            .unwrap()
-            .range
-            .end_ms,
-        base.range.end_ms
-    );
-    assert_ne!(
-        SelfStatisticsPlan::resolve(
-            &owner,
-            input(),
-            StatisticsTimezone::parse("Asia/Shanghai").unwrap(),
-            now
-        )
-        .unwrap()
-        .range
-        .start_ms,
-        base.range.start_ms
-    );
-    let plan=SelfStatisticsPlan::resolve(&owner,serde_json::from_value(json!({"physical_page":{"offset":1},"logical_page":{"limit":1},"filters":{"api_key_id":"50","operation":"EMBEDDING","model":{"kind":"PHYSICAL","id":"20"}}})).unwrap(),timezone,now).unwrap();
-    assert_eq!(plan.query.user_id, 10);
-    assert_eq!(plan.query.physical_page.offset, 1);
-    assert_eq!(plan.query.logical_page.limit, 1);
-    assert_eq!(plan.query.filters.api_key_id, Some(50));
-    assert_eq!(
-        plan.query.filters.operation,
-        Some(RequestOperation::Embedding)
-    );
-    assert!(matches!(
-        plan.query.filters.model,
-        Some(SelfStatisticsModelFilter::Physical { id: 20 })
-    ));
+    let now = 1_800_000_000_000;
     let default: SelfStatisticsContextInput = serde_json::from_value(json!({})).unwrap();
     assert_eq!(default.limit, 20);
     let context = SelfStatisticsContextPlan::resolve(
@@ -93,10 +42,6 @@ fn independent_plans_bind_the_live_subject_and_preserve_exact_dimensions() {
             .get("credential_epoch")
             .is_none()
     );
-}
-
-#[test]
-fn inputs_reject_owner_cost_custom_ranges_noncanonical_ids_and_unbounded_pages() {
     for field in [
         "user_id",
         "owner",
@@ -110,13 +55,21 @@ fn inputs_reject_owner_cost_custom_ranges_noncanonical_ids_and_unbounded_pages()
         "grouping",
     ] {
         assert!(
-            serde_json::from_value::<SelfStatisticsUsageInput>(json!({(field):1})).is_err(),
-            "{field}"
-        );
-        assert!(
             serde_json::from_value::<SelfStatisticsContextInput>(json!({(field):1})).is_err(),
             "{field}"
         );
+    }
+    for page in [
+        SelfStatisticsPageInput {
+            limit: 101,
+            offset: 0,
+        },
+        SelfStatisticsPageInput {
+            limit: 1,
+            offset: -1,
+        },
+    ] {
+        assert!(page.database().is_err());
     }
     for id in [
         json!(0),
@@ -128,32 +81,116 @@ fn inputs_reject_owner_cost_custom_ranges_noncanonical_ids_and_unbounded_pages()
         json!("9223372036854775808"),
     ] {
         assert!(
-            serde_json::from_value::<SelfStatisticsUsageInput>(
-                json!({"filters":{"model":{"kind":"LOGICAL","id":id}}})
+            serde_json::from_value::<SelfStatisticsFilterInput>(
+                json!({"model":{"kind":"LOGICAL","id":id}})
             )
             .is_err()
         );
     }
-    assert!(
-        serde_json::from_value::<SelfStatisticsUsageInput>(json!({"preset":"THIS_WEEK"})).is_err()
-    );
+}
+
+#[test]
+fn chunk_plans_revalidate_fixed_anchor_subject_filters_and_pages() {
+    use super::chunks::*;
     let owner = subject(10, "epoch-a");
     let timezone = StatisticsTimezone::parse("UTC").unwrap();
     let now = 1_800_000_000_000;
-    for input in [
-        json!({"physical_page":{"limit":101}}),
-        json!({"logical_page":{"offset":-1}}),
-        json!({"filters":{"api_key_id":"01"}}),
-        json!({"filters":{"api_key_id":"-1"}}),
+    let resolved = resolve(serde_json::from_value(json!({})).unwrap(), timezone, now).unwrap();
+    assert_eq!(resolved.as_of_ms, now);
+    let body = json!({"time":resolved.time,"as_of_ms":now,"filters":{"model":{"kind":"LOGICAL","id":"20"},"api_key_id":"50","operation":"EMBEDDING"}});
+    let plan = serde_json::from_value::<ReadInput>(body.clone())
+        .unwrap()
+        .plan(&owner, timezone, now)
+        .unwrap();
+    assert_eq!(plan.scope.user_id, 10);
+    assert_eq!(plan.scope.filters.api_key_id, Some(50));
+    assert_eq!(
+        plan.scope.filters.operation,
+        Some(RequestOperation::Embedding)
+    );
+    assert_eq!(
+        plan.scope.filters.model,
+        Some(SelfStatisticsModelFilter::Logical { id: 20 })
+    );
+    let retry = serde_json::from_value::<ReadInput>(body.clone())
+        .unwrap()
+        .plan(&owner, timezone, now + 86400000)
+        .unwrap();
+    assert_eq!(plan.time, retry.time);
+    assert_eq!(plan.scope.filters, plan.previous_query().unwrap().filters);
+    assert_eq!(
+        serde_json::from_value::<ReadInput>(body)
+            .unwrap()
+            .plan(&subject(20, "other"), timezone, now)
+            .unwrap()
+            .scope
+            .user_id,
+        20
+    );
+    for bad in [
+        json!({"time":{"kind":"PRESET","preset":"TODAY"},"as_of_ms":now+1000}),
+        json!({"time":{"kind":"PRESET","preset":"TODAY"},"as_of_ms":now+1}),
+        json!({"time":{"kind":"CUSTOM","start_date":"2024-01-01","end_date":"2024-02-01"},"as_of_ms":now}),
+        json!({"time":{"kind":"PRESET","preset":"TODAY"},"as_of_ms":now,"filters":{"api_key_id":"01"}}),
     ] {
         assert!(
-            SelfStatisticsPlan::resolve(
-                &owner,
-                serde_json::from_value(input).unwrap(),
-                timezone,
-                now
-            )
-            .is_err()
+            serde_json::from_value::<ReadInput>(bad)
+                .unwrap()
+                .plan(&owner, timezone, now)
+                .is_err()
         );
     }
+    let base = json!({"time":{"kind":"PRESET","preset":"TODAY"},"as_of_ms":now});
+    for field in [
+        "user_id",
+        "owner",
+        "provider_id",
+        "timezone",
+        "range",
+        "cost",
+        "previous",
+    ] {
+        let mut bad = base.clone();
+        bad[field] = json!(1);
+        assert!(
+            serde_json::from_value::<ReadInput>(bad.clone()).is_err(),
+            "{field}"
+        );
+        assert!(
+            serde_json::from_value::<ModelsInput>(bad).is_err(),
+            "{field}"
+        );
+    }
+    for values in [
+        json!({"order":"OUTPUT_TOKENS"}),
+        json!({"order":"MONEY"}),
+        json!({"grouping":"USER"}),
+    ] {
+        let mut bad = base.clone();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(values.as_object().unwrap().clone());
+        assert!(serde_json::from_value::<ModelsInput>(bad).is_err());
+    }
+    for page in [json!({"limit":101}), json!({"offset":-1})] {
+        let mut bad = base.clone();
+        bad["page"] = page;
+        assert!(
+            serde_json::from_value::<ModelsInput>(bad)
+                .unwrap()
+                .plan(&owner, timezone, now)
+                .is_err()
+        );
+    }
+    let key_plan = SelfStatisticsContextPlan::resolve(
+        &owner,
+        serde_json::from_value(json!({"kind":"API_KEY"})).unwrap(),
+        timezone,
+        now,
+    )
+    .unwrap();
+    assert_eq!(
+        key_plan.query.from_ms, key_plan.query.to_ms,
+        "Key options have no fact date range"
+    );
 }

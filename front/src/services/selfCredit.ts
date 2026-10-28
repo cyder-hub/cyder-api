@@ -8,9 +8,9 @@ export function getSelfCreditTransactions(cursor?: string | null, signal?: Abort
   return request.get("/api/me/credit-account/transactions", { params: { cursor: cursor ?? undefined, limit: 50 }, signal,_cyderPerformanceParent:parent });
 }
 
-export async function getSelfCreditChanges(cursor?: string | null, signal?: AbortSignal): Promise<SelfCreditTransactions> {
+export async function getSelfCreditChanges(cursor?: string | null, signal?: AbortSignal, parent?: string): Promise<SelfCreditTransactions> {
   type Changes = Omit<SelfCreditTransactions, "items"> & { items: Omit<SelfCreditTransactions["items"][number], "cycle" | "request_id">[] };
-  const page = await request.get<Changes, Changes>("/api/me/credit-account/changes", { params: { cursor: cursor ?? undefined, limit: 50 }, signal });
+  const page = await request.get<Changes, Changes>("/api/me/credit-account/changes", { params: { cursor: cursor ?? undefined, limit: 50 }, signal, _cyderPerformanceParent: parent });
   return { ...page, items: page.items.map(item => ({ ...item, request_id: null, cycle: null })) };
 }
 

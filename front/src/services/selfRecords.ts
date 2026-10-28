@@ -8,8 +8,8 @@ export function listSelfRecords(filters: SelfRecordFilters, cursor: string | nul
   return request.get(BASE, { params: { ...filters, cursor, limit: 20 }, signal,_cyderPerformanceParent:parent });
 }
 
-export function listSelfRecordOptions(search: string, offset: number, signal?: AbortSignal): Promise<SelfRecordOptions> {
-  return request.get(`${BASE}/filters`, { params: { search, offset, limit: 100 }, signal });
+export function listSelfRecordOptions(search: string, offset: number, signal?: AbortSignal, parent?: string): Promise<SelfRecordOptions> {
+  return request.get(`${BASE}/filters`, { params: { search, offset, limit: 100 }, signal, _cyderPerformanceParent: parent });
 }
 
 export function getSelfRecordDetail(requestId: string, signal?: AbortSignal): Promise<SelfRecordDetail> {

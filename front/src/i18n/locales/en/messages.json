@@ -1198,12 +1198,12 @@
     "forbiddenDescription": "Your current account cannot access this page."
   },
   "selfConsole": {
-    "home": "Home",
-    "records": "My records",
+    "home": "Account overview",
+    "records": "Request records",
     "models": "Channels and models",
     "keys": "API keys",
     "preparing": "This view is being prepared.",
-    "statistics": "My statistics",
+    "statistics": "Usage analysis",
     "credit": "My credit"
   },
   "selfKeys": {
@@ -1245,73 +1245,38 @@
   },
   "selfHome": {
     "features": {
-      "successRate": "Success rate today",
-      "errors": "Errors today",
-      "cancelled": "Cancelled today",
-      "ttft": "Average TTFT",
-      "duration": "Average duration",
-      "outputRate": "Output speed",
-      "successHelp": "Today's successful requests ÷ all requests, including errors and cancellations.",
-      "ttftHelp": "Average upstream-dispatch-to-first-token time for today's successful conversations; {count} valid samples. Missing milestones are excluded.",
-      "durationHelp": "Average entry-to-completion duration for today's successful requests; {count} valid samples.",
-      "rateHelp": "For today's eligible successful streaming PRIMARY requests: Σ(output tokens−1) × 1000 ÷ Σ(total duration−first-token time); {count} valid samples.",
       "activeKeys": "Active / total keys",
       "keyCapacity": "{count} keys, maximum {max}. Active keys are enabled, unexpired and have a current credential.",
       "expiringKeys": "{count} expire within 7 days",
       "nextExpiry": "Next key expiry",
-      "creditPlan": "Balance replenishment",
-      "comparison": "Change vs yesterday",
-      "comparisonHelp": "Changes below today's values compare the same time yesterday in the system timezone. A zero baseline with new activity shows “New”. Incomplete token or debit evidence shows “/”.",
-      "comparisonUnavailable": "Yesterday's matching range is unavailable.",
-      "calendarAdjusted": "The comparison range was adjusted for daylight saving time or calendar boundaries.",
-      "newActivity": "New"
+      "creditPlan": "Balance replenishment"
     },
-    "account": "Account",
+    "account": "Account and credit",
     "balance": "Available balance",
     "keys": "API Keys",
     "resources": "Available resources",
-    "providerModelCount": "{providers} providers · {models} models",
+    "availableModelCount": "{models} available models",
     "rpm": "Requests per minute",
     "concurrency": "Concurrent requests",
     "unlimited": "Unlimited",
-    "statistics": "My usage",
-    "today": "Today",
-    "lifetime": "All time",
     "requests": "Requests",
     "inputTokens": "Input tokens",
     "outputTokens": "Output tokens",
     "walletDebit": "Wallet debit",
     "unknown": "Unknown",
-    "freshness": "Projection: {state}",
-    "mayLag": "Some values may be delayed or incomplete.",
-    "rebuilding": "Statistics are rebuilding. Totals will return when the projection is ready.",
-    "trend": "Today's five-minute trend",
-    "bucket": "Five-minute interval",
-    "trendHelp": "Point at the chart for exact values; known token and debit values may be lower bounds.",
-    "quickUse": "Quick use",
     "responsesNote": "Responses uses the OpenAI base. Copy a base URL, then use your issued API Key in your client.",
     "copy": "Copy URL",
     "copied": "URL copied.",
     "copyFailed": "Could not copy the URL.",
-    "loadFailed": "Could not refresh all personal data. The last values from this account remain visible.",
-    "projection": {
-      "READY": "Ready",
-      "BUILDING": "Rebuilding",
-      "LAGGING": "Delayed"
-    },
-    "metric": {
-      "REQUESTS": "Requests",
-      "TOKENS": "Known tokens",
-      "WALLET": "Known wallet debit"
-    },
+    "loadFailed": "This section could not be loaded.",
     "base": {
-      "aggregate": "Aggregate",
+      "aggregate": "General",
       "openai": "OpenAI and Responses",
       "anthropic": "Anthropic",
       "gemini": "Gemini"
     },
     "plan": {
-      "none": "None",
+      "none": "Not enabled",
       "fixed": "{interval}: grant {amount} {currency}",
       "target": "{interval}: top up to {amount} {currency}",
       "cny": "CNY",
@@ -1319,7 +1284,21 @@
       "changes": "Balance changes",
       "noChanges": "No balance changes",
       "balanceChange": "Balance change"
-    }
+    },
+    "todaySummary": "Today",
+    "lifetimeUsage": "Retained usage",
+    "accessResources": "Access and resources",
+    "totalTokens": "Total tokens",
+    "cacheRatio": "Cache hit rate",
+    "successRate": "Success rate",
+    "successHelp": "Successful requests divided by all requests, including success, error and cancellation.",
+    "noRequests": "No requests",
+    "sharedLimits": "Shared limits",
+    "sharedLimitsHelp": "All API keys in this account share these per-minute and concurrency limits. These are limits, not current usage.",
+    "todayHelp": "Today in the system timezone. Tokens show known saved usage; missing usage is not zero. Wallet amounts are actual posted debits.",
+    "retainedHistoryHelp": "Totals cover this account’s retained requests, independently of analysis filters. Token totals include known saved usage; missing usage is not treated as zero.",
+    "cacheRatioHelp": "Sum of cache-read input tokens divided by sum of input tokens over the same valid samples. Input must be positive, with known cache reads no greater than input.",
+    "baseUrl": "Base URL"
   },
   "selfWalletPricing": {
     "title": "Wallet pricing components",
@@ -5466,14 +5445,12 @@
     "period": "Period",
     "grouping": "Group by",
     "model": "Model",
-    "modelType": "Model filter type",
     "key": "Key",
     "operation": "Operation",
     "all": "All",
     "selectedModel": "Selected historical model",
     "selectedKey": "Selected historical key",
     "reset": "Clear filters",
-    "filter": "Historical filters",
     "search": "Search history",
     "more": "Load more",
     "help": "About these totals",
@@ -5482,21 +5459,22 @@
     "unknown": "Unknown",
     "unknownModel": "Unknown model",
     "direct": "Direct physical requests",
-    "wallet": "Amount",
-    "cacheRatio": "Cache read share",
+    "wallet": "Wallet debit",
+    "cacheRatio": "Cache hit rate",
     "empty": "No records in this period",
     "loadFailed": "Could not load statistics. Please retry.",
     "optionsFailed": "Could not load historical options. Please retry.",
-    "building": "The fact query did not complete. Retry the read.",
-    "lagging": "Recent facts are still being aggregated; known results may update.",
-    "evidenceHelp": "Only your historical requests are counted. Amounts are wallet debits in your wallet currency. ≥ marks a known lower bound. Missing chart values are filled with zero; hover to inspect recorded data.",
+    "building": "This fact query is incomplete; known values do not represent the full result.",
+    "evidenceHelp": "Only this account’s retained whole requests are included. Tokens show known saved quantities. For chart display, missing usage and unknown values are shown as zero, including hover and accessible data. Wallet amounts are actual posted debits. Summary totals and comparisons still use the saved facts.",
     "presets": {
       "TODAY": "Today",
       "YESTERDAY": "Yesterday",
-      "LAST_SEVEN_DAYS": "Last seven days",
-      "LAST_THIRTY_DAYS": "Last thirty days",
+      "LAST_SEVEN_DAYS": "Last 7 days",
+      "LAST_THIRTY_DAYS": "Last 30 days",
       "THIS_MONTH": "This month",
-      "LAST_MONTH": "Last month"
+      "LAST_MONTH": "Last month",
+      "LAST_HOUR": "Last 1H",
+      "LAST_TWENTY_FOUR_HOURS": "Last 24H"
     },
     "group": {
       "PHYSICAL": "Physical models",
@@ -5505,8 +5483,8 @@
     "requests": {
       "total": "Requests",
       "success": "Successful",
-      "failed": "Failed (including cancelled)",
-      "cancelled": "Cancelled"
+      "cancelled": "Cancelled",
+      "error": "Error"
     },
     "tokens": {
       "input": "Input tokens",
@@ -5526,23 +5504,54 @@
     "metrics": {
       "REQUESTS": "Requests",
       "SUCCESS": "Successful requests",
-      "FAILED": "Failed requests (including cancelled)",
       "TOKENS": "Total tokens",
       "WALLET": "Amount",
       "INPUT_TOKENS": "Input tokens",
-      "OUTPUT_TOKENS": "Output tokens"
-    },
-    "projection": {
-      "READY": "Updated",
-      "BUILDING": "Rebuilding",
-      "LAGGING": "Aggregating"
+      "OUTPUT_TOKENS": "Output tokens",
+      "ERROR": "Errors",
+      "CANCELLED": "Cancelled"
     },
     "asOf": "Snapshot cutoff: {time}",
-    "updatedAt": "Aggregated: {time}",
     "trends": {
       "REQUESTS": "Requests",
       "TOKENS": "Tokens",
       "WALLET": "Amount"
+    },
+    "custom": "Custom dates",
+    "customHelp": "Select inclusive dates in the system timezone, up to 31 calendar days.",
+    "editDates": "Edit dates",
+    "startDate": "Start date",
+    "endDate": "End date",
+    "apply": "Apply",
+    "invalidDates": "Choose valid ordered dates spanning at most 31 calendar days, with no date after today in the system timezone.",
+    "summary": "Current usage",
+    "comparison": "Previous period",
+    "comparisonHelp": "Changes, including success rate, use (current − previous) ÷ previous. A zero previous value with activity shows +100%; two zeroes show +0%. Calendar selections compare with complete preceding days or months (today with all of yesterday, this month with all of last month); current data ends at the query cutoff. Last 1H/24H compare adjacent rolling windows. Tokens compare known saved totals without estimating missing usage; entirely unavailable usage or unknown actual debit amounts cannot be compared. An empty period counts as zero success rate only for comparison. Blocks read independently.",
+    "currentRange": "Current range",
+    "previousRange": "Previous range",
+    "calendarAdjusted": "Calendar boundaries were resolved in the system timezone, accounting for daylight saving time.",
+    "notComparable": "Not comparable",
+    "successRate": "Success rate",
+    "noRequests": "No requests",
+    "requestDetails": "Request results",
+    "tokenDetails": "Token details",
+    "modelDetails": "Model details",
+    "sort": "Descending order",
+    "timeFailed": "Time range could not be resolved",
+    "previousFailed": "Previous period could not be loaded",
+    "modelsFailed": "Model details could not be loaded",
+    "noPerformanceSamples": "No valid performance samples",
+    "orders": {
+      "REQUESTS": "Requests · desc",
+      "TOTAL_TOKENS": "Total tokens · desc",
+      "WALLET_DEBIT": "Wallet debit · desc"
+    },
+    "performance": {
+      "title": "Performance",
+      "ttft": "Average time to first token",
+      "duration": "Average duration",
+      "ttftHelp": "Average delay from upstream dispatch to first token for successful conversations; {count} valid samples.",
+      "durationHelp": "Average receive-to-terminal duration for successful requests; {count} valid samples."
     }
   },
   "selfCredit": {

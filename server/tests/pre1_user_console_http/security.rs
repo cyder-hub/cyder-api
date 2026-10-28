@@ -114,7 +114,7 @@ async fn old_session_rejected(router: &Router, access: &str, cookie: &str) {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(no_store);
     for (method, path, body) in [
-        (Method::POST, "/api/me/statistics/usage", Some(json!({}))),
+        (Method::POST, "/api/me/statistics/current", Some(json!({}))),
         (Method::GET, "/api/me/statistics/context", None),
         (Method::GET, "/api/me/credit-account", None),
         (
@@ -230,7 +230,13 @@ pub(super) async fn verify(
     let (old, old_cookie, subject) = login(router, password).await;
     assert_eq!(subject["role"], "user");
     for (method, path, body) in [
-        (Method::POST, "/api/me/statistics/usage", Some(json!({}))),
+        (
+            Method::POST,
+            "/api/me/statistics/current",
+            Some(
+                json!({"time":{"kind":"PRESET","preset":"LAST_SEVEN_DAYS"},"as_of_ms":chrono::Utc::now().timestamp_millis()/1000*1000}),
+            ),
+        ),
         (Method::GET, "/api/me/statistics/context", None),
         (Method::GET, "/api/me/credit-account", None),
         (Method::GET, "/api/me/credit-account/transactions", None),

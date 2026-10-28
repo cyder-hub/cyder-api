@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { selfHistoricalError, selfQueryReason, selfQueryActions, selfErrorDestination, selfAssociatedRequestId } from "../src/services/selfErrors.ts";
 import { RouteName } from "../src/router/route-names.ts";
 import { createSelfCreditState } from "../src/pages/account-credit/creditState.ts";
-import { createSelfStatisticsState } from "../src/pages/account-statistics/statisticsState.ts";
+import { createPersonalReadBlock } from "../src/pages/personalRead.ts";
 import { createConnectionGuideState } from "../src/pages/account-model/connectionGuideState.ts";
 
 const cases = {
@@ -78,12 +78,13 @@ test("credit query failures keep independent safe reasons and clear them on acco
   assert.equal(controller.state.summaryFailed, false); assert.equal(controller.state.ledgerFailed, false);
 });
 
-test("old statistics failure responses cannot install reasons after an account change", async () => {
+test("old statistics block failure cannot install reasons after an account change", async () => {
   let generation = 1; const work = deferred();
-  const controller = createSelfStatisticsState({ generation: () => generation, blocked: () => false, usage: () => work.promise, context: async () => { throw { code: 1426 }; } });
-  await controller.options(); assert.equal(controller.state.optionsReason, "BUSY");
-  const old = controller.load(); generation++; controller.clear(); work.reject({ code: 1410 }); await old;
-  assert.equal(controller.state.failed, false); assert.equal(controller.state.failureReason, "UNAVAILABLE"); assert.equal(controller.state.optionsReason, "UNAVAILABLE");
+  const controller = createPersonalReadBlock({ generation: () => generation, blocked: () => false }, () => {});
+  const old = controller.read(() => work.promise); generation++; controller.reset(); work.reject({ code: 1410 }); await old;
+  assert.equal(controller.state.status, "idle"); assert.equal(controller.state.reason, "UNAVAILABLE"); assert.equal(controller.state.data, null);
+  await controller.read(async () => { throw { code: 1426, msg: "SECRET" }; });
+  assert.equal(controller.state.reason, "BUSY"); assert.doesNotMatch(JSON.stringify(controller.state), /SECRET/);
 });
 
 test("guide query failures remain distinct from capability changes and clear on close", async () => {

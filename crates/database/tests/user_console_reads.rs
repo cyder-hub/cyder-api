@@ -13,7 +13,10 @@ use cyder_database::{
     catalog_v2::CatalogV2Repository,
     query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22},
     startup::StartupDatabaseConnection,
-    statistics::{StatisticsBucketRange, StatisticsRepository},
+    statistics::{
+        StatisticsBucketRange, StatisticsRepository, StatisticsSelfCurrentQuery,
+        StatisticsSelfRangeQuery,
+    },
     user::{CreateUserKeyInput, UserKeyRepository},
     user_auth::{CreateAuthenticatedUserInput, UserAuthRepository},
     user_group::{GroupDraft, UserGroupRepository},
@@ -748,77 +751,103 @@ async fn assert_user_request_reads(database: &TestDatabase) {
             end_ms: 180_000,
         },
     ];
-    let a_home = StatisticsRepository::personal_facts_home(
+    let current = |user_id, from, to, buckets| StatisticsSelfCurrentQuery {
+        scope: StatisticsSelfRangeQuery {
+            user_id,
+            range: cyder_domain::statistics::StatisticsRange {
+                start_ms: from,
+                end_ms: to,
+            },
+            filters: Default::default(),
+        },
+        buckets,
+    };
+    let a_current = StatisticsRepository::personal_facts_current(
         &runtime,
-        a.user_id,
-        0,
-        180_000,
-        buckets.clone(),
-        None,
+        current(a.user_id, 0, 180_000, buckets.clone()),
     )
     .await
     .unwrap();
-    let b_home =
-        StatisticsRepository::personal_facts_home(&runtime, b.user_id, 0, 180_000, buckets, None)
-            .await
-            .unwrap();
-    assert_eq!(a_home.lifetime.requests.total_count().unwrap(), 2);
-    assert_eq!(b_home.lifetime.requests.total_count().unwrap(), 1);
-    assert_eq!(a_home.today.requests.total_count().unwrap(), 2);
-    assert_eq!(a_home.today.usage.input_tokens.known_sum, 15);
-    assert_eq!(a_home.today.wallet.known_debit_picos, 100);
-    assert_eq!(b_home.today.wallet.known_debit_picos, 0);
-    assert_eq!(b_home.today.wallet.currency, Some(AccountCurrency::Cny));
-    assert_eq!(a_home.trend[1].requests.total_count().unwrap(), 1);
-    assert_eq!(a_home.trend[2].requests.total_count().unwrap(), 1);
-    assert_eq!(a_home.trend[2].wallet.known_debit_picos, 100);
-    assert_eq!(b_home.trend[1].requests.total_count().unwrap(), 1);
-    let next_day = StatisticsRepository::personal_facts_home(
+    let b_current = StatisticsRepository::personal_facts_current(
         &runtime,
-        a.user_id,
-        86_400_000,
-        86_580_000,
-        vec![StatisticsBucketRange {
-            start_ms: 86_400_000,
-            end_ms: 86_580_000,
-        }],
-        None,
+        current(b.user_id, 0, 180_000, buckets),
     )
     .await
     .unwrap();
-    assert_eq!(next_day.lifetime.requests.total_count().unwrap(), 3);
-    assert_eq!(next_day.today.requests.total_count().unwrap(), 1);
-    assert_eq!(next_day.today.wallet.known_debit_picos, 0);
-    assert!(
-        StatisticsRepository::personal_facts_home(
-            &runtime,
-            0,
-            0,
-            180_000,
+    let a_lifetime = StatisticsRepository::personal_facts_lifetime(&runtime, a.user_id, 180_000)
+        .await
+        .unwrap();
+    let b_lifetime = StatisticsRepository::personal_facts_lifetime(&runtime, b.user_id, 180_000)
+        .await
+        .unwrap();
+    assert_eq!(a_lifetime.requests.total().unwrap(), 2);
+    assert_eq!(b_lifetime.requests.total().unwrap(), 1);
+    assert_eq!(a_current.totals.requests.total_count().unwrap(), 2);
+    assert_eq!(a_current.totals.usage.input_tokens.known_sum, 15);
+    assert_eq!(a_current.totals.wallet.known_debit_picos, 100);
+    assert_eq!(b_current.totals.wallet.known_debit_picos, 0);
+    assert_eq!(b_current.totals.wallet.currency, Some(AccountCurrency::Cny));
+    assert_eq!(a_current.trend[1].requests.total_count().unwrap(), 1);
+    assert_eq!(a_current.trend[2].requests.total_count().unwrap(), 1);
+    assert_eq!(a_current.trend[2].wallet.known_debit_picos, 100);
+    assert_eq!(b_current.trend[1].requests.total_count().unwrap(), 1);
+    let next_day = StatisticsRepository::personal_facts_current(
+        &runtime,
+        current(
+            a.user_id,
+            86_400_000,
+            86_580_000,
             vec![StatisticsBucketRange {
-                start_ms: 0,
-                end_ms: 180_000
+                start_ms: 86_400_000,
+                end_ms: 86_580_000,
             }],
-            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        StatisticsRepository::personal_facts_lifetime(&runtime, a.user_id, 86_580_000)
+            .await
+            .unwrap()
+            .requests
+            .total()
+            .unwrap(),
+        3
+    );
+    assert_eq!(next_day.totals.requests.total_count().unwrap(), 1);
+    assert_eq!(next_day.totals.wallet.known_debit_picos, 0);
+    assert!(
+        StatisticsRepository::personal_facts_current(
+            &runtime,
+            current(
+                0,
+                0,
+                180_000,
+                vec![StatisticsBucketRange {
+                    start_ms: 0,
+                    end_ms: 180_000
+                }]
+            )
         )
         .await
         .is_err()
     );
-    let rebuilt = StatisticsRepository::personal_facts_home(
+    let reread = StatisticsRepository::personal_facts_current(
         &runtime,
-        a.user_id,
-        0,
-        180_000,
-        vec![StatisticsBucketRange {
-            start_ms: 0,
-            end_ms: 180_000,
-        }],
-        None,
+        current(
+            a.user_id,
+            0,
+            180_000,
+            vec![StatisticsBucketRange {
+                start_ms: 0,
+                end_ms: 180_000,
+            }],
+        ),
     )
     .await
     .unwrap();
-    assert_eq!(rebuilt.lifetime.requests.total_count().unwrap(), 2);
-    assert_eq!(rebuilt.today.wallet.known_debit_picos, 100);
+    assert_eq!(reread.totals.requests.total_count().unwrap(), 2);
+    assert_eq!(reread.totals.wallet.known_debit_picos, 100);
 }
 
 #[tokio::test]

@@ -3,27 +3,85 @@
 Management Dashboard and Usage Statistics read immutable V22/V23 request facts and
 posted wallet transactions. Admin and manager inspect gateway operations; all
 three enabled browser identities use only their own session-bound personal
-Home and statistics. Account/wallet governance remains admin-only. Current
-migration and recovery are described in the [phase-three guide](database-refactor-phase3-upgrade.md).
+Account overview and Usage analysis. Account/wallet governance remains admin-only.
+Current migration and recovery are described in the [phase-three guide](database-refactor-phase3-upgrade.md).
 
 ## Personal whole-request aggregation contract
 
-`GET /api/me/overview` and `GET /api/me/statistics/home` bind ownership to the
-live session. They show the User's exact wallet balance, shared admission
-limits, Key capacity, authorized model counts, today/lifetime request and usage
-totals, actual wallet debit and today's five-minute trend in the application
-timezone. The Home endpoint accepts no caller-selected owner or range and
-exposes no global rank, queue or internal cost.
+The three personal entries are Account overview (`/app/account`), Usage analysis
+(`/app/account/statistics`) and Request records (`/app/account/records`). Each
+binds ownership to the live session, for admin, manager and ordinary User alike.
 
-`POST /api/me/statistics/usage` supports today, yesterday, last seven/30 days,
-this month and last month. Its physical/Logical model and owned historical Key
-filters intersect the same request set, independently of display grouping.
-One snapshot returns summary, trend and both paginated group views. Changing
-a page never changes the full-range totals. `GET /api/me/statistics/context`
-provides range-matched historical options, including revoked Keys and retained
-model versions; current groups or catalog rebinding cannot add historical rows.
-Neither API accepts another User, Provider/internal-cost filter, arbitrary
-range or timezone. Both return `no-store`. See [Self Account OpenAPI](openapi/self-account.openapi.yaml).
+Account overview reads `GET /api/me/overview`, `GET /api/me/statistics/today` and
+`GET /api/me/statistics/lifetime` independently. Account/credit and today's four
+summary values appear before a slower retained-history total. Resources include
+owned Key capacity, authorized model count and the actual selectable Base URL.
+The cumulative section shows requests, authoritative total/input/output Tokens,
+paired cache rate when applicable, and wallet debit. Its range is all retained
+own requests before the returned cutoff, independently of analysis filters.
+
+Usage analysis first calls `POST /api/me/statistics/resolve`. The configured IANA
+timezone resolves eight choices: last 1H, last 24H, today, yesterday, last seven
+or 30 calendar dates, this month and last month. The default is last seven days.
+Custom ranges include both selected dates, accept at most 31 local calendar
+dates and reject future dates. Today ends at the server's whole-second anchor.
+The current/previous ranges, automatic granularity and calendar/DST adjustments
+are explicit. Calendar selections compare with complete preceding days or months,
+including today against all of yesterday and this month against all of last month;
+the current range ends at the query cutoff. Seven/30-day and custom selections
+compare the same number of complete preceding local dates. Last 1H/24H use adjacent
+absolute windows. Personal buckets use minute/five-minute/hour/day for spans up
+to 1H/2d/14d/longer, with at most 1000 points. Management selection is unchanged.
+
+The same time selection, `as_of_ms` and model/Key/operation filters feed three
+independent reads:
+
+- `POST /api/me/statistics/current`: one current-range snapshot and scan for
+  core summary, detailed Tokens, success-only performance and trend.
+- `POST /api/me/statistics/previous`: prior core summary from ordinary columns,
+  without detailed billing, prior trend or model ranking.
+- `POST /api/me/statistics/models`: one selected physical or Logical grouping,
+  exact full-result descending rank by requests, authoritative total Tokens or
+  wallet-currency debit, then a 50-row page by default (allowed 1–100).
+
+Current and models start together; previous starts after current succeeds.
+Current failure leaves models usable and marks the unstarted comparison as
+not executed. Retrying current retains the anchor and then completes the missing
+comparison. Tokens compare known saved totals even with partial coverage;
+entirely unavailable usage remains incomparable. Actual posted debit
+comparisons require known posting amounts for all requests and the same currency,
+independently of pricing or settlement completeness. All four comparisons use
+signed relative percentages: a zero baseline with activity is +100%, activity
+falling to zero is -100%, and two zeroes are +0%. Success rate uses relative change
+as well; an empty period contributes zero for comparison while its main rate
+remains labeled No requests.
+
+Only current's summary/details/trend share a read snapshot. Independent blocks
+share business ranges and filters, without a cross-request MVCC snapshot. Late
+commits can briefly change their counts. Sorting/grouping/paging reads models
+alone at the existing anchor. Request, Token and wallet trends are all displayed
+from current's existing data, without a metric selector or additional reads. A business
+time/filter change clears affected results and resolves a new anchor. The URL
+stores only personal controls, never anchors or results; re-entry resolves
+relative ranges against the new server time. Time, model, Key and operation
+filters are directly visible. Custom drafts remain local until Apply; the
+selector then shows both applied dates. Opening a custom draft resolves fresh
+TODAY metadata for its server-timezone calendar limit, independently of the
+retained result cutoff. This metadata read shares the page's two slots and User
+fence, does not replace the result anchor, and cancels on dialog close, hidden
+page or account change. There are no personal drilldown or conditional cross-page
+links.
+
+`GET /api/me/statistics/context` retains its historical option capabilities. The
+personal Key directory omits dates and includes owned revoked and never-used
+Keys. Model selection reuses `GET /api/me/request-records/filters`, merging the
+complete authorized directory and own retained history, with current labels
+preferred. Picker paging retains the submitted search and its raw offset even
+when the search draft changes; submitting a new search clears the old result set.
+Display grouping remains independent of the business model filter.
+All data APIs return `no-store`, reject another User, Provider, internal-cost or
+caller timezone, and expose closed busy/timeout reasons. See
+[Self Account OpenAPI](openapi/self-account.openapi.yaml).
 
 A terminal request counts once; success, error and cancelled remain distinct.
 Tools contribute their saved usage and money, not another primary call. Reads
@@ -33,7 +91,21 @@ parent totals to DETAIL rows or infer Tokens from images. Explicit detailed
 usage expands `billing_json`; ordinary totals and ranking do not parse JSON.
 Unknown, known zero and inapplicable values remain distinct. Quantities and
 wide sums travel as exact decimal strings; clients use BigInt and convert only
-final chart coordinates to floating point.
+final chart coordinates to floating point. Personal numeric displays omit
+repeated lower-bound prefixes; exact numeric hover contains only the full integer.
+Numeric and chart hover no longer adds partial-coverage text or a partial-only
+hint icon. Trends plot known saved values and use zero for missing/unknown chart
+quantities, including incomplete-query points; hover and accessible data use the
+same zero display. Source facts and summary comparisons retain their existing
+coverage semantics. Distinct colored solid lines match the legend and tooltip
+markers; points appear on hover, or persist when the chart has only one bucket.
+Missing upstream usage, errors/cancellations without saved usage and inapplicable
+Token measures can leave a bucket without a valid quantity. An absent cache-write
+detail category displays zero; explicitly unknown detail samples retain their
+state. Hover shows exact values once;
+day buckets show `YYYY-MM-DD`, finer buckets `YYYY-MM-DD hh:mm:ss`, with an offset
+note for intraday ranges spanning offset changes. Wallet axis ticks retain enough
+precision to distinguish small amounts independently of aggregate display rounding.
 
 Personal money is actual posted debit in the User wallet currency, not
 valuation or a guessed future settlement. A positive request debit must match
@@ -113,13 +185,20 @@ owner cache values use that owner's JSON usage, not duplicated parent totals.
 
 ## Query budget and current migration
 
-Management/personal records and statistics share two executing slots and 128
-waiters per AppState. The startup-only `query_read.timeout_seconds` default is
+Management/personal records and statistics share two executing slots and at most
+128 accepted reads per AppState, including the executing reads. The startup-only `query_read.timeout_seconds` default is
 300 seconds, including waiting, SQL and response preparation. Cancellation
 retains the backend permit until actual cleanup; cancelled queued work never
-starts. Each read uses one snapshot with bounded pages and checked exact sums,
-no result cache or persisted statistics projection. Business pages refresh
-explicitly and retain their last successful view on transient failure. See
+starts. Each data read uses one snapshot with bounded pages and checked exact sums,
+without a result cache or persisted statistics projection. Today, lifetime and
+previous use ordinary columns. Model paging validates the matching range with
+bounded ordinary reads before exact ranking, then accumulates only selected
+groups; paging is not a zero-scan or fixed-latency promise. Only current loads
+detailed billing JSON. Each personal page schedules at most two data reads,
+including option searches and the funding dialog. Hiding the page cancels
+unfinished work; same-account visibility/verification recovery resumes only
+interrupted blocks, preserving successful and failed terminal blocks. Local
+read retries do not refresh other blocks. See
 [Statistics OpenAPI](openapi/manager-statistics.openapi.yaml).
 
 The current30-step chain reaches 43 tables/389 columns (maximum 30); core request

@@ -9,7 +9,7 @@ import * as operations from "../src/utils/operationsStatisticsPresentation.ts";
 import * as presentation from "../src/utils/statisticsPresentation.ts";
 import * as exact from "../src/utils/exactAmounts.ts";
 import { buildHomeMetrics } from "../src/pages/dashboard/composables/homePresentation.ts";
-import { statisticsTokenTotal, statisticsTokenText, statisticsWalletText, statisticsCacheRatio } from "../src/pages/account-statistics/statisticsPresentation.ts";
+import { personalTokenValue, personalWalletText, personalCacheRatio } from "../src/pages/personalStatisticsPresentation.ts";
 import { createStatisticsQueryState, decodeStatisticsSelection, encodeStatisticsSelection } from "../src/composables/statisticsQueryState.ts";
 const read = path => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -79,9 +79,12 @@ test("real statistics evidence setup exposes both rates and only three native ga
   assert.doesNotMatch(source,/missing_fx|pending_settlement|pending_projection|unclassified_policy|quality\.output_rate/);
 });
 
-test("personal totals retain saved lower bounds and exact partial zero debits with valid zero cache", () => {
-  const value={requests:{total:"1"},tokens:{known_token_lower_bound:quantity("18446744073709551614"),input:quantity("3"),output:quantity("4"),cache_ratio:{read_tokens:"0",total_input_tokens:"100",valid_samples:"1"}},wallet:{currency:"CNY",known_debit_picos:"0",complete_debit_picos:null,known_requests:"1",unknown_requests:"0",partial_requests:"1"}};
-  assert.equal(statisticsTokenTotal(value).known_sum,"18446744073709551614");assert.equal(statisticsTokenText(statisticsTokenTotal(value),"1",true,"unknown","en-US"),"18,446,744.074 T");
-  assert.equal(statisticsWalletText(value,true,"unknown"),"CNY 0.000");assert.equal(statisticsCacheRatio(value),"0.0%");
-  value.wallet.known_requests="0";assert.equal(statisticsWalletText(value,true,"unknown"),"CNY unknown");
+test("personal totals retain authoritative wide Token values, exact known zero and paired cache samples", () => {
+  const tokens={...quantity("18446744073709551614"),partial_samples:"1"};
+  assert.deepEqual(personalTokenValue(tokens,"1",true),{value:"18446744073709551614",partial:true});
+  assert.equal(exact.formatTokenCount(tokens.known_sum,"en-US"),"18,446,744.074 T");
+  const wallet={currency:"CNY",state:"KNOWN",known_debit_picos:"0",complete_debit_picos:"0",known_requests:"1",unknown_requests:"0",partial_requests:"0"};
+  assert.equal(personalWalletText(wallet,true,"unknown"),"CNY 0.000");
+  assert.equal(personalCacheRatio({read_tokens:"0",total_input_tokens:"100",valid_samples:"1"},true),"0.0%");
+  assert.equal(personalWalletText({...wallet,state:"UNKNOWN",complete_debit_picos:null},true,"unknown"),"CNY unknown");
 });

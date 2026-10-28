@@ -70,6 +70,15 @@ pub enum SelfStatisticsGrouping {
     Logical,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum SelfStatisticsModelOrder {
+    #[default]
+    Requests,
+    TotalTokens,
+    WalletDebit,
+}
+
 /// Filtering is independent of the selected display grouping.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]

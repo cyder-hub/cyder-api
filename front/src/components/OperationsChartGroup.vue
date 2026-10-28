@@ -13,7 +13,7 @@ import { recordDrilldownQuery } from "@/utils/operationsStatisticsPresentation";
 import { selectedMoney, modelRowIdentity, moneyTrendSeries, requestTrendSeries, tokenTrendSeries, ttftTrendSeries, tokenValueState, zeroFilledSeries } from "@/utils/statisticsPresentation";
 
 type Kind = "request" | "token" | "money" | "ttft";
-interface Summary { label: string; value: string | null; tokens?: boolean; hint?: string }
+interface Summary { label: string; value: string | null; tokens?: boolean }
 interface Line { name: string; values: (number | null)[]; exact: (index: number) => string }
 const props = defineProps<{ kind: Kind; page: StatisticsPage; home?: boolean }>();
 const emit = defineEmits<{metric:[StatisticsMoneyMetric]}>();
@@ -28,8 +28,7 @@ const average = (sum: string, count: string) => {
 const availableTokens = computed(() => props.page.view === "REQUEST" || props.page.include_usage_details);
 const token = (quantity: StatisticsPage["current"]["totals"]["usage"]["input_tokens"]) => {
   const value = tokenValueState(quantity.known_sum, [quantity]);
-  return { value: availableTokens.value ? value.known : null, tokens: true,
-    hint: value.partial ? t("homeStats.partial") : undefined };
+  return { value: availableTokens.value ? value.known : null, tokens: true };
 };
 const amount = computed(() => selectedMoney(props.page.current.totals, props.page.metric));
 const summary = computed<Summary[]>(() => {
@@ -57,7 +56,7 @@ const sourceAmounts = computed(() => Object.entries(amount.value.source_picos).s
 const help = computed(() => {
   if (props.kind === "token" && !availableTokens.value) return t("statisticsV22.usageDetailsHelp");
   if (props.kind === "ttft") return t(props.page.view === "COMPONENT" ? "operationsStatistics.componentQuality" : "operationsStatistics.timingDefinitions.ttft");
-  if (props.kind === "money") return [t(`operationsStatistics.moneyDefinitions.${props.page.metric}`), t(amount.value.complete ? "homeStats.complete" : "homeStats.partial")].join(" · ");
+  if (props.kind === "money") return t(`operationsStatistics.moneyDefinitions.${props.page.metric}`);
   return "";
 });
 const labels = computed(() => {
@@ -86,14 +85,14 @@ const lines = computed<Line[]>(() => {
       exact: index => {
         const quantity = trend[index]?.totals.usage[key];
         const state = quantity && token(quantity);
-        return state?.value != null ? `${formatTokenCount(state.value, locale.value)}${BigInt(state.value) >= 1_000_000n ? ` (${formatIntegerString(state.value, locale.value)})` : ""}${state.hint ? ` · ${state.hint}` : ""}` : "0";
+        return state?.value != null ? `${formatTokenCount(state.value, locale.value)}${BigInt(state.value) >= 1_000_000n ? ` (${formatIntegerString(state.value, locale.value)})` : ""}` : "0";
       },
     }));
   }
   if (props.kind === "money") return [{
     name: t("homeStats.knownUsd"), values: moneyTrendSeries(trend, props.page.metric), exact: index => {
       const value = trend[index] && selectedMoney(trend[index].totals, props.page.metric);
-      return value ? `${moneyText(value.known_usd_picos)}${value.complete ? "" : ` · ${t("homeStats.partial")}`}` : "USD 0.000";
+      return value ? moneyText(value.known_usd_picos) : "USD 0.000";
     },
   }];
   return [{ name: t("homeStats.averageTtft"), values: props.page.view === "COMPONENT" ? trend.map(() => 0) : ttftTrendSeries(trend),
@@ -114,11 +113,11 @@ const chartOption = computed<EChartsOption>(() => ({
 }));
 const ranks = computed(() => props.page.models.items.map(row => {
   const identity = { id: modelRowIdentity(row), label: row.name ?? (row.group.id ? `#${row.group.id}` : t(`usageStatistics.groupKinds.${row.group.kind}`)), query: Object.fromEntries(recordDrilldownQuery(props.page, row.group)) };
-  if (props.kind === "request") return { ...identity, value: row.current.requests.total, display: integer(row.current.requests.total), tokens: false, hint: undefined };
+  if (props.kind === "request") return { ...identity, value: row.current.requests.total, display: integer(row.current.requests.total), tokens: false };
   if (props.kind === "token") { const state = token(row.current.usage.known_token_lower_bound); return { ...identity, ...state, value: state.value ?? "0", display: state.value, tokens: true }; }
-  if (props.kind === "money") { const value = selectedMoney(row.current, props.page.metric); return { ...identity, value: value.known_usd_picos, display: formatPicoAmountString(value.known_usd_picos, "USD") ?? unavailable(), tokens: false, hint: value.complete ? undefined : t("homeStats.partial") }; }
+  if (props.kind === "money") { const value = selectedMoney(row.current, props.page.metric); return { ...identity, value: value.known_usd_picos, display: formatPicoAmountString(value.known_usd_picos, "USD") ?? unavailable(), tokens: false }; }
   const value = row.current.quality.ttft;
-  return { ...identity, value: props.page.view === "REQUEST" && BigInt(value.valid_samples) > 0n ? String(BigInt(value.sum_ms) * 1000n / BigInt(value.valid_samples)) : "0", display: `${props.page.view === "REQUEST" ? average(value.sum_ms, value.valid_samples) : unavailable()} · n=${integer(value.valid_samples)}`, tokens: false, hint: undefined };
+  return { ...identity, value: props.page.view === "REQUEST" && BigInt(value.valid_samples) > 0n ? String(BigInt(value.sum_ms) * 1000n / BigInt(value.valid_samples)) : "0", display: `${props.page.view === "REQUEST" ? average(value.sum_ms, value.valid_samples) : unavailable()} · n=${integer(value.valid_samples)}`, tokens: false };
 }));
 const rankMax = computed(() => ranks.value.reduce((max, row) => BigInt(row.value) > max ? BigInt(row.value) : max, 0n));
 const width = (value: string) => rankMax.value > 0n ? `${Number(BigInt(value) * 1000n / rankMax.value) / 10}%` : "0%";
@@ -130,7 +129,7 @@ const width = (value: string) => rankMax.value > 0n ? `${Number(BigInt(value) * 
       <div class="min-w-0">
         <div class="flex items-center gap-1.5"><h2 class="text-base font-semibold">{{ t(`homeStats.groups.${kind}`) }}</h2><HelpHint v-if="help" :label="t(`homeStats.groups.${kind}`)" :content="help" class="size-5" /></div>
         <div class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
-          <span v-for="(item, index) in summary" :key="index">{{ item.label }} <strong class="font-medium text-foreground tabular-nums"><TokenAmount v-if="item.tokens" :value="item.value" :hint="item.hint" /><span v-else>{{ item.value }}</span></strong></span>
+          <span v-for="(item, index) in summary" :key="index">{{ item.label }} <strong class="font-medium text-foreground tabular-nums"><TokenAmount v-if="item.tokens" :value="item.value" /><span v-else>{{ item.value }}</span></strong></span>
         </div>
         <div v-if="kind === 'money' && sourceAmounts.length" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums"><span v-for="item in sourceAmounts" :key="item.currency">{{ item.text }}</span></div>
       </div>
@@ -150,7 +149,7 @@ const width = (value: string) => rankMax.value > 0n ? `${Number(BigInt(value) * 
           <li v-for="(row, index) in ranks" :key="row.id" class="min-w-0">
             <div class="flex min-w-0 flex-wrap justify-between gap-x-2 gap-y-1 text-xs">
               <RouterLink :to="{ name: RouteName.Record, query: row.query }" class="min-w-0 break-words underline-offset-4 hover:underline focus-visible:underline">{{ page.models.offset + index + 1 }}. {{ row.label }}</RouterLink>
-              <span class="min-w-0 font-medium tabular-nums"><TokenAmount v-if="row.tokens" :value="row.display" :hint="row.hint" /><span v-else>{{ row.display }}</span><HelpHint v-if="row.hint && !row.tokens" :label="row.label" :content="row.hint" class="ml-1 size-4" /></span>
+              <span class="min-w-0 font-medium tabular-nums"><TokenAmount v-if="row.tokens" :value="row.display" /><span v-else>{{ row.display }}</span></span>
             </div>
             <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full bg-gray-700" :style="{ width: width(row.value) }" /></div>
           </li>

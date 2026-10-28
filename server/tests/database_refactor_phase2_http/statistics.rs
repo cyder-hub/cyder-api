@@ -69,15 +69,15 @@ pub(super) async fn verify(router: &Router, admin: &str, manager: &str, user: &s
             router,
             request(
                 Method::POST,
-                "/api/me/statistics/usage",
+                "/api/me/statistics/current",
                 Some(actor),
-                Some(json!({"preset":"LAST_SEVEN_DAYS"})),
+                Some(json!({"time":{"kind":"PRESET","preset":"LAST_SEVEN_DAYS"},"as_of_ms":now/1000*1000})),
             ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        let totals = &response["data"]["totals"];
-        assert_eq!(totals["requests"]["total"], count);
+        let totals = &response["data"]["summary"];
+        assert_eq!(totals["request_count"], count);
         assert_eq!(totals["wallet"]["known_debit_picos"], debit);
         for removed in [
             "valuation",
@@ -93,14 +93,14 @@ pub(super) async fn verify(router: &Router, admin: &str, manager: &str, user: &s
                 "{response}"
             );
         }
-        assert!(totals["generation_output_rate"].is_object());
-        assert!(totals["end_to_end_output_rate"].is_object());
+        assert!(response["data"]["performance"]["generation_output_rate"].is_object());
+        assert!(response["data"]["performance"]["end_to_end_output_rate"].is_object());
     }
     let (status, body, _) = send(
         router,
         request(
             Method::POST,
-            "/api/me/statistics/usage",
+            "/api/me/statistics/current",
             Some(user),
             Some(json!({"user_id":"1"})),
         ),

@@ -126,6 +126,8 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         .metrics()
         .set_statistics_query_test_gate(Some(Arc::clone(&gate)));
     let mut pending = Vec::new();
+    let anchor = chrono::Utc::now().timestamp_millis() / 1000 * 1000;
+    let chunk = json!({"time":{"kind":"PRESET","preset":"LAST_SEVEN_DAYS"},"as_of_ms":anchor});
     for index in 0..128 {
         let router = router.clone();
         let access = if index == 0 {
@@ -142,9 +144,23 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
             ),
             1 => request(
                 Method::POST,
-                "/api/me/statistics/usage",
+                "/api/me/statistics/current",
                 &access,
-                Some(json!({"physical_page":{"offset":index}})),
+                Some(chunk.clone()),
+            ),
+            2 => request(Method::GET, "/api/me/statistics/today", &access, None),
+            3 => request(Method::GET, "/api/me/statistics/lifetime", &access, None),
+            4 => request(
+                Method::POST,
+                "/api/me/statistics/previous",
+                &access,
+                Some(chunk.clone()),
+            ),
+            5 | 127 => request(
+                Method::POST,
+                "/api/me/statistics/models",
+                &access,
+                Some(chunk.clone()),
             ),
             _ if index % 2 == 0 => request(
                 Method::GET,
@@ -154,9 +170,9 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
             ),
             _ => request(
                 Method::POST,
-                "/api/me/statistics/usage",
+                "/api/me/statistics/current",
                 &access,
-                Some(json!({"logical_page":{"offset":index}})),
+                Some(chunk.clone()),
             ),
         };
         pending.push(tokio::spawn(async move { send(&router, request).await }));
@@ -210,13 +226,36 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         serde_json::json!(["WAIT_AND_RETRY", "CONTACT_ADMIN"])
     );
     assert_eq!(gate.entered(), 2);
+    let resolved = send(
+        &router,
+        request(
+            Method::POST,
+            "/api/me/statistics/resolve",
+            &users[0],
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_eq!(
+        resolved.0,
+        StatusCode::OK,
+        "pure planning still works while all fact-read permits are held"
+    );
+    assert_eq!(gate.entered(), 2);
+    let busy_block = send(
+        &router,
+        request(Method::GET, "/api/me/statistics/today", &users[0], None),
+    )
+    .await;
+    assert_eq!(busy_block.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(busy_block.1["code"], 1426);
     // Rejected authentication and owner inputs never reach query admission even when
     // it is full. Cancelling queued calls frees their admission immediately.
     let invalid = send(
         &router,
         request(
             Method::POST,
-            "/api/me/statistics/usage",
+            "/api/me/statistics/current",
             &users[0],
             Some(json!({"owner":"other"})),
         ),
@@ -267,15 +306,15 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         &router,
         request(
             Method::POST,
-            "/api/me/statistics/usage",
+            "/api/me/statistics/current",
             &users[0],
-            Some(json!({})),
+            Some(chunk.clone()),
         ),
     )
     .await;
     assert_eq!(retry.0, StatusCode::OK, "{retry:?}");
     assert_eq!(
-        retry.1["data"]["totals"]["wallet"]["complete_debit_picos"], "0",
+        retry.1["data"]["summary"]["wallet"]["complete_debit_picos"], "0",
         "a complete empty fact query has a known zero wallet debit"
     );
     state.shutdown_persistence().await;

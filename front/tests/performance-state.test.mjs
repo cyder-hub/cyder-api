@@ -4,6 +4,10 @@ import { createClientPerformanceCollector, performanceOperation, CLIENT_QUEUE_IT
   CLIENT_QUEUE_BYTES } from "../src/services/performanceState.ts";
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+test("personal chunk HTTP classification keeps today and lifetime with home and analysis blocks with statistics", () => {
+  for (const path of ["overview", "statistics/today", "statistics/lifetime"]) assert.equal(performanceOperation(`/api/me/${path}?private=value`), "SELF_HOME");
+  for (const path of ["resolve", "current", "previous", "models", "context"]) assert.equal(performanceOperation(`/api/me/statistics/${path}`), "SELF_STATISTICS");
+});
 function fixture(send) {
   let now = 0, sequence = 0;
   const timers = new Map(), uploads = [], diagnostics = [];
@@ -17,7 +21,7 @@ function fixture(send) {
     diagnostic: metadata => diagnostics.push(metadata),
   });
   collector.configure({ enabled:true, slow_request_ms:1000 },0);
-  const sample = (url="/api/me/statistics/usage?filter=PRIVATE_FILTER") => {
+  const sample = (url="/api/me/statistics/current?filter=PRIVATE_FILTER") => {
     const attempt = collector.beginHttp(url);
     now += 10;
     collector.finishHttp(attempt,200,"PRIVATE_HEADER");
@@ -88,21 +92,21 @@ test("account change aborts uploads, discards old measurements and isolates late
   assert.equal(f.collector.snapshot().lost,0); assert.equal(f.collector.snapshot().enabled,true);
   f.sample(); assert.equal(f.collector.snapshot().queued,1);
   f.collector.configure({enabled:false,slow_request_ms:1000},1);
-  assert.equal(f.collector.beginHttp("/api/me/statistics/usage"),null);
+  assert.equal(f.collector.beginHttp("/api/me/statistics/current"),null);
   assert.equal(f.collector.snapshot().queued,0); assert.equal(f.timers.size,0);
 });
 
 test("cancelled, timed out and slow browser calls use fixed outcomes and bounded diagnostics", async () => {
-  const f = fixture(); let call=f.collector.beginHttp("/api/me/statistics/usage");
+  const f = fixture(); let call=f.collector.beginHttp("/api/me/statistics/current");
   f.setNow(2000); f.collector.finishHttp(call,undefined,undefined,true);
-  call=f.collector.beginHttp("/api/me/statistics/usage"); f.setNow(4000);
+  call=f.collector.beginHttp("/api/me/statistics/current"); f.setNow(4000);
   f.collector.finishHttp(call,504); assert.equal(f.diagnostics.length,1);
-  f.setNow(63000); call=f.collector.beginHttp("/api/me/statistics/usage");
+  f.setNow(63000); call=f.collector.beginHttp("/api/me/statistics/current");
   f.setNow(65000); f.collector.finishHttp(call,429);
   await f.collector.flush();
   assert.deepEqual(f.uploads[0].batch.events.map(event=>event.outcome),["CANCELLED","TIMEOUT","BUSY"]);
   assert.equal(f.diagnostics.length,2);
-  call=f.collector.beginHttp("/api/me/statistics/usage");
+  call=f.collector.beginHttp("/api/me/statistics/current");
   f.collector.finishHttp(call,undefined,undefined,false,true); await f.collector.flush();
   assert.equal(f.uploads[1].batch.events[0].outcome,"TIMEOUT","transport timeouts have a real closed category");
 });

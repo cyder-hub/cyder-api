@@ -72,5 +72,7 @@ test("Token component defaults missing counts to zero and keeps exact evidence i
   assert.equal(view.detail.value, "235,690,000");
   props.value = "9007199254740993";
   props.partial = true;
-  assert.equal(view.detail.value, "9,007,199,254,740,993 · homeStats.partial");
+  assert.equal(view.detail.value, "9,007,199,254,740,993");
+  props.hint = "coverage details";
+  assert.equal(view.detail.value, "9,007,199,254,740,993", "exact-number hover contains only the number");
 });

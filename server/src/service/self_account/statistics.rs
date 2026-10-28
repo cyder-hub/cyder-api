@@ -2,9 +2,8 @@
 //! independent read executor; this adapter does not own another query budget.
 
 use cyder_database::statistics::{
-    StatisticsBucketRange, StatisticsRepository, StatisticsSelfHistoryOptionsQuery,
-    StatisticsSelfOptionIdentity, StatisticsSelfOptionKind, StatisticsSelfPage,
-    StatisticsSelfUsageQuery,
+    StatisticsRepository, StatisticsSelfHistoryOptionsQuery, StatisticsSelfOptionIdentity,
+    StatisticsSelfOptionKind, StatisticsSelfPage,
 };
 use cyder_domain::{
     enums::RequestOperation,
@@ -16,10 +15,10 @@ use cyder_domain::{
 use serde::{Deserialize, Serialize};
 
 use super::{SelfAccountError, SelfAccountService, SelfSubject};
-use crate::service::metrics::statistics::{StatisticsBucket, plan_display_buckets};
 
+pub(crate) mod chunks;
 mod response;
-pub(crate) use response::{SelfStatisticsContext, SelfStatisticsUsage};
+pub(crate) use response::SelfStatisticsContext;
 
 fn today() -> SelfStatisticsPreset {
     SelfStatisticsPreset::Today
@@ -111,19 +110,6 @@ impl SelfStatisticsPageInput {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct SelfStatisticsUsageInput {
-    #[serde(default = "today")]
-    pub preset: SelfStatisticsPreset,
-    #[serde(default)]
-    pub filters: SelfStatisticsFilterInput,
-    #[serde(default)]
-    pub physical_page: SelfStatisticsPageInput,
-    #[serde(default)]
-    pub logical_page: SelfStatisticsPageInput,
-}
-
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum SelfStatisticsContextKind {
@@ -164,57 +150,6 @@ fn context_limit() -> i64 {
     20
 }
 
-pub(crate) struct SelfStatisticsPlan {
-    input: SelfStatisticsUsageInput,
-    timezone: StatisticsTimezone,
-    as_of_ms: i64,
-    range: StatisticsRange,
-    granularity: StatisticsGranularity,
-    buckets: Vec<StatisticsBucket>,
-    query: StatisticsSelfUsageQuery,
-}
-
-impl SelfStatisticsPlan {
-    pub(crate) fn resolve(
-        subject: &SelfSubject,
-        input: SelfStatisticsUsageInput,
-        timezone: StatisticsTimezone,
-        as_of_ms: i64,
-    ) -> Result<Self, SelfAccountError> {
-        let range = input
-            .preset
-            .resolve(timezone, as_of_ms)
-            .map_err(|_| SelfAccountError::Invalid)?;
-        let granularity = StatisticsGranularity::for_range(range);
-        let buckets = plan_display_buckets(range, timezone, granularity)
-            .map_err(|_| SelfAccountError::Invalid)?;
-        let query = StatisticsSelfUsageQuery {
-            user_id: subject.user_id(),
-            from_ms: range.start_ms,
-            to_ms: range.end_ms,
-            filters: input.filters.domain()?,
-            buckets: buckets
-                .iter()
-                .map(|b| StatisticsBucketRange {
-                    start_ms: b.start_ms,
-                    end_ms: b.end_ms,
-                })
-                .collect(),
-            physical_page: input.physical_page.database()?,
-            logical_page: input.logical_page.database()?,
-        };
-        Ok(Self {
-            input,
-            timezone,
-            as_of_ms,
-            range,
-            granularity,
-            buckets,
-            query,
-        })
-    }
-}
-
 pub(crate) struct SelfStatisticsContextPlan {
     input: SelfStatisticsContextInput,
     timezone: StatisticsTimezone,
@@ -230,10 +165,17 @@ impl SelfStatisticsContextPlan {
         timezone: StatisticsTimezone,
         as_of_ms: i64,
     ) -> Result<Self, SelfAccountError> {
-        let range = input
-            .preset
-            .resolve(timezone, as_of_ms)
-            .map_err(|_| SelfAccountError::Invalid)?;
+        let range = if matches!(input.kind, SelfStatisticsContextKind::ApiKey) {
+            StatisticsRange {
+                start_ms: 0,
+                end_ms: 0,
+            }
+        } else {
+            input
+                .preset
+                .resolve(timezone, as_of_ms)
+                .map_err(|_| SelfAccountError::Invalid)?
+        };
         if input.search.len() > 100 {
             return Err(SelfAccountError::Invalid);
         }
@@ -261,39 +203,6 @@ impl SelfStatisticsContextPlan {
 }
 
 impl SelfAccountService {
-    pub(crate) async fn usage_statistics(
-        &self,
-        plan: SelfStatisticsPlan,
-    ) -> Result<SelfStatisticsUsage, SelfAccountError> {
-        crate::service::performance_log::trace::describe_query(
-            u64::try_from(plan.query.to_ms - plan.query.from_ms).ok(),
-            1,
-            u32::try_from(plan.query.physical_page.limit).ok(),
-        );
-        let snapshot =
-            StatisticsRepository::personal_facts_usage(&self.database, plan.query.clone())
-                .await
-                .map_err(|error| {
-                    crate::warn_event!(
-                        "self_statistics.usage_unavailable",
-                        user_id = plan.query.user_id,
-                        failure_reason = error.to_string()
-                    );
-                    SelfAccountError::Unavailable
-                })?;
-        crate::service::performance_log::trace::describe_rows(
-            snapshot
-                .physical
-                .items
-                .len()
-                .saturating_add(snapshot.logical.items.len()) as u64,
-        );
-        let _serialization = cyder_database::runtime::observation::DatabaseObservationScope::phase(
-            cyder_database::runtime::observation::DatabaseObservationPhase::SourceAssembly,
-        );
-        response::usage(plan, snapshot)
-    }
-
     pub(crate) async fn statistics_context(
         &self,
         plan: SelfStatisticsContextPlan,

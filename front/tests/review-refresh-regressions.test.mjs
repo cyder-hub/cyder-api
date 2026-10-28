@@ -14,6 +14,15 @@ import * as homePresentation from "../src/pages/account-home/homePresentation.ts
 import * as policyState from "../src/pages/account-sensitive-content/policyState.ts";
 import * as sensitiveSummary from "../src/components/sensitive-content/summaryView.ts";
 import { createInitialRead } from "../src/services/initialRead.ts";
+import * as personalRead from "../src/pages/personalRead.ts";
+import { createSelfHomeState } from "../src/pages/account-home/homeState.ts";
+import * as creditState from "../src/pages/account-credit/creditState.ts";
+import * as homeState from "../src/pages/account-home/homeState.ts";
+import * as personalPresentation from "../src/pages/personalStatisticsPresentation.ts";
+import * as analysisPresentation from "../src/pages/account-statistics/analysisPresentation.ts";
+import * as statisticsQuery from "../src/pages/account-statistics/statisticsQuery.ts";
+import * as operationsPresentation from "../src/utils/operationsStatisticsPresentation.ts";
+import * as calendarDates from "@internationalized/date";
 
 // Execute the real component setup with controlled HTTP/lifecycle inputs.
 async function setup(path, dependencies, document = {}, props = {}) {
@@ -30,6 +39,13 @@ async function setup(path, dependencies, document = {}, props = {}) {
     "@/i18n": { useAppI18n: () => ({ t: key => key, locale: vue.ref("en") }) },
     "@/services/initialRead": { createInitialRead },
     "@/services/performance": { beginPageMeasurement: () => null },
+    "../personalRead": personalRead,
+    "./homeState": homeState,
+    "../personalStatisticsPresentation": personalPresentation,
+    "./analysisPresentation": analysisPresentation,
+    "./statisticsQuery": statisticsQuery,
+    "@internationalized/date": calendarDates,
+    "@/utils/operationsStatisticsPresentation": operationsPresentation,
     ...dependencies,
   };
   const exports = {};
@@ -297,37 +313,36 @@ test("model search debounces input, deduplicates trimmed queries and cancels wor
   for (const unmount of unmounted) unmount();
 });
 
-test("personal statistics uses the complete record model directory with current-label precedence and fenced historical paging", async () => {
-  const reads = [], usages = [];
+test("personal analysis uses the complete model directory with current labels, isolated paging and account fencing", async () => {
+  const reads = [], usages = [], urlWrites = [];
   let generation = 1, pending;
+  const route = { query: {} };
   const { view, template } = await setup("pages/account-statistics/SelfStatisticsPage.vue", {
+    "vue-router": { useRoute: () => route, useRouter: () => ({ push: value => { route.query = value.query; urlWrites.push(value); }, replace: value => { route.query = value.query; urlWrites.push(value); } }) },
     "./statisticsState": selfStatistics,
     "./statisticsPresentation": selfStatisticsPresentation,
     "@/pages/account-record/recordState": recordState,
     "@/utils/exactAmounts": amounts,
-    "@/services/selfErrors": { selfQueryReason: () => "UNAVAILABLE" },
     "@/services/accountScope": { currentAccountGeneration: () => generation, accountVerificationState: () => ({ pending: false, failed: false }), onAccountScopeChange: () => () => {}, onAccountVerificationChange: () => () => {} },
-    "@/services/selfStatistics": { async getSelfUsageStatistics(input) { usages.push(input); return null; } },
+    "@/services/selfStatistics": { async resolveSelfStatistics(time) { return { time, timezone: "UTC", as_of_ms: 10000, current: { start_ms: 0, end_ms: 10000 }, previous: null, adjustments: {} }; }, async getSelfCurrent(input) { usages.push(input); return null; }, async getSelfModelsStatistics() { return null; } },
     "@/services/selfRecords": { listSelfRecordOptions(search, offset, signal) { reads.push({ search, offset, signal }); return new Promise(resolve => { pending = resolve; }); } },
   }, { visibilityState: "visible" });
-  const first = view.loadModels();
-  pending({ current_items: [{ kind: "PHYSICAL", id: "9007199254740993", name: "Unused current", provider_id: "1", provider_name: "Provider" }], items: [{ kind: "PHYSICAL", id: "9007199254740993", name: "Old current" }, { kind: "LOGICAL", id: "2", name: "Old logical" }], total: 3 }); await first;
-  assert.equal(view.modelOptions.value.length, 2);
-  assert.equal(view.modelOptions.value[0].name, "Unused current");
+  view.loadModels();
+  pending({ current_items: [{ kind: "PHYSICAL", id: "9007199254740993", name: "Unused current", provider_id: "1", provider_name: "Provider" }], items: [{ kind: "PHYSICAL", id: "9007199254740993", name: "Old current" }, { kind: "LOGICAL", id: "2", name: "Old logical" }], total: 3 }); await settled();
+  assert.equal(view.modelOptions.value.length, 2); assert.equal(view.modelOptions.value[0].name, "Unused current");
   assert.deepEqual(reads.map(({search, offset}) => ({search, offset})), [{search:"",offset:0}]);
   view.chooseModel(view.modelOptions.value[0]); await settled();
-  assert.equal(usages.at(-1).filters.model.id, "9007199254740993");
-  assert.equal(view.modelLabel.value, "Provider / Unused current");
-  const next = view.loadModels(false); assert.equal(reads.at(-1).offset, 2);
+  assert.equal(usages.at(-1).filters.model.id, "9007199254740993"); assert.equal(view.modelLabel.value, "Provider / Unused current");
+  view.loadModels(false); assert.equal(reads.at(-1).offset, 2);
   view.clearScope(); assert.equal(reads.at(-1).signal.aborted, true);
-  pending({ current_items: [], items: [{kind:"LOGICAL",id:"3",name:"Old account"}], total:3 }); await next;
+  pending({ current_items: [], items: [{kind:"LOGICAL",id:"3",name:"Old account"}], total:3 }); await settled();
   assert.equal(view.modelOptions.value.length, 0);
-  const oldGeneration = view.loadModels(); generation++;
-  pending({ current_items: [{kind:"LOGICAL",id:"4",name:"Stale"}], items:[], total:0 }); await oldGeneration;
+  view.loadModels(); generation++; pending({ current_items: [{kind:"LOGICAL",id:"4",name:"Stale"}], items:[], total:0 }); await settled();
   assert.equal(view.modelOptions.value.length, 0);
-  const filters = template.content.slice(template.content.indexOf('data-self-statistics-filters'), template.content.indexOf('<SelfErrorNotice v-if="state.failed"'));
+  const filters = template.content.slice(template.content.indexOf('data-self-statistics-filters'), template.content.indexOf('<SelfErrorNotice v-if="state.resolution'));
   assert.doesNotMatch(filters, /data-self-statistics-grouping|selfStatistics\.modelType/);
-  assert.match(filters, /RECORD_OPERATIONS/);
+  assert.match(filters, /RECORD_OPERATIONS/); assert.doesNotMatch(filters, /data-self-more-filters/); assert.match(filters, /data-self-filter="OPERATION"/);
+  assert.equal(urlWrites.at(-1).query.model_id, undefined);
 });
 
 test("personal price rows omit repeated token units and currency while keeping per-request prices explicit", async () => {
@@ -469,46 +484,290 @@ test('blocking an exact entry needs no replacement and confirming it only emits 
   assert.equal(emitted[0][1].replacement.mode,'CUSTOM');assert.equal(emitted[0][1].replacement.text,'retained-custom-marker','switching to block must preserve valid existing replacement settings');
 });
 
-test("home renders its frame immediately and fills account and usage independently with scoped retries", async () => {
-  const overviewReads = [], usageReads = [];
-  let generation = 1, scope;
-  const pending = list => signal => new Promise((resolve, reject) => list.push({ signal, resolve, reject }));
+test("home frame renders today and lifetime independently, hides verification data and keeps local retries scoped", async () => {
+  const reads = { overview: [], today: [], lifetime: [] };
+  let generation = 1, scope, verification;
+  const pending = kind => signal => new Promise((resolve, reject) => reads[kind].push({ signal, resolve, reject }));
   const { view, template } = await setup("pages/account-home/SelfHomePage.vue", {
     "./homePresentation": homePresentation,
     "@/utils/exactAmounts": amounts,
-    "@/services/selfErrors": { selfQueryReason: () => "UNAVAILABLE" },
-    "@/services/selfHome": { getSelfOverview: pending(overviewReads), getSelfHomeStatistics: pending(usageReads) },
-    "@/services/accountScope": { currentAccountGeneration: () => generation, accountVerificationState: () => ({ pending: false }), onAccountScopeChange: callback => { scope = callback; return () => {}; }, onAccountVerificationChange: () => () => {} },
+    "@/services/selfHome": { getSelfOverview: pending("overview"), getSelfToday: pending("today"), getSelfLifetime: pending("lifetime") },
+    "@/services/accountScope": { currentAccountGeneration: () => generation, accountVerificationState: () => ({ pending: false, failed: false }), onAccountScopeChange: callback => { scope = callback; return () => {}; }, onAccountVerificationChange: callback => { verification = callback; return () => {}; } },
   }, { visibilityState: "visible" });
-  assert.equal(view.usageRows.value.length, 4);
-  assert.equal(view.dailyMetrics.value.length, 6);
-  assert.doesNotMatch(template.content, /v-if="overview" class="grid|<section v-if="statistics"/);
-  const first = view.initialRead();
-  overviewReads[0].resolve({ balance_picos: "1000000000000", currency: "USD", credit_plan: {enabled:false} }); await settled();
-  assert.equal(view.overviewLoading.value, false);
-  assert.equal(view.overview.value.balance_picos, "1000000000000");
-  assert.equal(view.statisticsLoading.value, true);
-  assert.equal(view.statistics.value, null);
-  assert.equal(view.planText.value, "selfHome.plan.none");
-  usageReads[0].reject(new Error("usage timeout")); await first;
-  assert.equal(view.statisticsFailed.value, true); assert.equal(view.overviewFailed.value, false);
-  const retry = view.loadStatistics();
-  assert.equal(overviewReads.length, 1, "retrying usage cannot delay or reload account information");
-  usageReads[1].resolve({ id:"usage" }); await retry;
-  assert.equal(view.statisticsFailed.value, false);
-  assert.equal(view.statistics.value.id, "usage");
-  view.resumeIncomplete(); await settled();
-  assert.equal(overviewReads.length, 1, "completed account information is not refreshed on focus");
-  assert.equal(usageReads.length, 2, "completed usage is not refreshed on focus");
-  view.statistics.value = null;
-  const interrupted = view.loadStatistics(); view.pause();
-  usageReads.at(-1).resolve({id:"cancelled"}); await interrupted;
-  view.resumeIncomplete();
-  assert.equal(overviewReads.length, 1, "resuming an interrupted usage read keeps account information");
-  usageReads.at(-1).resolve({id:"resumed"}); await settled();
-  assert.equal(view.statistics.value.id, "resumed");
-  const old = view.load(); generation++; scope();
-  assert.equal(overviewReads.at(-1).signal.aborted, true); assert.equal(usageReads.at(-1).signal.aborted, true);
-  overviewReads.at(-1).resolve({balance_picos:"999"}); usageReads.at(-1).resolve({id:"old account"}); await old;
-  assert.equal(view.overview.value, null); assert.equal(view.statistics.value, null);
+  assert.equal(view.lifetimeRows.value.length, 6);
+  assert.doesNotMatch(template.content, /ECharts|data-self-trend|data-self-change|data-self-daily-metric|visible_provider_count/);
+  assert.match(template.content, /order-2[^\"]*lg:order-3[^\"]*" data-self-today/);
+  assert.match(template.content, /order-3[^\"]*lg:order-2" data-self-bases/);
+  view.controller.resume();
+  assert.equal(reads.overview.length, 1); assert.equal(reads.today.length, 1); assert.equal(reads.lifetime.length, 0);
+  reads.overview[0].resolve({ balance_picos: "1000000000000", currency: "USD", credit_plan: { enabled: false } }); await settled();
+  assert.equal(view.overview.value.balance_picos, "1000000000000"); assert.equal(view.planText.value, "selfHome.plan.none");
+  assert.equal(reads.lifetime.length, 1);
+  const tokens = { known_sum: "3", known_samples: "1", unknown_samples: "0", partial_samples: "0" };
+  const wallet = { currency: "USD", complete_debit_picos: "0", known_debit_picos: "0", state: "KNOWN" };
+  reads.today[0].resolve({ summary: { request_count: "2", success_count: "1", total_tokens: tokens, wallet }, input_tokens: tokens, output_tokens: tokens, query_complete: true }); await settled();
+  assert.equal(view.todayTokens.value.value, "3", "whole-request total is not input plus output"); assert.equal(view.successRate.value, "50.00%");
+  reads.lifetime[0].reject({ code: 1427 }); await settled();
+  assert.equal(view.state.value.lifetime.status, "failure"); assert.ok(view.today.value); assert.ok(view.overview.value);
+  view.controller.retry("lifetime");
+  assert.equal(reads.overview.length, 1); assert.equal(reads.today.length, 1);
+  reads.lifetime[1].resolve({ request_count: "2", total_tokens: tokens, input_tokens: tokens, output_tokens: tokens, wallet, cache_ratio: { read_tokens: "0", total_input_tokens: "3", valid_samples: "1" }, query_complete: true }); await settled();
+  assert.equal(view.lifetimeRows.value.length, 6);
+  assert.equal(view.lifetimeRows.value.find(row => row.key === "cacheRatio").text, "0.0%");
+  verification({ pending: true, failed: false });
+  assert.equal(view.overview.value, null); assert.equal(view.today.value, null); assert.equal(view.lifetime.value, null);
+  verification({ pending: false, failed: true }); assert.equal(view.overview.value, null);
+  verification({ pending: false, failed: false }); await settled();
+  assert.equal(view.overview.value.balance_picos, "1000000000000"); assert.equal(reads.today.length, 1); assert.equal(reads.lifetime.length, 2);
+  view.baseKind.value = "gemini"; generation++; scope();
+  assert.equal(view.overview.value, null); assert.equal(view.today.value, null); assert.equal(view.lifetime.value, null); assert.equal(view.baseKind.value, "aggregate");
+});
+
+
+function homeBlocksHarness() {
+  let generation = 1, blocked = false, inFlight = 0, maximum = 0;
+  const calls = [], measurements = [];
+  const reader = kind => (signal, parent) => {
+    let resolve, reject; inFlight++; maximum = Math.max(maximum, inFlight);
+    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+    calls.push({ kind, signal, parent, resolve, reject });
+    return promise.finally(() => { inFlight--; });
+  };
+  const controller = createSelfHomeState({ overview: reader("overview"), today: reader("today"), lifetime: reader("lifetime"),
+    generation: () => generation, blocked: () => blocked,
+    beginMeasurement: () => { const events = []; measurements.push(events); return { parent_id: "home-round", ready: () => events.push("ready"), finish: value => events.push(value) }; },
+  });
+  return { controller, calls, reader, measurements, maximum: () => maximum, of: kind => calls.filter(call => call.kind === kind), generation: () => ++generation, block: value => { blocked = value; } };
+}
+
+test("home blocks start account and today, then lifetime; failures and local retries remain independent", async () => {
+  const h = homeBlocksHarness(); h.controller.resume();
+  assert.deepEqual(h.calls.map(call => call.kind), ["overview", "today"]);
+  h.of("overview")[0].reject({ code: 1427 }); await settled();
+  assert.deepEqual(h.calls.map(call => call.kind), ["overview", "today", "lifetime"]);
+  h.of("today")[0].resolve({ id: "today" }); await settled();
+  assert.equal(h.controller.state.today.data.id, "today"); assert.deepEqual(h.measurements[0], []);
+  h.of("lifetime")[0].reject({ code: 1426 }); await settled();
+  assert.deepEqual(h.measurements[0], ["ready", "FAILURE"]);
+  h.controller.resume(); assert.equal(h.calls.length, 3, "terminal failures do not retry on focus");
+  h.controller.retry("overview"); h.of("overview")[1].resolve({ id: "account" }); await settled();
+  assert.equal(h.of("today").length, 1); assert.equal(h.of("lifetime").length, 1);
+  h.controller.retry("lifetime"); h.of("lifetime")[1].resolve({ id: "all time" }); await settled();
+  assert.equal(h.controller.state.overview.data.id, "account"); assert.equal(h.controller.state.today.data.id, "today");
+  assert.equal(h.measurements.length, 1); assert.ok(h.calls.every(call => call.parent === "home-round")); assert.equal(h.maximum(), 2);
+});
+
+test("home resumes interrupted initial blocks with the same parent, fences old generation and resets ownership", async () => {
+  const h = homeBlocksHarness(); h.controller.resume();
+  h.of("overview")[0].resolve({ id: "keep account" }); await settled();
+  h.block(true); h.controller.pause(); h.controller.resume();
+  assert.equal(h.of("today")[0].signal.aborted, true); assert.equal(h.of("lifetime")[0].signal.aborted, true);
+  h.block(false); h.controller.resume();
+  assert.equal(h.calls.length, 3, "unsettled aborted transports hold their slots");
+  h.of("today")[0].resolve({ id: "late" }); h.of("lifetime")[0].resolve({ id: "late" }); await settled();
+  assert.equal(h.of("overview").length, 1); assert.equal(h.of("today").length, 2); assert.equal(h.of("lifetime").length, 2);
+  assert.equal(h.controller.state.today.data, null);
+  h.of("today")[1].resolve({ id: "resumed today" }); h.of("lifetime")[1].resolve({ id: "resumed lifetime" }); await settled();
+  assert.equal(h.controller.state.overview.data.id, "keep account"); assert.equal(h.controller.state.today.data.id, "resumed today");
+  assert.deepEqual(h.measurements, [["CANCELLED"]]); assert.equal(h.maximum(), 2);
+  h.generation(); h.controller.clear();
+  for (const block of Object.values(h.controller.state)) assert.equal(block.data, null);
+  h.controller.resume(); h.generation();
+  h.of("overview").at(-1).resolve({ id: "wrong user" }); h.of("today").at(-1).resolve({ id: "wrong user" }); await settled();
+  assert.equal(h.controller.state.overview.data, null); assert.equal(h.controller.state.today.data, null);
+  h.controller.clear(); h.of("lifetime").at(-1).resolve({}); await settled();
+});
+
+test("page queue holds aborted slots until transports settle and never starts a cancelled queued read", async () => {
+  const queue = personalRead.createPersonalReadQueue(), reads = [], controllers = Array.from({ length: 4 }, () => new AbortController());
+  const results = controllers.map((controller, id) => queue.run(signal => new Promise(resolve => reads.push({ id, signal, resolve })), controller.signal).catch(error => error.name));
+  assert.deepEqual(reads.map(read => read.id), [0, 1]);
+  controllers[0].abort(); controllers[2].abort(); await settled();
+  assert.deepEqual(reads.map(read => read.id), [0, 1]);
+  reads[0].resolve("ignored"); await settled(); assert.deepEqual(reads.map(read => read.id), [0, 1, 3]);
+  reads[1].resolve("second"); reads[2].resolve("fourth");
+  assert.deepEqual(await Promise.all(results), ["AbortError", "second", "AbortError", "fourth"]);
+});
+
+test("real balance dialog search, pages and retry use home slots and cancellation on close hides late data", async () => {
+  const h = homeBlocksHarness(); h.controller.resume();
+  const props = { open: true, currency: "USD", readQueue: h.controller.queue, parent: h.controller.parent() };
+  let scope, verify;
+  const { view } = await setup("pages/account-home/SelfBalanceChanges.vue", {
+    "@/pages/account-credit/creditState": creditState,
+    "@/utils/exactAmounts": amounts,
+    "@/services/selfCredit": { getSelfCreditChanges: (cursor, signal, parent) => h.reader(`changes:${cursor ?? "first"}`)(signal, parent) },
+    "@/services/accountScope": { currentAccountGeneration: () => 1, accountVerificationState: () => ({ pending: false, failed: false }), onAccountScopeChange: callback => { scope = callback; return () => {}; }, onAccountVerificationChange: callback => { verify = callback; return () => {}; } },
+  }, { visibilityState: "visible" }, props);
+  const opening = view.controller.refresh(); assert.equal(h.calls.length, 2);
+  h.of("overview")[0].resolve({}); await settled(); assert.equal(h.of("lifetime").length, 1);
+  h.of("today")[0].resolve({}); await settled(); assert.equal(h.of("changes:first").length, 1);
+  assert.equal(h.of("changes:first")[0].parent, "home-round");
+  h.of("changes:first")[0].resolve({ items: [{ id: "one" }], as_of_ms: 10, next_cursor: "second" }); await opening;
+  const page = view.controller.page(2);
+  h.of("changes:second")[0].reject({ code: 1427 }); await page;
+  assert.equal(view.state.value.ledgerFailed, true);
+  const retry = view.controller.retryPage();
+  h.of("changes:second")[1].resolve({ items: [{ id: "two" }], as_of_ms: 10, next_cursor: null }); await retry;
+  assert.equal(view.state.value.page, 2); assert.equal(h.maximum(), 2);
+  const restart = view.controller.page(1); const cancelled = h.of("changes:first").at(-1);
+  view.close(); assert.equal(cancelled.signal.aborted, true);
+  cancelled.resolve({ items: [{ id: "private late" }], as_of_ms: 20, next_cursor: null }); await restart;
+  assert.equal(view.state.value.ledger, null);
+  scope(); verify({ pending: true, failed: false }); assert.equal(view.state.value.ledger, null);
+  h.of("lifetime")[0].resolve({}); await settled();
+});
+
+
+async function datePickerHarness(resolved) {
+  let generation = 1, scope;
+  const reads = [], listeners = new Map();
+  const props = vue.reactive({ time: { kind: "PRESET", preset: "LAST_SEVEN_DAYS" }, resolved,
+    resolveToday: signal => new Promise((resolve, reject) => reads.push({ signal, resolve, reject })),
+  });
+  const document = { visibilityState: "visible", addEventListener: (name, callback) => listeners.set(name, callback), removeEventListener: name => listeners.delete(name) };
+  const component = await setup("pages/account-statistics/SelfStatisticsRangePicker.vue", {
+    "./statisticsPresentation": selfStatisticsPresentation,
+    "@/services/accountScope": { currentAccountGeneration: () => generation, onAccountScopeChange: callback => { scope = callback; return () => {}; } },
+  }, document, props);
+  component.mounted.forEach(callback => callback());
+  return { ...component, props, reads, changeAccount() { generation++; scope(); }, hide() { document.visibilityState = "hidden"; listeners.get("visibilitychange")(); } };
+}
+
+test("personal date picker keeps drafts local, accepts 31 calendar dates and rejects invalid, future or longer ranges", async () => {
+  const resolved = { as_of_ms: Date.parse("2026-10-30T16:30:00Z"), timezone: "Asia/Shanghai", current: { start_ms: Date.parse("2026-10-24T16:00:00Z"), end_ms: Date.parse("2026-10-30T16:30:00Z") } };
+  const { view, emitted, template, props, reads } = await datePickerHarness(resolved);
+  view.openCustom(); assert.equal(view.start.value, "2026-10-25"); assert.equal(view.end.value, "2026-10-31");
+  assert.equal(view.valid.value, null, "dates cannot apply before the server boundary is read");
+  reads[0].resolve(resolved); await settled();
+  assert.equal(emitted.length, 0);
+  for (const [start, end] of [["2026-10-01", "2026-11-01"], ["2026-10-03", "2026-10-02"], ["2026-02-29", "2026-03-01"]]) {
+    view.start.value = start; view.end.value = end; view.apply(); assert.equal(emitted.length, 0); assert.equal(view.attempted.value, true);
+  }
+  view.start.value = "2026-10-01"; view.end.value = "2026-10-31"; view.apply();
+  assert.deepEqual(JSON.parse(JSON.stringify(emitted)), [["apply", { kind: "CUSTOM", start_date: "2026-10-01", end_date: "2026-10-31" }]]);
+  assert.equal(view.open.value, false);
+  props.time = { kind: "CUSTOM", start_date: "2026-10-01", end_date: "2026-10-31" };
+  assert.equal(view.selectionLabel.value, "2026-10-01 – 2026-10-31");
+  assert.doesNotMatch(template.content, /type="time"|datetime-local|statisticsQueryState/);
+  assert.match(template.content, /max-value="date\(serverToday\)"/);
+  view.chooseDate("start", undefined);
+});
+
+test("custom dates opened after server midnight accept the new day despite the retained results cutoff", async () => {
+  const old = { as_of_ms: Date.parse("2026-10-30T15:59:00Z"), timezone: "Asia/Shanghai", current: { start_ms: Date.parse("2026-10-29T16:00:00Z"), end_ms: Date.parse("2026-10-30T15:59:00Z") } };
+  const fresh = { ...old, as_of_ms: Date.parse("2026-10-30T16:01:00Z") };
+  const { view, emitted, reads, props } = await datePickerHarness(old);
+  view.openCustom(); view.start.value = "2026-10-31"; view.end.value = "2026-10-31";
+  view.apply(); assert.equal(emitted.length, 0, "an unresolved boundary cannot submit a draft");
+  reads[0].resolve(fresh); await settled();
+  assert.equal(view.serverToday.value, "2026-10-31", "use configured server timezone, even though its UTC date is still October 30");
+  assert.equal(props.resolved.as_of_ms, old.as_of_ms, "opening a draft does not replace the result anchor");
+  view.end.value = "2026-11-01"; view.apply(); assert.equal(emitted.length, 0, "tomorrow remains invalid");
+  view.end.value = "2026-10-31"; view.apply();
+  assert.deepEqual(JSON.parse(JSON.stringify(emitted)), [["apply", { kind: "CUSTOM", start_date: "2026-10-31", end_date: "2026-10-31" }]]);
+});
+
+test("calendar boundary failures retry locally and closed, hidden or changed-account dialogs discard late reads", async () => {
+  const resolved = { as_of_ms: Date.parse("2026-10-31T12:00:00Z"), timezone: "UTC", current: { start_ms: Date.parse("2026-10-31T00:00:00Z"), end_ms: Date.parse("2026-10-31T12:00:00Z") } };
+  const h = await datePickerHarness(resolved), { view, reads } = h;
+  view.openCustom(); reads[0].reject({ code: 1427 }); await settled();
+  assert.equal(view.clockState.value.reason, "TIMEOUT"); view.apply(); assert.equal(h.emitted.length, 0);
+  const retry = view.readToday(); reads[1].resolve(resolved); await retry;
+  assert.equal(view.clockState.value.status, "success");
+  view.close(); view.openCustom(); const old = reads[2];
+  view.close(); assert.equal(old.signal.aborted, true);
+  view.openCustom(); old.resolve({ ...resolved, as_of_ms: Date.parse("2026-11-03T12:00:00Z") }); await settled();
+  assert.equal(view.serverToday.value, "", "an earlier opening cannot publish a late date boundary");
+  reads[3].resolve(resolved); await settled(); assert.equal(view.serverToday.value, "2026-10-31");
+  view.close(); view.openCustom(); h.hide();
+  assert.equal(view.open.value, false); assert.equal(reads[4].signal.aborted, true);
+  reads[4].resolve(resolved); await settled(); assert.equal(view.clockState.value.data, null);
+  view.openCustom(); h.changeAccount(); assert.equal(view.open.value, false); assert.equal(reads[5].signal.aborted, true);
+  reads[5].resolve(resolved); await settled(); assert.equal(view.clockState.value.data, null);
+  h.unmounted.forEach(callback => callback());
+});
+
+test("analysis view publishes all three trends before comparison without extra reads, and hides verification data", async () => {
+  const calls = [], writes = []; let component, verify, previousResolve, modelsResolve;
+  const route = { query: {} };
+  const navigate = (value, mode) => { route.query = value.query; writes.push({ ...value, mode }); queueMicrotask(() => { for (const watcher of component.watchers) watcher.callback(route.query); }); };
+  const qty = (known_sum, known_samples = "1", unknown_samples = "0") => ({ known_sum, known_samples, unknown_samples });
+  const wallet = { currency: "CNY", known_debit_picos: "1", complete_debit_picos: "1", state: "KNOWN", known_requests: "4", unknown_requests: "0", partial_requests: "0" };
+  const summary = { request_count: "4", success_count: "2", total_tokens: { ...qty("9007199254741001"), partial_samples: "0" }, wallet };
+  const modelPage = name => ({ query_complete: true, models: { items: [{ kind: "PHYSICAL", id: "4", name, requests: { total: "4", success: "2", error: "1", cancelled: "1" }, total_tokens: summary.total_tokens, wallet }], total: 1, limit: 50, offset: 0 } });
+  const rate = { valid_samples: "1", missing_samples: "0", not_applicable_samples: "0", tokens_per_second: { numerator: "1", denominator: "1000" } };
+  const current = vue.reactive({ query_complete: true, summary, timezone: "UTC", as_of_ms: 10000, granularity: "MINUTE", requests: { total: "4", success: "2", error: "1", cancelled: "1" }, tokens: { input: qty("9007199254740993"), output: qty("7"), uncached_input: qty("2"), cache_read_input: qty("0"), cache_write_input: qty("0", "0"), cache_ratio: { read_tokens: "0", total_input_tokens: "10", valid_samples: "1" } }, performance: { average_ttft_ms: { numerator: "1", denominator: "2" }, average_duration_ms: { numerator: "1999", denominator: "2" }, ttft_samples: "1", duration_samples: "2", generation_output_rate: rate, end_to_end_output_rate: rate }, trend: [] });
+  current.trend.push({ start_ms: 1000, end_ms: 10000, utc_offset_seconds: 0, partial_start: true, partial_end: true, requests: current.requests, input_tokens: current.tokens.input, output_tokens: current.tokens.output, wallet });
+  const dependencies = {
+    "vue-router": { useRoute: () => route, useRouter: () => ({ push: value => navigate(value, "push"), replace: value => navigate(value, "replace") }) },
+    "./statisticsState": selfStatistics, "./statisticsPresentation": selfStatisticsPresentation, "@/pages/account-record/recordState": recordState, "@/utils/exactAmounts": amounts,
+    "@/services/accountScope": { currentAccountGeneration: () => 1, accountVerificationState: () => ({ pending: false, failed: false }), onAccountScopeChange: () => () => {}, onAccountVerificationChange: callback => { verify = callback; return () => {}; } },
+    "@/services/selfStatistics": {
+      async resolveSelfStatistics(time) { calls.push("resolve"); return { time, timezone: "UTC", as_of_ms: 10000, current: { start_ms: 0, end_ms: 10000 }, previous: { start_ms: 0, end_ms: 1000 }, adjustments: {} }; },
+      async getSelfCurrent() { calls.push("current"); return current; },
+      getSelfPrevious() { calls.push("previous"); return new Promise(resolve => { previousResolve = resolve; }); },
+      async getSelfModelsStatistics() { calls.push("models"); return calls.filter(call => call === "models").length === 1 ? modelPage("initial model") : new Promise(resolve => { modelsResolve = resolve; }); },
+    },
+  };
+  component = await setup("pages/account-statistics/SelfStatisticsPage.vue", dependencies, { visibilityState: "visible" });
+  const { view, template } = component;
+  view.controller.restoreUrl({}, true); await settled();
+  assert.deepEqual(calls, ["resolve", "current", "models", "previous"]);
+  assert.equal(view.summary.value.length, 4); assert.equal(view.summary.value[1].token.value, "9007199254741001"); assert.equal(view.summary.value[3].value, "50.00%");
+  assert.equal(view.changes.value, null); assert.equal(view.tokenRows.value.length, 5); assert.equal(view.tokenRows.value.find(row => row.key === "cache_write_input").value, "0", "absent cache writes display zero");
+  current.tokens.cache_write_input.unknown_samples = "1"; assert.equal(view.tokenRows.value.find(row => row.key === "cache_write_input").value, null, "explicitly unknown cache-write samples remain distinct"); current.tokens.cache_write_input.unknown_samples = "0"; assert.equal(view.cacheRatio.value, "0.0%");
+  assert.equal(view.performanceRows.value.length, 4); assert.equal(view.performanceRows.value[0].text, "0.001 s"); assert.equal(view.performanceRows.value[1].text, "1 s"); assert.equal(view.performanceRows.value[2].text, "<0.01 tok/s");
+  assert.deepEqual(Array.from(view.charts.value, chart => chart.kind), ["REQUESTS", "TOKENS", "WALLET"]);
+  assert.deepEqual(Array.from(view.charts.value, chart => chart.option.series.length), [4, 2, 1]);
+  assert.ok(view.charts.value.every(chart => chart.option.series.every(series => series.showSymbol === true)), "a single time bucket remains visible");
+  assert.equal(new Set(view.charts.value[0].option.series.map(series => series.lineStyle.color)).size, 4, "request metrics use four distinct line colors");
+  assert.equal(new Set(view.charts.value[1].option.series.map(series => series.lineStyle.color)).size, 2, "input and output use distinct line colors");
+  assert.ok(view.charts.value.every(chart => chart.option.series.every(series => series.lineStyle.type === "solid" && series.itemStyle.color === series.lineStyle.color)));
+  const moneyTick = view.charts.value[2].option.yAxis.axisLabel.formatter;
+  assert.equal(moneyTick(0.000000000001), "0.000000000001"); assert.notEqual(moneyTick(0.00001), moneyTick(0.00002));
+  const tooltip = view.charts.value[1].option.tooltip.formatter([{ dataIndex: 0 }]); assert.equal(tooltip.split("9,007,199,254,740,993").length, 2); assert.ok(tooltip.includes("1970-01-01 00:00:01")); assert.ok(!tooltip.includes("UTC+00:00"));
+  assert.ok(tooltip.includes(`data-self-trend-color="${view.charts.value[1].option.series[0].lineStyle.color}"`));
+  current.granularity = "DAY";
+  const dailyTooltip = view.charts.value[0].option.tooltip.formatter([{ dataIndex: 0 }]);
+  assert.match(dailyTooltip, /data-self-trend-time[^>]*>1970-01-01<\/div>/); assert.ok(!dailyTooltip.includes("00:00:01"));
+  current.granularity = "HOUR";
+  current.trend.push({ ...current.trend[0], start_ms: 2000, utc_offset_seconds: 3600 });
+  assert.ok(view.charts.value[0].option.tooltip.formatter([{ dataIndex: 1 }]).includes("UTC+01:00"), "DST offset remains available when the range crosses offsets");
+  assert.ok(view.charts.value.every(chart => chart.option.series.every(series => series.showSymbol === false)), "multiple buckets render clean lines without persistent dots");
+  current.trend[1].input_tokens = qty("0", "0", "1");
+  current.trend[1].wallet = { ...wallet, state: "UNKNOWN", known_debit_picos: "0", complete_debit_picos: null, known_requests: "0", unknown_requests: "4" };
+  assert.deepEqual(Array.from(view.charts.value[1].option.series[0].data), [Number("9007199254740993"), 0]);
+  assert.equal(view.trendValue(current.trend[1], "INPUT_TOKENS"), "0"); assert.equal(view.trendValue(current.trend[1], "WALLET"), "CNY 0");
+  assert.ok(!view.charts.value[1].option.tooltip.formatter([{ dataIndex: 1 }]).includes("selfStatistics.unknown"), "tooltip agrees with zero-filled geometry");
+  current.trend.pop(); current.granularity = "MINUTE";
+  assert.ok(view.charts.value[2].option.tooltip.formatter([{ dataIndex: 0 }]).includes("CNY 0.000000000001"));
+  assert.deepEqual(calls, ["resolve", "current", "models", "previous"]);
+  previousResolve({ summary: { ...summary, request_count: "2", success_count: "1" }, query_complete: true }); await settled();
+  assert.equal(view.changes.value.requests, "+100%"); assert.equal(view.changes.value.success, "+0%");
+  verify({ pending: true, failed: false }); assert.equal(view.data.value, null); assert.equal(view.resolved.value, null); assert.equal(view.previous.value, null);
+  verify({ pending: false, failed: false }); await settled(); assert.equal(view.data.value, current); assert.equal(calls.length, 4);
+  assert.ok(writes.every(write => !Object.hasOwn(write.query, "chart"))); assert.doesNotMatch(template.content, /<Collapsible|<RouterLink|zeroFilledSeries|data-self-chart-metric/);
+  assert.match(template.content, /v-for="trend in charts"/);
+  assert.equal((template.content.match(/<ECharts /g) ?? []).length, 1);
+  const props = vue.shallowReactive({ block: view.state.value.models, grouping: "PHYSICAL", order: "REQUESTS", page: 1 });
+  const child = await setup("pages/account-statistics/SelfStatisticsModels.vue", { "@/utils/exactAmounts": amounts }, {}, props);
+  const stop = vue.watchEffect(() => { props.block = view.state.value.models; });
+  try {
+    assert.equal(child.view.rows.value[0].name, "initial model");
+    view.controller.table("PHYSICAL", "TOTAL_TOKENS", 1); await settled();
+    assert.equal(props.block.status, "loading"); assert.equal(child.view.rows.value.length, 0);
+    modelsResolve(modelPage("sorted model")); await settled();
+    assert.equal(props.block.status, "success"); assert.equal(child.view.rows.value[0].name, "sorted model");
+    assert.equal(child.view.rows.value[0].amount, "0.000000000001");
+    assert.equal(calls.filter(call => call === "current").length, 1);
+  } finally { stop(); }
+});
+
+test("model details keep seven columns, exact row picos and optional large-token detail", async () => {
+  const row = { kind: "PHYSICAL", id: "4", name: "frozen provider / frozen model", requests: { total: "1", success: "0", error: "0", cancelled: "1" }, total_tokens: { known_sum: "9007199254740993", known_samples: "1", unknown_samples: "0", partial_samples: "1" }, wallet: { currency: "CNY", known_debit_picos: "1", complete_debit_picos: "1", state: "KNOWN" } };
+  const { view, template } = await setup("pages/account-statistics/SelfStatisticsModels.vue", { "@/utils/exactAmounts": amounts }, {}, { block: { status: "success", data: { query_complete: true, models: { items: [row], total: 1, limit: 50, offset: 0 } } }, grouping: "PHYSICAL", order: "REQUESTS", page: 1 });
+  assert.equal(view.rows.value[0].amount, "0.000000000001"); assert.equal(view.rows.value[0].token.value, "9007199254740993"); assert.equal(view.rows.value[0].token.partial, true); assert.equal(view.currency.value, "CNY");
+  assert.doesNotMatch(template.content, /requests\.failed|<RouterLink|@click=".*group/);
+  assert.match(template.content, /\['total', 'success', 'error', 'cancelled'\]/);
 });

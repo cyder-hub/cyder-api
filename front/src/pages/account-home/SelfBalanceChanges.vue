@@ -10,13 +10,14 @@ import { getSelfCreditChanges } from "@/services/selfCredit";
 import { formatPicoAmountString } from "@/utils/exactAmounts";
 import { formatTimestamp } from "@/utils/datetime";
 import { createSelfCreditState } from "@/pages/account-credit/creditState";
+import type { PersonalReadQueue } from "../personalRead";
 
-const props = defineProps<{ open: boolean; currency?: string }>();
+const props = defineProps<{ open: boolean; currency?: string; readQueue: PersonalReadQueue; parent?: string }>();
 const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t, locale } = useAppI18n();
 const revision = ref(0);
 const verification = ref(accountVerificationState());
-const controller = createSelfCreditState({ transactions: getSelfCreditChanges, generation: currentAccountGeneration,
+const controller = createSelfCreditState({ transactions: (cursor, signal) => props.readQueue.run(owned => getSelfCreditChanges(cursor, owned, props.parent), signal!), generation: currentAccountGeneration,
   blocked: () => !props.open || verification.value.pending || verification.value.failed || document.visibilityState !== "visible",
 }, () => { revision.value++; });
 const state = computed(() => { revision.value; return { ...controller.state }; });

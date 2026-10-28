@@ -390,7 +390,7 @@ try {
   state.projectionMode = "LAGGING";
   assert.equal(await clickButton("[data-usage-group=money]", "Wallet debit"), true);
   await waitFor("document.querySelector('[data-usage-statistics]').innerText.includes('Projection is catching up')", "lagging projection");
-  assert.equal(await evaluate("document.querySelector('[data-usage-group=money]').innerText.includes('Partial')"), true);
+  assert.equal(await evaluate("document.querySelector('[data-usage-group=money]').innerText.includes('Partial')"), false);
 
   const maxActiveBeforeCancellation = state.maxActiveUsage;
   assert.ok(maxActiveBeforeCancellation <= 1, `ordinary refreshes must be serialized: ${maxActiveBeforeCancellation}`);

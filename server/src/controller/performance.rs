@@ -38,7 +38,10 @@ fn operation(method: &Method, template: &str) -> Option<Operation> {
     {
         return Some(Operation::Records);
     }
-    if template == "/api/me/overview" || template == "/api/me/statistics/home" {
+    if matches!(
+        template,
+        "/api/me/overview" | "/api/me/statistics/today" | "/api/me/statistics/lifetime"
+    ) {
         return Some(Operation::SelfHome);
     }
     if template.starts_with("/api/me/statistics/") {
@@ -94,6 +97,19 @@ mod tests {
     use super::*;
     #[test]
     fn templates_select_metadata_without_raw_paths_or_upload_recursion() {
+        for path in [
+            "/api/me/overview",
+            "/api/me/statistics/today",
+            "/api/me/statistics/lifetime",
+        ] {
+            assert_eq!(operation(&Method::GET, path), Some(Operation::SelfHome));
+        }
+        for path in ["resolve", "current", "previous", "models", "context"] {
+            assert_eq!(
+                operation(&Method::POST, &format!("/api/me/statistics/{path}")),
+                Some(Operation::SelfStatistics)
+            );
+        }
         assert_eq!(
             operation(&Method::POST, "/api/admin/statistics/usage"),
             Some(Operation::ManagementStatistics)
@@ -135,7 +151,7 @@ mod tests {
             crate::utils::HttpResult::new(serde_json::json!({"items":[]}))
         }
         let nested = create_state_router()
-            .route("/me/statistics/home", get(query))
+            .route("/me/statistics/today", get(query))
             .layer(axum::middleware::from_fn_with_state(
                 app.clone(),
                 middleware,
@@ -146,7 +162,7 @@ mod tests {
         let response = router
             .oneshot(
                 axum::http::Request::builder()
-                    .uri("/api/me/statistics/home?search=PRIVATE_FILTER_CANARY")
+                    .uri("/api/me/statistics/today?search=PRIVATE_FILTER_CANARY")
                     .header("authorization", "Bearer PRIVATE_CREDENTIAL_CANARY")
                     .body(Body::empty())
                     .unwrap(),

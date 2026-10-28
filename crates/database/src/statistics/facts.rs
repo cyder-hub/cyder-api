@@ -11,6 +11,7 @@ mod personal;
 mod personal_history;
 pub use personal::*;
 mod operations;
+mod personal_ranking;
 pub(in crate::statistics) mod ranking;
 pub(in crate::statistics) mod scan;
 pub use operations::*;

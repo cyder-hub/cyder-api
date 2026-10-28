@@ -116,7 +116,7 @@ function valueClass(item: StatsStripItem) {
         <HelpHint v-if="item.title" :label="item.label" :content="item.title" class="size-5" />
       </dt>
       <dd :class="valueClass(item)">
-        <TokenAmount v-if="'tokenValue' in item" :value="item.tokenValue" :partial="item.partial" /><span v-else>{{ item.value }}</span>
+        <TokenAmount v-if="'tokenValue' in item" :value="item.tokenValue" /><span v-else>{{ item.value }}</span>
       </dd>
       <dd
         v-if="item.secondary"

@@ -42,7 +42,7 @@ export function performanceOperation(url: unknown): PerformanceOperation | null 
   if (path.startsWith("/api/admin/provider/runtime/")) return "PROVIDER_RUNTIME";
   if (path.startsWith("/api/admin/cost-analysis/")) return "COST_ANALYSIS";
   if (path.startsWith("/api/admin/request-records") || path.startsWith("/api/me/request-records")) return "RECORDS";
-  if (path === "/api/me/overview" || path === "/api/me/statistics/home") return "SELF_HOME";
+  if (["/api/me/overview", "/api/me/statistics/today", "/api/me/statistics/lifetime"].includes(path)) return "SELF_HOME";
   if (path.startsWith("/api/me/statistics/")) return "SELF_STATISTICS";
   if (path.startsWith("/api/me/credit-account")) return "SELF_CREDIT";
   return null;

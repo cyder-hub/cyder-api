@@ -184,17 +184,35 @@ pub(in crate::statistics) fn query(
         format!("{} UNION ALL {}", membership(true), membership(false))
     };
     ctes.push(format!("raw AS ({raw})"));
+    Ok(exact_page(
+        ctes,
+        scope,
+        query.order == StatisticsOperationsOrder::Requests,
+        query.page.limit,
+        query.page.offset,
+    ))
+}
+
+/// Both rank owners supply one raw membership relation, then share integer
+/// limb accumulation, stable ties, unknown ordering and post-rank pagination.
+pub(super) fn exact_page(
+    mut ctes: Vec<String>,
+    scope: Scope,
+    by_requests: bool,
+    limit: i64,
+    offset: i64,
+) -> StatementPage {
     const SAFE_ROWS: i64 = i64::MAX / 65_535;
     ctes.push("counts AS (SELECT kind,id,CAST(COUNT(*) AS BIGINT) AS n,CAST(COUNT(CASE WHEN period=0 THEN 1 END) AS BIGINT) AS current_n,CAST(COUNT(DISTINCT CASE WHEN period=0 AND is_primary=1 THEN record_id END) AS BIGINT) AS requests,MAX(CASE WHEN period=0 AND value IS NOT NULL THEN 1 ELSE 0 END) AS known FROM raw GROUP BY kind,id)".into());
-    let sums=(0..8).map(|i|if query.order==StatisticsOperationsOrder::Requests {
+    let sums=(0..8).map(|i|if by_requests {
         if i<4 {format!("((c.requests >> {}) & 65535) AS p{i}",16*i)}else{format!("CAST(0 AS BIGINT) AS p{i}")}
     }else if i<4 {format!("CAST(SUM(CASE WHEN c.n<={SAFE_ROWS} AND r.period=0 AND r.value>=0 THEN ((r.value >> {}) & 65535) ELSE 0 END) AS BIGINT) AS p{i}",16*i)}else{format!("CAST(0 AS BIGINT) AS p{i}")}).collect::<Vec<_>>().join(",");
-    let known = if query.order == StatisticsOperationsOrder::Requests {
+    let known = if by_requests {
         "1"
     } else {
         "CASE WHEN c.current_n=0 THEN 1 ELSE c.known END"
     };
-    let values = if query.order == StatisticsOperationsOrder::Requests {
+    let values = if by_requests {
         format!(
             "SELECT c.kind,c.id,{sums},CAST(0 AS BIGINT) AS exceeded,{known} AS has_known FROM counts c"
         )
@@ -227,8 +245,8 @@ pub(in crate::statistics) fn query(
         .map(|i| format!("p{i} DESC"))
         .collect::<Vec<_>>()
         .join(",");
-    ctes.push(format!("paged AS (SELECT kind,id,ROW_NUMBER() OVER(ORDER BY has_known DESC,{order},kind,id) AS ordinal FROM n7 ORDER BY has_known DESC,{order},kind,id LIMIT {} OFFSET {})",query.page.limit,query.page.offset));
-    Ok(StatementPage {
+    ctes.push(format!("paged AS (SELECT kind,id,ROW_NUMBER() OVER(ORDER BY has_known DESC,{order},kind,id) AS ordinal FROM n7 ORDER BY has_known DESC,{order},kind,id LIMIT {} OFFSET {})",limit,offset));
+    StatementPage {
         cacheable: false,
         sql: format!(
             "WITH {} SELECT p.kind,p.id,CAST((SELECT COUNT(*) FROM n7) AS BIGINT) AS total,CAST(COALESCE((SELECT MAX(exceeded) FROM n7),0) AS BIGINT) AS exceeded FROM (SELECT 1 AS singleton) one LEFT JOIN paged p ON 1=1 ORDER BY p.ordinal",
@@ -238,7 +256,7 @@ pub(in crate::statistics) fn query(
             predicate: String::new(),
             values: scope.values,
         },
-    })
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

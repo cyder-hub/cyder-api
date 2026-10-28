@@ -79,14 +79,14 @@ function handleKeydown(event: KeyboardEvent) {
       <Button
         v-bind="$attrs"
         variant="ghost"
-        size="icon-sm"
+        :size="null"
         :aria-label="props.label"
         data-help-hint
         :style="props.text ? { font: 'inherit' } : undefined"
         :class="
           cn(
-            'size-7 shrink-0 text-gray-400 hover:text-gray-700',
-            props.text && 'h-auto w-auto sm:h-auto sm:w-auto',
+            'size-5 shrink-0 align-middle text-gray-400 hover:text-gray-700',
+            props.text && 'h-auto w-auto align-baseline',
             props.class,
           )
         "

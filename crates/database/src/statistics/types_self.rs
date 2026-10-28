@@ -4,9 +4,67 @@ use super::StatisticsBucketRange;
 use crate::error::PersistenceError;
 use cyder_domain::{
     enums::RequestOperation,
-    statistics::self_statistics::{SelfStatisticsFilters, SelfStatisticsGroup},
+    statistics::StatisticsRange,
+    statistics::self_statistics::{
+        SelfStatisticsFilters, SelfStatisticsGroup, SelfStatisticsGrouping,
+        SelfStatisticsModelOrder,
+    },
     statistics::v22::PersonalTotalsV22 as SelfStatisticsTotals,
 };
+
+#[derive(Clone, Debug)]
+pub struct StatisticsSelfRangeQuery {
+    pub user_id: i64,
+    pub range: StatisticsRange,
+    pub filters: SelfStatisticsFilters,
+}
+
+impl StatisticsSelfRangeQuery {
+    pub(in crate::statistics) fn validate(&self) -> Result<(), PersistenceError> {
+        if self.user_id <= 0
+            || self.range.start_ms < 0
+            || self.range.end_ms < self.range.start_ms
+            || self.range.end_ms - self.range.start_ms > 32 * 86_400_000
+        {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "invalid personal statistics range".into(),
+            )));
+        }
+        self.filters
+            .validate()
+            .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StatisticsSelfCurrentQuery {
+    pub scope: StatisticsSelfRangeQuery,
+    pub buckets: Vec<StatisticsBucketRange>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StatisticsSelfModelsQuery {
+    pub scope: StatisticsSelfRangeQuery,
+    pub grouping: SelfStatisticsGrouping,
+    pub order: SelfStatisticsModelOrder,
+    pub page: StatisticsSelfPage,
+}
+
+impl StatisticsSelfModelsQuery {
+    pub(in crate::statistics) fn validate(&self) -> Result<(), PersistenceError> {
+        self.scope.validate()?;
+        self.page.validate()?;
+        Ok(())
+    }
+}
+
+impl StatisticsSelfCurrentQuery {
+    pub(in crate::statistics) fn validate(&self) -> Result<(), PersistenceError> {
+        self.scope.validate()?;
+        validate_buckets(self.scope.range, &self.buckets)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatisticsSelfPage {
@@ -34,64 +92,40 @@ impl StatisticsSelfPage {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct StatisticsSelfUsageQuery {
-    pub user_id: i64,
-    pub from_ms: i64,
-    pub to_ms: i64,
-    pub filters: SelfStatisticsFilters,
-    pub buckets: Vec<StatisticsBucketRange>,
-    pub physical_page: StatisticsSelfPage,
-    pub logical_page: StatisticsSelfPage,
-}
-
-impl StatisticsSelfUsageQuery {
-    pub(in crate::statistics) fn validate(&self) -> Result<(), PersistenceError> {
-        if self.user_id <= 0
-            || self.from_ms < 0
-            || self.to_ms < self.from_ms
-            || self.to_ms - self.from_ms > 32 * 86_400_000
-            || self.buckets.len() > 1_000
-        {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "invalid personal statistics range".into(),
-            )));
-        }
-        self.filters
-            .validate()
-            .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
-        self.physical_page.validate()?;
-        self.logical_page.validate()?;
-        if self.from_ms == self.to_ms {
-            if !self.buckets.is_empty() {
-                return Err(PersistenceError::ParamInvalid(Some(
-                    "an empty personal range has no display buckets".into(),
-                )));
-            }
-        } else if self.buckets.is_empty()
-            || self
-                .buckets
-                .first()
-                .is_none_or(|bucket| bucket.start_ms != self.from_ms)
-            || self
-                .buckets
-                .last()
-                .is_none_or(|bucket| bucket.end_ms != self.to_ms)
-            || self
-                .buckets
-                .iter()
-                .any(|bucket| bucket.start_ms < 0 || bucket.end_ms <= bucket.start_ms)
-            || self
-                .buckets
-                .windows(2)
-                .any(|pair| pair[0].end_ms != pair[1].start_ms)
-        {
-            return Err(PersistenceError::ParamInvalid(Some(
-                "personal statistics buckets do not cover the exact range".into(),
-            )));
-        }
-        Ok(())
+fn validate_buckets(
+    range: StatisticsRange,
+    buckets: &[StatisticsBucketRange],
+) -> Result<(), PersistenceError> {
+    if buckets.len() > 1_000 {
+        return Err(PersistenceError::ParamInvalid(Some(
+            "too many personal statistics buckets".into(),
+        )));
     }
+    if range.start_ms == range.end_ms {
+        if !buckets.is_empty() {
+            return Err(PersistenceError::ParamInvalid(Some(
+                "an empty personal range has no display buckets".into(),
+            )));
+        }
+    } else if buckets.is_empty()
+        || buckets
+            .first()
+            .is_none_or(|bucket| bucket.start_ms != range.start_ms)
+        || buckets
+            .last()
+            .is_none_or(|bucket| bucket.end_ms != range.end_ms)
+        || buckets
+            .iter()
+            .any(|bucket| bucket.start_ms < 0 || bucket.end_ms <= bucket.start_ms)
+        || buckets
+            .windows(2)
+            .any(|pair| pair[0].end_ms != pair[1].start_ms)
+    {
+        return Err(PersistenceError::ParamInvalid(Some(
+            "personal statistics buckets do not cover the exact range".into(),
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

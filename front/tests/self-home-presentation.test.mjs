@@ -1,16 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { homeUsageChange, knownTokenTotal, selfBaseUrls, selfTrendSeries, tokenEvidenceIncomplete, walletText } from "../src/pages/account-home/homePresentation.ts";
-
-const totals = (requestCount, input, output, wallet, currency = "USD") => ({
-  request_count: requestCount, success_count: requestCount, error_count: 0, cancelled_count: 0,
-  input_tokens_known: input, input_tokens_unknown_samples: 0,
-  output_tokens_known: output, output_tokens_unknown_samples: 0,
-  wallet_currency: currency, wallet_debit_known: wallet,
-  wallet_debit_state: wallet === null ? "UNKNOWN" : "KNOWN_LOWER_BOUND",
-  wallet_debit_unknown_count: 0,
-});
+import { selfBaseUrls } from "../src/pages/account-home/homePresentation.ts";
+import { personalCacheRatio, personalSuccessRate, personalTokenValue, personalWalletText } from "../src/pages/personalStatisticsPresentation.ts";
 
 test("Base URLs prefer configured browser origin and keep Responses on OpenAI root", () => {
   assert.deepEqual(selfBaseUrls("https://gateway.example.test/app", "http://localhost:29528"), [
@@ -24,41 +16,14 @@ test("Base URLs prefer configured browser origin and keep Responses on OpenAI ro
   assert.equal(selfBaseUrls(null, "invalid").length, 0);
 });
 
-test("home presentation keeps unknown distinct from zero and formats only one wallet currency", () => {
-  const unknown = totals(1, null, null, null);
-  assert.equal(knownTokenTotal(unknown), null);
-  assert.equal(walletText(unknown), null);
-  assert.equal(tokenEvidenceIncomplete(unknown), true);
-  const known = totals(1, "9007199254740993", "7", "0.000000000001", "CNY");
-  assert.equal(knownTokenTotal(known), "9007199254741000");
-  assert.equal(walletText(known), "CNY 0.000");
-});
-
-test("five-minute trend follows the returned today window and preserves real zeroes", () => {
-  const a = totals(0, null, null, null);
-  const b = totals(1, "2", "3", "0.5");
-  const page = {
-    query_complete: true,
-    today_start_ms: 86_400_000,
-    today_end_ms: 87_000_000,
-    trend: [
-      { start_ms: 86_400_000, end_ms: 86_700_000, totals: a },
-      { start_ms: 86_700_000, end_ms: 87_000_000, totals: b },
-    ],
-  };
-  assert.deepEqual(selfTrendSeries(page, "REQUESTS"), [0, 1]);
-  assert.deepEqual(selfTrendSeries(page, "TOKENS"), [null, 5]);
-  assert.deepEqual(selfTrendSeries(page, "WALLET"), [null, 0.5]);
-  assert.deepEqual(selfTrendSeries(page, "REQUESTS"), [0, 1]);
-});
-
 test("personal home service and dev proxy stay under current routes", async () => {
   const [service, vite] = await Promise.all([
     readFile(new URL("../src/services/selfHome.ts", import.meta.url), "utf8"),
     readFile(new URL("../vite.config.ts", import.meta.url), "utf8"),
   ]);
   assert.match(service, /\/api\/me\/overview/);
-  assert.match(service, /\/api\/me\/statistics\/home/);
+  assert.match(service, /\/api\/me\/statistics\/today/);
+  assert.match(service, /\/api\/me\/statistics\/lifetime/);
   assert.doesNotMatch(service, /\/api\/admin/);
   assert.match(vite, /'\/ai':\s*\{\s*target: 'http:\/\/localhost:29527'/);
   assert.doesNotMatch(vite, /rewrite:|\/ai\/responses/);
@@ -69,27 +34,28 @@ test("account switching clears home data and discards an old request", async () 
     readFile(new URL("../src/pages/account-home/SelfHomePage.vue", import.meta.url), "utf8"),
     readFile(new URL("../src/App.vue", import.meta.url), "utf8"),
   ]);
-  assert.match(page, /onAccountScopeChange\(\(\) => \{\s*pause\(\);\s*overview\.value = null;\s*statistics\.value = null;/);
-  assert.match(page, /!current\.signal\.aborted && overviewRequest === current/);
-  assert.match(page, /!current\.signal\.aborted && statisticsRequest === current/);
-  assert.match(page, /generation === currentAccountGeneration\(\)/);
+  assert.match(page, /onAccountScopeChange\(\(\) => \{ controller\.clear\(\)/);
+  assert.match(page, /generation: currentAccountGeneration/);
+  assert.match(page, /visible\.value \? state\.value\.overview\.data : null/);
+  assert.match(page, /visible\.value \? state\.value\.today\.data : null/);
+  assert.match(page, /visible\.value \? state\.value\.lifetime\.data : null/);
   assert.match(page, /document\.visibilityState !== "visible"/);
   assert.match(app, /:key="accountGeneration"/);
 });
 
-test("home changes preserve exact complete facts and handle empty or zero baselines", () => {
-  const previous = { ...totals(10, "90071992547409930000", "20", "0.000000000001"), wallet_debit_complete:true };
-  const current = { ...totals(15, "180143985094819860000", "10", "0.000000000002"), wallet_debit_complete:true };
-  assert.equal(homeUsageChange(current, previous, "requests"), "+50.00%");
-  assert.equal(homeUsageChange(current, previous, "input"), "+100.00%");
-  assert.equal(homeUsageChange(current, previous, "output"), "−50.00%");
-  assert.equal(homeUsageChange(current, previous, "money"), "+100.00%");
-  assert.equal(homeUsageChange({...current,input_tokens_unknown_samples:1},previous,"input"),null);
-  assert.equal(homeUsageChange(current,{...previous,wallet_debit_complete:false},"money"),null);
-  assert.equal(homeUsageChange(current,{...previous,wallet_currency:"CNY"},"money"),null);
-  assert.equal(homeUsageChange(current,null,"requests"),null);
-  const zero = {...totals(0,"0","0","0"),wallet_debit_complete:true};
-  assert.equal(homeUsageChange(zero,zero,"requests"),"0.00%");
-  assert.equal(homeUsageChange(current,zero,"requests"),"NEW");
-  assert.equal(homeUsageChange(zero,previous,"requests"),"−100.00%");
+test("personal summaries preserve authoritative totals, partial coverage, known zero and paired cache samples", () => {
+  const value = { known_sum: "9007199254740993", known_samples: "1", unknown_samples: "0", partial_samples: "1" };
+  assert.deepEqual(personalTokenValue(value, "1", true), { value: "9007199254740993", partial: true });
+  assert.deepEqual(personalTokenValue(value, "1", false), { value: null, partial: false });
+  assert.deepEqual(personalTokenValue({ known_sum: "0", known_samples: "0", unknown_samples: "1" }, "1", true), { value: null, partial: false });
+  assert.deepEqual(personalTokenValue({ known_sum: "0", known_samples: "0", unknown_samples: "0" }, "0", true), { value: "0", partial: false });
+  const wallet = { currency: "CNY", known_debit_picos: "0", complete_debit_picos: "0", state: "PARTIAL" };
+  assert.equal(personalWalletText(wallet, true, "unknown"), "CNY 0.000", "posted zero remains known independently of settlement completeness");
+  assert.equal(personalWalletText({ ...wallet, state: "UNKNOWN", complete_debit_picos: null }, true, "unknown"), "CNY unknown");
+  assert.equal(personalWalletText({ ...wallet, known_debit_picos: "1234567890000", complete_debit_picos: null }, true, "unknown"), "CNY 1.235");
+  assert.equal(personalWalletText({ ...wallet, complete_debit_picos: null }, true, "unknown"), "CNY 0.000");
+  assert.equal(personalWalletText(wallet, false, "unknown"), "CNY unknown");
+  assert.equal(personalCacheRatio({ read_tokens: "0", total_input_tokens: "9", valid_samples: "2" }, true), "0.0%");
+  assert.equal(personalCacheRatio({ read_tokens: "0", total_input_tokens: "0", valid_samples: "0" }, true), null);
+  assert.equal(personalSuccessRate("0", "0", true), null); assert.equal(personalSuccessRate("1", "2", true), "50.00%");
 });

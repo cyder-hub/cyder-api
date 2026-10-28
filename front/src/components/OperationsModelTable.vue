@@ -33,7 +33,7 @@ function setOrder(value:unknown) {if(value==='REQUESTS'||value==='OUTPUT_TOKENS'
         <h3 class="break-words text-sm font-medium">{{ row.name ?? (row.group.id ? `#${row.group.id}` : t(`usageStatistics.groupKinds.${row.group.kind}`)) }}</h3>
         <dl class="mt-2 grid grid-cols-2 gap-2 text-xs">
           <div><dt class="text-muted-foreground">{{ t(page.view==='COMPONENT'?'operationsStatistics.involvedRequests':'homeStats.requests') }}</dt><dd class="mt-1 tabular-nums">{{ integer(row.current.requests.total) }}</dd></div>
-          <div><dt class="text-muted-foreground">{{ t('homeStats.output') }}</dt><dd class="mt-1 tabular-nums"><TokenAmount :value="(page.view === 'REQUEST' || page.include_usage_details) && BigInt(row.current.usage.output_tokens.known_samples) > 0n ? row.current.usage.output_tokens.known_sum : null" :partial="BigInt(row.current.usage.output_tokens.unknown_samples) > 0n" /></dd></div>
+          <div><dt class="text-muted-foreground">{{ t('homeStats.output') }}</dt><dd class="mt-1 tabular-nums"><TokenAmount :value="(page.view === 'REQUEST' || page.include_usage_details) && BigInt(row.current.usage.output_tokens.known_samples) > 0n ? row.current.usage.output_tokens.known_sum : null" /></dd></div>
           <div class="col-span-2"><dt class="text-muted-foreground">{{ t('homeStats.knownUsd') }}</dt><dd class="mt-1 break-all tabular-nums">{{ formatPicoAmountString(selectedMoney(row.current,page.metric).known_usd_picos,'USD') ?? 'USD 0' }}<span v-if="!selectedMoney(row.current,page.metric).complete"> · {{ t('homeStats.partial') }}</span></dd></div>
         </dl>
         <Button as-child class="mt-3" variant="outline" size="sm"><RouterLink :to="{name:RouteName.Record,query:recordQuery(row.group)}">{{ t('operationsStatistics.recordsAndCost') }}</RouterLink></Button>
@@ -47,7 +47,7 @@ function setOrder(value:unknown) {if(value==='REQUESTS'||value==='OUTPUT_TOKENS'
           <TableRow v-for="row in page.models.items" :key="modelRowIdentity(row)">
             <TableCell class="max-w-60 whitespace-normal break-words">{{ row.name ?? (row.group.id ? `#${row.group.id}` : t(`usageStatistics.groupKinds.${row.group.kind}`)) }}<span class="sr-only">{{ t(`usageStatistics.groupKinds.${row.group.kind}`) }}</span></TableCell>
             <TableCell class="text-right tabular-nums">{{ integer(row.current.requests.total) }}</TableCell>
-            <TableCell class="text-right tabular-nums"><TokenAmount :value="(page.view === 'REQUEST' || page.include_usage_details) && BigInt(row.current.usage.output_tokens.known_samples) > 0n ? row.current.usage.output_tokens.known_sum : null" :partial="BigInt(row.current.usage.output_tokens.unknown_samples) > 0n" /></TableCell>
+            <TableCell class="text-right tabular-nums"><TokenAmount :value="(page.view === 'REQUEST' || page.include_usage_details) && BigInt(row.current.usage.output_tokens.known_samples) > 0n ? row.current.usage.output_tokens.known_sum : null" /></TableCell>
             <TableCell class="text-right tabular-nums">{{ formatPicoAmountString(selectedMoney(row.current,page.metric).known_usd_picos,'USD') ?? 'USD 0' }}<span v-if="!selectedMoney(row.current,page.metric).complete" class="block text-xs text-muted-foreground">{{ t('homeStats.partial') }}</span></TableCell>
             <TableCell><Button as-child variant="outline" size="sm"><RouterLink :to="{name:RouteName.Record,query:recordQuery(row.group)}">{{ t('operationsStatistics.recordsAndCost') }}</RouterLink></Button></TableCell>
           </TableRow>

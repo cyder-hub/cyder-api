@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { externalVaulStyles } from "../build/vaulStyles.ts";
 
 import {
   moduleWorkerAssetUrls,
@@ -26,6 +27,27 @@ test("web security build accepts external application-prefixed assets", () => {
   assert.doesNotThrow(() =>
     validateBuiltJavaScript("const value = 1;", "valid.js"),
   );
+});
+
+test("the installed drawer dependency emits static CSS and keeps its runtime intact", async () => {
+  const source = await readFile(new URL("node_modules/vaul-vue/dist/index.js", ROOT), "utf8");
+  const plugin = externalVaulStyles();
+  assert.throws(() => validateBuiltJavaScript(source, "vaul-inline.js"), /runtime-injected/);
+  assert.equal(plugin.transform(source, "/unrelated/index.js"), null);
+  const output = plugin.transform(source, "/node_modules/vaul-vue/dist/index.js");
+  const cssImport = output.code.match(/^import "([^"]+\.css)";\n/)[1];
+  assert.equal(output.code.slice(output.code.indexOf("\n") + 1), source.slice(source.indexOf("\n") + 1));
+  assert.doesNotMatch(output.code, /createElement\("style"\)/);
+  assert.doesNotThrow(() => validateBuiltJavaScript(output.code, "vaul-external.js"));
+  const stylesheet = plugin.load(plugin.resolveId(cssImport));
+  assert.ok(stylesheet.length > 4000);
+  assert.match(stylesheet, /\[data-vaul-drawer\]/);
+  assert.match(stylesheet, /@keyframes slideFromBottom/);
+  assert.match(stylesheet, /@keyframes slideFromRight/);
+  assert.doesNotMatch(stylesheet, /\[data-vaul-handle-hitarea\]:\{/);
+  assert.equal(plugin.resolveId("unrelated.css"), null);
+  assert.equal(plugin.load("unrelated.css"), null);
+  assert.throws(() => plugin.transform("changed dependency", "/node_modules/vaul-vue/dist/index.js"), /injection changed/);
 });
 
 test("web security build accepts only static same-origin module Worker assets", () => {

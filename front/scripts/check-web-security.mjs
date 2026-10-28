@@ -111,6 +111,9 @@ export function validateBuiltJavaScript(
   javascript,
   source = "dist/assets/unknown.js",
 ) {
+  if (javascript.includes("vite-plugin-css-injected-by-js")) {
+    throw new WebSecurityBuildError(`${source}: runtime-injected dependency stylesheets are forbidden`);
+  }
   if (/\beval\s*\(/.test(javascript)) {
     throw new WebSecurityBuildError(`${source}: eval() is forbidden`);
   }

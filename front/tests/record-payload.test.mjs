@@ -71,6 +71,37 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
+test("V22 and V23 S3 metadata for a 429 response loads all four stages without fetching bodies", async () => {
+  const requestId = "d753dcfb-e9f2-4be7-a9ab-592340c899a5";
+  const sizes = [[134604, 36362], [134737, 36506], [162, 158], [435, 296]];
+  for (const version of [22, 23]) {
+    const metadata = artifactList(requestId, REQUEST_ARTIFACT_KINDS.map((kind, index) => artifact(kind, {
+      storage_backend: "S3",
+      original_size_bytes: sizes[index][0],
+      stored_size_bytes: sizes[index][1],
+      captured_at: 1793122733902,
+      object_state_updated_at: 1793122734799,
+    })), { record_format_version: version, downstream_http_status: 429 });
+    let reads = 0, bodies = 0;
+    const payload = useRecordPayload(key => key, {
+      getRequestRecordArtifacts: async () => { reads++; return metadata; },
+      getRequestRecordArtifactContent: async () => { bodies++; throw new Error("body must stay lazy"); },
+    });
+    await payload.loadMetadata(requestId);
+    await payload.loadMetadata(requestId);
+    assert.equal(payload.metadataError.value, null, `version ${version} metadata is valid`);
+    assert.equal(payload.metadataLoaded.value, true);
+    assert.deepEqual(payload.metadata.value, metadata);
+    assert.equal(reads, 1);
+    assert.equal(bodies, 0);
+    for (const unknown of [21, 24]) assert.throws(() => validateArtifactList(requestId, { ...metadata, record_format_version: unknown }));
+    assert.throws(() => validateArtifactList("another-request", metadata));
+    assert.throws(() => validateArtifactList(requestId, { ...metadata, artifacts: [...metadata.artifacts, metadata.artifacts[0]] }));
+    assert.throws(() => validateArtifactList(requestId, { ...metadata, artifacts: [artifact("DOWNSTREAM_REQUEST", { storage_backend: "UNKNOWN" })] }));
+    payload.reset();
+  }
+});
+
 test("payload metadata remains lazy, caches one request, and aborts on reset", async () => {
   const calls = [];
   let aborted = false;

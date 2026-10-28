@@ -12,7 +12,10 @@ const samples = app.recordSamples.samples;
 const sample = name => samples.find(row => row.name === name);
 const actors = Object.fromEntries(app.recordSamples.accounts.map(actor => [actor.role, actor]));
 const path = row => `/app/admin/record?request_id=${row.request_id}&record_tab=diagnostics`;
-const frames = () => page.eval("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+const frames = async () => {
+  await page.eval("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+  await page.wait("[...document.querySelectorAll('[data-vaul-drawer]')].every(node=>node.getAnimations().every(animation=>animation.playState!=='running'))", "drawer animation settled");
+};
 const financial = () => database(app.dbPath, String.raw`import sqlite3,json,sys,hashlib
 c=sqlite3.connect(sys.argv[1]);tables=['request_record','request_record_data','request_record_tool','request_artifact','credit_account','credit_transaction','fx_rate_fact']
 def dump(t):
@@ -20,10 +23,16 @@ def dump(t):
  return hashlib.sha256(json.dumps(rows,default=lambda v:v.hex(),separators=(',',':')).encode()).hexdigest()
 print(json.dumps({'steps':c.execute('SELECT count(*) FROM __diesel_schema_migrations').fetchone()[0],'tables':c.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'").fetchone()[0],'formats':c.execute('SELECT record_format_version,count(*) FROM request_record_data GROUP BY 1 ORDER BY 1').fetchall(),'hashes':{t:dump(t) for t in tables}}));c.close()`);
 let page;
+const drawerStyleViolations = [];
+const trackSecurity = event => {
+  const message = JSON.parse(event.data);
+  if (message.method === 'Log.entryAdded' && message.params.entry.source === 'security' && message.params.entry.text.includes('style-src-elem')) drawerStyleViolations.push(message.params.entry.text);
+};
 try {
   const before = financial();
   assert.equal(before.steps, 30); assert.equal(before.tables, 43); assert.deepEqual(before.formats, [[22, 1], [23, 9]]);
   page = await app.tab(); await page.viewport(1440, 1000);
+  page.ws.addEventListener('message', trackSecurity); await page.send('Log.enable');
   await page.login(actors.admin.username, actors.admin.password);
   const access = app.ok(await app.api("POST", "/api/auth/login/password", { username: actors.admin.username, password: actors.admin.password }), "admin login").access_token;
   const mixed = "/app/admin/record?limit=2&request_transform_status=LOSSY&response_transform_status=NOT_EXECUTED";
@@ -81,6 +90,27 @@ try {
   assert.equal(await page.eval("document.documentElement.scrollWidth<=innerWidth+1"), true);
   report.checks.push("131 saved events accessible through bounded rendering; desktop/right and mobile/bottom drawer, mobile record cards and no page overflow");
 
+  for (const name of ['partial', 'history22']) {
+    const row = sample(name);
+    const metadata = app.ok(await app.api('GET', `/api/admin/request-records/${row.request_id}/artifacts`, undefined, access), `${name} artifact metadata`);
+    assert.equal(metadata.record_format_version, name === 'history22' ? 22 : 23);
+    for (const [width, height] of [[1440,1000], [390,844]]) {
+      await page.viewport(width,height);
+      const start = page.requests.length;
+      await page.navigate(`/app/admin/record?request_id=${row.request_id}&record_tab=payload`);
+      await page.wait("Boolean(document.querySelector('[data-payload-workbench]'))", `${name} payload metadata is usable at ${width}`);
+      assert.equal(await page.eval(`document.querySelector('[data-payload-panel]').textContent.includes(${JSON.stringify(messages.recordPage.payload.metadataErrorTitle)})`), false);
+      await page.wait("getComputedStyle(document.querySelector('[data-vaul-drawer]')).willChange.includes('transform')", 'external drawer CSS is applied under the production CSP');
+      await frames();
+      assert.equal(await page.eval("(()=>{const r=document.querySelector('[data-vaul-drawer]').getBoundingClientRect();return r.top>=0 && r.bottom<=innerHeight+1 && r.height>=innerHeight*0.8-1;})()"),true,'the open drawer fills the viewport without remaining offscreen');
+      assert.equal(await page.eval('document.documentElement.scrollWidth<=innerWidth+1'),true);
+      assert.equal(page.requests.slice(start).some(request=>/\/artifacts\/[^/]+\/content/.test(new URL(request.url).pathname)),false,'metadata does not automatically fetch payload bodies');
+      await page.screenshot(`phase3-payload-${name}-${width}`);
+    }
+  }
+  assert.deepEqual(drawerStyleViolations, [], 'record and payload drawers must not violate style-src-elem');
+  page.ws.removeEventListener('message', trackSecurity);
+  report.checks.push('V22 and V23 payload metadata remains usable on desktop/mobile without eager body reads; external drawer CSS applies under the unchanged production CSP without inline-style violations');
   await page.viewport(1440, 1000); await page.navigate("/app/admin/record");
   await page.wait("!!document.querySelector('[data-record-filter=request_transform_status]')", "status filters");
   const advanced = async () => {

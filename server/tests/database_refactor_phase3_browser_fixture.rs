@@ -85,6 +85,7 @@ async fn write_phase3_browser_source() {
     let original = phase2_terminal::input(9001, AccountingMode::CostOnly, None);
     let mut graph = original.terminal().input().clone();
     graph.artifacts.clear();
+    graph.data.detail_json.downstream_http_status = Some(200);
     let historical_id = graph.record.request_id.as_str().to_owned();
     let original = old::TerminalRequestInputV22::new(
         cyder_domain::request_evidence::v22::TerminalRecordV22::try_new(graph).unwrap(),
@@ -121,6 +122,7 @@ async fn write_phase3_browser_source() {
             let input = fixture::input(record, AccountingMode::CostOnly, None);
             let mut graph = input.terminal().input().clone();
             graph.artifacts.clear();
+            graph.data.detail_json.downstream_http_status = Some(200);
             graph.record.request_source = if name == "partial" {
                 RequestSourceV23::AdminDiagnostic
             } else {

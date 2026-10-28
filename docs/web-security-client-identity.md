@@ -76,6 +76,8 @@ Content-Security-Policy: default-src 'none'; base-uri 'none'; connect-src 'self'
 
 `unsafe-inline` is limited to style directives for the current Vue runtime. Scripts must be same-origin external files; inline scripts and `unsafe-eval` are forbidden. Record Payload analysis uses a Vite-generated same-origin module Worker asset. `worker-src` does not allow `blob:`, `data:`, or cross-origin sources.
 
+Production builds extract vaul-vue's fixed drawer stylesheet into a fingerprinted CSS asset instead of injecting a `<style>` element. `style-src-elem` remains `'self'`; dependency injection changes fail the build and require updating the extraction. The build security gate also rejects the dependency's runtime CSS injector.
+
 Web cache behavior is status and content aware:
 
 | Response | Cache-Control |

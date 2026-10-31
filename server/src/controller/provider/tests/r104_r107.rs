@@ -18,7 +18,7 @@ use axum::{
 };
 use cyder_database::{
     TestDatabase,
-    query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22},
+    query_v2::v24::{RequestFiltersV24, RequestQueryRepositoryV24},
 };
 use cyder_domain::{
     channel::{
@@ -134,9 +134,9 @@ async fn openrouter_state(name: &str) -> Arc<crate::service::app_state::AppState
 
 async fn persisted_request_count(app_state: &crate::service::app_state::AppState) -> usize {
     app_state.flush_request_records().await;
-    let page = RequestQueryRepositoryV22::list_numbered(
+    let page = RequestQueryRepositoryV24::list_numbered(
         app_state.database(),
-        RequestFiltersV22::default(),
+        RequestFiltersV24::default(),
         i64::MAX,
         1,
         100,

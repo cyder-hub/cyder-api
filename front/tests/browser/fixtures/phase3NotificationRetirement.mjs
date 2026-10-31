@@ -9,8 +9,8 @@ export async function runNotificationRetirementSmoke() {
   const report = { result: "pending", production_router: true, chrome: app.version, sections: ["retirement"], checks: [], artifactDir: app.artifactDir };
   const oldPaths = ["/app/admin/settings/notifications", "/app/operations/events", "/app/operations/events/1"];
   const snapshot = () => database(app.dbPath, String.raw`import sqlite3,json,sys,hashlib
-c=sqlite3.connect(sys.argv[1]);actual={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'")};retired=['operations_notification_settings','operations_notification_gate','operations_event','operations_event_stage','operations_notification_admission','operations_notification_outbox','operations_notification_attempt','operation_audit_stage','diagnostic_settings','request_diagnostic_context','request_transform_issue_projection','request_transform_segment_projection'];assert not actual.intersection(retired);assert len(actual)==43;assert c.execute('SELECT count(*) FROM __diesel_schema_migrations').fetchone()[0]==30
-preserved=['credit_account','credit_transaction','credit_adjustment_receipt','credit_replenishment_plan','credit_replenishment_plan_version','credit_replenishment_cycle','fx_rate_fact','operation_audit','provider_credential'];print(json.dumps({'schema_tables':len(actual),'steps':30,'retired_absent':sorted(retired),'preserved_hashes':{t:hashlib.sha256(repr(c.execute('SELECT * FROM '+t+' ORDER BY 1').fetchall()).encode()).hexdigest() for t in preserved}}));c.close()`);
+c=sqlite3.connect(sys.argv[1]);actual={r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'")};retired=['operations_notification_settings','operations_notification_gate','operations_event','operations_event_stage','operations_notification_admission','operations_notification_outbox','operations_notification_attempt','operation_audit_stage','diagnostic_settings','request_diagnostic_context','request_transform_issue_projection','request_transform_segment_projection'];assert not actual.intersection(retired);assert len(actual)==43;assert c.execute('SELECT count(*) FROM __diesel_schema_migrations').fetchone()[0]==31
+preserved=['credit_account','credit_transaction','credit_adjustment_receipt','credit_replenishment_plan','credit_replenishment_plan_version','credit_replenishment_cycle','fx_rate_fact','operation_audit','provider_credential'];print(json.dumps({'schema_tables':len(actual),'steps':31,'retired_absent':sorted(retired),'preserved_hashes':{t:hashlib.sha256(repr(c.execute('SELECT * FROM '+t+' ORDER BY 1').fetchall()).encode()).hexdigest() for t in preserved}}));c.close()`);
   let page;
   try {
     const password = "Notification retirement browser administrator password 123";
@@ -33,7 +33,7 @@ preserved=['credit_account','credit_transaction','credit_adjustment_receipt','cr
       for (const [width, height] of [[1440, 1000], [390, 844]]) {
         await page.viewport(width, height);
         await page.navigate(identity.role === "user" ? "/app/account" : "/app/admin/dashboard");
-        await page.wait(`Boolean(document.querySelector('${identity.role === "user" ? "[data-self-refresh]" : "[data-statistics-refresh]"}'))`, `${identity.role} retained console`);
+        await page.wait(`Boolean(document.querySelector('${identity.role === "user" ? "[data-self-home]" : "[data-admin-home]"}'))`, `${identity.role} retained console`);
         assert.equal(await page.eval("Boolean(document.querySelector('a[href^=\"/app/operations/\"],a[href=\"/app/admin/settings/notifications\"]'))"), false);
         if (identity.role !== "user") {
           await page.navigate("/app/admin/settings");
@@ -70,7 +70,7 @@ preserved=['credit_account','credit_transaction','credit_adjustment_receipt','cr
       }
       report.checks.push(`${identity.role}: desktop/mobile navigation and settings, three old addresses are generic 404 without API or redirect; ten old API operations return 404`);
       await page.navigate("/app/account");
-      await page.wait("Boolean(document.querySelector('[data-self-refresh]'))", "return to personal console for logout");
+      await page.wait("Boolean(document.querySelector('[data-self-home]'))", "return to personal console for logout");
       await page.logout();
     }
     const metrics = await (await fetch(`${app.base}/metrics`)).text();
@@ -81,7 +81,7 @@ preserved=['credit_account','credit_transaction','credit_adjustment_receipt','cr
     assert.deepEqual(snapshot(), before, "browser navigation and retired API probes preserve financial, operation and surviving credential facts; retired schema stays absent");
     assert.equal(page.errors.length, 0);
     report.result = "passed";
-    report.checks.push("native metrics expose ten owners and no M13 families; retired schema absent at Current30/43 tables, retained facts unchanged; no browser errors");
+    report.checks.push("native metrics expose ten owners and no M13 families; retired schema absent at Current31/43 tables, retained facts unchanged; no browser errors");
     console.log(JSON.stringify(report));
   } finally {
     writeFileSync(join(app.artifactDir, "notification-retirement-report.json"), JSON.stringify(report, null, 2) + "\n", { mode: 0o600 });

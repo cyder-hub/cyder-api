@@ -253,11 +253,11 @@ pub(super) async fn contract(
         rows(
             url,
             &format!(
-                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id={pid} AND r.user_id={owner} AND d.record_format_version=23 AND d.request_transform_status='PASSTHROUGH' AND d.response_transform_status='PASSTHROUGH'"
+                "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id={pid} AND r.user_id={owner} AND d.record_format_version=24 AND d.request_transform_status='PASSTHROUGH' AND d.response_transform_status='PASSTHROUGH'"
             )
         ),
         ["2"],
-        "native formal HTTP observes actual independent sides and V23",
+        "native formal HTTP observes actual independent sides and V24",
     );
     assert_eq!(
         rows(

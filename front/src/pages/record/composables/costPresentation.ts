@@ -29,33 +29,36 @@ export function formatPicoAmount(
 export type RecordMoneyMetric = "VALUATION" | "COST" | "WALLET_DEBIT";
 
 export function requestMoney(record: import("@/services/types").RequestRecordListItem, metric: RecordMoneyMetric) {
-  const wallet = metric === "WALLET_DEBIT";
-  const currency = wallet ? record.wallet_currency_code : record.pricing_currency_code;
-  const picos = wallet ? record.wallet_amount_picos : metric === "COST" ? record.cost_amount_picos : record.pricing_amount_picos;
-  const usd = wallet ? record.wallet_usd_amount_picos : metric === "COST" ? record.cost_usd_amount_picos : record.pricing_usd_amount_picos;
-  const status = wallet ? record.wallet_settlement_status : metric === "COST" ? record.cost_status : record.pricing_status;
+  const key = metric === "VALUATION" ? "pricing" : metric === "COST" ? "cost" : "wallet";
+  const amounts = record.totals.money[key];
+  const status = key === "wallet" ? record.totals.wallet_settlement_status : key === "cost" ? record.totals.cost_status : record.totals.pricing_status;
+  const usdPicos = amounts.reduce((sum,row)=>sum+BigInt(row.usd_amount_picos),0n).toString();
   return {
-    currency, picos, usdPicos: usd, status,
-    amount: currency ? formatPicoAmountString(picos, currency) : null,
-    usd: formatPicoAmountString(usd, "USD"),
-    complete: wallet ? status === "SETTLED" || status === "NOT_REQUIRED" : status === "RATED" || status === "NOT_BILLABLE",
-    participating: wallet ? status !== "NOT_REQUIRED" : status !== "NOT_BILLABLE",
+    amounts, status, usdPicos,
+    amount: amounts.length ? amounts.map(row=>formatPicoAmountString(row.amount_picos,row.currency)).join(" · ") : formatPicoAmountString("0","USD"),
+    usd: amounts.some(row=>row.currency!=="USD" || row.amount_picos!==row.usd_amount_picos) ? formatPicoAmountString(usdPicos,"USD") : null,
+    complete: key === "wallet" ? status === "SETTLED" || status === "NOT_REQUIRED" : status === "RATED" || status === "NOT_BILLABLE",
+    participating: amounts.length>0,
   };
 }
-
 export function requestFinancialPresentation(record: RequestRecordDetail) {
-  return { valuation: requestMoney(record, "VALUATION"), cost: requestMoney(record, "COST"), wallet: requestMoney(record, "WALLET_DEBIT") };
+  return { valuation: requestMoney(record,"VALUATION"), cost: requestMoney(record,"COST"), wallet: requestMoney(record,"WALLET_DEBIT") };
 }
-
-export function requestUsdShares(record: RequestRecordDetail, metric: RecordMoneyMetric) {
-  const total = requestMoney(record, metric).usdPicos;
-  const tool = metric === "VALUATION" ? record.tool_pricing_usd_amount_picos : metric === "COST" ? record.tool_cost_usd_amount_picos : record.tool_wallet_usd_amount_picos;
-  const status = metric === "VALUATION" ? record.primary_pricing_status ?? record.pricing_status : record.primary_cost_status ?? record.cost_status;
-  if (record.tool_model_version_id === null) return { primary: total, tool: null };
-  const primaryKnown = metric === "WALLET_DEBIT" || status === "RATED" || status === "PARTIALLY_RATED" || status === "NOT_BILLABLE";
-  if (!primaryKnown || total === null || tool === null) return { primary: null, tool };
-  const primary = BigInt(total) - BigInt(tool);
-  return { primary: primary < 0n ? null : primary.toString(), tool };
+interface OwnerMoney {
+  amount_picos:string; wallet_amount_picos:string; usd_amount_picos:string;
+  pricing_currency_code:"USD"|"CNY"|null; wallet_currency_code:"USD"|"CNY"|null; accounting_flags:number;
+}
+/** Read the three saved owner amounts directly. No subtraction, repricing or FX conversion. */
+export function ownerFinancialPresentation(owner:OwnerMoney) {
+  const amount=(picos:string,currency:string|null,usd:string)=>({
+    amount:formatPicoAmountString(picos,currency??"USD")!,
+    usd:(currency??"USD")!=="USD"||picos!==usd?formatPicoAmountString(usd,"USD"):null,
+  });
+  return {
+    valuation:amount(owner.amount_picos,owner.pricing_currency_code,owner.usd_amount_picos),
+    cost:amount(owner.accounting_flags&1?owner.amount_picos:"0",owner.accounting_flags&1?owner.pricing_currency_code:null,owner.accounting_flags&1?owner.usd_amount_picos:"0"),
+    wallet:amount(owner.wallet_amount_picos,owner.wallet_currency_code,owner.accounting_flags&4?owner.usd_amount_picos:"0"),
+  };
 }
 
 export function formatCostInteger(value: number | null | undefined): string | null {

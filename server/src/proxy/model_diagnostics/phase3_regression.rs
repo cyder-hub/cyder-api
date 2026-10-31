@@ -1,7 +1,8 @@
 use super::*;
+use cyder_domain::request_evidence::v24::DiagnosticUnavailableReasonV24;
 use cyder_domain::{
     model_diagnostics::{DiagnosticAssertionStatus, DiagnosticExecutionStatus},
-    request_evidence::v23::{DiagnosticUnavailableReasonV23, TransformStatusV23},
+    request_evidence::v23::TransformStatusV23,
 };
 
 #[tokio::test]
@@ -74,9 +75,9 @@ async fn collection_failure_is_observational_but_real_writer_failure_remains_unc
                 [crate::proxy::model_diagnostics::runner::DiagnosticPersistenceStatus::Failed]
             );
             assert!(!result.billing_confirmed);
-            let page = RequestQueryRepositoryV22::list_numbered(
+            let page = RequestQueryRepositoryV24::list_numbered(
                 fixture.database(),
-                RequestFiltersV22::default(),
+                RequestFiltersV24::default(),
                 i64::MAX,
                 1,
                 10,
@@ -118,12 +119,12 @@ async fn collection_failure_is_observational_but_real_writer_failure_remains_unc
                 data.response_transform_status,
                 TransformStatusV23::Passthrough
             );
-            assert_eq!(data.wallet_amount_picos.get(), 6_000_000);
+            assert_eq!(data.primary_wallet_amount_picos.get(), 6_000_000);
             let diagnostic = data.diagnostic_json.as_ref().unwrap();
             for side in [&diagnostic.request, &diagnostic.response] {
                 assert_eq!(
                     side.unavailable_reason,
-                    collection_failure.then_some(DiagnosticUnavailableReasonV23::CollectionFailed)
+                    collection_failure.then_some(DiagnosticUnavailableReasonV24::CollectionFailed)
                 );
             }
         }

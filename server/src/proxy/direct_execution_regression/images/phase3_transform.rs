@@ -1,8 +1,7 @@
 use super::*;
 use cyder_domain::enums::{DownstreamProtocol as D, UpstreamProtocol as U};
-use cyder_domain::request_evidence::v23::{
-    DiagnosticUnavailableReasonV23, TransformStatusV23 as S,
-};
+use cyder_domain::request_evidence::v23::TransformStatusV23 as S;
+use cyder_domain::request_evidence::v24::DiagnosticUnavailableReasonV24;
 
 fn request(protocol: D, model: &str, stream: bool) -> Value {
     match protocol {
@@ -119,7 +118,7 @@ async fn four_by_four_real_nonstream_calls_persist_actual_side_results() {
             );
             let terminal = fixture.committed_terminal(&id).await;
             let saved = terminal.input();
-            assert_eq!(saved.data.record_format_version, 23);
+            assert_eq!(saved.data.record_format_version, 24);
             assert_eq!(
                 saved.data.request_transform_status,
                 if downstream == same {
@@ -197,9 +196,14 @@ async fn collection_fault_preserves_real_dispatch_response_pricing_and_exact_deb
             ),
             (S::Passthrough, S::Passthrough)
         );
-        assert_eq!(saved.data.pricing_amount_picos.unwrap().get(), 9_000_000);
-        assert_eq!(saved.data.cost_amount_picos.unwrap().get(), 9_000_000);
-        assert_eq!(saved.data.wallet_amount_picos.get(), 9_000_000);
+        assert_eq!(saved.data.primary_amount_picos.get(), 9_000_000);
+        assert!(
+            saved
+                .data
+                .accounting_flags
+                .contains(cyder_domain::request_evidence::v24::AccountingFlagsV24::COST_INCLUDED)
+        );
+        assert_eq!(saved.data.primary_wallet_amount_picos.get(), 9_000_000);
         assert_eq!(
             super::accounting::native_debits(&fixture, &id).await,
             vec![-9_000_000]
@@ -208,7 +212,7 @@ async fn collection_fault_preserves_real_dispatch_response_pricing_and_exact_deb
         for side in [&diagnostic.request, &diagnostic.response] {
             assert_eq!(
                 side.unavailable_reason,
-                fail.then_some(DiagnosticUnavailableReasonV23::CollectionFailed)
+                fail.then_some(DiagnosticUnavailableReasonV24::CollectionFailed)
             );
         }
         assert_eq!(fixture.app_state.evidence_writer().snapshot().gap_total, 0);
@@ -718,9 +722,9 @@ async fn diagnostic_plan_observation_failure_preserves_real_target_proof_and_nat
                 .unwrap()
                 .request
                 .unavailable_reason,
-            fail.then_some(DiagnosticUnavailableReasonV23::CollectionFailed)
+            fail.then_some(DiagnosticUnavailableReasonV24::CollectionFailed)
         );
-        assert_eq!(saved.data.wallet_amount_picos.get(), 0);
+        assert_eq!(saved.data.primary_wallet_amount_picos.get(), 0);
         assert!(
             super::accounting::native_debits(&fixture, &request_id)
                 .await

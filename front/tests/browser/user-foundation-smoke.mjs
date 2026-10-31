@@ -77,8 +77,7 @@ const server = createServer(async (request, response) => {
         return json(response, 200, { user_id: found.id, credential_revision: found.credential_revision, password: `reset-for-${found.username}` });
       }
     }
-    if (path === "/api/admin/statistics/resolve-range") return json(response, 200, { range: { start_ms: 1, end_ms: Date.now() } });
-    if (path === "/api/admin/statistics/usage") return json(response, 200, { request: { total_count: 0 }, token: { total_known_lower_bound: "0", uncached_input: { known_sum: "0", known_samples: 0, unknown_samples: 0 }, cache_write_input: { known_sum: "0", known_samples: 0, unknown_samples: 0 }, cache_read_input: { known_sum: "0", known_samples: 0, unknown_samples: 0 }, output: { known_sum: "0", known_samples: 0, unknown_samples: 0 } }, money: { totals: { by_currency: {} } } });
+    if (path === "/api/admin/statistics/current") return json(response, 200, { summary: { requests: { total: "0" }, usage: { total: { known_sum: "0", known_samples: "0", unknown_samples: "0" } }, money: { pricing: [], cost: [], wallet: [] } } });
     return json(response, 200, {});
   }
   if (path === "/app" || path === "/app/" || path.startsWith("/app/")) {

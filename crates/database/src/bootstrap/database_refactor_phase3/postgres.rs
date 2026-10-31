@@ -51,7 +51,10 @@ fn no_temporary_objects(conn: &mut PgConnection) -> Result {
     }
     Ok(())
 }
-fn validate_table_properties(conn: &mut PgConnection, expected: usize) -> Result {
+pub(in crate::bootstrap) fn validate_table_properties(
+    conn: &mut PgConnection,
+    expected: usize,
+) -> Result {
     if number(
         conn,
         "SELECT count(*) AS value FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f','S')",
@@ -75,7 +78,7 @@ fn validate_table_properties(conn: &mut PgConnection, expected: usize) -> Result
 }
 
 /// Re-evaluate actual values too: VALIDATED metadata alone cannot detect a past FK bypass.
-fn validate_values(conn: &mut PgConnection) -> Result {
+pub(in crate::bootstrap) fn validate_values(conn: &mut PgConnection) -> Result {
     let checks = text(
         conn,
         "SELECT COALESCE(json_agg(json_build_object('table',c.relname,'definition',pg_get_constraintdef(f.oid))),'[]')::text AS value FROM pg_constraint f JOIN pg_class c ON c.oid=f.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND f.contype='c'",

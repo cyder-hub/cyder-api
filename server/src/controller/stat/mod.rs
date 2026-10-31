@@ -1,7 +1,6 @@
 mod dashboard;
 mod overview;
 mod task_supervision;
-mod usage;
 
 #[cfg(test)]
 mod tests;
@@ -34,5 +33,4 @@ pub(super) fn routes() -> StateRouter {
             "/system/today_record_stats",
             get(overview::today_request_record_stats),
         )
-        .route("/system/usage_stats", get(usage::system_usage_stats))
 }

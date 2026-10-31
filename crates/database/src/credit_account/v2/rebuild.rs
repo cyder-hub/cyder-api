@@ -39,6 +39,8 @@ struct RequestCheck {
     received_at: i64,
     #[diesel(sql_type=Nullable<Text>)]
     wallet_settlement_status: Option<String>,
+    #[diesel(sql_type=Nullable<BigInt>)]
+    record_format_version: Option<i64>,
     #[diesel(sql_type=Nullable<Text>)]
     wallet_currency_code: Option<String>,
     #[diesel(sql_type=Nullable<BigInt>)]
@@ -119,11 +121,12 @@ impl WalletRepositoryV2 {
                 }
                 let mut unknown=0_i64;last_time=-1;last_id=0;
                 loop {
-                    let page=diesel::sql_query("SELECT r.record_id,r.received_at,r.persisted_at,d.wallet_settlement_status,d.wallet_currency_code,d.wallet_amount_picos,t.amount_picos AS tx_amount,t.user_id AS tx_user,t.kind AS tx_kind FROM request_record r LEFT JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN credit_transaction t ON t.request_record_id=r.record_id WHERE r.user_id=$1 AND (r.received_at,r.record_id)>($2,$3) ORDER BY r.received_at,r.record_id LIMIT $4")
+                    let page=diesel::sql_query("SELECT r.record_id,r.received_at,r.persisted_at,CASE WHEN (d.primary_wallet_settlement_status IN ('UNSETTLED','PARTIALLY_SETTLED') OR EXISTS(SELECT 1 FROM request_record_tool w WHERE w.request_record_id=r.record_id AND w.wallet_settlement_status IN ('UNSETTLED','PARTIALLY_SETTLED'))) THEN CASE WHEN CAST(d.primary_wallet_amount_picos+COALESCE((SELECT SUM(w.wallet_amount_picos) FROM request_record_tool w WHERE w.request_record_id=r.record_id),0) AS BIGINT)>0 THEN 'PARTIALLY_SETTLED' ELSE 'UNSETTLED' END WHEN ((d.accounting_flags&2)<>0 OR EXISTS(SELECT 1 FROM request_record_tool w WHERE w.request_record_id=r.record_id AND (w.accounting_flags&2)<>0)) THEN 'SETTLED' ELSE 'NOT_REQUIRED' END AS wallet_settlement_status,d.record_format_version,d.wallet_currency_code,CAST(d.primary_wallet_amount_picos+COALESCE((SELECT SUM(w.wallet_amount_picos) FROM request_record_tool w WHERE w.request_record_id=r.record_id),0) AS BIGINT) AS wallet_amount_picos,t.amount_picos AS tx_amount,t.user_id AS tx_user,t.kind AS tx_kind FROM request_record r LEFT JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN credit_transaction t ON t.request_record_id=r.record_id WHERE r.user_id=$1 AND (r.received_at,r.record_id)>($2,$3) ORDER BY r.received_at,r.record_id LIMIT $4")
                         .bind::<BigInt,_>(user_id).bind::<BigInt,_>(last_time).bind::<BigInt,_>(last_id).bind::<BigInt,_>(PAGE).load::<RequestCheck>(&mut *conn).await?;
                     let len=page.len();
                     for row in page {
                         last_time=row.received_at;last_id=row.record_id;
+                        if row.record_format_version != Some(24) { return Err(CreditErrorV2::Integrity("request format").into()); }
                         let status=match row.wallet_settlement_status.as_deref(){Some("SETTLED")=>WalletSettlementStatusV22::Settled,Some("PARTIALLY_SETTLED")=>WalletSettlementStatusV22::PartiallySettled,Some("UNSETTLED")=>WalletSettlementStatusV22::Unsettled,Some("NOT_REQUIRED")=>WalletSettlementStatusV22::NotRequired,_=>return Err(CreditErrorV2::Integrity("request data or settlement status").into())};
                         let amount=row.wallet_amount_picos.ok_or(CreditErrorV2::Integrity("request amount missing"))?;
                         RequestWalletPostingV2::try_new(user_id,row.record_id,status,amount)?;

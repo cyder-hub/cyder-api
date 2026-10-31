@@ -11,10 +11,10 @@ import { personalBillingRows, walletPrice, hasPricingAdjustment } from "./billin
 import { recordDecimalText } from "./recordState";
 const props = defineProps<{ billing: SelfBilling; consumption?: SelfRecordConsumption }>();
 const { t, locale, te } = useI18n();
-const owners = computed(() => (props.billing.tool
-  ? [{ key: "primary" as const, value: props.billing, charge: props.billing.request_charge }, { key: "tool" as const, value: props.billing.tool, charge: null }]
-  : [{ key: "primary" as const, value: props.billing, charge: props.billing.request_charge }])
-  .map(owner => ({ ...owner, rows: personalBillingRows(owner.value, owner.charge) })));
+const owners = computed(() => [
+  {key:"primary",title:null,value:props.billing,charge:props.billing.request_charge},
+  ...props.billing.tools.map(tool=>({key:"tool-"+tool.tool_ordinal,title:tool.model_name??tool.tool_kind,value:tool,charge:null})),
+].map(owner=>({...owner,rows:personalBillingRows(owner.value,owner.charge)})));
 const unitPrice = (value: string | null) => value?.replace(/\.00$/, "") ?? "/";
 const reasonLabel = (code: string) => te(`recordPage.diagnostics.enum.${code}`) ? t(`recordPage.diagnostics.enum.${code}`) : t('recordV22.unknownReason');
 </script>
@@ -29,18 +29,18 @@ const reasonLabel = (code: string) => te(`recordPage.diagnostics.enum.${code}`) 
       <section v-if="owner.rows.length || owner.value.pricing" class="flex min-w-0 flex-col gap-3" :data-self-billing-owner="owner.key">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
-            <h3 class="text-sm font-semibold">{{ t(`recordV22.owners.${owner.key}`) }}</h3>
+            <h3 class="text-sm font-semibold">{{ t(owner.key==='primary'?'recordV22.owners.primary':'recordV22.owners.tool') }}<span v-if="owner.title" class="ml-2 font-normal text-muted-foreground">{{owner.title}}</span></h3>
             <template v-if="owner.value.pricing">
               <Badge v-if="['PARTIALLY_RATED', 'UNRATED', 'RATING_FAILED'].includes(owner.value.pricing.status)" variant="outline" data-self-pricing-status>{{ t(`recordV22.status.${owner.value.pricing.status}`) }}</Badge>
               <Badge v-if="['PARTIALLY_SETTLED', 'UNSETTLED'].includes(owner.value.pricing.wallet_settlement_status)" variant="outline" data-self-settlement-status>{{ t(`recordV22.status.${owner.value.pricing.wallet_settlement_status}`) }}</Badge>
               <HelpHint v-if="owner.value.pricing.issues.length" :label="t('recordV22.priceIssues')" :content="owner.value.pricing.issues.map(issue => t(`recordV22.issues.${issue.code}`)).join(' · ')" />
             </template>
           </div>
-          <span v-if="billing.tool && owner.value.pricing" class="text-lg font-semibold tabular-nums" data-self-owner-amount>{{ recordDecimalText(formatPicoAmountString(owner.value.pricing.wallet_amount_picos)) ?? '/' }}</span>
+          <span v-if="billing.tools.length && owner.value.pricing" class="text-lg font-semibold tabular-nums" data-self-owner-amount>{{ recordDecimalText(formatPicoAmountString(owner.value.pricing.wallet_amount_picos)) ?? '/' }}</span>
         </div>
         <div v-if="hasPricingAdjustment(owner.value.pricing) && owner.value.pricing" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground" data-self-pricing-adjustment>
           <span>{{ t('selfWalletPricing.factor') }} ×{{ formatFactorPpm(owner.value.pricing.adjustment_factor_ppm!) }}</span>
-          <span class="tabular-nums">{{ walletPrice(owner.value.pricing.subtotal_before_picos, owner.value.pricing) ?? '/' }} → {{ walletPrice(owner.value.pricing.subtotal_after_picos, owner.value.pricing) ?? '/' }}</span>
+          <span class="tabular-nums">{{ walletPrice(owner.value.pricing.subtotal_before_picos, owner.value.pricing) ?? '/' }} → {{ recordDecimalText(formatPicoAmountString(owner.value.pricing.wallet_amount_picos)) ?? '/' }}</span>
         </div>
         <Table v-if="owner.rows.length" class="w-full text-xs">
           <TableHeader><TableRow><TableHead class="whitespace-normal">{{ t('recordV2.usageItem') }}</TableHead><TableHead class="whitespace-normal text-right">{{ t('recordV22.quantity') }}</TableHead><TableHead class="whitespace-normal text-right">{{ t('priceSimulation.unit') }}</TableHead><TableHead class="whitespace-normal text-right">{{ t('priceSimulation.amount') }}</TableHead></TableRow></TableHeader>

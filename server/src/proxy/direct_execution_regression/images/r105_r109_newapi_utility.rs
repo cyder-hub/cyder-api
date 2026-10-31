@@ -6,7 +6,7 @@ fn utility_capabilities() -> ModelCapabilitySet {
 
 async fn persisted_token_input(fixture: &ImageRouterFixture, request_id: &str) -> Option<i64> {
     fixture.app_state.flush_request_records().await;
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.to_owned(),
     )
@@ -65,7 +65,7 @@ async fn r105_r109_newapi_embedding_preserves_out_of_order_indices_and_logical_a
     assert_eq!(wire["dimensions"], 2);
     assert_eq!(wire["encoding_format"], "float");
     fixture
-        .assert_v23(&request_id, "EMBEDDING", "SUCCESS", true)
+        .assert_v24(&request_id, "EMBEDDING", "SUCCESS", true)
         .await;
     assert_eq!(persisted_token_input(&fixture, &request_id).await, Some(4));
     let (denied, _) = fixture
@@ -118,7 +118,7 @@ async fn r105_r109_newapi_rerank_keeps_false_and_native_chunk_fields_without_gue
         "second"
     );
     fixture
-        .assert_v23(&request_id, "RERANK", "SUCCESS", true)
+        .assert_v24(&request_id, "RERANK", "SUCCESS", true)
         .await;
     assert_eq!(persisted_token_input(&fixture, &request_id).await, None);
     upstream.stop().await;

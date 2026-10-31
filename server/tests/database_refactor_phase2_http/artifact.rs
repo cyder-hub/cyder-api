@@ -39,7 +39,7 @@ pub(super) async fn verify(router: &Router, admin: &str, db_url: &str, provider_
     let (status, list, _) = send(router, request(Method::GET, &list_path, Some(admin), None)).await;
     assert_eq!(status, StatusCode::OK, "{list}");
     let data = &list["data"];
-    assert_eq!(data["record_format_version"], 23);
+    assert_eq!(data["record_format_version"], 24);
     assert_eq!(data["request_id"], id);
     let artifacts = data["artifacts"].as_array().unwrap();
     assert_eq!(artifacts.len(), 4);

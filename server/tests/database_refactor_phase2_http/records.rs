@@ -20,9 +20,9 @@ pub(super) async fn verify_admin(
             .await
             .unwrap();
     let mut connection = diesel::SqliteConnection::establish(db_url).unwrap();
-    let id=diesel::sql_query("SELECT r.request_id AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_billing_profile_version p ON p.id=CAST(json_extract(d.billing_json,'$.billing_profile_version_id') AS INTEGER) WHERE r.status='SUCCESS' AND p.accounting_mode='COST_ONLY' AND d.pricing_currency_code='USD' ORDER BY r.record_id LIMIT 1").get_result::<IdRow>(&mut connection).unwrap().value;
+    let id=diesel::sql_query("SELECT r.request_id AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_billing_profile_version p ON p.id=CAST(json_extract(d.billing_json,'$.billing_profile_version_id') AS INTEGER) WHERE r.status='SUCCESS' AND p.accounting_mode='COST_ONLY' AND d.primary_pricing_currency_code='USD' ORDER BY r.record_id LIMIT 1").get_result::<IdRow>(&mut connection).unwrap().value;
     let list_path = format!(
-        "/api/admin/request-records?page=1&page_size=2&user_id={user_id}&money_metric=WALLET_DEBIT&amount_picos_min=1&has_tool=false"
+        "/api/admin/request-records?page=1&page_size=2&user_id={user_id}&money_metric=WALLET_DEBIT&has_tool=false"
     );
     for actor in [admin, manager] {
         let (runtime_status, runtime, no_store) = send(
@@ -37,8 +37,14 @@ pub(super) async fn verify_admin(
         .await;
         assert_eq!(runtime_status, StatusCode::OK, "{runtime}");
         assert!(no_store);
-        assert_eq!(runtime["data"]["evidence_schema_version"], 23);
+        assert_eq!(runtime["data"]["evidence_schema_version"], 24);
         for retired in [
+            "amount_min=0",
+            "amount_max=1",
+            "amount_picos_min=0",
+            "amount_picos_max=1",
+            "known_token_lower_bound_min=0",
+            "known_token_lower_bound_max=1",
             "stream_mode=STREAMING",
             "upstream_protocol=OPENAI",
             "upstream_protocol_is_null=true",
@@ -68,19 +74,19 @@ pub(super) async fn verify_admin(
             send(router, request(Method::GET, &list_path, Some(actor), None)).await;
         assert_eq!(status, StatusCode::OK, "{list}");
         assert!(no_store);
-        assert_eq!(list["data"]["total"], 4);
+        assert_eq!(list["data"]["total"], 16);
         let items = list["data"]["items"].as_array().unwrap();
         assert_eq!(items.len(), 2);
         for item in items {
-            assert_eq!(item["record_format_version"], 23);
+            assert_eq!(item["record_format_version"], 24);
             assert_eq!(item["user_id"], user_id.to_string());
             assert!(
-                item["wallet_amount_picos"]
+                item["totals"]["wallet_amount_picos"]
                     .as_str()
                     .unwrap()
                     .parse::<i64>()
                     .unwrap()
-                    > 0
+                    >= 0
             );
             assert!(item.get("detail").is_none() && item.get("billing").is_none());
         }
@@ -90,16 +96,15 @@ pub(super) async fn verify_admin(
                 send(router, request(Method::GET, &path, Some(actor), None)).await;
             assert_eq!(status, StatusCode::OK, "{path}: {body}");
             let data = &body["data"];
-            assert_eq!(data["record_format_version"], 23);
+            assert_eq!(data["record_format_version"], 24);
             assert_eq!(data["request_id"], id);
-            assert_eq!(data["pricing_amount_picos"], "10");
-            assert_eq!(data["cost_amount_picos"], "10");
-            assert_eq!(data["wallet_amount_picos"], "0");
-            assert_eq!(data["pricing"]["subtotal_before_picos"], "10");
-            assert_eq!(data["pricing"]["subtotal_after_picos"], "10");
+            assert_eq!(data["primary_amount_picos"], "10");
+            assert_eq!(data["accounting_flags"].as_u64().unwrap() & 1, 1);
+            assert_eq!(data["primary_wallet_amount_picos"], "0");
+            assert_eq!(data["primary_usd_amount_picos"], "10");
             assert_eq!(data["billing"]["request_charge"]["amount_picos"], "10");
             let golden: Value = serde_json::from_str(include_str!(
-                "../../../front/tests/fixtures/phase3-record-detail.json"
+                "../../../front/tests/fixtures/v24-record-detail.json"
             ))
             .unwrap();
             assert_golden_subset(data, &golden, "detail");
@@ -128,7 +133,7 @@ pub(super) async fn verify_admin(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{facts}");
-        assert_eq!(facts["data"]["record_format_version"], 23);
+        assert_eq!(facts["data"]["record_format_version"], 24);
         assert_eq!(facts["data"]["status"], "SUCCESS");
     }
     assert_eq!(
@@ -204,7 +209,7 @@ async fn verify_personal(router: &Router, admin: &str, manager: &str, user: &str
             assert_eq!(status, StatusCode::OK, "{detail}");
             assert!(no_store);
             let data = &detail["data"];
-            assert_eq!(data["record_format_version"], 23);
+            assert_eq!(data["record_format_version"], 24);
             assert_eq!(&data["summary"], item);
             for retired in ["usage_quantities", "wallet_pricing_components"] {
                 assert!(data.get(retired).is_none());

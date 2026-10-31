@@ -1,4 +1,4 @@
-import type { RequestRecordListItem } from "@/services/types";
+import type { RequestUsageSummary } from "@/services/types";
 
 export type RecordUsageMetricKey =
   | "inputTokens"
@@ -35,7 +35,7 @@ function quantityInteger(value: number | string | null | undefined): bigint | nu
 
 export function buildRecordUsageMetrics(
   record: Pick<
-    RequestRecordListItem,
+    RequestUsageSummary,
     | "known_input_tokens"
     | "known_output_tokens"
     | "known_input_images"

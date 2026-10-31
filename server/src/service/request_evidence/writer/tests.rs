@@ -796,7 +796,7 @@ fn persistence_concurrency_remains_single_writer_for_sqlite() {
 }
 
 use cyder_database::test_support::{
-    phase3_terminal as native_fixture, phase3_terminal_read::load_terminal,
+    v24_terminal as native_fixture, v24_terminal_read::load_terminal,
 };
 use cyder_domain::cost::accounting::AccountingMode;
 
@@ -1130,10 +1130,10 @@ async fn repository_writer_persists_current_v23_graph_visible_to_manager_queries
     native_fixture::seed(&database, AccountingMode::CostOnly, false).await;
     let existing = native_fixture::input(23000, AccountingMode::CostOnly, None);
     assert!(matches!(
-        cyder_database::terminal_v23::TerminalStoreV23::persist(&database, existing.clone())
+        cyder_database::terminal_v24::TerminalStoreV24::persist(&database, existing.clone())
             .await
             .unwrap(),
-        cyder_database::terminal_v23::TerminalPersistOutcomeV23::Inserted(_)
+        cyder_database::terminal_v24::TerminalPersistOutcomeV24::Inserted(_)
     ));
     let restarted = EvidenceWriter::new(database.runtime());
     assert!(restarted.admit_input(existing).await.accepted());
@@ -1155,26 +1155,24 @@ async fn repository_writer_persists_current_v23_graph_visible_to_manager_queries
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1, "{flush:?}");
     let committed = load_terminal(&database, &request_id).await.unwrap();
-    assert_eq!(committed.input().data.record_format_version, 23);
-    assert_eq!(committed.input().data.cost_amount_picos.unwrap().get(), 10);
+    assert_eq!(committed.input().data.record_format_version, 24);
+    assert_eq!(committed.input().data.primary_amount_picos.get(), 10);
 
-    let row = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
-        &database,
-        request_id.to_owned(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(row.summary.record.status, "SUCCESS");
+    let row = committed.input();
     assert_eq!(
-        serde_json::to_value(row.detail.terminal_stage).unwrap(),
+        row.record.status,
+        cyder_domain::enums::RequestRecordStatus::Success
+    );
+    assert_eq!(
+        serde_json::to_value(row.data.detail_json.terminal_stage).unwrap(),
         "DOWNSTREAM_DELIVERY"
     );
     assert_eq!(
-        row.summary.data.usage_status.as_deref(),
-        Some("FINAL_COMPLETE")
+        row.data.primary_usage_flags.request_status(),
+        Some(cyder_domain::request_evidence::v22::UsageStatusV22::FinalComplete)
     );
-    assert_eq!(row.summary.record.model_id, Some(10));
-    assert!(row.billing.tool.is_none());
+    assert_eq!(row.record.model_id.map(|id| id.get()), Some(10));
+    assert!(row.tools.is_empty());
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
 }
@@ -1244,8 +1242,8 @@ async fn repository_writer_persists_current_v23_and_preserves_idempotency() {
     assert_eq!(retry.already_persisted, 1);
     let stored = load_terminal(&database, &request_id).await.unwrap();
     assert_eq!(stored, original);
-    assert_eq!(stored.input().data.cost_amount_picos.unwrap().get(), 10);
-    assert!(stored.input().tool.is_none());
+    assert_eq!(stored.input().data.primary_amount_picos.get(), 10);
+    assert!(stored.input().tools.is_empty());
     assert_eq!(
         stored
             .input()
@@ -1257,7 +1255,7 @@ async fn repository_writer_persists_current_v23_and_preserves_idempotency() {
         31
     );
     assert!(stored.input().data.billing_json.schedule.is_none());
-    assert_eq!(stored.input().data.wallet_amount_picos.get(), 0);
+    assert_eq!(stored.input().data.primary_wallet_amount_picos.get(), 0);
     assert!(
         cyder_database::credit_account::v2::WalletRepositoryV2::get(&database, 7)
             .await
@@ -1629,11 +1627,9 @@ impl RequestRecordPersistedSink for UserAccountSink {
         context: RequestRecordPersistedContext,
     ) -> Result<(), RequestRecordPersistedSinkError> {
         let stored = load_terminal(&self.1, &context.request_id).await.unwrap();
-        assert_eq!(stored.input().data.cost_usd_amount_picos.unwrap().get(), 10);
-        assert_eq!(
-            stored.input().data.wallet_usd_amount_picos.unwrap().get(),
-            10
-        );
+        assert_eq!(stored.input().data.primary_usd_amount_picos.get(), 10);
+        assert_eq!(stored.input().data.accounting_flags.bits(), 7);
+        assert_eq!(stored.input().data.primary_wallet_amount_picos.get(), 10);
         let wallet = cyder_database::credit_account::v2::WalletRepositoryV2::get(&self.1, 7)
             .await
             .unwrap();
@@ -1650,7 +1646,7 @@ impl RequestRecordPersistedSink for UserAccountSink {
 #[tokio::test]
 async fn sensitive_content_v23_writer_reserves_summary_rolls_back_faults_and_notifies_once() {
     use cyder_database::{
-        credit_account::v2::WalletRepositoryV2 as Wallets, terminal_v23::TerminalRequestInputV23,
+        credit_account::v2::WalletRepositoryV2 as Wallets, terminal_v24::TerminalRequestInputV24,
     };
     let database = TestDatabase::new_sqlite_default("v22-writer-user-wallet.sqlite").await;
     native_fixture::seed(&database, AccountingMode::WalletAndCost, true).await;
@@ -1662,9 +1658,9 @@ async fn sensitive_content_v23_writer_reserves_summary_rolls_back_faults_and_not
         .request_id
         .as_str()
         .to_owned();
-    let absent = TerminalRequestInputV23::new(
+    let absent = TerminalRequestInputV24::new(
         input.terminal().clone(),
-        input.usage().clone(),
+        input.rated().clone(),
         input.pricing().cloned().map(Box::new),
         None,
     );
@@ -1707,7 +1703,7 @@ async fn sensitive_content_v23_writer_reserves_summary_rolls_back_faults_and_not
     assert!(matches!(
         load_terminal(&database, &request_id).await,
         Err(
-            cyder_database::terminal_v23::TerminalStoreV23Error::Database(
+            cyder_database::terminal_v24::TerminalStoreV24Error::Database(
                 diesel::result::Error::NotFound
             )
         )
@@ -1759,9 +1755,9 @@ async fn sensitive_content_v23_writer_reserves_summary_rolls_back_faults_and_not
     let other = native_fixture::input(23001, AccountingMode::WalletAndCost, None);
     let mut graph = other.terminal().input().clone();
     graph.record.request_id = RequestRecordId::parse(&request_id).unwrap();
-    let conflict = TerminalRequestInputV23::new(
-        cyder_domain::request_evidence::v23::TerminalRecordV23::try_new(graph).unwrap(),
-        other.usage().clone(),
+    let conflict = TerminalRequestInputV24::new(
+        cyder_domain::request_evidence::v24::TerminalRecordV24::try_new(graph).unwrap(),
+        other.rated().clone(),
         other.pricing().cloned().map(Box::new),
         Some(native_fixture::sensitive(23001)),
     );

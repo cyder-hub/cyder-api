@@ -1,6 +1,7 @@
 use super::*;
 use cyder_database::{
-    startup::StartupDatabaseConnection, test_support::phase3_preparation as phase3,
+    startup::StartupDatabaseConnection,
+    test_support::{phase3_preparation as phase3, v24_migration as v24},
 };
 use diesel::{QueryableByName, RunQueryDsl, sql_types::Text};
 use std::{collections::BTreeMap, time::Duration};
@@ -52,12 +53,32 @@ fn snapshot(c: &mut SqliteConnection) -> (Vec<String>, BTreeMap<String, (usize, 
     (catalog, facts)
 }
 
+fn current_postgres_fingerprints(c: &mut PgConnection) -> BTreeMap<String, String> {
+    let tables: BTreeMap<String, Vec<String>> = serde_json::from_str(v24::TARGET_MANIFEST).unwrap();
+    tables
+        .keys()
+        .chain(std::iter::once(&"__diesel_schema_migrations".to_owned()))
+        .map(|table| {
+            let values = source29::postgres::rows(
+                c,
+                &format!("SELECT to_jsonb(t)::text AS value FROM \"{table}\" t ORDER BY value"),
+            );
+            (
+                table.clone(),
+                format!("{:x}", Sha256::digest(serde_json::to_vec(&values).unwrap())),
+            )
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn sqlite_current30_nonempty_source29_retains_wallet_plan_session_and_original_json() {
-    let db = source29::nonempty_sqlite("current30-source29.sqlite").await;
+async fn sqlite_current31_nonempty_source29_retains_frozen30_then_restarts_without_changes() {
+    let db = source29::nonempty_sqlite("current31-source29.sqlite").await;
     let mut c = SqliteConnection::establish(db.database_url()).unwrap();
     phase3::current_sqlite(&mut c, NOW, phase3::FailurePoint::None).unwrap();
     super::sqlite::assert_preserved(&mut c);
+    v24::migrate_sqlite(&mut c, NOW, v24::FailurePoint::None).unwrap();
+    v24::validate_sqlite(&mut c).unwrap();
     let before = snapshot(&mut c);
     drop(StartupDatabaseConnection::establish(db.database_url(), Duration::from_secs(5)).unwrap());
     assert_eq!(snapshot(&mut c), before);
@@ -144,7 +165,7 @@ async fn sqlite_current30_nonempty_failure_keeps_all55_source_tables_and_rejects
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 phase3 database"]
-async fn postgres_current30_nonempty29_and_real_startup_keep_all_facts() {
+async fn postgres_current31_nonempty29_retains_frozen30_then_restarts_without_changes() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated phase3 PG17 URL");
     use source29::postgres as pg;
     pg::validate_url(&url).unwrap();
@@ -152,10 +173,14 @@ async fn postgres_current30_nonempty29_and_real_startup_keep_all_facts() {
     let mut c = PgConnection::establish(&url).unwrap();
     phase3::current_postgres(&mut c, NOW, phase3::FailurePoint::None).unwrap();
     super::postgres::assert_preserved(&mut c);
+    v24::migrate_postgres(&mut c, NOW, v24::FailurePoint::None).unwrap();
+    v24::validate_postgres(&mut c).unwrap();
     let before = pg::catalog(&mut c);
+    let facts = current_postgres_fingerprints(&mut c);
     drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
     assert_eq!(pg::catalog(&mut c), before);
-    super::postgres::assert_preserved(&mut c);
+    assert_eq!(current_postgres_fingerprints(&mut c), facts);
+    v24::validate_postgres(&mut c).unwrap();
     db.runtime().close_and_drain().await;
 }
 

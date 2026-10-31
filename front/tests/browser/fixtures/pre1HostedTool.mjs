@@ -20,18 +20,18 @@ export async function hostedToolFixture(env, adminAccess, managerAccess, userAcc
     return details.summary.consumption.state === "DEBITED";
   }, "tool writer and wallet evidence");
   assert.equal(details.summary.consumption.amount, "0.008");
-  assert.ok(details.billing.tool);
+  assert.equal(details.billing.tools.length,1);
   assert.equal(details.billing.pricing.wallet_amount_picos, "6000000000");
-  assert.equal(details.billing.tool.pricing.wallet_amount_picos, "2000000000");
+  assert.equal(details.billing.tools[0].pricing.wallet_amount_picos, "2000000000");
   const recordId = details.summary.request_id;
   const graph = database(env.dbPath, String.raw`import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1]);r=c.execute('SELECT record_id FROM request_record WHERE request_id=?',(sys.argv[2],)).fetchone()[0]
-components=c.execute("SELECT 'PRIMARY',CAST(model_id AS TEXT) FROM request_record WHERE record_id=? UNION ALL SELECT 'HOSTED_IMAGE_TOOL',CAST(v.model_id AS TEXT) FROM request_record_tool t JOIN model_version v ON v.id=t.tool_model_version_id WHERE t.request_record_id=?",(r,r)).fetchall()
+components=c.execute("SELECT 'PRIMARY',CAST(model_id AS TEXT) FROM request_record WHERE record_id=? UNION ALL SELECT 'HOSTED_IMAGE_TOOL',CAST(v.model_id AS TEXT) FROM request_record_tool t JOIN model_version v ON v.id=t.model_version_id WHERE t.request_record_id=?",(r,r)).fetchall()
 debits=c.execute("SELECT CAST(amount_picos AS TEXT) FROM credit_transaction WHERE request_record_id=? AND kind='COST_DEBIT'",(r,)).fetchall()
 print(json.dumps({'components':components,'debits':debits}));c.close()`, [recordId]);
   assert.deepEqual(graph.components, [["PRIMARY", String(primary.id)],["HOSTED_IMAGE_TOOL",String(tool.id)]]);
   assert.deepEqual(graph.debits, [["-8000000000"]]);
-  return { toolId: String(tool.id), primaryId: String(primary.id), requestId: recordId, userId };
+  return { providerId:String(provider.id),toolId: String(tool.id), primaryId: String(primary.id), requestId: recordId, userId };
 }
 
 export async function assertJointStatistics(env, userAccess, userId, toolId, requestCount) {

@@ -39,17 +39,14 @@ fn source_scope(range: &Value, filters: &Value) -> String {
     scope
 }
 
-fn verify_period(db: &str, period: &Value, view: &str, filters: &Value, details: bool) {
-    let scope = source_scope(&period["range"], filters);
+fn verify_summary(db: &str, summary: &Value, range: &Value, filters: &Value) {
+    let scope = source_scope(range, filters);
     let from = format!(
         "FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE {scope}"
     );
-    let expected = scalar(db, format!("SELECT COUNT(*) AS value {from}"));
-    let totals = &period["totals"];
     assert_eq!(
-        totals["requests"]["total"],
-        expected.to_string(),
-        "source scope {scope}"
+        summary["requests"]["total"],
+        scalar(db, format!("SELECT COUNT(*) AS value {from}")).to_string()
     );
     for (field, status) in [
         ("success", "SUCCESS"),
@@ -57,7 +54,7 @@ fn verify_period(db: &str, period: &Value, view: &str, filters: &Value, details:
         ("cancelled", "CANCELLED"),
     ] {
         assert_eq!(
-            totals["requests"][field],
+            summary["requests"][field],
             scalar(
                 db,
                 format!("SELECT COUNT(*) AS value {from} AND r.status='{status}'")
@@ -65,290 +62,265 @@ fn verify_period(db: &str, period: &Value, view: &str, filters: &Value, details:
             .to_string()
         );
     }
-    // The production diagnostic fixture has one actual PRIMARY component per root.
-    assert_eq!(totals["owner_count"], expected.to_string());
-    let output = scalar(
-        db,
-        format!("SELECT COALESCE(SUM(d.known_output_tokens),0) AS value {from}"),
+    assert_eq!(
+        summary["usage"]["output"]["known_sum"],
+        scalar(
+            db,
+            format!("SELECT COALESCE(SUM(d.primary_output_tokens),0) AS value {from}")
+        )
+        .to_string()
     );
-    if view == "COMPONENT" && !details {
-        assert_eq!(totals["tokens"]["output"]["known_samples"], "0");
-        assert_eq!(totals["tokens"]["output"]["unknown_samples"], "0");
-    } else {
-        assert_eq!(totals["tokens"]["output"]["known_sum"], output.to_string());
+    for (field, predicate, original, currency) in [
+        (
+            "pricing",
+            "1=1",
+            "primary_amount_picos",
+            "primary_pricing_currency_code",
+        ),
+        (
+            "cost",
+            "(d.accounting_flags & 1)<>0",
+            "primary_amount_picos",
+            "primary_pricing_currency_code",
+        ),
+        (
+            "wallet",
+            "d.primary_wallet_amount_picos>0",
+            "primary_wallet_amount_picos",
+            "wallet_currency_code",
+        ),
+    ] {
+        let amounts = summary["money"][field].as_array().unwrap();
+        let usd = amounts
+            .iter()
+            .map(|v| {
+                v["usd_amount_picos"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<i64>()
+                    .unwrap()
+            })
+            .sum::<i64>();
+        assert_eq!(
+            usd,
+            scalar(
+                db,
+                format!(
+                    "SELECT COALESCE(SUM(d.primary_usd_amount_picos),0) AS value {from} AND {predicate}"
+                )
+            )
+        );
+        for row in amounts {
+            let currency = row["currency"].as_str().unwrap();
+            assert!(["USD", "CNY"].contains(&currency));
+            assert_eq!(row["amount_picos"],scalar(db,format!("SELECT COALESCE(SUM(d.{original}),0) AS value {from} AND {predicate} AND d.{currency_column}='{currency}'",currency_column=match field {"wallet"=>"wallet_currency_code",_=>"primary_pricing_currency_code"})).to_string());
+        }
+        let _ = currency;
     }
-    let quality = &totals["quality"];
-    assert_eq!(quality["scope"], "PARENT_REQUEST");
-    assert!(quality.get("combination_ttft").is_none());
-    if view == "REQUEST" {
-        let count = scalar(
-            db,
-            format!(
-                "SELECT COUNT(*) AS value {from} AND r.status='SUCCESS' AND r.total_duration_ms>=0"
-            ),
-        );
-        let duration = scalar(
-            db,
-            format!(
-                "SELECT COALESCE(SUM(r.total_duration_ms),0) AS value {from} AND r.status='SUCCESS' AND r.total_duration_ms>=0"
-            ),
-        );
-        assert_eq!(
-            quality["total_duration"]["valid_samples"],
-            count.to_string()
-        );
-        assert_eq!(quality["total_duration"]["sum_ms"], duration.to_string());
-        assert_eq!(
-            quality["ttft"]["valid_samples"], "0",
-            "actual non-streaming roots have no streaming TTFT"
-        );
-    } else {
-        assert!(totals["wallet"].is_null() && totals["wallet_usd"].is_object());
-        assert_eq!(quality["total_duration"]["valid_samples"], "0");
-        assert_eq!(
-            quality["ttft"]["valid_samples"], "0",
-            "tool latency is never invented"
-        );
-    }
-    let trend_total: u64 = period["trend"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| {
-            v["totals"]["requests"]["total"]
-                .as_str()
-                .unwrap()
-                .parse::<u64>()
-                .unwrap()
-        })
-        .sum();
-    assert_eq!(trend_total, expected as u64);
 }
-
 pub(super) async fn verify(
     router: &Router,
     db: &str,
     actor: &str,
-    range: &Value,
+    anchor: i64,
     definition: &Value,
     filters: Value,
 ) {
+    let common = json!({"time":{"kind":"PRESET","preset":"LAST_TWENTY_FOUR_HOURS"},"as_of_ms":anchor,"filters":filters,"expected_definition":definition});
     for view in ["REQUEST", "COMPONENT"] {
-        for grouping in ["PHYSICAL", "LOGICAL"] {
-            let payload = json!({"range":range,"view":view,"grouping":grouping,"filters":filters,"model_page":{"limit":1},"order":"REQUESTS","include_usage_details":true,"expected_definition":definition});
-            let mut reference = None;
-            for metric in ["VALUATION", "COST", "WALLET_DEBIT"] {
-                let mut input = payload.clone();
-                input["metric"] = json!(metric);
-                let (status, response, no_store) = send(
-                    router,
-                    request(
-                        Method::POST,
-                        "/api/admin/statistics/usage",
-                        Some(actor),
-                        Some(input),
-                    ),
-                )
-                .await;
-                assert_eq!(status, StatusCode::OK, "{response}");
-                assert!(no_store);
-                assert_wire("PageEnvelope", &response);
-                let page = &response["data"];
-                assert_eq!(page["view"], view);
-                assert_eq!(page["grouping"], grouping);
-                assert_eq!(page["definition"], *definition);
-                verify_period(
-                    db,
-                    &page["current"],
-                    view,
-                    &filters,
-                    page["include_usage_details"].as_bool().unwrap(),
-                );
-                verify_period(
-                    db,
-                    &page["previous"],
-                    view,
-                    &filters,
-                    page["include_usage_details"].as_bool().unwrap(),
-                );
-                assert_eq!(
-                    page["previous"]["range"]["end_ms"],
-                    page["current"]["range"]["start_ms"]
-                );
-                assert!(
-                    page["current"]["trend"].as_array().unwrap().len()
-                        + page["previous"]["trend"].as_array().unwrap().len()
-                        <= 1000
-                );
-                assert_eq!(page["models"]["total"], 1);
-                let row = &page["models"]["items"][0];
-                assert_eq!(
-                    row["current"], page["current"]["totals"],
-                    "one group includes the same actual request set"
-                );
-                if grouping == "PHYSICAL" {
-                    assert_eq!(
-                        row["group"],
-                        json!({"kind":"PHYSICAL","id":filters["physical_model_id"]})
-                    );
-                } else {
-                    assert_eq!(row["group"], json!({"kind":"PHYSICAL_DIRECT","id":null}));
-                }
-                assert!(page["comparison"]["comparable"].as_bool().unwrap());
-                assert!(page["current"]["query_complete"].as_bool().unwrap());
-                assert!(page.get("snapshot_revision").is_none());
-                assert!(page["current"].get("projection").is_none());
-                assert!(page["comparison"]["requests"]["relative"].is_null());
-                assert_eq!(
-                    page["comparison"]["requests"]["unavailable"],
-                    "ZERO_BASELINE"
-                );
-                if let Some(old) = &reference {
-                    assert_eq!(
-                        &page["current"]["totals"], old,
-                        "selected measure cannot change base totals"
-                    );
-                }
-                reference = Some(page["current"]["totals"].clone());
-            }
-            let mut offset = payload.clone();
-            offset["model_page"]["offset"] = json!(100);
-            let (status, page, _) = send(
-                router,
-                request(
-                    Method::POST,
-                    "/api/admin/statistics/usage",
-                    Some(actor),
-                    Some(offset),
-                ),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{page}");
-            assert_eq!(page["data"]["models"]["items"], json!([]));
-            assert_eq!(page["data"]["models"]["total"], 1);
-            assert_eq!(page["data"]["current"]["totals"], reference.unwrap());
-            let (status, home, no_store) = send(
-                router,
-                request(
-                    Method::POST,
-                    "/api/admin/statistics/home",
-                    Some(actor),
-                    Some(json!({"view":view,"grouping":grouping,"model_page":if view=="REQUEST" {json!({})} else {json!({"offset":0})},"expected_definition":definition})),
-                ),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{home}");
-            assert!(no_store);
-            assert_wire("PageEnvelope", &home);
-            verify_period(
-                db,
-                &home["data"]["current"],
-                view,
-                &json!({}),
-                home["data"]["include_usage_details"].as_bool().unwrap(),
-            );
-            verify_period(
-                db,
-                &home["data"]["previous"],
-                view,
-                &json!({}),
-                home["data"]["include_usage_details"].as_bool().unwrap(),
-            );
-            assert_eq!(home["data"]["models"]["limit"], 5);
-            assert_eq!(
-                home["data"]["resources"],
-                json!({
-                    "providers": scalar(db, "SELECT COUNT(*) AS value FROM provider WHERE deleted_at IS NULL".into()),
-                    "models": scalar(db, "SELECT COUNT(*) AS value FROM model WHERE deleted_at IS NULL".into()),
-                    "logical_models": scalar(db, "SELECT COUNT(*) AS value FROM logical_model WHERE deleted_at IS NULL".into()),
-                    "rate_cards": scalar(db, "SELECT COUNT(*) AS value FROM rate_card WHERE archived_at IS NULL".into()),
-                    "user_groups": scalar(db, "SELECT COUNT(*) AS value FROM user_group WHERE deleted_at IS NULL".into()),
-                    "users": scalar(db, "SELECT COUNT(*) AS value FROM users".into()),
-                    "enabled_users": scalar(db, "SELECT COUNT(*) AS value FROM users WHERE is_enabled=TRUE".into())
-                })
-            );
-        }
-    }
-    for filters in [
-        json!({"physical_model_id":filters["physical_model_id"],"provider_id":i64::MAX.to_string()}),
-        json!({"api_key_id":i64::MAX.to_string()}),
-        json!({"source":"TRAFFIC"}),
-        json!({"source":"UNKNOWN"}),
-        json!({"failure_category":"NETWORK"}),
-        json!({"status":"ERROR"}),
-    ] {
-        let (status, page, _) = send(
+        let mut input = common.clone();
+        input["view"] = json!(view);
+        let (status, current, no_store) = send(
             router,
             request(
                 Method::POST,
-                "/api/admin/statistics/usage",
+                "/api/admin/statistics/current",
                 Some(actor),
-                Some(json!({"range":range,"filters":filters})),
+                Some(input.clone()),
             ),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "{page}");
-        assert_eq!(page["data"]["current"]["totals"]["requests"]["total"], "0");
-    }
-    for (path, payload) in [
-        ("/api/admin/statistics/usage", json!({"range":range})),
-        ("/api/admin/statistics/home", json!({})),
-    ] {
+        assert_eq!(status, StatusCode::OK, "{current}");
+        assert!(no_store);
+        assert_wire("CurrentEnvelope", &current);
+        let data = &current["data"];
+        assert_eq!(data["view"], view);
+        assert_eq!(data["definition"], *definition);
+        verify_summary(db, &data["summary"], &data["time"]["current"], &filters);
+        assert_eq!(data["performance"].is_null(), view == "COMPONENT");
+        let trend = data["trend"].as_array().unwrap();
+        assert!(trend.len() <= 1000);
         assert_eq!(
-            send(
-                router,
-                request(Method::POST, path, Some(actor), Some(payload.clone()))
-            )
-            .await
-            .0,
-            StatusCode::OK
+            trend
+                .iter()
+                .map(|b| b["summary"]["requests"]["total"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap())
+                .sum::<u64>()
+                .to_string(),
+            data["summary"]["requests"]["total"]
         );
-        let mut prior = payload;
-        prior["expected_definition"] =
-            json!({"statistics_epoch":2,"quality_version":1,"histogram_version":1});
-        let (status, conflict, _) = send(
+        let (status, previous, _) = send(
             router,
-            request(Method::POST, path, Some(actor), Some(prior)),
+            request(
+                Method::POST,
+                "/api/admin/statistics/previous",
+                Some(actor),
+                Some(input.clone()),
+            ),
         )
         .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
-        assert_eq!(conflict["code"], 1260);
-        assert_eq!(conflict["symbol"], "STATISTICS_DEFINITION_CONFLICT");
-        assert_eq!(conflict["definition"], *definition);
+        assert_eq!(status, StatusCode::OK, "{previous}");
+        assert_wire("PreviousEnvelope", &previous);
+        verify_summary(
+            db,
+            &previous["data"]["summary"],
+            &data["time"]["previous"],
+            &filters,
+        );
+        assert!(
+            previous["data"].get("trend").is_none()
+                && previous["data"].get("performance").is_none()
+        );
+        for grouping in ["PROVIDER", "PHYSICAL", "LOGICAL"] {
+            for order in ["REQUESTS", "TOTAL_TOKENS", "PRICING", "COST", "WALLET"] {
+                for direction in ["ASC", "DESC"] {
+                    let mut model = input.clone();
+                    model["grouping"] = json!(grouping);
+                    model["order"] = json!(order);
+                    model["direction"] = json!(direction);
+                    model["page"] = json!({"limit":20});
+                    let (status, models, _) = send(
+                        router,
+                        request(
+                            Method::POST,
+                            "/api/admin/statistics/models",
+                            Some(actor),
+                            Some(model.clone()),
+                        ),
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::OK, "{models}");
+                    assert_wire("ModelsEnvelope", &models);
+                    assert_eq!(models["data"]["total"], "1");
+                    assert_eq!(models["data"]["items"][0]["current"], data["summary"]);
+                    assert!(
+                        models["data"].get("summary").is_none()
+                            && models["data"].get("trend").is_none()
+                    );
+                    model["page"]["offset"] = json!(100);
+                    let (status, page, _) = send(
+                        router,
+                        request(
+                            Method::POST,
+                            "/api/admin/statistics/models",
+                            Some(actor),
+                            Some(model),
+                        ),
+                    )
+                    .await;
+                    assert_eq!(status, StatusCode::OK);
+                    assert_eq!(page["data"]["total"], "1");
+                    assert_eq!(page["data"]["items"], json!([]));
+                }
+            }
+        }
+        let (status, analysis, _) = send(
+            router,
+            request(
+                Method::POST,
+                "/api/admin/statistics/analysis",
+                Some(actor),
+                Some(input),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            if view == "REQUEST" {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            "{analysis}"
+        );
+        if view == "REQUEST" {
+            assert_wire("AnalysisEnvelope", &analysis);
+            assert_eq!(analysis["data"]["quality"]["ttft"]["valid_samples"], "0");
+            let range = &data["time"]["current"];
+            let scope = source_scope(range, &filters);
+            assert_eq!(analysis["data"]["quality"]["total_duration"]["sum_ms"],scalar(db,format!("SELECT COALESCE(SUM(r.total_duration_ms),0) AS value FROM request_record r WHERE {scope} AND r.status='SUCCESS'")).to_string());
+        }
     }
-    for (path, payload) in [
-        (
-            "/api/admin/statistics/usage",
-            json!({"range":range,"filters":{"wallet_filters":{}}}),
-        ),
-        (
-            "/api/admin/statistics/usage",
-            json!({"range":range,"filters":{"cost_filters":{}}}),
-        ),
-        (
-            "/api/admin/statistics/usage",
-            json!({"range":range,"filters":{"model_id":"1","physical_model_id":"1"}}),
-        ),
-        (
-            "/api/admin/statistics/usage",
-            json!({"range":range,"model_page":{"limit":101}}),
-        ),
-        (
-            "/api/admin/statistics/home",
-            json!({"metric":"WALLET_DEBIT"}),
-        ),
-        (
-            "/api/admin/statistics/home",
-            json!({"filters":{"user_id":"1"}}),
-        ),
+    for (path, name, body) in [
+        ("overview", "OverviewEnvelope", None),
+        ("today", "HomeEnvelope", Some(json!({"as_of_ms":anchor}))),
+        ("lifetime", "HomeEnvelope", Some(json!({"as_of_ms":anchor}))),
     ] {
-        let (status, response, _) = send(
+        let (status, result, no_store) = send(
             router,
-            request(Method::POST, path, Some(actor), Some(payload)),
+            request(
+                if body.is_some() {
+                    Method::POST
+                } else {
+                    Method::GET
+                },
+                &format!("/api/admin/statistics/{path}"),
+                Some(actor),
+                body,
+            ),
         )
         .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{response}");
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert!(no_store);
+        assert_wire(name, &result);
+        assert!(
+            result["data"].get("models").is_none()
+                && result["data"].get("trend").is_none()
+                && result["data"].get("performance").is_none()
+        );
     }
+    let custom = json!({"kind":"CUSTOM","start_local":"2026-01-01T00:00:00","end_local":"2026-01-02T00:00:00"});
+    for (path, body) in [
+        ("previous", json!({"time":custom})),
+        ("current", json!({"metric":"COST"})),
+        ("current", json!({"include_usage_details":true})),
+        ("models", json!({"page":{"limit":5}})),
+        ("current", json!({"range":{"start_ms":0,"end_ms":1000}})),
+        ("today", json!({"view":"COMPONENT"})),
+        ("lifetime", json!({"time":custom})),
+    ] {
+        let (status, result, _) = send(
+            router,
+            request(
+                Method::POST,
+                &format!("/api/admin/statistics/{path}"),
+                Some(actor),
+                Some(body),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{result}");
+    }
+    let mut error = common;
+    error["filters"]["status"] = json!("ERROR");
+    let (status, analysis, _) = send(
+        router,
+        request(
+            Method::POST,
+            "/api/admin/statistics/analysis",
+            Some(actor),
+            Some(error),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        analysis["data"]["quality"]["total_duration"]["valid_samples"],
+        "0"
+    );
 }
 
 pub(super) fn assert_references(document: &serde_yaml::Value) {

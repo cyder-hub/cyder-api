@@ -1,0 +1,36 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createContext, runInContext } from "node:vm";
+import { parse, compileScript } from "@vue/compiler-sfc";
+import ts from "typescript";
+import * as vue from "vue";
+import * as presentation from "../src/utils/adminStatisticsPresentation.ts";
+import * as exact from "../src/utils/exactAmounts.ts";
+import * as calendar from "../src/pages/account-statistics/statisticsPresentation.ts";
+const source = await readFile(new URL("../src/components/OperationsChartGroup.vue", import.meta.url), "utf8");
+const script = compileScript(parse(source, { filename: "OperationsChartGroup.vue" }).descriptor, { id: "native-admin-chart" }).content;
+const exports = {};
+const modules = { vue, "vue-i18n": { useI18n: () => ({ t: key => key, locale: vue.ref("en-US") }) }, "@/utils/adminStatisticsPresentation": presentation, "@/utils/exactAmounts": exact, "@/pages/account-statistics/statisticsPresentation": calendar };
+runInContext(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, createContext({ exports, require: name => modules[name] ?? {} }));
+const amount = (currency, original, usd) => ({ currency, amount_picos: String(original), usd_amount_picos: String(usd) });
+const point = { bucket: { start_ms: 0, utc_offset_seconds: 0 }, summary: { money: { pricing: [amount("CNY", 14, 2)], cost: [amount("USD", 7, 7)], wallet: [amount("CNY", 1, 0)] } } };
+
+test("real chart setup uses native pairs for axes and exact original hover, without rank/navigation/timing panels", () => {
+  const current = { time: { timezone: "UTC", granularity: "MINUTE" }, trend: [point] };
+  const view = exports.default.setup({ kind: "money", current }, { expose() {} });
+  assert.equal(view.option.value.series.length, 3);
+  assert.equal(view.option.value.yAxis.name, "USD");
+  assert.deepEqual(Array.from(view.option.value.series[2].data), [0]);
+  const tooltip = view.option.value.tooltip.formatter([{ dataIndex: 0 }]);
+  assert.ok(tooltip.includes("CNY 0.000000000001")); assert.ok(tooltip.includes("USD 0"));
+  for (const line of view.lines.value) assert.ok(tooltip.includes(`data-self-trend-color="${line.color}"`));
+  view.legendChanged({ selected: { [view.label(view.lines.value[0])]: false } });
+  assert.ok(!view.option.value.tooltip.formatter([{ dataIndex: 0 }]).includes("CNY 0.000000000014"));
+  assert.equal(view.option.value.legend.selected[view.label(view.lines.value[0])], false);
+  view.step(1); assert.equal(view.focused.value, 0);
+  assert.doesNotMatch(source, /RouterLink|RouteName|recordDrilldown|ranks|queryUsage|include_usage_details|ttft|defineEmits/);
+  assert.match(source, /triggerOn: "mousemove\|click\|mousewheel"/); assert.match(source, /tabindex="0"/);
+  assert.match(source, /@keydown.right/); assert.match(source, /<Table/);
+  assert.match(source, /connectNulls: false/); assert.match(source, /type: "solid"/);
+});

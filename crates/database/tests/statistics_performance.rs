@@ -1,4 +1,4 @@
-//! Opt-in Current30 measurements, bounded at 50k native requests. No production DB.
+//! Opt-in Current31 measurements, bounded at 50k native requests. No production DB.
 use cyder_database::{
     TestDatabase,
     runtime::{
@@ -14,8 +14,8 @@ use cyder_database::{
         StatisticsOperationsQuery, StatisticsRepository, StatisticsSelfCurrentQuery,
         StatisticsSelfModelsQuery, StatisticsSelfPage, StatisticsSelfRangeQuery,
     },
-    terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
-    test_support::{phase2_source28_postgres as pg, phase3_terminal as fixture},
+    terminal_v24::{TerminalRequestInputV24, TerminalStoreV24},
+    test_support::{phase2_source28_postgres as pg, v24_terminal as fixture},
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
@@ -228,7 +228,6 @@ async fn batch_measurements(runtime: &DatabaseRuntime, rows: i64) -> Vec<Value> 
                 }],
             )
             .unwrap();
-            let plan = if usage { plan.with_usage() } else { plan };
             let plan = plan.test_pages(size, None).unwrap();
             for sample in 0..3 {
                 let measurement = DatabaseMeasurement::default();
@@ -264,7 +263,7 @@ async fn batch_measurements(runtime: &DatabaseRuntime, rows: i64) -> Vec<Value> 
     results
 }
 
-fn seed_input(n: i64, templates: &[TerminalRequestInputV23]) -> TerminalRequestInputV23 {
+fn seed_input(n: i64, templates: &[TerminalRequestInputV24]) -> TerminalRequestInputV24 {
     let template = &templates[(n % 100) as usize];
     let mut graph = template.terminal().input().clone();
     graph.artifacts.clear();
@@ -279,9 +278,9 @@ fn seed_input(n: i64, templates: &[TerminalRequestInputV23]) -> TerminalRequestI
     graph.record.received_at = at;
     graph.record.persisted_at = at + 10;
     graph.data.detail_json.upstream_request_sent_at = Some(at);
-    TerminalRequestInputV23::new(
-        cyder_domain::request_evidence::v23::TerminalRecordV23::try_new(graph).unwrap(),
-        template.usage().clone(),
+    TerminalRequestInputV24::new(
+        cyder_domain::request_evidence::v24::TerminalRecordV24::try_new(graph).unwrap(),
+        template.rated().clone(),
         template.pricing().cloned().map(Box::new),
         None,
     )
@@ -315,7 +314,7 @@ async fn benchmark(db: TestDatabase) {
                 graph.data.detail_json.upstream_request_sent_at = Some(graph.record.received_at);
                 let original = fixture::rated_input(
                     graph,
-                    original.usage().clone(),
+                    fixture::token_observations(&original),
                     original.pricing().cloned(),
                 );
                 assert_eq!(
@@ -323,7 +322,7 @@ async fn benchmark(db: TestDatabase) {
                     serde_json::to_value(original.terminal().input()).unwrap()
                 );
             }
-            TerminalStoreV23::persist(&db, value).await.unwrap();
+            TerminalStoreV24::persist(&db, value).await.unwrap();
         }
         previous = rows;
         println!("statistics benchmark seeded {rows}");

@@ -366,7 +366,7 @@ pub(super) async fn contract(
     // Missing object uses the same persisted manifest, with no source/evidence rewrite.
     let kind = cyder_domain::request_evidence::ArtifactKindV4::DownstreamRequest;
     let manifest =
-        cyder_database::request_artifact::v22::RequestArtifactRepositoryV22::get_record_context(
+        cyder_database::request_artifact::v24::RequestArtifactRepositoryV24::get_record_context(
             database,
             &request_id,
         )

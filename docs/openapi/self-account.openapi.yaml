@@ -1013,7 +1013,7 @@ components:
             - { type: "null" }
             - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
         summary: { $ref: "#/components/schemas/RecordSummary" }
-        record_format_version: { type: integer, enum: [22, 23] }
+        record_format_version: { type: integer, const: 24 }
         billing: { $ref: "#/components/schemas/SelfBilling" }
     RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
     RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
@@ -1023,7 +1023,7 @@ components:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V23 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V24 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }
@@ -1852,16 +1852,15 @@ components:
     SelfBilling:
       type: object
       additionalProperties: false
-      required: [request_charge, tool, usage, images, pricing]
+      required: [request_charge, tools, usage, images, pricing]
       properties:
         request_charge:
           anyOf:
             - { type: "null" }
             - { $ref: "#/components/schemas/SavedRequestCharge" }
-        tool:
-          anyOf:
-            - { type: "null" }
-            - { $ref: "#/components/schemas/SelfBillingOwner" }
+        tools:
+          type: array
+          items: { $ref: "#/components/schemas/SelfBillingTool" }
         usage:
           type: array
           items: { $ref: "#/components/schemas/SavedUsage" }
@@ -1872,6 +1871,18 @@ components:
           anyOf:
             - { type: "null" }
             - { $ref: "#/components/schemas/SelfWalletPricing" }
+
+    SelfBillingTool:
+      type: object
+      additionalProperties: false
+      required: [tool_ordinal, tool_kind, model_name, usage, images, pricing]
+      properties:
+        tool_ordinal: { type: integer, minimum: 0 }
+        tool_kind: { type: string, enum: [IMAGE_MODEL, ADVISOR_MODEL, SEARCH] }
+        model_name: { type: [string, 'null'] }
+        usage: { type: array, items: { $ref: "#/components/schemas/SavedUsage" } }
+        images: { type: array, items: { $ref: "#/components/schemas/SavedImage" } }
+        pricing: { anyOf: [{ type: "null" }, { $ref: "#/components/schemas/SelfWalletPricing" }] }
 
     SavedRequestCharge:
       type: object
@@ -2012,7 +2023,7 @@ components:
     SelfWalletPricing:
       type: object
       additionalProperties: false
-      required: [status, currency, subtotal_before_picos, subtotal_after_picos, adjustment_factor_ppm, issues, wallet_settlement_status, wallet_currency, wallet_amount_picos, fx]
+      required: [status, currency, subtotal_before_picos, subtotal_after_picos, usd_amount_picos, adjustment_factor_ppm, issues, wallet_settlement_status, wallet_currency, wallet_amount_picos, fx]
       properties:
         status: { $ref: "#/components/schemas/PricingStatus" }
         currency:
@@ -2023,10 +2034,8 @@ components:
           anyOf:
             - { type: "null" }
             - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
-        subtotal_after_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+        subtotal_after_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19, description: Saved owner P; never recomputed from unit prices or adjustment. }
+        usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19, description: Saved owner U. }
         adjustment_factor_ppm:
           anyOf:
             - { type: "null" }

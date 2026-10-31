@@ -127,8 +127,8 @@ let historicalPassword = null;
 try {
   await waitForHttp("/api/ready");
   const after = databaseSnapshot();
-  assert.equal(after.markers.length, 30);
-  for (const key of ["users", "keys", "wallets"]) assert.deepEqual(after[key], before[key], `${key} identities retained across 17→30`);
+  assert.equal(after.markers.length, 31);
+  for (const key of ["users", "keys", "wallets"]) assert.deepEqual(after[key], before[key], `${key} identities retained across 17→31`);
   for (const key of ["records", "usage"]) assert.deepEqual(after[key], [[0]], `${key} cleared at phase1/phase2 boundary`);
   assert.equal(after.managerCredential, false);
   assert.equal(after.admin.length, 1);
@@ -288,7 +288,7 @@ try {
   if (server.exitCode === null) throw new Error("first server did not drain before restart");
   server = startServer();
   await waitForHttp("/api/ready");
-  assert.deepEqual(databaseSnapshot(), beforeRestart, "30-step restart must not rewrite source graph");
+  assert.deepEqual(databaseSnapshot(), beforeRestart, "31-step restart must not rewrite source graph");
   assert.equal((await request("POST", "/api/auth/login/password", { username: "admin", password: adminPassword })).status, 200);
   assert.equal((await request("POST", "/api/auth/login/password", { username: "browseruser", password: newPassword })).status, 200);
   server.kill("SIGTERM");
@@ -310,7 +310,7 @@ try {
   const totpEnv = { ...childEnv, CYDER_CONFIG_PATH: totpConfigPath, CYDER_MANAGER_AUTH_BROWSER_ORIGIN: totpBase };
   server = startServer(totpEnv);
   await waitForHttp("/api/ready", 200, 60_000, totpBase);
-  assert.equal(databaseSnapshot(totpDbPath).markers.length, 30);
+  assert.equal(databaseSnapshot(totpDbPath).markers.length, 31);
   async function totpRequest(path, body) {
     const response = await fetch(`${totpBase}${path}`, { method: "POST", headers: { Origin: totpBase, "Sec-Fetch-Site": "same-origin", "X-Cyder-Auth": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const payload = await response.json();

@@ -31,7 +31,6 @@ use {
         RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
     },
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
-    cyder_domain::request_evidence::v23::RECORD_FORMAT_VERSION_V23,
     cyder_domain::request_evidence::{
         ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
         ArtifactKindV4, ArtifactStorageBackendV4, EvidenceGapReason, RequestRecordId,

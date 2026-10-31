@@ -7,7 +7,10 @@ use super::{
     selection::{JOINS, Scope, SourceSelection},
 };
 use crate::statistics::{StatisticsOperationsOrder, StatisticsOperationsQuery};
-use cyder_domain::statistics::operations::*;
+use cyder_domain::statistics::{
+    operations::*,
+    v24::{StatisticsGroupV24, StatisticsGroupingV24},
+};
 use diesel::{
     QueryableByName,
     sql_types::{BigInt, Nullable, Text},
@@ -24,6 +27,18 @@ pub(in crate::statistics) struct RankRow {
     #[diesel(sql_type=BigInt)]
     pub exceeded: i64,
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn exact_limb_bound_also_reserves_the_incoming_carry() {
+        let limit = i64::MAX as u128;
+        let safe_rows = limit / 65_536;
+        assert!(safe_rows * 65_535 + safe_rows <= limit);
+        let unsafe_rows = limit / 65_535;
+        assert!(unsafe_rows * 65_535 + unsafe_rows > limit);
+    }
+}
 pub(in crate::statistics) fn group(
     kind: &str,
     id: i64,
@@ -36,20 +51,126 @@ pub(in crate::statistics) fn group(
         _ => return Err(integrity("rank group identity")),
     })
 }
+pub(in crate::statistics) fn group_v24(
+    kind: &str,
+    id: i64,
+) -> Result<StatisticsGroupV24, PersistenceError> {
+    Ok(match (kind, id) {
+        ("PROVIDER", id) if id > 0 => StatisticsGroupV24::Provider(id),
+        ("PHYSICAL", id) if id > 0 => StatisticsGroupV24::Physical(id),
+        ("LOGICAL", id) if id > 0 => StatisticsGroupV24::Logical(id),
+        ("PHYSICAL_DIRECT", 0) => StatisticsGroupV24::PhysicalDirect,
+        ("UNKNOWN", 0) => StatisticsGroupV24::Unknown,
+        _ => return Err(integrity("V24 rank group identity")),
+    })
+}
+/// Raw owner rows feed the exact limb sum without first adding i64 values.
+/// In REQUEST every owner inherits the parent's group; COMPONENT owns its model.
+pub(super) fn membership(
+    grouping: StatisticsGroupingV24,
+    selection: OperationsSelection,
+    source: &SourceSelection,
+    from: &str,
+    primary: bool,
+    value: String,
+) -> String {
+    let model = if primary || selection.view == OperationsView::Request {
+        "r.model_id"
+    } else {
+        "tmv.model_id"
+    };
+    let (kind, id) = match grouping {
+        StatisticsGroupingV24::Provider => (
+            "CASE WHEN r.provider_id IS NULL THEN 'UNKNOWN' ELSE 'PROVIDER' END".into(),
+            "COALESCE(r.provider_id,0)".into(),
+        ),
+        StatisticsGroupingV24::Physical => (
+            format!("CASE WHEN {model} IS NULL THEN 'UNKNOWN' ELSE 'PHYSICAL' END"),
+            format!("COALESCE({model},0)"),
+        ),
+        StatisticsGroupingV24::Logical => (
+            format!(
+                "CASE WHEN r.logical_model_id IS NOT NULL THEN 'LOGICAL' WHEN {model} IS NOT NULL THEN 'PHYSICAL_DIRECT' ELSE 'UNKNOWN' END"
+            ),
+            "COALESCE(r.logical_model_id,0)".to_owned(),
+        ),
+    };
+    let predicate = if selection.view == OperationsView::Request {
+        "1=1"
+    } else if primary {
+        &source.primary
+    } else {
+        &source.tool
+    };
+    let join = if primary {
+        ""
+    } else {
+        "JOIN request_record_tool t ON t.request_record_id=r.record_id LEFT JOIN model_version tmv ON tmv.id=t.model_version_id"
+    };
+    format!(
+        "SELECT r.record_id,s.period,{kind} AS kind,{id} AS id,{} AS is_primary,{value} AS value {from} {join} WHERE {predicate}",
+        i32::from(primary)
+    )
+}
 pub(in crate::statistics) fn query(
     query: &StatisticsOperationsQuery,
-    postgres: bool,
+    _postgres: bool,
 ) -> Result<StatementPage, PersistenceError> {
-    let selection = query.plan.selection;
+    query_grouped(
+        query,
+        query.plan.selection.grouping.into(),
+        match query.order {
+            StatisticsOperationsOrder::Requests => FactRankMetricV24::Requests,
+            StatisticsOperationsOrder::OutputTokens => FactRankMetricV24::OutputTokens,
+            StatisticsOperationsOrder::Money => {
+                FactRankMetricV24::Money(query.plan.selection.money_metric)
+            }
+        },
+    )
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactRankMetricV24 {
+    Requests,
+    TotalTokens,
+    OutputTokens,
+    Money(OperationsMoneyMetric),
+}
+pub(in crate::statistics) fn query_grouped(
+    query: &StatisticsOperationsQuery,
+    grouping: StatisticsGroupingV24,
+    metric: FactRankMetricV24,
+) -> Result<StatementPage, PersistenceError> {
+    query_native(&FactRankQueryV24 {
+        selection: query.plan.selection,
+        current: query.plan.current,
+        previous: query.plan.previous,
+        page: query.page,
+        grouping,
+        metric,
+        descending: true,
+    })
+}
+pub(in crate::statistics) struct FactRankQueryV24 {
+    pub selection: OperationsSelection,
+    pub current: cyder_domain::statistics::StatisticsRange,
+    pub previous: Option<cyder_domain::statistics::StatisticsRange>,
+    pub page: crate::statistics::StatisticsOperationsPage,
+    pub grouping: StatisticsGroupingV24,
+    pub metric: FactRankMetricV24,
+    pub descending: bool,
+}
+pub(in crate::statistics) fn query_native(
+    query: &FactRankQueryV24,
+) -> Result<StatementPage, PersistenceError> {
+    let (selection, grouping, metric) = (query.selection, query.grouping, query.metric);
     let source = SourceSelection::new(selection)?;
-    let scope = source.scope;
-    let current = query.plan.current;
+    let current = query.current;
     let period = format!(
         "CASE WHEN r.received_at>={} AND r.received_at<{} THEN 0 ELSE 1 END",
         current.start_ms, current.end_ms
     );
     let ranges = std::iter::once(current)
-        .chain(query.plan.previous)
+        .chain(query.previous)
         .map(|r| {
             format!(
                 "(r.received_at>={} AND r.received_at<{})",
@@ -60,149 +181,81 @@ pub(in crate::statistics) fn query(
         .join(" OR ");
     let selected = format!(
         "SELECT r.record_id,{period} AS period FROM request_record r {JOINS} WHERE ({}) AND ({ranges})",
-        scope.predicate
+        source.scope.predicate
     );
     let from = format!(
         "FROM selected_requests s JOIN request_record r ON r.record_id=s.record_id {JOINS}"
     );
-    let detailed_output = selection.view == OperationsView::Component
-        && query.order == StatisticsOperationsOrder::OutputTokens;
-    let mut ctes = vec![format!("selected_requests AS ({selected})")];
-    if detailed_output {
-        // Output is one explicit quantity selection. The broad disclosed total
-        // wins over TEXT/IMAGE and DETAIL never becomes an additive quantity.
-        let scalar = |key: &str| {
-            if postgres {
-                format!("q.value->>'{key}'")
-            } else {
-                format!("json_extract(q.value,'$.{key}')")
+    let owner = |primary| {
+        let alias = if primary { "d" } else { "t" };
+        let value = match metric {
+            FactRankMetricV24::Requests => "CAST(0 AS BIGINT)".into(),
+            FactRankMetricV24::OutputTokens => {
+                format!("CASE WHEN ({alias}.usage_flags&16)<>0 THEN {alias}.output_tokens END")
             }
-        };
-        let quantity = scalar("quantity");
-        let modality = scalar("modality");
-        let source = scalar("source");
-        let purpose = scalar("purpose");
-        let predicate = format!(
-            "{}='TOKEN' AND {}='OUTPUT' AND COALESCE({},'')<>'DETAIL' AND {quantity} IS NOT NULL",
-            scalar("measure"),
-            scalar("direction"),
-            scalar("accounting_role")
-        );
-        let owners=[(1,"$.usage","d.billing_json::jsonb->'usage'"),(0,"$.tool.usage","d.billing_json::jsonb->'tool'->'usage'")].into_iter().map(|(primary,path,body)|{
-            let (join,ordinal)=if postgres {(format!("CROSS JOIN LATERAL jsonb_array_elements(COALESCE({body},'[]'::jsonb)) WITH ORDINALITY AS q(value,idx)"),"q.idx")}else{(format!("JOIN json_each(d.billing_json,'{path}') q"),"q.key")};
-            format!("SELECT r.record_id,{primary} AS is_primary,{modality} AS modality,CAST({quantity} AS BIGINT) AS quantity,CASE WHEN {source} IN ('PROVIDER_REPORTED','CONTRACT_GUARANTEED') THEN 1 ELSE 0 END AS reported,CASE WHEN {purpose}='PROVIDER_TOTAL' THEN 1 ELSE 0 END AS provider_total,{ordinal} AS ordinal {from} {join} WHERE {predicate}")
-        }).collect::<Vec<_>>().join(" UNION ALL ");
-        ctes.push(format!("output_observed AS ({owners})"));
-        ctes.push("output_ordered AS (SELECT *,ROW_NUMBER() OVER(PARTITION BY record_id,is_primary,modality ORDER BY reported DESC,provider_total DESC,ordinal) AS choice FROM output_observed)".into());
-        ctes.push("owner_output AS (SELECT record_id,is_primary,CAST(COALESCE(MAX(CASE WHEN modality='ALL' THEN quantity END),SUM(CASE WHEN modality IN ('TEXT','IMAGE') THEN quantity END)) AS BIGINT) AS quantity FROM output_ordered WHERE choice=1 GROUP BY record_id,is_primary)".into());
-    }
-    let membership = |primary: bool| {
-        let model = if primary {
-            "r.model_id"
-        } else {
-            "tmv.model_id"
-        };
-        let (kind, id) = match selection.grouping {
-            OperationsGrouping::Physical => (
-                format!("CASE WHEN {model} IS NULL THEN 'UNKNOWN' ELSE 'PHYSICAL' END"),
-                format!("COALESCE({model},0)"),
-            ),
-            OperationsGrouping::Logical => (
-                format!(
-                    "CASE WHEN r.logical_model_id IS NOT NULL THEN 'LOGICAL' WHEN {model} IS NOT NULL THEN 'PHYSICAL_DIRECT' ELSE 'UNKNOWN' END"
+            FactRankMetricV24::TotalTokens => {
+                format!("CASE WHEN ({alias}.usage_flags&4)<>0 THEN {alias}.token_lower_bound END")
+            }
+            FactRankMetricV24::Money(money_metric) => match money_metric {
+                OperationsMoneyMetric::Valuation => format!(
+                    "CASE WHEN {alias}.pricing_currency_code IS NOT NULL THEN {alias}.usd_amount_picos END"
                 ),
-                "COALESCE(r.logical_model_id,0)".into(),
-            ),
+                OperationsMoneyMetric::Cost => format!(
+                    "CASE WHEN ({alias}.accounting_flags&1)=0 THEN CAST(0 AS BIGINT) WHEN {alias}.pricing_currency_code IS NOT NULL THEN {alias}.usd_amount_picos END"
+                ),
+                OperationsMoneyMetric::WalletDebit => format!(
+                    "CASE WHEN {alias}.wallet_amount_picos>0 THEN {alias}.usd_amount_picos ELSE CAST(0 AS BIGINT) END"
+                ),
+            },
         };
-        let value = match query.order {
-            StatisticsOperationsOrder::Requests => "CAST(0 AS BIGINT)".into(),
-            StatisticsOperationsOrder::OutputTokens => {
-                if detailed_output {
-                    "ou.quantity".into()
-                } else {
-                    "d.known_output_tokens".into()
-                }
-            }
-            StatisticsOperationsOrder::Money => {
-                let (total, tool, status, excluded, unknown) = match selection.money_metric {
-                    OperationsMoneyMetric::Valuation => (
-                        "d.pricing_usd_amount_picos",
-                        "t.tool_pricing_usd_amount_picos",
-                        "t.primary_pricing_status",
-                        "NOT_BILLABLE",
-                        "'UNRATED','RATING_FAILED'",
-                    ),
-                    OperationsMoneyMetric::Cost => (
-                        "d.cost_usd_amount_picos",
-                        "t.tool_cost_usd_amount_picos",
-                        "t.primary_cost_status",
-                        "NOT_BILLABLE",
-                        "'UNRATED','RATING_FAILED'",
-                    ),
-                    OperationsMoneyMetric::WalletDebit => (
-                        "d.wallet_usd_amount_picos",
-                        "t.tool_wallet_usd_amount_picos",
-                        "t.primary_wallet_settlement_status",
-                        "NOT_REQUIRED",
-                        "'UNSETTLED'",
-                    ),
-                };
-                if selection.view == OperationsView::Request {
-                    total.into()
-                } else if !primary {
-                    tool.into()
-                } else {
-                    format!(
-                        "CASE WHEN t.request_record_id IS NULL THEN {total} WHEN {status}='{excluded}' THEN 0 WHEN {status} IN ({unknown}) THEN NULL ELSE {total}-COALESCE({tool},0) END"
-                    )
-                }
-            }
-        };
-        let output_join = if detailed_output {
-            format!(
-                "LEFT JOIN owner_output ou ON ou.record_id=r.record_id AND ou.is_primary={}",
-                i32::from(primary)
-            )
+        let value = if primary {
+            value
+                .replace("d.usage_flags", "d.primary_usage_flags")
+                .replace("d.output_tokens", "d.primary_output_tokens")
+                .replace("d.token_lower_bound", "d.primary_token_lower_bound")
+                .replace("d.pricing_currency_code", "d.primary_pricing_currency_code")
+                .replace("d.usd_amount_picos", "d.primary_usd_amount_picos")
+                .replace("d.wallet_amount_picos", "d.primary_wallet_amount_picos")
         } else {
-            String::new()
+            value
         };
-        let predicate = if selection.view == OperationsView::Request {
-            "1=1"
-        } else if primary {
-            &source.primary
-        } else {
-            &source.tool
-        };
-        format!(
-            "SELECT r.record_id,s.period,{kind} AS kind,{id} AS id,{} AS is_primary,{value} AS value {from} {output_join} WHERE {predicate}",
-            i32::from(primary)
-        )
+        membership(grouping, selection, &source, &from, primary, value)
     };
-    let raw = if selection.view == OperationsView::Request {
-        membership(true)
-    } else {
-        format!("{} UNION ALL {}", membership(true), membership(false))
-    };
-    ctes.push(format!("raw AS ({raw})"));
-    Ok(exact_page(
-        ctes,
-        scope,
-        query.order == StatisticsOperationsOrder::Requests,
+    let raw = format!("{} UNION ALL {}", owner(true), owner(false));
+    Ok(exact_page_ordered(
+        vec![
+            format!("selected_requests AS ({selected})"),
+            format!("raw AS ({raw})"),
+        ],
+        source.scope,
+        metric == FactRankMetricV24::Requests,
         query.page.limit,
         query.page.offset,
+        query.descending,
     ))
 }
 
 /// Both rank owners supply one raw membership relation, then share integer
 /// limb accumulation, stable ties, unknown ordering and post-rank pagination.
 pub(super) fn exact_page(
-    mut ctes: Vec<String>,
+    ctes: Vec<String>,
     scope: Scope,
     by_requests: bool,
     limit: i64,
     offset: i64,
 ) -> StatementPage {
-    const SAFE_ROWS: i64 = i64::MAX / 65_535;
+    exact_page_ordered(ctes, scope, by_requests, limit, offset, true)
+}
+fn exact_page_ordered(
+    mut ctes: Vec<String>,
+    scope: Scope,
+    by_requests: bool,
+    limit: i64,
+    offset: i64,
+    descending: bool,
+) -> StatementPage {
+    // Reserve the incoming carry as well as each 16-bit limb's raw sum.
+    const SAFE_ROWS: i64 = i64::MAX / 65_536;
     ctes.push("counts AS (SELECT kind,id,CAST(COUNT(*) AS BIGINT) AS n,CAST(COUNT(CASE WHEN period=0 THEN 1 END) AS BIGINT) AS current_n,CAST(COUNT(DISTINCT CASE WHEN period=0 AND is_primary=1 THEN record_id END) AS BIGINT) AS requests,MAX(CASE WHEN period=0 AND value IS NOT NULL THEN 1 ELSE 0 END) AS known FROM raw GROUP BY kind,id)".into());
     let sums=(0..8).map(|i|if by_requests {
         if i<4 {format!("((c.requests >> {}) & 65535) AS p{i}",16*i)}else{format!("CAST(0 AS BIGINT) AS p{i}")}
@@ -240,9 +293,10 @@ pub(super) fn exact_page(
             limb - 1
         ));
     }
+    let direction = if descending { "DESC" } else { "ASC" };
     let order = (0..8)
         .rev()
-        .map(|i| format!("p{i} DESC"))
+        .map(|i| format!("p{i} {direction}"))
         .collect::<Vec<_>>()
         .join(",");
     ctes.push(format!("paged AS (SELECT kind,id,ROW_NUMBER() OVER(ORDER BY has_known DESC,{order},kind,id) AS ordinal FROM n7 ORDER BY has_known DESC,{order},kind,id LIMIT {} OFFSET {})",limit,offset));
@@ -261,6 +315,42 @@ pub(super) fn exact_page(
 
 #[cfg(any(test, feature = "test-support"))]
 impl crate::statistics::StatisticsRepository {
+    pub async fn operations_v24_fact_rank_probe(
+        database: &crate::runtime::DatabaseRuntime,
+        query: StatisticsOperationsQuery,
+        grouping: StatisticsGroupingV24,
+        metric: FactRankMetricV24,
+    ) -> Result<(i64, Vec<StatisticsGroupV24>), PersistenceError> {
+        use crate::runtime::{DatabaseWorkload, db_execute as async_db_execute};
+        query.validate()?;
+        let page = query_grouped(&query, grouping, metric)?;
+        database
+            .run_db(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        let rows = diesel_async::RunQueryDsl::load::<RankRow>(
+                            super::scan::bind(page),
+                            &mut **conn,
+                        )
+                        .await?;
+                        let total = rows.first().map_or(0, |row| row.total);
+                        let mut groups = Vec::new();
+                        for row in rows {
+                            if row.exceeded != 0 {
+                                return Err(integrity("V24 exact rank overflow"));
+                            }
+                            match (row.kind, row.id) {
+                                (Some(kind), Some(id)) => groups.push(group_v24(&kind, id)?),
+                                (None, None) => (),
+                                _ => return Err(integrity("V24 partial rank identity")),
+                            }
+                        }
+                        Ok((total, groups))
+                    })
+                })
+            })
+            .await
+    }
     pub async fn operations_fact_rank_probe(
         database: &crate::runtime::DatabaseRuntime,
         query: StatisticsOperationsQuery,

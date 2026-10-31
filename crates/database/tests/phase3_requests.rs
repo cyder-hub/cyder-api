@@ -1,9 +1,9 @@
-//! Current30 V23 request graphs, real financial atomicity and cross-format replay.
+//! Current31 V24 request graphs, financial atomicity and migrated historical retries.
 use cyder_database::{
     TestDatabase,
     credit_account::v2::WalletRepositoryV2 as Wallets,
-    terminal_v23::*,
-    test_support::{phase3_terminal as fixture, phase3_terminal_read::load_terminal, source29},
+    terminal_v24::*,
+    test_support::{source29, v24_terminal as fixture, v24_terminal_read::load_terminal},
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
@@ -11,8 +11,8 @@ use cyder_domain::{
         TransformPhase, TransformReasonCode, TransformSemanticUnit,
         v22::{FactIdV22, WalletSettlementStatusV22},
         v23::*,
+        v24::*,
     },
-    usage::v22::NormalizedRequestUsageV22,
 };
 use diesel::{
     Connection, QueryableByName, RunQueryDsl,
@@ -60,9 +60,9 @@ fn bodies(db: &TestDatabase) -> Bodies {
             .unwrap()
     }
 }
-fn diagnostic() -> DiagnosticV23 {
-    DiagnosticV23 {
-        request: DiagnosticSideV23 {
+fn diagnostic() -> DiagnosticV24 {
+    DiagnosticV24 {
+        request: DiagnosticSideV24 {
             events: vec![TransformEventV23 {
                 phase: TransformPhase::RequestEncode,
                 semantic_object: TransformSemanticUnit::RequestEnvelope,
@@ -77,15 +77,15 @@ fn diagnostic() -> DiagnosticV23 {
             }],
             unavailable_reason: None,
         },
-        response: DiagnosticSideV23 {
+        response: DiagnosticSideV24 {
             events: vec![],
-            unavailable_reason: Some(DiagnosticUnavailableReasonV23::ObservationFailed),
+            unavailable_reason: Some(DiagnosticUnavailableReasonV24::ObservationFailed),
         },
     }
 }
-fn with_observations(id: i64) -> TerminalRequestInputV23 {
-    fixture::extend_calculator_fixture(
-        cyder_database::test_support::phase2_terminal::input_with_tool(id),
+fn with_observations(id: i64) -> TerminalRequestInputV24 {
+    fixture::extend_observations(
+        fixture::input_with_tool(id),
         RequestSourceV23::AdminDiagnostic,
         TransformStatusV23::Converted,
         TransformStatusV23::Lossy,
@@ -122,31 +122,31 @@ async fn atomic(db: TestDatabase) {
     input.verify_first_write().unwrap();
     let original = Wallets::get(&db, 7).await.unwrap();
     for fault in [
-        TerminalWriteFaultV23::AfterRoot,
-        TerminalWriteFaultV23::AfterData,
-        TerminalWriteFaultV23::AfterTool,
-        TerminalWriteFaultV23::AfterArtifacts,
-        TerminalWriteFaultV23::AfterAuxiliary,
-        TerminalWriteFaultV23::AfterWallet,
-        TerminalWriteFaultV23::AfterLedger,
+        TerminalWriteFaultV24::AfterRoot,
+        TerminalWriteFaultV24::AfterData,
+        TerminalWriteFaultV24::AfterTool,
+        TerminalWriteFaultV24::AfterArtifacts,
+        TerminalWriteFaultV24::AfterAuxiliary,
+        TerminalWriteFaultV24::AfterWallet,
+        TerminalWriteFaultV24::AfterLedger,
     ] {
         assert!(
             matches!(
-                TerminalStoreV23::persist_with_test_control(
+                TerminalStoreV24::persist_with_test_control(
                     &db,
                     input.clone(),
-                    TerminalWriteControlV23::with_fault(fault)
+                    TerminalWriteControlV24::with_fault(fault)
                 )
                 .await,
-                Err(TerminalStoreV23Error::InjectedFailure)
+                Err(TerminalStoreV24Error::InjectedFailure)
             ),
             "{fault:?}"
         );
         assert_empty_graph(&db);
         assert_eq!(Wallets::get(&db, 7).await.unwrap(), original);
     }
-    let TerminalPersistOutcomeV23::Inserted(commit) =
-        TerminalStoreV23::persist(&db, input.clone()).await.unwrap()
+    let TerminalPersistOutcomeV24::Inserted(commit) =
+        TerminalStoreV24::persist(&db, input.clone()).await.unwrap()
     else {
         panic!("first native V23 insert")
     };
@@ -160,7 +160,7 @@ async fn atomic(db: TestDatabase) {
         loaded.input().record.upstream_request_sent_after_ms,
         Some(0)
     );
-    assert_eq!(loaded.input().data.record_format_version, 23);
+    assert_eq!(loaded.input().data.record_format_version, 24);
     assert_eq!(loaded.input().data.diagnostic_json, Some(diagnostic()));
     assert_eq!(commit.persisted_at, 110);
     let wallet = commit.wallet.unwrap();
@@ -190,9 +190,9 @@ async fn atomic(db: TestDatabase) {
     retry.record.requested_model_name = Some("different retry body".into());
     retry.record.request_source = RequestSourceV23::Standard;
     retry.data.diagnostic_json = None;
-    let retry = TerminalRequestInputV23::new(
-        TerminalRecordV23::try_new(retry).unwrap(),
-        NormalizedRequestUsageV22::default(),
+    let retry = TerminalRequestInputV24::new(
+        TerminalRecordV24::try_new(retry).unwrap(),
+        input.rated().clone(),
         None,
         None,
     );
@@ -201,8 +201,8 @@ async fn atomic(db: TestDatabase) {
         "a replay must be found before current recalculation"
     );
     assert!(matches!(
-        TerminalStoreV23::persist(&db, retry).await.unwrap(),
-        TerminalPersistOutcomeV23::Existing(_)
+        TerminalStoreV24::persist(&db, retry).await.unwrap(),
+        TerminalPersistOutcomeV24::Existing(_)
     ));
     assert_eq!(Wallets::get(&db, 7).await.unwrap(), wallet);
     assert_eq!(
@@ -238,7 +238,7 @@ async fn real_ledger_failure(db: TestDatabase) {
     } else {
         "CREATE TRIGGER phase3_debit_fail BEFORE INSERT ON credit_transaction WHEN NEW.kind='COST_DEBIT' BEGIN SELECT RAISE(ABORT,'synthetic ledger failure'); END;"
     }).await.unwrap();
-    let error = TerminalStoreV23::persist(
+    let error = TerminalStoreV24::persist(
         &db,
         fixture::input(9001, AccountingMode::WalletAndCost, None),
     )
@@ -257,7 +257,7 @@ async fn real_ledger_failure(db: TestDatabase) {
     })
     .await
     .unwrap();
-    TerminalStoreV23::persist(
+    TerminalStoreV24::persist(
         &db,
         fixture::input(9001, AccountingMode::WalletAndCost, None),
     )
@@ -271,13 +271,13 @@ async fn replay_and_identity(db: TestDatabase) {
     fixture::seed(&db, AccountingMode::WalletOnly, true).await;
     let input = fixture::input(9001, AccountingMode::WalletOnly, None);
     assert!(matches!(
-        TerminalStoreV23::persist_with_test_control(
+        TerminalStoreV24::persist_with_test_control(
             &db,
             input.clone(),
-            TerminalWriteControlV23::with_fault(TerminalWriteFaultV23::LostReplyAfterCommit)
+            TerminalWriteControlV24::with_fault(TerminalWriteFaultV24::LostReplyAfterCommit)
         )
         .await,
-        Err(TerminalStoreV23Error::Persistence(
+        Err(TerminalStoreV24Error::Persistence(
             cyder_database::error::PersistenceError::ResultChannelClosed
         ))
     ));
@@ -286,13 +286,13 @@ async fn replay_and_identity(db: TestDatabase) {
         let db = db.runtime();
         let input = input.clone();
         tasks.push(tokio::spawn(async move {
-            TerminalStoreV23::persist(&db, input).await.unwrap()
+            TerminalStoreV24::persist(&db, input).await.unwrap()
         }));
     }
     for task in tasks {
         assert!(matches!(
             task.await.unwrap(),
-            TerminalPersistOutcomeV23::Existing(_)
+            TerminalPersistOutcomeV24::Existing(_)
         ));
     }
     let wallet = Wallets::get(&db, 7).await.unwrap();
@@ -313,14 +313,14 @@ async fn replay_and_identity(db: TestDatabase) {
     for _ in 0..8 {
         let db = db.runtime();
         first_submissions.push(tokio::spawn(async move {
-            TerminalStoreV23::persist(&db, fixture::input(9002, AccountingMode::WalletOnly, None))
+            TerminalStoreV24::persist(&db, fixture::input(9002, AccountingMode::WalletOnly, None))
                 .await
                 .unwrap()
         }));
     }
     let mut inserted = 0;
     for task in first_submissions {
-        if matches!(task.await.unwrap(), TerminalPersistOutcomeV23::Inserted(_)) {
+        if matches!(task.await.unwrap(), TerminalPersistOutcomeV24::Inserted(_)) {
             inserted += 1;
         }
     }
@@ -359,17 +359,17 @@ async fn replay_and_identity(db: TestDatabase) {
         if different_owner {
             changed.record.api_key_credential_id = FactIdV22::try_new(999).unwrap();
         }
-        let input = TerminalRequestInputV23::new(
-            TerminalRecordV23::try_new(changed).unwrap(),
-            NormalizedRequestUsageV22::default(),
+        let input = TerminalRequestInputV24::new(
+            TerminalRecordV24::try_new(changed).unwrap(),
+            input.rated().clone(),
             None,
             None,
         );
-        let error = TerminalStoreV23::persist(&db, input).await.unwrap_err();
+        let error = TerminalStoreV24::persist(&db, input).await.unwrap_err();
         if different_owner {
-            assert!(matches!(error, TerminalStoreV23Error::OwnerMismatch));
+            assert!(matches!(error, TerminalStoreV24Error::OwnerMismatch));
         } else {
-            assert!(matches!(error, TerminalStoreV23Error::IdempotencyConflict));
+            assert!(matches!(error, TerminalStoreV24Error::IdempotencyConflict));
         }
     }
     assert_eq!(Wallets::get(&db, 7).await.unwrap(), wallet);
@@ -382,16 +382,16 @@ async fn owned_and_references(db: TestDatabase) {
     let missing = fixture::input(9001, AccountingMode::WalletAndCost, Some((999, 800_000)));
     missing.verify_first_write().unwrap();
     assert!(matches!(
-        TerminalStoreV23::persist(&db, missing).await,
-        Err(TerminalStoreV23Error::HistoricalReference("adjustment"))
+        TerminalStoreV24::persist(&db, missing).await,
+        Err(TerminalStoreV24Error::HistoricalReference("adjustment"))
     ));
     assert_empty_graph(&db);
     assert_eq!(Wallets::get(&db, 7).await.unwrap(), before);
-    let gate = TerminalWriteBarrierV23::default();
-    let control = TerminalWriteControlV23::with_barrier(gate.clone());
+    let gate = TerminalWriteBarrierV24::default();
+    let control = TerminalWriteControlV24::with_barrier(gate.clone());
     let runtime = db.runtime();
     let task = tokio::spawn(async move {
-        TerminalStoreV23::persist_with_test_control(
+        TerminalStoreV24::persist_with_test_control(
             &runtime,
             fixture::input(9001, AccountingMode::WalletAndCost, None),
             control,
@@ -432,8 +432,8 @@ async fn owned_and_references(db: TestDatabase) {
 async fn mode(db: TestDatabase, mode: AccountingMode) {
     fixture::seed(&db, mode, mode.requires_wallet()).await;
     let input = fixture::input(9001, mode, None);
-    let result = TerminalStoreV23::persist(&db, input.clone()).await.unwrap();
-    let TerminalPersistOutcomeV23::Inserted(commit) = result else {
+    let result = TerminalStoreV24::persist(&db, input.clone()).await.unwrap();
+    let TerminalPersistOutcomeV24::Inserted(commit) = result else {
         panic!("initial graph")
     };
     assert_eq!(
@@ -445,7 +445,11 @@ async fn mode(db: TestDatabase, mode: AccountingMode) {
     } else {
         assert!(commit.wallet.is_none());
         assert_eq!(
-            input.terminal().input().data.wallet_settlement_status,
+            input
+                .terminal()
+                .input()
+                .data
+                .primary_wallet_settlement_status,
             WalletSettlementStatusV22::NotRequired
         );
         assert_eq!(
@@ -472,12 +476,12 @@ async fn valuation_only(db: TestDatabase) {
     mode(db, AccountingMode::ValuationOnly).await;
 }
 
-async fn legacy_replay(db: TestDatabase) {
+async fn legacy_replay(db: TestDatabase, statistics: bool) {
     use cyder_database::{
         terminal_v22 as old,
         test_support::{phase2_terminal, phase3_preparation as migration},
     };
-    fixture::seed(&db, AccountingMode::WalletOnly, true).await;
+    phase2_terminal::seed(&db, AccountingMode::WalletOnly, true).await;
     let original = phase2_terminal::input(9001, AccountingMode::WalletOnly, None);
     let mut graph = original.terminal().input().clone();
     graph.data.detail_json.selection_reason =
@@ -510,86 +514,56 @@ async fn legacy_replay(db: TestDatabase) {
         )
         .unwrap();
     }
-    let v23 = fixture::extend_calculator_fixture(
-        original,
-        RequestSourceV23::AdminDiagnostic,
-        TransformStatusV23::Unknown,
-        TransformStatusV23::Unknown,
-        None,
-    );
-    let retry = TerminalRequestInputV23::new(
-        v23.terminal().clone(),
-        NormalizedRequestUsageV22::default(),
-        None,
-        None,
-    );
+    if db.database_url().starts_with("postgres") {
+        cyder_database::test_support::v24_migration::migrate_postgres(
+            &mut diesel::PgConnection::establish(db.database_url()).unwrap(),
+            1_800_000_000_001,
+            cyder_database::test_support::v24_migration::FailurePoint::None,
+        )
+        .unwrap();
+    } else {
+        cyder_database::test_support::v24_migration::migrate_sqlite(
+            &mut diesel::SqliteConnection::establish(db.database_url()).unwrap(),
+            1_800_000_000_001,
+            cyder_database::test_support::v24_migration::FailurePoint::None,
+        )
+        .unwrap();
+    }
+    let input = fixture::input(9001, AccountingMode::WalletOnly, None);
+    let retry =
+        TerminalRequestInputV24::new(input.terminal().clone(), input.rated().clone(), None, None);
     assert!(retry.verify_first_write().is_err());
     assert!(matches!(
-        TerminalStoreV23::persist(&db, retry).await.unwrap(),
-        TerminalPersistOutcomeV23::Existing(_)
+        TerminalStoreV24::persist(&db, retry).await.unwrap(),
+        TerminalPersistOutcomeV24::Existing(_)
     ));
     assert_eq!(Wallets::get(&db, 7).await.unwrap(), wallet);
-    assert_eq!(bodies(&db), before);
-    use cyder_database::query_v2::v22::RequestQueryRepositoryV22 as Query;
+    let migrated = bodies(&db);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&migrated.detail_json).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&before.detail_json).unwrap()
+    );
+    use cyder_database::query_v2::v24::RequestQueryRepositoryV24 as Query;
     let saved = Query::get_request(
         &db,
-        v23.terminal().input().record.request_id.as_str().to_owned(),
+        input
+            .terminal()
+            .input()
+            .record
+            .request_id
+            .as_str()
+            .to_owned(),
     )
     .await
     .unwrap();
-    assert_eq!(saved.data.record_format_version, 22);
+    assert_eq!(saved.data.record_format_version, 24);
     assert_eq!(saved.record.request_source, "STANDARD");
     assert_eq!(saved.data.request_transform_status, "UNKNOWN");
     assert_eq!(saved.data.response_transform_status, "UNKNOWN");
-    // Retained V22 also passes the narrower Current30 statistics reader.
-    {
-        use cyder_database::statistics::{
-            StatisticsOperationsOrder, StatisticsOperationsPage, StatisticsOperationsQuery,
-            StatisticsRepository,
-        };
-        use cyder_domain::statistics::{
-            StatisticsRange, StatisticsTimezone, comparison::OperationsComparisonPlan,
-            operations::*,
-        };
-        let snapshot = StatisticsRepository::operations_facts_snapshot(
-            &db,
-            StatisticsOperationsQuery {
-                plan: OperationsComparisonPlan::for_custom(
-                    StatisticsRange {
-                        start_ms: 0,
-                        end_ms: 1000,
-                    },
-                    StatisticsTimezone::parse("UTC").unwrap(),
-                    1000,
-                    OperationsSelection {
-                        view: OperationsView::Request,
-                        grouping: OperationsGrouping::Physical,
-                        money_metric: OperationsMoneyMetric::WalletDebit,
-                        filters: OperationsFilters::default(),
-                    },
-                )
-                .unwrap(),
-                page: StatisticsOperationsPage {
-                    limit: 5,
-                    offset: 0,
-                },
-                order: StatisticsOperationsOrder::Requests,
-                include_usage_details: true,
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(snapshot.current.totals.totals.requests.total().unwrap(), 1);
-        assert_eq!(
-            snapshot.current.totals.totals.wallet_usd.known_usd_picos,
-            10
-        );
-        assert_eq!(snapshot.lifetime.request_count, 1);
-    }
     let historical = Query::get_diagnostics(&db, saved.record.request_id.clone())
         .await
         .unwrap();
-    assert_eq!(historical.record_format_version, 22);
+    assert_eq!(historical.record_format_version, 24);
     assert_eq!(historical.request_source, RequestSourceV23::Standard);
     assert_eq!(
         historical.request_transform_status,
@@ -601,11 +575,11 @@ async fn legacy_replay(db: TestDatabase) {
     );
     assert_eq!(
         historical.transform.request.availability,
-        cyder_database::query_v2::v22::DiagnosticAvailability::HistoricalNotCollected
+        cyder_database::query_v2::v24::DiagnosticAvailability::HistoricalNotCollected
     );
     assert_eq!(
         historical.transform.response.availability,
-        cyder_database::query_v2::v22::DiagnosticAvailability::HistoricalNotCollected
+        cyder_database::query_v2::v24::DiagnosticAvailability::HistoricalNotCollected
     );
     assert_eq!(
         serde_json::to_value(&historical.detail).unwrap(),
@@ -618,11 +592,11 @@ async fn legacy_replay(db: TestDatabase) {
             .is_none()
     );
 
-    use cyder_database::query_v2::v22::RequestFiltersV22;
+    use cyder_database::query_v2::v24::RequestFiltersV24;
     for (source, total) in [("STANDARD", 1), ("ADMIN_DIAGNOSTIC", 0)] {
         let page = Query::list_numbered(
             &db,
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 request_source: Some(source.into()),
                 request_transform_status: Some("UNKNOWN".into()),
                 response_transform_status: Some("UNKNOWN".into()),
@@ -641,13 +615,13 @@ async fn legacy_replay(db: TestDatabase) {
     }
 
     let artifact_context =
-        cyder_database::request_artifact::v22::RequestArtifactRepositoryV22::get_record_context(
+        cyder_database::request_artifact::v24::RequestArtifactRepositoryV24::get_record_context(
             &db,
             &saved.record.request_id,
         )
         .await
         .unwrap();
-    assert_eq!(artifact_context.record_format_version, 22);
+    assert_eq!(artifact_context.record_format_version, 24);
     let detail = Query::get_detail(&db, saved.record.request_id)
         .await
         .unwrap();
@@ -657,7 +631,7 @@ async fn legacy_replay(db: TestDatabase) {
     );
     assert_eq!(
         serde_json::to_value(&detail.billing).unwrap(),
-        serde_json::from_str::<serde_json::Value>(&before.billing_json).unwrap()
+        serde_json::from_str::<serde_json::Value>(&migrated.billing_json).unwrap()
     );
     assert_eq!(
         detail.detail.selection_reason,
@@ -668,7 +642,7 @@ async fn legacy_replay(db: TestDatabase) {
             &db,
             "SELECT record_format_version AS value FROM request_record_data WHERE request_record_id=9001"
         ),
-        22
+        24
     );
     assert_eq!(
         scalar(
@@ -684,11 +658,58 @@ async fn legacy_replay(db: TestDatabase) {
         ),
         1
     );
+    if statistics {
+        // Task 6 also validates migrated V24 through the statistics reader.
+        {
+            use cyder_database::statistics::{
+                StatisticsOperationsOrder, StatisticsOperationsPage, StatisticsOperationsQuery,
+                StatisticsRepository,
+            };
+            use cyder_domain::statistics::{
+                StatisticsRange, StatisticsTimezone, comparison::OperationsComparisonPlan,
+                operations::*,
+            };
+            let snapshot = StatisticsRepository::operations_facts_snapshot(
+                &db,
+                StatisticsOperationsQuery {
+                    plan: OperationsComparisonPlan::for_custom(
+                        StatisticsRange {
+                            start_ms: 0,
+                            end_ms: 1000,
+                        },
+                        StatisticsTimezone::parse("UTC").unwrap(),
+                        1000,
+                        OperationsSelection {
+                            view: OperationsView::Request,
+                            grouping: OperationsGrouping::Physical,
+                            money_metric: OperationsMoneyMetric::WalletDebit,
+                            filters: OperationsFilters::default(),
+                        },
+                    )
+                    .unwrap(),
+                    page: StatisticsOperationsPage {
+                        limit: 5,
+                        offset: 0,
+                    },
+                    order: StatisticsOperationsOrder::Requests,
+                    include_usage_details: true,
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(snapshot.current.totals.totals.requests.total().unwrap(), 1);
+            assert_eq!(
+                snapshot.current.totals.totals.wallet_usd.known_usd_picos,
+                10
+            );
+            assert_eq!(snapshot.lifetime.request_count, 1);
+        }
+    }
     db.runtime().close_and_drain().await;
 }
 
 async fn base_reads(db: TestDatabase) {
-    use cyder_database::query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22 as Query};
+    use cyder_database::query_v2::v24::{RequestFiltersV24, RequestQueryRepositoryV24 as Query};
     fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
     fixture::seed_tool(&db).await;
     let diagnostic = with_observations(9001);
@@ -699,10 +720,10 @@ async fn base_reads(db: TestDatabase) {
         .request_id
         .as_str()
         .to_owned();
-    TerminalStoreV23::persist(&db, diagnostic.clone())
+    TerminalStoreV24::persist(&db, diagnostic.clone())
         .await
         .unwrap();
-    TerminalStoreV23::persist(
+    TerminalStoreV24::persist(
         &db,
         fixture::input(9002, AccountingMode::WalletAndCost, None),
     )
@@ -711,7 +732,7 @@ async fn base_reads(db: TestDatabase) {
     let summary = Query::get_request(&db, request_id.clone()).await.unwrap();
     assert_eq!(summary.record.request_source, "ADMIN_DIAGNOSTIC");
     assert_eq!(summary.record.upstream_request_sent_after_ms, Some(0));
-    assert_eq!(summary.data.record_format_version, 23);
+    assert_eq!(summary.data.record_format_version, 24);
     assert_eq!(summary.data.request_transform_status, "CONVERTED");
     assert_eq!(summary.data.response_transform_status, "LOSSY");
     let json = serde_json::to_value(&summary).unwrap();
@@ -721,13 +742,13 @@ async fn base_reads(db: TestDatabase) {
     assert!(json.get("diagnostic_template_version").is_none());
     assert!(json.get("diagnostic_step_ordinal").is_none());
     let artifact_context =
-        cyder_database::request_artifact::v22::RequestArtifactRepositoryV22::get_record_context(
+        cyder_database::request_artifact::v24::RequestArtifactRepositoryV24::get_record_context(
             &db,
             &request_id,
         )
         .await
         .unwrap();
-    assert_eq!(artifact_context.record_format_version, 23);
+    assert_eq!(artifact_context.record_format_version, 24);
     assert_eq!(
         artifact_context.artifacts.len(),
         diagnostic.terminal().input().artifacts.len()
@@ -741,7 +762,7 @@ async fn base_reads(db: TestDatabase) {
         detail.billing,
         diagnostic.terminal().input().data.billing_json
     );
-    assert!(detail.history.primary.is_some() && detail.history.tool.is_some());
+    assert!(detail.history.primary.is_some() && detail.history.tools[0].owner.is_some());
     assert!(
         Query::get_user_request(&db, 7, request_id.clone())
             .await
@@ -775,7 +796,7 @@ async fn base_reads(db: TestDatabase) {
     for (source, expected_id) in [("STANDARD", 9002), ("ADMIN_DIAGNOSTIC", 9001)] {
         let page = Query::list_numbered(
             &db,
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 request_source: Some(source.into()),
                 user_id: Some(7),
                 ..Default::default()
@@ -797,7 +818,7 @@ async fn base_reads(db: TestDatabase) {
     assert!(
         Query::list_numbered(
             &db,
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 request_source: Some("ARBITRARY".into()),
                 ..Default::default()
             },
@@ -869,13 +890,17 @@ paired!(
 );
 #[tokio::test]
 async fn sqlite_saved_v22_replay_after_real_30_upgrade_preserves_bytes_and_debit() {
-    legacy_replay(source29::empty_sqlite("phase3-replay22.sqlite").await).await;
+    legacy_replay(
+        source29::empty_sqlite("phase3-replay22.sqlite").await,
+        false,
+    )
+    .await;
 }
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 phase3 database"]
 async fn postgres_saved_v22_replay_after_real_30_upgrade_preserves_bytes_and_debit() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("owned phase3 PG17 URL");
-    legacy_replay(source29::postgres::empty(&url).await).await;
+    legacy_replay(source29::postgres::empty(&url).await, false).await;
 }
 
 paired!(
@@ -886,7 +911,7 @@ paired!(
 
 async fn side_filters(db: TestDatabase) {
     use TransformStatusV23 as S;
-    use cyder_database::query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22 as Query};
+    use cyder_database::query_v2::v24::{RequestFiltersV24, RequestQueryRepositoryV24 as Query};
     use cyder_domain::enums::{
         ActualResponseMode, RequestRecordStatus, ResponseVisibility, UpstreamOutcome,
     };
@@ -940,14 +965,14 @@ async fn side_filters(db: TestDatabase) {
                     graph.data.detail_json.terminal_stage =
                         cyder_domain::request_evidence::v22::TerminalStageV22::Transform;
                 }
-                TerminalRequestInputV23::new(
-                    TerminalRecordV23::try_new(graph).unwrap(),
-                    input.usage().clone(),
+                TerminalRequestInputV24::new(
+                    TerminalRecordV24::try_new(graph).unwrap(),
+                    input.rated().clone(),
                     input.pricing().cloned().map(Box::new),
                     None,
                 )
             };
-            TerminalStoreV23::persist(&db, input).await.unwrap();
+            TerminalStoreV24::persist(&db, input).await.unwrap();
             expected.push((id, source, request, response));
         }
     }
@@ -972,7 +997,7 @@ async fn side_filters(db: TestDatabase) {
                     })
                     .map(|(id, ..)| *id)
                     .collect::<Vec<_>>();
-                let filters = RequestFiltersV22 {
+                let filters = RequestFiltersV24 {
                     user_id: Some(7),
                     request_source: source.map(|v| v.as_str().into()),
                     request_transform_status: request.map(|v| v.as_str().into()),
@@ -1018,7 +1043,7 @@ async fn side_filters(db: TestDatabase) {
                         result
                             .items
                             .iter()
-                            .all(|v| v.data.record_format_version == 23)
+                            .all(|v| v.data.record_format_version == 24)
                     );
                 }
             }
@@ -1026,7 +1051,7 @@ async fn side_filters(db: TestDatabase) {
     }
     for invalid in ["", "ARBITRARY", "LOSSY' OR 1=1 --"] {
         for request in [true, false] {
-            let filters = RequestFiltersV22 {
+            let filters = RequestFiltersV24 {
                 request_transform_status: request.then(|| invalid.to_owned()),
                 response_transform_status: (!request).then(|| invalid.to_owned()),
                 ..Default::default()
@@ -1059,22 +1084,22 @@ async fn corrupt_diagnostic_fixture_cell(db: &TestDatabase, field: &str, payload
     assert!(matches!(field, "billing_json" | "diagnostic_json"));
     let (drop, restore) = if db.database_url().starts_with("postgres") {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable ON request_record_data",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
+            "DROP TRIGGER trg_v24_request_record_data_immutable ON request_record_data",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
         )
     } else {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable_update",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
+            "DROP TRIGGER trg_v24_request_record_data_immutable_update",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
         )
     };
     db.execute_transactional_fixture_batch(format!("{drop}; UPDATE request_record_data SET {field}='{}' WHERE request_record_id=9001; {restore};",payload.replace('\'', "''"))).await.unwrap();
 }
 
 async fn diagnostic_projection_reads(db: TestDatabase) {
-    use cyder_database::query_v2::v22::{
+    use cyder_database::query_v2::v24::{
         DiagnosticAvailability as Availability, DiagnosticReadReason as Reason,
-        RequestQueryRepositoryV22 as Query,
+        RequestQueryRepositoryV24 as Query,
     };
     fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
     fixture::seed_tool(&db).await;
@@ -1086,13 +1111,13 @@ async fn diagnostic_projection_reads(db: TestDatabase) {
         .request_id
         .as_str()
         .to_owned();
-    TerminalStoreV23::persist(&db, original.clone())
+    TerminalStoreV24::persist(&db, original.clone())
         .await
         .unwrap();
     let wallet = Wallets::get(&db, 7).await.unwrap();
     let before = bodies(&db);
     let view = Query::get_diagnostics(&db, id.clone()).await.unwrap();
-    assert_eq!(view.record_format_version, 23);
+    assert_eq!(view.record_format_version, 24);
     assert_eq!(view.request_source, RequestSourceV23::AdminDiagnostic);
     assert_eq!(view.request_transform_status, TransformStatusV23::Converted);
     assert_eq!(view.response_transform_status, TransformStatusV23::Lossy);
@@ -1189,3 +1214,18 @@ paired!(
     postgres_diagnostics_read_only_required_facts_and_preserve_safe_partial_events,
     diagnostic_projection_reads
 );
+
+#[tokio::test]
+async fn sqlite_migrated_v24_statistics_preserve_saved_wallet() {
+    legacy_replay(
+        source29::empty_sqlite("v24-migrated-statistics.sqlite").await,
+        true,
+    )
+    .await;
+}
+#[tokio::test]
+#[ignore = "dedicated PostgreSQL17 phase3 statistics consumer; task 6"]
+async fn postgres_migrated_v24_statistics_preserve_saved_wallet() {
+    let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
+    legacy_replay(source29::postgres::empty(&url).await, true).await;
+}

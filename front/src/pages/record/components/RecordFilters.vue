@@ -8,12 +8,7 @@
         :models="modelOptions"
         @select="$emit('selectFilter', $event)"
       />
-      <FilterSelect
-        :label="t('recordPage.filter.userIdLabel')"
-        :model-value="filters.user_id || 'ALL'"
-        :options="withAll(userOptions)"
-        @update:model-value="select('user_id', $event === 'ALL' ? '' : $event)"
-      />
+      <slot name="user-filter" />
       <FilterSelect
         :label="t('recordPage.filter.statusLabel')"
         :model-value="filters.status"
@@ -36,11 +31,6 @@
         :options="withAll(logicalModelOptions)"
         @update:model-value="select('logical_model_id', $event === 'ALL' ? '' : $event)"
       />
-    </div>
-    <div class="mt-2 flex flex-wrap items-center gap-2">
-      <Input :model-value="userSearch" class="w-full sm:w-64" :aria-label="t('recordPage.filter.searchUsers')" :placeholder="t('recordPage.filter.searchUsers')" @update:model-value="$emit('updateUserSearch', String($event))" @keydown.enter="$emit('searchUsers')" />
-      <Button variant="outline" size="sm" @click="$emit('searchUsers')">{{ t('recordPage.filter.searchUsers') }}</Button>
-      <Button v-if="moreUsers" variant="ghost" size="sm" @click="$emit('moreUsers')">{{ t('recordPage.filter.moreUsers') }}</Button>
     </div>
 
     <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
@@ -93,10 +83,6 @@
             <FilterInput :label="t('recordPage.filter.durationMinLabel')" :model-value="filters.total_duration_ms_min" inputmode="numeric" suffix="ms" @update:model-value="update('total_duration_ms_min', $event)" />
             <FilterInput :label="t('recordPage.filter.durationMaxLabel')" :model-value="filters.total_duration_ms_max" inputmode="numeric" suffix="ms" @update:model-value="update('total_duration_ms_max', $event)" />
             <FilterSelect :label="t('recordPage.filter.adjustmentLabel')" :model-value="filters.has_pricing_adjustment" :options="adjustmentOptions" @update:model-value="select('has_pricing_adjustment', $event)" />
-            <FilterInput :label="t('recordPage.filter.amountMinLabel')" :model-value="filters.amount_min" inputmode="decimal" @update:model-value="update('amount_min', $event)" />
-            <FilterInput :label="t('recordPage.filter.amountMaxLabel')" :model-value="filters.amount_max" inputmode="decimal" @update:model-value="update('amount_max', $event)" />
-            <FilterInput :label="t('recordPage.filter.knownTokensMinLabel')" :model-value="filters.known_token_lower_bound_min" inputmode="numeric" @update:model-value="update('known_token_lower_bound_min', $event)" />
-            <FilterInput :label="t('recordPage.filter.knownTokensMaxLabel')" :model-value="filters.known_token_lower_bound_max" inputmode="numeric" @update:model-value="update('known_token_lower_bound_max', $event)" />
           </div>
         </div>
         <SheetFooter class="border-t border-border px-4 py-4 sm:flex-row sm:justify-between sm:px-6">
@@ -135,9 +121,6 @@ const props = defineProps<{
   providerOptions: FilterOption[];
   modelOptions: FilterOption[];
   logicalModelOptions: FilterOption[];
-  userOptions: FilterOption[];
-  userSearch: string;
-  moreUsers: boolean;
   credentialOptions: FilterOption[];
 }>();
 const emit = defineEmits<{
@@ -147,9 +130,6 @@ const emit = defineEmits<{
   apply: [];
   reset: [];
   removeFilter: [key: keyof RecordFilters];
-  updateUserSearch: [value: string];
-  searchUsers: [];
-  moreUsers: [];
 }>();
 
 const { t, te } = useI18n();
@@ -195,7 +175,6 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   provider_id: withAll(props.providerOptions),
   model_id: withAll(props.modelOptions),
   logical_model_id: withAll(props.logicalModelOptions),
-  user_id: withAll(props.userOptions),
   channel_type: channelTypeOptions.value,
   api_id: channelApiOptions.value,
   provider_credential_id: withAll(props.credentialOptions),
@@ -208,7 +187,7 @@ const optionSets = computed<Record<string, FilterOption[]>>(() => ({
   error_code: errorCodeOptions.value,
 }));
 const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
-  money_metric: "moneyMetricLabel", amount_min: "amountMinLabel", amount_max: "amountMaxLabel", has_pricing_adjustment: "adjustmentLabel",
+  money_metric: "moneyMetricLabel", has_pricing_adjustment: "adjustmentLabel",
   view: "statisticsViewLabel", grouping: "statisticsGroupingLabel", group_kind: "statisticsGroupLabel", group_id: "statisticsGroupIdLabel",
   primary_model_id: "primaryModelLabel", response_mode: "responseModeLabel", source: "statisticsSourceLabel", failure_category: "failureCategoryLabel",
   request_source: "requestSourceLabel",
@@ -222,8 +201,7 @@ const FILTER_LABEL_KEYS: Record<keyof RecordFilters, string> = {
   operation: "operationLabel", status: "statusLabel", downstream_protocol: "downstreamProtocolLabel",
   visibility: "visibilityLabel", error_code: "errorCodeLabel", received_at_from: "receivedFromLabel",
   received_at_to: "receivedToLabel", total_duration_ms_min: "durationMinLabel",
-  total_duration_ms_max: "durationMaxLabel", known_token_lower_bound_min: "knownTokensMinLabel",
-  known_token_lower_bound_max: "knownTokensMaxLabel",
+  total_duration_ms_max: "durationMaxLabel",
 };
 const appliedChips = computed(() =>
   (Object.keys(DEFAULT_RECORD_FILTERS) as Array<keyof RecordFilters>)

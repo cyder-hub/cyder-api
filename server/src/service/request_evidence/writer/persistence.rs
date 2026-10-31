@@ -9,7 +9,7 @@ pub(super) enum TerminalPersistOutcome {
         user_account: Option<UserAccountSnapshot>,
     },
     NativeCommitted {
-        commit: cyder_database::terminal_v23::TerminalCommitV23,
+        commit: cyder_database::terminal_v24::TerminalCommitV24,
         already_persisted: bool,
     },
     #[cfg(test)]
@@ -119,8 +119,8 @@ impl TerminalPersistenceError {
             },
         }
     }
-    fn from_store_v23(error: cyder_database::terminal_v23::TerminalStoreV23Error) -> Self {
-        use cyder_database::terminal_v23::TerminalStoreV23Error as E;
+    fn from_store_v24(error: cyder_database::terminal_v24::TerminalStoreV24Error) -> Self {
+        use cyder_database::terminal_v24::TerminalStoreV24Error as E;
         match error {
             E::Persistence(error) => Self::from_persistence(error),
             E::Database(error) => Self::from_persistence(error.into()),
@@ -128,12 +128,10 @@ impl TerminalPersistenceError {
                 category: EvidenceErrorCategory::Validation,
                 transient: false,
             },
-            E::Pricing(cyder_domain::cost::rating::v22::PricingV22Error::InvalidContext(_)) => {
-                Self {
-                    category: EvidenceErrorCategory::Validation,
-                    transient: false,
-                }
-            }
+            E::Pricing(cyder_domain::cost::rating::v24::PricingV24Error::Context(_)) => Self {
+                category: EvidenceErrorCategory::Validation,
+                transient: false,
+            },
             _ => Self {
                 category: EvidenceErrorCategory::Invariant,
                 transient: false,
@@ -255,27 +253,27 @@ impl RepositoryEvidencePersister {
         input: &TerminalRequestInput,
     ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
         match input {
-            TerminalRequestInput::V23(value) => {
-                use cyder_database::terminal_v23::{
-                    TerminalPersistOutcomeV23, TerminalStoreV23, TerminalStoreV23Error,
+            TerminalRequestInput::V24(value) => {
+                use cyder_database::terminal_v24::{
+                    TerminalPersistOutcomeV24, TerminalStoreV24, TerminalStoreV24Error,
                 };
-                match TerminalStoreV23::persist(self.database.as_ref(), (**value).clone()).await {
-                    Ok(TerminalPersistOutcomeV23::Inserted(commit)) => {
+                match TerminalStoreV24::persist(self.database.as_ref(), (**value).clone()).await {
+                    Ok(TerminalPersistOutcomeV24::Inserted(commit)) => {
                         Ok(TerminalPersistOutcome::NativeCommitted {
                             commit,
                             already_persisted: false,
                         })
                     }
-                    Ok(TerminalPersistOutcomeV23::Existing(commit)) => {
+                    Ok(TerminalPersistOutcomeV24::Existing(commit)) => {
                         Ok(TerminalPersistOutcome::NativeCommitted {
                             commit,
                             already_persisted: true,
                         })
                     }
-                    Err(TerminalStoreV23Error::IdempotencyConflict) => {
+                    Err(TerminalStoreV24Error::IdempotencyConflict) => {
                         Ok(TerminalPersistOutcome::Conflict)
                     }
-                    Err(error) => Err(TerminalPersistenceError::from_store_v23(error)),
+                    Err(error) => Err(TerminalPersistenceError::from_store_v24(error)),
                 }
             }
             #[cfg(test)]
@@ -349,7 +347,7 @@ impl RepositoryEvidencePersister {
                     Err(error) => Err(TerminalPersistenceError::from_store_v20(error)),
                 }
             }
-            TerminalRequestInput::V23(_) => unreachable!("native input dispatched separately"),
+            TerminalRequestInput::V24(_) => unreachable!("native input dispatched separately"),
             TerminalRequestInput::V21(value) => {
                 match TerminalStoreV21::persist(self.database.as_ref(), value.clone()).await {
                     Ok(cyder_database::terminal_v21::TerminalPersistOutcomeV21::Inserted) => {

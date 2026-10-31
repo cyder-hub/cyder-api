@@ -448,7 +448,7 @@ pub(crate) fn terminal_core(
     Ok(())
 }
 
-fn validate_detail(detail: &DetailV22) -> Result<(), EvidenceV22Error> {
+pub(crate) fn validate_detail(detail: &DetailV22) -> Result<(), EvidenceV22Error> {
     if let Some(ip) = &detail.client_ip {
         ip.parse::<std::net::IpAddr>()
             .map_err(|_| invalid("client_ip", "invalid captured IP"))?;
@@ -498,7 +498,7 @@ fn validate_detail(detail: &DetailV22) -> Result<(), EvidenceV22Error> {
     Ok(())
 }
 
-fn validate_patch(patch: Option<&PatchV22>) -> Result<(), EvidenceV22Error> {
+pub(crate) fn validate_patch(patch: Option<&PatchV22>) -> Result<(), EvidenceV22Error> {
     let Some(p) = patch else { return Ok(()) };
     if p.version_ids.len() > MAX_PATCH_VERSIONS_V22 {
         return Err(invalid(
@@ -588,16 +588,16 @@ fn validate_patch(patch: Option<&PatchV22>) -> Result<(), EvidenceV22Error> {
     Ok(())
 }
 
-struct Owner<'a> {
-    profile: Option<FactIdV22>,
-    card: Option<FactIdV22>,
-    schedule: Option<&'a ScheduleReferenceV22>,
-    adjustment: Option<FactIdV22>,
-    factor: Option<u32>,
-    usage: &'a [UsageV22],
-    images: &'a [ImageV22],
-    issues: &'a [PricingIssueV22],
-    charge: Option<&'a RequestChargeV22>,
+pub(crate) struct Owner<'a> {
+    pub profile: Option<FactIdV22>,
+    pub card: Option<FactIdV22>,
+    pub schedule: Option<&'a ScheduleReferenceV22>,
+    pub adjustment: Option<FactIdV22>,
+    pub factor: Option<u32>,
+    pub usage: &'a [UsageV22],
+    pub images: &'a [ImageV22],
+    pub issues: &'a [PricingIssueV22],
+    pub charge: Option<&'a RequestChargeV22>,
 }
 impl<'a> Owner<'a> {
     fn primary(b: &'a BillingV22) -> Self {
@@ -663,6 +663,15 @@ pub(super) fn validate_billing_body(billing: &BillingV22) -> Result<(), Evidence
 }
 
 fn validate_owner(owner: &Owner<'_>) -> Result<(), EvidenceV22Error> {
+    validate_owner_values(owner, true)
+}
+
+/// Shared shape checks without re-rating saved prices or requiring retained usage.
+pub(crate) fn validate_owner_structure(owner: &Owner<'_>) -> Result<(), EvidenceV22Error> {
+    validate_owner_values(owner, false)
+}
+
+fn validate_owner_values(owner: &Owner<'_>, verify_prices: bool) -> Result<(), EvidenceV22Error> {
     if owner.card.is_some() && owner.profile.is_none()
         || owner.schedule.is_some() && owner.card.is_none()
         || owner.adjustment.is_some() != owner.factor.is_some()
@@ -730,24 +739,26 @@ fn validate_owner(owner: &Owner<'_>) -> Result<(), EvidenceV22Error> {
                     "only selected chargeable usage may have a price",
                 ));
             }
-            let quantity = q
-                .quantity
-                .ok_or_else(|| invalid("usage.price", "unknown usage cannot be priced"))?;
-            let basis = if q.measure == UsageMeasure::Token {
-                1_000_000
-            } else {
-                1
-            };
-            let amount = crate::cost::checked_divide_half_up(
-                i128::from(quantity.get()) * i128::from(price.unit_amount_picos.get()),
-                basis,
-            )
-            .ok_or_else(|| invalid("usage.price", "price multiplication overflow"))?;
-            if amount != i128::from(price.amount_picos.get()) {
-                return Err(invalid(
-                    "usage.price",
-                    "fixed-unit line amount disagrees with captured quantity",
-                ));
+            if verify_prices {
+                let quantity = q
+                    .quantity
+                    .ok_or_else(|| invalid("usage.price", "unknown usage cannot be priced"))?;
+                let basis = if q.measure == UsageMeasure::Token {
+                    1_000_000
+                } else {
+                    1
+                };
+                let amount = crate::cost::checked_divide_half_up(
+                    i128::from(quantity.get()) * i128::from(price.unit_amount_picos.get()),
+                    basis,
+                )
+                .ok_or_else(|| invalid("usage.price", "price multiplication overflow"))?;
+                if amount != i128::from(price.amount_picos.get()) {
+                    return Err(invalid(
+                        "usage.price",
+                        "fixed-unit line amount disagrees with captured quantity",
+                    ));
+                }
             }
         }
         validate_issues(&q.issues, true)?;
@@ -779,7 +790,7 @@ fn validate_owner(owner: &Owner<'_>) -> Result<(), EvidenceV22Error> {
                 || image.spec.is_none()
                 || image.result_class != ImageResultClass::Final
                 || aggregate_image_price
-                || price.unit_amount_picos != price.amount_picos
+                || verify_prices && price.unit_amount_picos != price.amount_picos
             {
                 return Err(invalid(
                     "image.price",
@@ -790,6 +801,12 @@ fn validate_owner(owner: &Owner<'_>) -> Result<(), EvidenceV22Error> {
         validate_issues(&image.issues, true)?;
     }
     validate_issues(owner.issues, false)?;
+    if let Some(charge) = owner.charge {
+        if owner.card.is_none() {
+            return Err(invalid("request_charge", "missing selected card"));
+        }
+        validate_issues(&charge.issues, true)?;
+    }
     for issue in owner.issues {
         if issue.at_dispatch.is_none() && issue.selector.is_some_and(|s| dimensions.contains(&s)) {
             return Err(invalid(

@@ -29,9 +29,9 @@ async fn xai_native_image_response_preserves_output_token_partitions() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"][0]["b64_json"], PNG);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id,
     )
@@ -55,7 +55,7 @@ async fn xai_native_image_response_preserves_output_token_partitions() {
     assert_eq!(quantity("TEXT", "STANDARD", Some("CHARGEABLE")), Some(15));
     assert_eq!(quantity("TEXT", "REASONING", Some("DETAIL")), Some(5));
     assert_eq!(quantity("ALL", "PROVIDER_TOTAL", None), Some(40));
-    assert_eq!(record.summary.data.known_output_tokens, Some(40));
+    assert_eq!(record.summary.data.primary_output_tokens, 40);
     assert_eq!(upstream.requests().await.len(), 1);
     upstream.stop().await;
     fixture.close().await;
@@ -114,10 +114,10 @@ async fn r105_r109_xai_generation_uses_one_json_dispatch_and_actual_result_count
     assert_eq!(wire["response_format"], "b64_json");
     assert!(wire.get("size").is_none());
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id,
     )
@@ -150,7 +150,7 @@ async fn r105_r109_xai_generation_uses_one_json_dispatch_and_actual_result_count
             .map(|label| label.source),
         Some(cyder_domain::usage::v2::ImageSpecSource::RequestDeclared)
     );
-    assert_ne!(record.summary.data.pricing_amount_picos, Some(1250));
+    assert_ne!(record.summary.data.primary_amount_picos, 1250);
     upstream.stop().await;
     fixture.close().await;
 }
@@ -174,7 +174,7 @@ async fn r105_r109_xai_edit_preserves_single_and_multiple_reference_order() {
     })).await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let (response, _) = fixture
         .post_json(
@@ -358,7 +358,7 @@ async fn r105_r109_xai_unusable_terminal_result_fails_after_one_dispatch() {
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(upstream.requests().await.len(), 1);
         fixture
-            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", true)
+            .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", true)
             .await;
         upstream.stop().await;
         fixture.close().await;

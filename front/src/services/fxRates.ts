@@ -10,8 +10,8 @@ import type {
   FxStatePair,
 } from "./types";
 
-export function getCurrentFxRates(signal?: AbortSignal): Promise<FxCurrentRates> {
-  return request.get("/api/admin/fx-rates/current", { signal });
+export function getCurrentFxRates(signal?: AbortSignal, parent?: string): Promise<FxCurrentRates> {
+  return request.get("/api/admin/fx-rates/current", { signal, _cyderPerformanceParent: parent });
 }
 
 export function getFxRateStatus(): Promise<FxRateStatus> {

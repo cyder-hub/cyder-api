@@ -9,11 +9,11 @@ use cyder_domain::{
     cost::{
         accounting::AccountingMode,
         rate_card::{v2::PriceSelectorV2, v5::*},
-        rating::v22::rate_request_v22,
+        rating::v24::rate_request_v24,
     },
     fx::{FxRatio, v2::FxFactCandidateV2},
     model::BillingScene,
-    usage::{v2::*, v22::normalize_request_usage_v22},
+    usage::{v2::*, v24::normalize_request_usage_v24},
 };
 use std::time::Duration;
 
@@ -96,7 +96,7 @@ async fn tool_card(db: &TestDatabase) {
     .unwrap();
     cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::insert_with_initial_version(db,RateCardAggregateV5 {root:RateCardRootV5 {id:200,name_key:"tool".into(),name:"Tool".into(),description:None,scene:BillingScene::HostedImageTool,currency_code:CurrencyCode::parse("CNY").unwrap(),revision:0,archived_at:None,created_at:1,updated_at:1},versions:vec![RateCardVersionV5 {id:201,rate_card_id:200,effective_from:20,pricing_schema_version:5,pricing_payload:payload.canonical().into(),schedule_id:None,payload_hash:payload.digest(),cancelled_at:None,cancellation_reason:None,created_at:1}]},20).await.unwrap();
 }
-fn rate(snapshot: &FrozenDispatchPricingV22) -> cyder_domain::cost::rating::v22::RatedRequestV22 {
+fn rate(snapshot: &FrozenDispatchPricingV22) -> cyder_domain::cost::rating::v24::RatedRequestV24 {
     let mut request = RequestUsageObservation::default();
     for component in snapshot.rating.components() {
         let tool = component.identity.role == UsageComponentRole::HostedImageTool;
@@ -130,8 +130,8 @@ fn rate(snapshot: &FrozenDispatchPricingV22) -> cyder_domain::cost::rating::v22:
         c.observe_terminal();
         request.add_component(c).unwrap();
     }
-    rate_request_v22(
-        normalize_request_usage_v22(&request.freeze(UsageFactFinality::Final).unwrap()).unwrap(),
+    rate_request_v24(
+        normalize_request_usage_v24(&request.freeze(UsageFactFinality::Final).unwrap()).unwrap(),
         Some(&snapshot.request),
     )
     .unwrap()
@@ -173,20 +173,22 @@ async fn primary_tool_wallet_and_usd_reuse_the_committed_fact_across_publication
     .unwrap();
     let frozen = old.snapshot().clone();
     let rated = rate(&frozen);
-    assert_eq!(rated.money.pricing_amount_picos, Some(11));
-    assert_eq!(rated.money.wallet_amount_picos, 11);
-    assert_eq!(rated.money.cost_usd_amount_picos, Some(11));
-    assert_eq!(rated.billing.fx.len(), 1);
-    assert_eq!(rated.billing.fx[0].fx_rate_fact_id.get(), first.id());
-    assert!(
-        rated.billing.fx[0]
-            .uses
-            .contains(&cyder_domain::request_evidence::v22::FxUseV22::ToolToPricing)
+    assert_eq!(rated.primary.money.amount_picos.get(), 10);
+    assert_eq!(rated.tools[0].owner.money.amount_picos.get(), 7);
+    assert_eq!(rated.cost_debit_picos, Some(-11));
+    assert_eq!(
+        rated.primary.money.usd_amount_picos.get()
+            + rated.tools[0].owner.money.usd_amount_picos.get(),
+        11
     );
-    assert!(
-        rated.billing.fx[0]
-            .uses
-            .contains(&cyder_domain::request_evidence::v22::FxUseV22::ToolToWallet)
+    assert_eq!(rated.fx.len(), 1);
+    assert_eq!(rated.fx[0].fx_rate_fact_id.get(), first.id());
+    assert_eq!(
+        rated.fx[0].uses,
+        vec![cyder_domain::request_evidence::v24::FxOwnerUseV24 {
+            tool_ordinal: Some(0),
+            usage: cyder_domain::request_evidence::v24::FxUseV24::PricingToUsd,
+        }]
     );
     let control = Fx::control(&db).await.unwrap();
     let new = Fx::manual(
@@ -233,8 +235,8 @@ async fn primary_tool_wallet_and_usd_reuse_the_committed_fact_across_publication
     .unwrap();
     assert_eq!(next.snapshot().fx_fact, new);
     assert_ne!(
-        rate(next.snapshot()).money.pricing_amount_picos,
-        rated.money.pricing_amount_picos
+        rate(next.snapshot()).tools[0].owner.money.usd_amount_picos,
+        rated.tools[0].owner.money.usd_amount_picos
     );
     next.release_credit_lease().await;
     assert!(state.evidence_writer().close_and_drain().await.completed);

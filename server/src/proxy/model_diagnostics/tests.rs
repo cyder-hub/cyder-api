@@ -4,7 +4,7 @@ use cyder_database::{
     api_key::UpdateApiKeyMetadataPayload,
     model_diagnostics::DiagnosticSettingsRepository,
     provider::ProviderApiKeyRepository,
-    query_v2::v22::{RequestFiltersV22, RequestQueryRepositoryV22},
+    query_v2::v24::{RequestFiltersV24, RequestQueryRepositoryV24},
 };
 use cyder_domain::{
     channel::{ChannelApiId, ChannelApiIdentity, ChannelType},
@@ -178,7 +178,7 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
     assert_eq!(result.request_ids.len(), 1);
     assert_eq!(upstream.requests().await.len(), 1);
     let persisted =
-        RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
+        RequestQueryRepositoryV24::get_request(fixture.database(), result.request_ids[0].clone())
             .await
             .unwrap();
     assert_eq!(persisted.record.request_source, "ADMIN_DIAGNOSTIC");
@@ -188,9 +188,9 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
         DiagnosticCaseId::ConversationTextNonStreaming
     );
     assert_eq!(persisted.record.api_id.as_deref(), Some("responses"));
-    let diagnostic_page = RequestQueryRepositoryV22::list_numbered(
+    let diagnostic_page = RequestQueryRepositoryV24::list_numbered(
         fixture.database(),
-        RequestFiltersV22 {
+        RequestFiltersV24 {
             request_source: Some("ADMIN_DIAGNOSTIC".into()),
             ..Default::default()
         },
@@ -201,9 +201,9 @@ async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exac
     .await
     .unwrap();
     assert_eq!(diagnostic_page.total, 1);
-    let standard_page = RequestQueryRepositoryV22::list_numbered(
+    let standard_page = RequestQueryRepositoryV24::list_numbered(
         fixture.database(),
-        RequestFiltersV22 {
+        RequestFiltersV24 {
             request_source: Some("STANDARD".into()),
             ..Default::default()
         },
@@ -333,7 +333,7 @@ async fn r105_r109_formal_chat_diagnostics_use_saved_targets_without_persisting_
             "Reply with exactly DIAGNOSTIC_OK."
         );
         assert!(sent.get("max_completion_tokens").is_none());
-        let record = RequestQueryRepositoryV22::get_request(
+        let record = RequestQueryRepositoryV24::get_request(
             fixture.database(),
             result.request_ids[0].clone(),
         )
@@ -645,7 +645,7 @@ async fn non_stream_conversation_uses_the_exact_diagnostic_target_and_committed_
     );
 
     let request =
-        RequestQueryRepositoryV22::get_request(fixture.database(), outcome.request_id.clone())
+        RequestQueryRepositoryV24::get_request(fixture.database(), outcome.request_id.clone())
             .await
             .unwrap();
     assert_eq!(request.record.status, "SUCCESS");
@@ -991,7 +991,7 @@ async fn r105_r109_newapi_chat_image_diagnostic_runs_native_nonstreaming_case() 
     let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(sent["modalities"], json!(["image", "text"]));
     let record =
-        RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
+        RequestQueryRepositoryV24::get_request(fixture.database(), result.request_ids[0].clone())
             .await
             .unwrap();
     assert_eq!(record.record.request_source, "ADMIN_DIAGNOSTIC");
@@ -1095,7 +1095,7 @@ async fn r105_r109_xai_hosted_tool_diagnostic_uses_local_binding_without_wire_mo
     assert_eq!(sent["tools"][0]["type"], "image_generation");
     assert!(sent["tools"][0].get("model").is_none());
     let record =
-        RequestQueryRepositoryV22::get_request(fixture.database(), result.request_ids[0].clone())
+        RequestQueryRepositoryV24::get_request(fixture.database(), result.request_ids[0].clone())
             .await
             .unwrap();
     assert_eq!(record.record.request_source, "ADMIN_DIAGNOSTIC");
@@ -1194,7 +1194,7 @@ async fn r105_r109_formal_image_diagnostics_keep_unknown_size_and_persist_receip
         assert_eq!(sent["model"], "upstream-image-model");
         assert!(sent.get("size").is_none());
         assert!(sent.get("quality").is_none());
-        let record = RequestQueryRepositoryV22::get_request(
+        let record = RequestQueryRepositoryV24::get_request(
             fixture.database(),
             result.request_ids[0].clone(),
         )
@@ -1434,13 +1434,16 @@ async fn hosted_image_tool_diagnostic_freezes_host_and_tool_as_one_request_with_
     assert_eq!(upstream.requests().await[0].path, "/v1/responses");
     let request = fixture.request_summary(&outcome.request_id).await;
     let detail =
-        RequestQueryRepositoryV22::get_detail(fixture.database(), outcome.request_id.clone())
+        RequestQueryRepositoryV24::get_detail(fixture.database(), outcome.request_id.clone())
             .await
             .unwrap();
     assert_eq!(request.record.request_id, outcome.request_id);
     assert!(detail.billing.billing_profile_version_id.is_some());
-    assert!(detail.billing.tool.is_some());
-    assert_eq!(request.display.tool_model_id, Some(tool_id));
+    assert!(detail.tools.first().is_some());
+    assert_eq!(
+        detail.tools.first().and_then(|t| t.summary.model_id),
+        Some(tool_id)
+    );
 
     upstream.stop().await;
     fixture.close().await;
@@ -1706,13 +1709,16 @@ async fn streaming_conversation_consumes_the_terminal_frame_before_returning_suc
     assert_eq!(receipt.request_status, RequestRecordStatus::Success);
     assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
     assert_eq!(upstream.requests().await.len(), 1);
-    let request = RequestQueryRepositoryV22::get_request(fixture.database(), outcome.request_id)
+    let request = RequestQueryRepositoryV24::get_request(fixture.database(), outcome.request_id)
         .await
         .unwrap();
     assert_eq!(request.record.status, "SUCCESS");
     assert!(matches!(
-        request.data.usage_status.as_deref(),
-        Some("FINAL_COMPLETE" | "FINAL_PARTIAL")
+        request.totals.usage.status,
+        Some(
+            cyder_domain::request_evidence::v24::UsageStatusV22::FinalComplete
+                | cyder_domain::request_evidence::v24::UsageStatusV22::FinalPartial
+        )
     ));
 
     upstream.stop().await;
@@ -1907,7 +1913,7 @@ async fn request_level_cancellation_stops_an_inflight_stream_and_persists_cancel
     assert_eq!(receipt.request_status, RequestRecordStatus::Cancelled);
     assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
     assert_eq!(upstream.requests().await.len(), 1);
-    let request = RequestQueryRepositoryV22::get_request(fixture.database(), outcome.request_id)
+    let request = RequestQueryRepositoryV24::get_request(fixture.database(), outcome.request_id)
         .await
         .unwrap();
     assert_eq!(request.record.status, "CANCELLED");
@@ -2044,13 +2050,13 @@ async fn dropping_the_execution_future_cancels_body_and_releases_lifecycle_owner
         fixture.app_state().evidence_writer().snapshot().inserted,
         before + 1
     );
-    let cutoff = RequestQueryRepositoryV22::capture_boundary(fixture.database())
+    let cutoff = RequestQueryRepositoryV24::capture_boundary(fixture.database())
         .await
         .unwrap()
         .unwrap();
-    let requests = RequestQueryRepositoryV22::list_cursor(
+    let requests = RequestQueryRepositoryV24::list_cursor(
         fixture.database(),
-        RequestFiltersV22::default(),
+        RequestFiltersV24::default(),
         i64::MAX,
         None,
         Some(cutoff),
@@ -2197,13 +2203,13 @@ async fn wait_for_disconnect_records(
 ) -> Vec<String> {
     let result = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            if let Some(cutoff) = RequestQueryRepositoryV22::capture_boundary(fixture.database())
+            if let Some(cutoff) = RequestQueryRepositoryV24::capture_boundary(fixture.database())
                 .await
                 .unwrap()
             {
-                let requests = RequestQueryRepositoryV22::list_cursor(
+                let requests = RequestQueryRepositoryV24::list_cursor(
                     fixture.database(),
-                    RequestFiltersV22::default(),
+                    RequestFiltersV24::default(),
                     i64::MAX,
                     None,
                     Some(cutoff),
@@ -2247,9 +2253,9 @@ async fn wait_for_disconnect_records(
 async fn assert_disconnect_facts(fixture: &ImageRouterFixture, expected_count: usize) {
     use cyder_domain::request_evidence::v23::{RequestSourceV23, TransformStatusV23};
     fixture.app_state().flush_request_records().await;
-    let records = RequestQueryRepositoryV22::list_numbered(
+    let records = RequestQueryRepositoryV24::list_numbered(
         fixture.database(),
-        RequestFiltersV22::default(),
+        RequestFiltersV24::default(),
         i64::MAX,
         1,
         100,
@@ -2270,7 +2276,7 @@ async fn assert_disconnect_facts(fixture: &ImageRouterFixture, expected_count: u
     for row in records.items {
         let terminal = fixture.committed_terminal(&row.record.request_id).await;
         let saved = terminal.input();
-        assert_eq!(saved.data.record_format_version, 23);
+        assert_eq!(saved.data.record_format_version, 24);
         assert_eq!(
             saved.record.request_source,
             RequestSourceV23::AdminDiagnostic
@@ -2299,7 +2305,7 @@ async fn assert_disconnect_facts(fixture: &ImageRouterFixture, expected_count: u
                     ))
             );
         }
-        let charged = saved.data.wallet_amount_picos.get();
+        let charged = saved.data.primary_wallet_amount_picos.get();
         let debits: Vec<_> = ledger
             .items
             .iter()
@@ -2554,9 +2560,9 @@ async fn delayed_writer_disconnect(writer_failure: bool) {
         })
         .await
         .unwrap();
-        let page = RequestQueryRepositoryV22::list_numbered(
+        let page = RequestQueryRepositoryV24::list_numbered(
             fixture.database(),
-            RequestFiltersV22::default(),
+            RequestFiltersV24::default(),
             i64::MAX,
             1,
             10,
@@ -2610,9 +2616,9 @@ async fn delayed_writer_disconnect(writer_failure: bool) {
     drop(held);
     assert_eq!(wait_for_disconnect_records(&fixture, 1).await, ["SUCCESS"]);
     assert_eq!(upstream.requests().await.len(), 1);
-    let records = RequestQueryRepositoryV22::list_numbered(
+    let records = RequestQueryRepositoryV24::list_numbered(
         fixture.database(),
-        RequestFiltersV22::default(),
+        RequestFiltersV24::default(),
         i64::MAX,
         1,
         10,
@@ -2623,22 +2629,21 @@ async fn delayed_writer_disconnect(writer_failure: bool) {
     let request_id = &records.items[0].record.request_id;
     let terminal = fixture.committed_terminal(request_id).await;
     let saved = terminal.input();
-    assert_eq!(saved.data.record_format_version, 23);
+    assert_eq!(saved.data.record_format_version, 24);
     assert_eq!(
         saved.record.request_source,
         cyder_domain::request_evidence::v23::RequestSourceV23::AdminDiagnostic
     );
-    assert_eq!(
-        saved.data.known_input_tokens.map(|value| value.get()),
-        Some(2)
+    assert_eq!(Some(saved.data.primary_input_tokens.get()), Some(2));
+    assert_eq!(Some(saved.data.primary_output_tokens.get()), Some(1));
+    assert_eq!(saved.data.primary_amount_picos.get(), 6_000_000);
+    assert!(
+        saved
+            .data
+            .accounting_flags
+            .contains(cyder_domain::request_evidence::v24::AccountingFlagsV24::COST_INCLUDED)
     );
-    assert_eq!(
-        saved.data.known_output_tokens.map(|value| value.get()),
-        Some(1)
-    );
-    assert_eq!(saved.data.pricing_amount_picos.unwrap().get(), 6_000_000);
-    assert_eq!(saved.data.cost_amount_picos.unwrap().get(), 6_000_000);
-    assert_eq!(saved.data.wallet_amount_picos.get(), 6_000_000);
+    assert_eq!(saved.data.primary_wallet_amount_picos.get(), 6_000_000);
     let ledger = cyder_database::user::self_credit::UserSelfCreditRepository::transactions(
         fixture.database(),
         fixture.downstream_user_id(),
@@ -2800,13 +2805,13 @@ async fn real_http_disconnect_cancels_diagnostic_stream_and_releases_global_perm
     })
     .await
     .unwrap_or_else(|error|panic!("HTTP disconnect must cancel and persist without upstream EOF: {error:?}; writer={:?}; lifecycle={:?}",fixture.app_state().evidence_writer().snapshot(),fixture.app_state().lifecycle_snapshot()));
-    let cutoff = RequestQueryRepositoryV22::capture_boundary(fixture.database())
+    let cutoff = RequestQueryRepositoryV24::capture_boundary(fixture.database())
         .await
         .unwrap()
         .unwrap();
-    let requests = RequestQueryRepositoryV22::list_cursor(
+    let requests = RequestQueryRepositoryV24::list_cursor(
         fixture.database(),
-        RequestFiltersV22::default(),
+        RequestFiltersV24::default(),
         i64::MAX,
         None,
         Some(cutoff),

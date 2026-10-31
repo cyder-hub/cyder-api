@@ -1082,7 +1082,7 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input() {
     assert_eq!(status, StatusCode::OK, "{detail}");
     assert!(no_store);
     assert_eq!(detail["data"]["summary"]["key_name"], "downstream");
-    assert_eq!(detail["data"]["record_format_version"], 23);
+    assert_eq!(detail["data"]["record_format_version"], 24);
     assert_eq!(detail["data"]["billing"]["pricing"]["status"], "UNRATED");
     assert_eq!(
         detail["data"]["billing"]["usage"].as_array().unwrap().len(),

@@ -59,7 +59,7 @@ pub enum MoneyCurrencyV22 {
 #[serde(try_from = "String", into = "String")]
 pub struct CapturedUrlV22(String);
 impl CapturedUrlV22 {
-    pub(super) fn owned_capacity(&self) -> usize {
+    pub(crate) fn owned_capacity(&self) -> usize {
         self.0.capacity()
     }
     pub fn capture(value: &str) -> Result<Self, EvidenceV22Error> {

@@ -64,7 +64,7 @@ pub(crate) struct FrozenDispatchPricingV22 {
     pub(crate) rating: DispatchRatingV22,
     pub(crate) credit: Option<FrozenUserCreditAdmissionV22>,
     pub(crate) valid_until: Option<i64>,
-    pub(crate) request: Box<FrozenRequestPricingV22>,
+    pub(crate) request: Box<cyder_domain::cost::rating::v24::FrozenRequestPricingV24>,
     pub(crate) fx_fact: FxRateFactV2,
     known_facts: Vec<KnownDispatchPriceFactV3>,
 }
@@ -81,17 +81,22 @@ impl FrozenDispatchPricingV22 {
         let invalid = || failure(BillingPreflightFailureKind::InvalidRatingContext);
         if uuid::Uuid::parse_str(&request_id).is_err()
             || components.is_empty()
-            || components.len() > 2
             || known_facts.len() > cyder_domain::cost::rating::v4::MAX_COST_ISSUES_V4
         {
             return Err(invalid());
         }
         components.sort_by_key(|c| c.identity.component_id);
         if components[0].identity.role != UsageComponentRole::Primary
-            || components.get(1).is_some_and(|c| {
-                c.identity.role != UsageComponentRole::HostedImageTool
-                    || c.identity.component_id == components[0].identity.component_id
-            })
+            || components
+                .iter()
+                .skip(1)
+                .any(|c| c.identity.role != UsageComponentRole::HostedImageTool)
+            || components
+                .iter()
+                .map(|c| c.identity.component_id)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != components.len()
         {
             return Err(invalid());
         }
@@ -219,11 +224,18 @@ impl FrozenDispatchPricingV22 {
             return Err(invalid());
         }
         let mut owners = owners.into_iter();
+        let primary = owners.next().ok_or_else(invalid)?;
+        let tools = components
+            .iter()
+            .skip(1)
+            .map(|c| c.identity.component_id)
+            .zip(owners)
+            .collect();
         let currency = credit.as_ref().map(|c| c.currency.clone());
-        let request = FrozenRequestPricingV22::try_new(
+        let request = cyder_domain::cost::rating::v24::FrozenRequestPricingV24::try_new(
             pricing_at,
-            owners.next().ok_or_else(invalid)?,
-            owners.next(),
+            primary,
+            tools,
             currency
                 .as_ref()
                 .map(money_currency)

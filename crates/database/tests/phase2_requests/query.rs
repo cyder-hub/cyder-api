@@ -1,10 +1,10 @@
 use super::*;
-use cyder_database::{catalog_v2::CatalogV2Repository, query_v2::v22::*};
+use cyder_database::{catalog_v2::CatalogV2Repository, query_v2::v24::*};
 use cyder_domain::{cost::rate_card::v2::PricingAdjustmentV2, statistics::operations::*};
 
 async fn write(
     db: &TestDatabase,
-    value: TerminalRequestInputV23,
+    value: TerminalRequestInputV24,
     owner: bool,
     direct: bool,
     diagnostic: bool,
@@ -25,11 +25,11 @@ async fn write(
     } else {
         RequestSourceV23::Standard
     };
-    TerminalStoreV23::persist(
+    TerminalStoreV24::persist(
         db,
-        TerminalRequestInputV23::new(
-            TerminalRecordV23::try_new(graph).unwrap(),
-            value.usage().clone(),
+        TerminalRequestInputV24::new(
+            TerminalRecordV24::try_new(graph).unwrap(),
+            value.rated().clone(),
             value.pricing().cloned().map(Box::new),
             None,
         ),
@@ -53,9 +53,9 @@ async fn model_variants(db: TestDatabase) {
         graph.record.resolved_patch_suffix = suffix.map(str::to_owned);
         write(
             &db,
-            TerminalRequestInputV23::new(
-                TerminalRecordV23::try_new(graph).unwrap(),
-                value.usage().clone(),
+            TerminalRequestInputV24::new(
+                TerminalRecordV24::try_new(graph).unwrap(),
+                value.rated().clone(),
                 value.pricing().cloned().map(Box::new),
                 None,
             ),
@@ -72,14 +72,14 @@ async fn model_variants(db: TestDatabase) {
         ("SUFFIX", Some("DIRECT"), vec![10101]),
         ("SUFFIX", Some("LOGICAL"), vec![10103]),
     ] {
-        let filters = RequestFiltersV22 {
+        let filters = RequestFiltersV24 {
             requested_model_variant: Some(variant.into()),
             requested_model_namespace: namespace.map(str::to_owned),
             ..Default::default()
         };
         let mut cursor = None;
         for (offset, record) in expected.iter().enumerate() {
-            let page = RequestQueryRepositoryV22::list_numbered(
+            let page = RequestQueryRepositoryV24::list_numbered(
                 &db,
                 filters.clone(),
                 110,
@@ -92,7 +92,7 @@ async fn model_variants(db: TestDatabase) {
             assert_eq!(page.items.len(), 1);
             assert_eq!(page.items[0].record.record_id, *record);
             let page =
-                RequestQueryRepositoryV22::list_cursor(&db, filters.clone(), 110, cursor, None, 1)
+                RequestQueryRepositoryV24::list_cursor(&db, filters.clone(), 110, cursor, None, 1)
                     .await
                     .unwrap();
             assert_eq!(page.total, expected.len() as i64, "{variant} {namespace:?}");
@@ -101,7 +101,7 @@ async fn model_variants(db: TestDatabase) {
             cursor = page.next;
             assert_eq!(cursor.is_some(), offset + 1 < expected.len());
         }
-        let page = RequestQueryRepositoryV22::list_numbered(
+        let page = RequestQueryRepositoryV24::list_numbered(
             &db,
             filters,
             110,
@@ -176,28 +176,28 @@ async fn pagination(db: TestDatabase) {
     .await;
     for user in [7, 8] {
         let options =
-            RequestQueryRepositoryV22::user_filter_options(&db, user, String::new(), 1, 0)
+            RequestQueryRepositoryV24::user_filter_options(&db, user, String::new(), 1, 0)
                 .await
                 .unwrap();
         assert_eq!(options.total, 1);
         assert_eq!(options.items.len(), 1);
         assert_eq!(options.items[0].id, 10);
         assert_eq!(options.items[0].kind, "PHYSICAL");
-        let page = RequestQueryRepositoryV22::user_filter_options(&db, user, String::new(), 1, 1)
+        let page = RequestQueryRepositoryV24::user_filter_options(&db, user, String::new(), 1, 1)
             .await
             .unwrap();
         assert_eq!(page.total, 1);
         assert!(page.items.is_empty());
     }
     assert_eq!(
-        RequestQueryRepositoryV22::user_filter_options(&db, 999, String::new(), 100, 0)
+        RequestQueryRepositoryV24::user_filter_options(&db, 999, String::new(), 100, 0)
             .await
             .unwrap()
             .total,
         0
     );
     assert_eq!(
-        RequestQueryRepositoryV22::user_filter_options(
+        RequestQueryRepositoryV24::user_filter_options(
             &db,
             7,
             "no-match' OR 1=1 --".into(),
@@ -210,12 +210,12 @@ async fn pagination(db: TestDatabase) {
         0
     );
     assert!(
-        RequestQueryRepositoryV22::user_filter_options(&db, 0, String::new(), 100, 0)
+        RequestQueryRepositoryV24::user_filter_options(&db, 0, String::new(), 100, 0)
             .await
             .is_err()
     );
     let all =
-        RequestQueryRepositoryV22::list_numbered(&db, RequestFiltersV22::default(), 110, 1, 2)
+        RequestQueryRepositoryV24::list_numbered(&db, RequestFiltersV24::default(), 110, 1, 2)
             .await
             .unwrap();
     assert_eq!(all.total, 5);
@@ -227,7 +227,7 @@ async fn pagination(db: TestDatabase) {
         vec![10014, 10013]
     );
     let second =
-        RequestQueryRepositoryV22::list_numbered(&db, RequestFiltersV22::default(), 110, 2, 2)
+        RequestQueryRepositoryV24::list_numbered(&db, RequestFiltersV24::default(), 110, 2, 2)
             .await
             .unwrap();
     assert_eq!(second.total, 5);
@@ -240,21 +240,21 @@ async fn pagination(db: TestDatabase) {
         vec![10012, 10011]
     );
     let last =
-        RequestQueryRepositoryV22::list_numbered(&db, RequestFiltersV22::default(), 110, 9, 2)
+        RequestQueryRepositoryV24::list_numbered(&db, RequestFiltersV24::default(), 110, 9, 2)
             .await
             .unwrap();
     assert_eq!(last.total, 5);
     assert!(last.items.is_empty());
-    let filters = RequestFiltersV22 {
+    let filters = RequestFiltersV24 {
         user_id: Some(7),
         ..Default::default()
     };
-    let first = RequestQueryRepositoryV22::list_cursor(&db, filters.clone(), 110, None, None, 2)
+    let first = RequestQueryRepositoryV24::list_cursor(&db, filters.clone(), 110, None, None, 2)
         .await
         .unwrap();
     assert_eq!(first.total, 4);
     assert_eq!(first.items[0].record.record_id, 10013);
-    let second = RequestQueryRepositoryV22::list_cursor(&db, filters, 110, first.next, None, 2)
+    let second = RequestQueryRepositoryV24::list_cursor(&db, filters, 110, first.next, None, 2)
         .await
         .unwrap();
     assert_eq!(second.total, 4);
@@ -268,7 +268,7 @@ async fn pagination(db: TestDatabase) {
     );
     assert!(second.next.is_none());
     assert_eq!(
-        RequestQueryRepositoryV22::list_numbered(&db, RequestFiltersV22::default(), 109, 1, 100)
+        RequestQueryRepositoryV24::list_numbered(&db, RequestFiltersV24::default(), 109, 1, 100)
             .await
             .unwrap()
             .total,
@@ -277,24 +277,22 @@ async fn pagination(db: TestDatabase) {
     );
     for (filters, expected) in [
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 user_id: Some(7),
                 has_pricing_adjustment: Some(true),
-                amount_picos_min: Some(11),
-                amount_picos_max: Some(20),
                 ..Default::default()
             },
             vec![10012],
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 client_request_id: Some("quoted' OR 1=1 --".into()),
                 ..Default::default()
             },
             vec![10012],
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 requested_model_namespace: Some("DIRECT".into()),
                 requested_model_variant: Some("SUFFIX".into()),
                 ..Default::default()
@@ -302,7 +300,7 @@ async fn pagination(db: TestDatabase) {
             vec![10012],
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 request_source: Some("ADMIN_DIAGNOSTIC".into()),
                 channel_type: Some("DEEPSEEK".into()),
                 api_id: Some("chat_completions".into()),
@@ -312,38 +310,37 @@ async fn pagination(db: TestDatabase) {
             vec![10013],
         ),
         (
-            RequestFiltersV22 {
-                known_token_lower_bound_min: Some(9_007_199_254_740_999),
+            RequestFiltersV24 {
+                request_id: Some(request(10011).as_str().to_owned()),
                 ..Default::default()
             },
             vec![10011],
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 money_metric: OperationsMoneyMetric::WalletDebit,
-                amount_picos_max: Some(0),
                 has_tool: Some(false),
                 ..Default::default()
             },
             vec![10014, 10013, 10012, 10011, 10010],
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 money_metric: OperationsMoneyMetric::Cost,
-                amount_picos_min: Some(11),
+                has_pricing_adjustment: Some(true),
                 ..Default::default()
             },
             vec![10012],
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 received_at_to: Some(100),
                 ..Default::default()
             },
             vec![],
         ),
     ] {
-        let page = RequestQueryRepositoryV22::list_numbered(&db, filters, 110, 1, 1)
+        let page = RequestQueryRepositoryV24::list_numbered(&db, filters, 110, 1, 1)
             .await
             .unwrap();
         assert_eq!(page.total, expected.len() as i64);
@@ -357,27 +354,30 @@ async fn pagination(db: TestDatabase) {
         );
     }
     let id = request(10011).as_str().to_owned();
-    let summary = RequestQueryRepositoryV22::get_request(&db, id.clone())
+    let summary = RequestQueryRepositoryV24::get_request(&db, id.clone())
         .await
         .unwrap();
     let wire = serde_json::to_value(&summary).unwrap();
-    assert_eq!(wire["known_output_tokens"], "9007199254740999");
+    assert_eq!(
+        wire["totals"]["usage"]["known_output_tokens"],
+        "9007199254740999"
+    );
     assert_eq!(wire["record_id"], "10011");
-    assert_eq!(wire["wallet_amount_picos"], "0");
+    assert_eq!(wire["totals"]["wallet_amount_picos"], "0");
     assert!(wire.get("detail").is_none() && wire.get("billing").is_none());
     assert!(
-        RequestQueryRepositoryV22::get_user_request(&db, 8, id.clone())
+        RequestQueryRepositoryV24::get_user_request(&db, 8, id.clone())
             .await
             .unwrap()
             .is_none()
     );
     assert!(
-        RequestQueryRepositoryV22::get_user_detail(&db, 8, id.clone())
+        RequestQueryRepositoryV24::get_user_detail(&db, 8, id.clone())
             .await
             .unwrap()
             .is_none()
     );
-    let detail = RequestQueryRepositoryV22::get_user_detail(&db, 7, id)
+    let detail = RequestQueryRepositoryV24::get_user_detail(&db, 7, id)
         .await
         .unwrap()
         .unwrap();
@@ -411,7 +411,7 @@ async fn pagination(db: TestDatabase) {
     assert_eq!(rotated.credential_id, 53);
     db.execute_batch("UPDATE api_key SET name='Renamed key',revision=2,updated_at=121,is_enabled=FALSE WHERE id=50").await.unwrap();
     let historical =
-        RequestQueryRepositoryV22::get_request(&db, request(10011).as_str().to_owned())
+        RequestQueryRepositoryV24::get_request(&db, request(10011).as_str().to_owned())
             .await
             .unwrap();
     assert_eq!(
@@ -449,37 +449,36 @@ async fn tools(db: TestDatabase) {
     write(&db, fixture::input_with_tool(10021), false, false, false).await;
     for (filters, total) in [
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 has_tool: Some(true),
                 tool_model_id: Some(20),
-                amount_picos_min: Some(11),
                 ..Default::default()
             },
             1,
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 operations: Some(selection(OperationsView::Component, 20, Some(10))),
                 ..Default::default()
             },
             1,
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 operations: Some(selection(OperationsView::Request, 20, Some(10))),
                 ..Default::default()
             },
             0,
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 operations: Some(selection(OperationsView::Component, 20, Some(999))),
                 ..Default::default()
             },
             0,
         ),
         (
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 operations: Some(selection(OperationsView::Component, 20, None)),
                 group: Some(OperationsGroup::Physical(20)),
                 ..Default::default()
@@ -487,7 +486,7 @@ async fn tools(db: TestDatabase) {
             1,
         ),
     ] {
-        let page = RequestQueryRepositoryV22::list_numbered(&db, filters, 110, 1, 1)
+        let page = RequestQueryRepositoryV24::list_numbered(&db, filters, 110, 1, 1)
             .await
             .unwrap();
         assert_eq!(page.total, total);
@@ -496,15 +495,15 @@ async fn tools(db: TestDatabase) {
             assert_eq!(row.record.record_id, 10021);
         }
     }
-    let detail = RequestQueryRepositoryV22::get_detail(&db, request(10021).as_str().to_owned())
+    let detail = RequestQueryRepositoryV24::get_detail(&db, request(10021).as_str().to_owned())
         .await
         .unwrap();
-    assert_eq!(detail.summary.data.pricing_amount_picos, Some(11));
-    assert_eq!(detail.summary.data.wallet_amount_picos, 11);
-    assert_eq!(detail.summary.tool.tool_model_version_id, Some(21));
-    assert_eq!(detail.summary.tool.tool_pricing_usd_amount_picos, Some(1));
+    assert_eq!(detail.summary.data.primary_amount_picos, 10);
+    assert_eq!(detail.summary.totals.wallet_amount_picos.get(), 11);
+    assert_eq!(detail.tools[0].summary.model_version_id, Some(21));
+    assert_eq!(detail.tools[0].summary.usd_amount_picos, 1);
     assert_eq!(
-        detail.summary.display.tool_model_name.as_deref(),
+        detail.tools[0].summary.model_name.as_deref(),
         Some("native-tool")
     );
     assert_eq!(
@@ -512,9 +511,8 @@ async fn tools(db: TestDatabase) {
         AccountingMode::WalletAndCost
     );
     assert_eq!(
-        detail
-            .history
-            .tool
+        detail.history.tools[0]
+            .owner
             .as_ref()
             .unwrap()
             .rate_card_version_id
@@ -523,7 +521,7 @@ async fn tools(db: TestDatabase) {
         201
     );
     assert_eq!(
-        detail.history.tool.as_ref().unwrap().currency,
+        detail.history.tools[0].owner.as_ref().unwrap().currency,
         Some(MoneyCurrencyV22::Cny)
     );
     assert_eq!(detail.history.fx.len(), 1);
@@ -543,7 +541,7 @@ async fn tools(db: TestDatabase) {
     db.execute_transactional_fixture_batch(format!("{drop_trigger}; UPDATE credit_transaction SET amount_picos=-12 WHERE request_record_id=10021; {restore_trigger};")).await.unwrap();
     assert!(
         matches!(
-            RequestQueryRepositoryV22::get_request(&db, request(10021).as_str().to_owned()).await,
+            RequestQueryRepositoryV24::get_request(&db, request(10021).as_str().to_owned()).await,
             Err(PersistenceError::DatabaseFatal(_))
         ),
         "a mismatched actual debit cannot be displayed as a pending projection"
@@ -553,14 +551,15 @@ async fn tools(db: TestDatabase) {
         detail.billing.request_charge.unwrap().amount_picos.get(),
         10
     );
-    let tool = detail.billing.tool.unwrap();
-    assert_eq!(tool.source_currency_code, Some(MoneyCurrencyV22::Cny));
-    assert_eq!(tool.wallet_amount_picos.unwrap().get(), 1);
-    assert_eq!(tool.images.len(), 1);
-    assert!(tool.images[0].spec.is_none());
-    assert!(tool.images[0].price.is_none());
+    let tool = &detail.tools[0];
+    assert_eq!(tool.summary.pricing_currency_code.as_deref(), Some("CNY"));
+    assert_eq!(tool.summary.wallet_amount_picos, 1);
+    assert_eq!(tool.billing.images.len(), 1);
+    assert!(tool.billing.images[0].spec.is_none());
+    assert!(tool.billing.images[0].price.is_none());
     assert_eq!(
-        tool.usage
+        tool.billing
+            .usage
             .iter()
             .find(|q| q.measure == cyder_domain::usage::v2::UsageMeasure::Image)
             .unwrap()
@@ -579,7 +578,7 @@ async fn json_boundaries(db: TestDatabase) {
     let original = input(10030, AccountingMode::CostOnly, None);
     write(&db, original.clone(), false, false, false).await;
     let request = request(10030).as_str().to_owned();
-    let stored = RequestQueryRepositoryV22::get_detail(&db, request.clone())
+    let stored = RequestQueryRepositoryV24::get_detail(&db, request.clone())
         .await
         .unwrap();
     assert_eq!(
@@ -601,20 +600,20 @@ async fn json_boundaries(db: TestDatabase) {
         };
         mutate_json(&db, field, payload).await;
         let page =
-            RequestQueryRepositoryV22::list_numbered(&db, RequestFiltersV22::default(), 110, 1, 1)
+            RequestQueryRepositoryV24::list_numbered(&db, RequestFiltersV24::default(), 110, 1, 1)
                 .await
                 .unwrap();
         assert_eq!(page.total, 1, "ordinary lists do not decode detailed JSON");
         assert!(
             matches!(
-                RequestQueryRepositoryV22::get_detail(&db, request.clone()).await,
+                RequestQueryRepositoryV24::get_detail(&db, request.clone()).await,
                 Err(PersistenceError::DatabaseFatal(_))
             ),
             "closed details reject corruption: {field}"
         );
         mutate_json(&db, field, &restore).await;
         assert_eq!(
-            RequestQueryRepositoryV22::get_detail(&db, request.clone())
+            RequestQueryRepositoryV24::get_detail(&db, request.clone())
                 .await
                 .unwrap(),
             stored
@@ -633,26 +632,43 @@ async fn json_boundaries(db: TestDatabase) {
         mutate_json(&db, "billing_json", &changed).await;
         assert!(
             matches!(
-                RequestQueryRepositoryV22::get_detail(&db, request.clone()).await,
+                RequestQueryRepositoryV24::get_detail(&db, request.clone()).await,
                 Err(PersistenceError::DatabaseFatal(_))
             ),
             "missing immutable {field} cannot use today's selected version"
         );
         mutate_json(&db, "billing_json", &original_json).await;
     }
+    // Saved owner P/W/U remain authoritative even when retained unit-price
+    // metadata cannot reproduce them. Reading never runs the old price verifier.
+    let mut metadata: serde_json::Value =
+        serde_json::from_str(&original.terminal().billing_json()).unwrap();
+    metadata["request_charge"]["unit_amount_picos"] = serde_json::json!("999");
+    metadata["request_charge"]["amount_picos"] = serde_json::json!("777");
+    mutate_json(&db, "billing_json", &metadata.to_string()).await;
+    let saved = RequestQueryRepositoryV24::get_detail(&db, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(saved.summary, stored.summary);
+    assert_eq!(saved.summary.data.primary_amount_picos, 10);
+    assert_eq!(
+        saved.billing.request_charge.unwrap().amount_picos.get(),
+        777
+    );
+    mutate_json(&db, "billing_json", &original.terminal().billing_json()).await;
     db.runtime().close_and_drain().await;
 }
 async fn mutate_json(db: &TestDatabase, field: &str, payload: &str) {
     assert!(matches!(field, "detail_json" | "billing_json"));
     let (drop, restore) = if db.database_url().starts_with("postgres") {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable ON request_record_data",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
+            "DROP TRIGGER trg_v24_request_record_data_immutable ON request_record_data",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
         )
     } else {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable_update",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
+            "DROP TRIGGER trg_v24_request_record_data_immutable_update",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
         )
     };
     // An owned corruption fixture, never a product repair or disabled check.

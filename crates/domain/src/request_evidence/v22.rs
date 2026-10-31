@@ -7,7 +7,7 @@ mod patch;
 mod projection;
 mod rows;
 mod scalar;
-mod validate;
+pub(crate) mod validate;
 pub(crate) use validate::terminal_core;
 
 pub use billing::*;

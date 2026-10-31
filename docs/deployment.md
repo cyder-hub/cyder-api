@@ -589,15 +589,20 @@ browser acceptance checklist, see
 
 ## Current database upgrade
 
-Current 30 has43 business tables/389 columns/max30, native V23 writes and retained
-V22 reads, and ten supervised owners. Before any replacement, follow the
-[phase-three matched upgrade/recovery guide](database-refactor-phase3-upgrade.md).
-Step 30 preserves Source 29 wallets, enabled plans, sessions, request/financial
-JSON and bodies; it does not repeat historical 28/29 resets. Old in-flight
-notification acceptance may be unknown; stop/join before migration and preserve
-a complete matching program/UI/YAML/Secrets/DB/object set. Exact PostgreSQL
-catalog recovery requires the verified physical backup/WAL path. No deployment
-or existing business-database migration is implied by isolated test evidence.
+Current31 has43 business tables/401 columns/max30, native V24 writes/reads and
+ten supervised owners. Core request/data/tool/Artifact columns are30/28/26/14.
+Before any replacement, follow the
+[matched upgrade/recovery guide](database-refactor-phase3-upgrade.md).
+Step31 requires an empty Source30 tool table and compatible saved per-request
+USD; it converts V22/V23 explanation JSON to V24 while retaining entity/version,
+wallet/ledger/plan/session/Secret/Artifact-body ownership. It does not rerate,
+post a debit or repeat historical28/29 resets. Do not delete tools to bypass
+the guard. Rehearse the actual source in a private clone.
+
+For prefixes crossing30, old in-flight notification acceptance may remain
+unknown; stop/join before switching. Preserve the complete matching program/UI/
+YAML/Secrets/DB/object set. Exact PostgreSQL catalog recovery requires verified
+physical backup/WAL. Isolated tests imply no deployment or business migration.
 
 ## Historical facts-only upgrade (step 27)
 

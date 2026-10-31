@@ -3,7 +3,6 @@ import type {
   DashboardResponse,
   SystemOverviewStats,
   TodayRequestRecordStats,
-  UsageMetric,
 } from "./types";
 
 export function getSystemOverview(): Promise<SystemOverviewStats> {
@@ -16,8 +15,4 @@ export function getTodayRecordStats(): Promise<TodayRequestRecordStats> {
 
 export function getSystemDashboard(): Promise<DashboardResponse> {
   return request.get("/api/admin/system/dashboard");
-}
-
-export function getUsageStats(params: URLSearchParams): Promise<UsageMetric[]> {
-  return request(`/api/admin/system/usage_stats?${params.toString()}`);
 }

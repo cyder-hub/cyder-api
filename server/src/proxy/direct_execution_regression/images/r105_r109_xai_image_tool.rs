@@ -44,7 +44,7 @@ async fn r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model(
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["output"][0]["type"], "image_generation_call");
         fixture
-            .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let terminal = fixture.committed_terminal(&request_id).await;
         assert_eq!(
@@ -58,7 +58,7 @@ async fn r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model(
             ),
         );
         fixture.app_state.flush_request_records().await;
-        let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
             fixture.database(),
             request_id,
         )
@@ -67,22 +67,31 @@ async fn r105_r109_xai_image_tool_keeps_local_component_but_sends_no_tool_model(
         assert!(record.billing.billing_profile_version_id.is_some());
         assert!(
             record
-                .billing
-                .tool
-                .as_ref()
+                .tools
+                .first()
+                .map(|t| &t.billing)
                 .unwrap()
                 .billing_profile_version_id
                 .is_some()
         );
-        assert_eq!(record.summary.display.tool_model_id, Some(tool_id));
         assert_eq!(
-            record.history.tool.as_ref().unwrap().scene,
+            record.tools.first().and_then(|t| t.summary.model_id),
+            Some(tool_id)
+        );
+        assert_eq!(
+            record
+                .history
+                .tools
+                .first()
+                .and_then(|t| t.owner.as_ref())
+                .unwrap()
+                .scene,
             BillingScene::HostedImageTool
         );
         let images = record
-            .billing
-            .tool
+            .tools
             .iter()
+            .map(|t| &t.billing)
             .flat_map(|tool| tool.images.iter())
             .collect::<Vec<_>>();
         assert_eq!(
@@ -359,19 +368,19 @@ async fn r105_r109_xai_image_tool_multiple_calls_and_no_call_have_distinct_facts
         })).await;
         assert_eq!(consume(response).await.0, StatusCode::OK);
         fixture
-            .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         fixture.app_state.flush_request_records().await;
-        let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
             fixture.database(),
             request_id,
         )
         .await
         .unwrap();
         let images = record
-            .billing
-            .tool
+            .tools
             .iter()
+            .map(|t| &t.billing)
             .flat_map(|tool| tool.images.iter())
             .collect::<Vec<_>>();
         assert_eq!(
@@ -385,12 +394,18 @@ async fn r105_r109_xai_image_tool_multiple_calls_and_no_call_have_distinct_facts
         );
         if expected == 0 {
             assert!(
-                record.billing.tool.is_none(),
+                record.tools.is_empty(),
                 "a configured tool without a call has no executed tool fact"
             );
-            assert!(record.summary.tool.tool_model_version_id.is_none());
+            assert!(
+                record
+                    .tools
+                    .first()
+                    .and_then(|t| t.summary.model_version_id)
+                    .is_none()
+            );
         } else {
-            let tool = record.billing.tool.as_ref().unwrap();
+            let tool = record.tools.first().map(|t| &t.billing).unwrap();
             assert!(
                 tool.usage.iter().any(|q| q.measure == UsageMeasure::Image
                     && q.direction == UsageDirection::Output
@@ -454,19 +469,19 @@ async fn r105_r109_xai_image_tool_stream_deduplicates_final_and_records_failed_t
         String::from_utf8_lossy(&bytes)
     );
     fixture
-        .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id,
     )
     .await
     .unwrap();
     let images = record
-        .billing
-        .tool
+        .tools
         .iter()
+        .map(|t| &t.billing)
         .flat_map(|tool| tool.images.iter())
         .collect::<Vec<_>>();
     assert_eq!(
@@ -522,19 +537,19 @@ async fn r105_r109_xai_image_tool_failed_stream_preserves_dispatch_without_final
     assert!(String::from_utf8_lossy(&bytes).contains("response.failed"));
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v24(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id,
     )
     .await
     .unwrap();
     let images = record
-        .billing
-        .tool
+        .tools
         .iter()
+        .map(|t| &t.billing)
         .flat_map(|tool| tool.images.iter())
         .collect::<Vec<_>>();
     assert!(
@@ -576,20 +591,26 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
     assert_eq!(response.status(), StatusCode::OK);
     drop(response);
     fixture
-        .assert_v23(&request_id, "CONVERSATION", "CANCELLED", true)
+        .assert_v24(&request_id, "CONVERSATION", "CANCELLED", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id,
     )
     .await
     .unwrap();
     assert!(
-        record.billing.tool.is_none(),
+        record.tools.is_empty(),
         "cancel before any tool event must not create a tool fact"
     );
-    assert!(record.summary.tool.tool_model_version_id.is_none());
+    assert!(
+        record
+            .tools
+            .first()
+            .and_then(|t| t.summary.model_version_id)
+            .is_none()
+    );
     let saved_host = cyder_database::catalog_v2::CatalogV2Repository::get_model(
         fixture.database(),
         fixture.physical_model_id,
@@ -622,9 +643,9 @@ async fn r105_r109_xai_image_tool_client_cancel_keeps_frozen_dispatch_identity()
         json!({}),
     )
     .await;
-    assert_eq!(page["current"]["totals"]["requests"]["total"], "1");
-    assert_eq!(page["current"]["totals"]["requests"]["cancelled"], "1");
-    assert_eq!(page["current"]["totals"]["requests"]["error"], "0");
+    assert_eq!(page["current"]["summary"]["requests"]["total"], "1");
+    assert_eq!(page["current"]["summary"]["requests"]["cancelled"], "1");
+    assert_eq!(page["current"]["summary"]["requests"]["error"], "0");
     upstream.stop().await;
     fixture.close().await;
 }
@@ -658,19 +679,19 @@ async fn r105_r109_xai_image_tool_unusable_final_payload_fails_after_one_dispatc
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "CONVERSATION", "ERROR", true)
+        .assert_v24(&request_id, "CONVERSATION", "ERROR", true)
         .await;
     fixture.app_state.flush_request_records().await;
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id,
     )
     .await
     .unwrap();
     let images = record
-        .billing
-        .tool
+        .tools
         .iter()
+        .map(|t| &t.billing)
         .flat_map(|tool| tool.images.iter())
         .collect::<Vec<_>>();
     assert!(images.is_empty());

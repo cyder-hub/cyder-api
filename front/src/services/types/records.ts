@@ -40,10 +40,36 @@ export interface ChannelApiIdentity {
   api_id: ChannelApiId;
 }
 
-export type { RequestBilling, RequestTerminalDetail, SavedUsage, SavedImage, SavedImageSpec, SavedPrice, SavedOwnerBilling, SavedToolBilling, SavedPriceAmounts, SavedPricingIssue, PricingStatus, WalletSettlementStatus } from "./recordBilling";
-import type { RequestBilling, RequestTerminalDetail, SavedPriceAmounts, PricingStatus, WalletSettlementStatus } from "./recordBilling";
+export type { RequestBilling, RequestTerminalDetail, SavedUsage, SavedImage, SavedImageSpec, SavedPrice, SavedOwnerBilling, SavedToolBilling, SavedPricingIssue, PricingStatus, WalletSettlementStatus } from "./recordBilling";
+import type { RequestBilling, RequestTerminalDetail, PricingStatus, WalletSettlementStatus } from "./recordBilling";
 export type RequestMoneyMetric = "VALUATION" | "COST" | "WALLET_DEBIT";
 
+export interface RequestMoneyAmount { currency: "USD" | "CNY"; amount_picos: string; usd_amount_picos: string }
+export interface RequestUsageSummary {
+  status: "FINAL_COMPLETE" | "FINAL_PARTIAL" | "NON_FINAL" | null;
+  known_token_lower_bound: string | null;
+  known_input_tokens: string | null;
+  known_output_tokens: string | null;
+  known_uncached_input_tokens: string | null;
+  known_cache_read_input_tokens: string | null;
+  known_cache_write_input_tokens: string | null;
+  known_input_images: string | null;
+  known_output_images: string | null;
+  primary_output_tokens: string | null;
+}
+export interface RequestToolDetail {
+  request_record_id: string; tool_ordinal: number; tool_kind: "IMAGE_MODEL" | "ADVISOR_MODEL" | "SEARCH";
+  model_version_id: string | null; model_id: string | null; provider_id: string | null;
+  model_name: string | null; provider_name: string | null; upstream_model_name: string | null;
+  upstream_reported_model: string | null; call_count: string; usage_flags: number;
+  token_lower_bound: string; input_tokens: string; output_tokens: string; uncached_input_tokens: string;
+  cache_read_input_tokens: string; cache_write_input_tokens: string; input_images: string; output_images: string;
+  pricing_currency_code: "USD" | "CNY" | null; amount_picos: string; wallet_amount_picos: string; usd_amount_picos: string;
+  pricing_status: PricingStatus; cost_status: PricingStatus; wallet_settlement_status: WalletSettlementStatus;
+  accounting_flags: number; pricing_flags: number;
+  detail: { tool_kind: "IMAGE_MODEL" | "ADVISOR_MODEL" | "SEARCH"; call_count?: string };
+  billing: import("./recordBilling").SavedToolBilling;
+}
 export interface RequestRecordListItem {
   record_id: string;
   request_id: string;
@@ -73,44 +99,40 @@ export interface RequestRecordListItem {
   received_at: number;
   persisted_at: number;
   total_duration_ms: number;
-  record_format_version: 22 | 23;
+  record_format_version: 24;
   request_transform_status: RequestTransformStatus;
   response_transform_status: RequestTransformStatus;
   upstream_request_sent_after_ms: number | null;
   first_response_body_after_ms: number | null;
   first_token_after_ms: number | null;
-  usage_status: "FINAL_COMPLETE" | "FINAL_PARTIAL" | "NON_FINAL" | null;
-  known_token_lower_bound: string | null;
-  known_input_tokens: string | null;
-  known_cache_read_input_tokens: string | null;
-  known_output_tokens: string | null;
-  known_input_images: string | null;
-  known_output_images: string | null;
-  primary_output_tokens: string | null;
-  pricing_currency_code: string | null;
-  wallet_currency_code: string | null;
-  pricing_amount_picos: string | null;
-  cost_amount_picos: string | null;
-  wallet_amount_picos: string;
-  pricing_usd_amount_picos: string | null;
-  cost_usd_amount_picos: string | null;
-  wallet_usd_amount_picos: string | null;
-  pricing_status: PricingStatus;
-  cost_status: PricingStatus;
-  wallet_settlement_status: WalletSettlementStatus;
-  has_pricing_adjustment: boolean;
-  primary_pricing_issue_flags: number;
-  tool_model_version_id: string | null;
-  tool_pricing_usd_amount_picos: string | null;
-  tool_cost_usd_amount_picos: string | null;
-  tool_wallet_usd_amount_picos: string | null;
-  primary_pricing_status: PricingStatus | null;
-  tool_pricing_status: PricingStatus | null;
-  primary_cost_status: PricingStatus | null;
-  tool_cost_status: PricingStatus | null;
-  primary_wallet_settlement_status: WalletSettlementStatus | null;
-  tool_wallet_settlement_status: WalletSettlementStatus | null;
-  tool_pricing_issue_flags: number | null;
+  primary_usage_flags: number;
+  primary_token_lower_bound: string;
+  primary_input_tokens: string;
+  primary_output_tokens: string;
+  primary_uncached_input_tokens: string;
+  primary_cache_read_input_tokens: string;
+  primary_cache_write_input_tokens: string;
+  primary_input_images: string;
+  primary_output_images: string;
+  primary_pricing_currency_code: "USD" | "CNY" | null;
+  wallet_currency_code: "USD" | "CNY" | null;
+  primary_amount_picos: string;
+  primary_wallet_amount_picos: string;
+  primary_usd_amount_picos: string;
+  primary_pricing_status: PricingStatus;
+  primary_cost_status: PricingStatus;
+  primary_wallet_settlement_status: WalletSettlementStatus;
+  accounting_flags: number;
+  pricing_flags: number;
+  tool_count: number;
+  totals: {
+    usage: RequestUsageSummary;
+    money: Record<"pricing" | "cost" | "wallet", RequestMoneyAmount[]>;
+    pricing_status: PricingStatus;
+    cost_status: PricingStatus;
+    wallet_settlement_status: WalletSettlementStatus;
+    wallet_amount_picos: string;
+  };
   user_name: string;
   api_key_name: string;
   api_key_mask: string;
@@ -120,9 +142,6 @@ export interface RequestRecordListItem {
   upstream_model_name: string | null;
   logical_model_name: string | null;
   channel_type: ChannelType | null;
-  tool_model_id: string | null;
-  tool_model_name: string | null;
-  tool_upstream_model_name: string | null;
   request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
 
 }
@@ -137,8 +156,7 @@ export interface RequestRecordListPage {
 export interface RequestRecordDetail extends RequestRecordListItem {
   detail: RequestTerminalDetail;
   billing: RequestBilling;
-  pricing: SavedPriceAmounts;
-  tool_pricing: SavedPriceAmounts | null;
+  tools: RequestToolDetail[];
   sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummaryV1 | null;
 }
 export type DiagnosticAvailability = "HISTORICAL_NOT_COLLECTED" | "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
@@ -165,7 +183,7 @@ export interface TransformDiagnosticSide {
   events: TransformDiagnosticEvent[];
 }
 export interface RequestDiagnosticFacts {
-  record_format_version: 22 | 23;
+  record_format_version: 24;
   request_id: string;
   request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
   status: RequestRecordStatus;
@@ -196,7 +214,7 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 23;
+  evidence_schema_version: 24;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -297,7 +315,7 @@ export interface RequestArtifactMetadata {
 }
 
 export interface RequestArtifactList {
-  record_format_version: 22 | 23;
+  record_format_version: 24;
   request_id: string;
   actual_response_mode: ActualResponseMode;
   downstream_http_status: number | null;
@@ -464,8 +482,6 @@ export type TransformReasonCode = (typeof TRANSFORM_REASON_CODES)[number];
 
 export interface RequestRecordListParams {
   money_metric?: RequestMoneyMetric;
-  amount_picos_min?: string;
-  amount_picos_max?: string;
   has_pricing_adjustment?: boolean;
   view?: import("./operationsStatistics").OperationsView;
   grouping?: import("./operationsStatistics").OperationsGrouping;
@@ -499,8 +515,6 @@ export interface RequestRecordListParams {
   received_at_to?: number;
   total_duration_ms_min?: number;
   total_duration_ms_max?: number;
-  known_token_lower_bound_min?: string;
-  known_token_lower_bound_max?: string;
   cursor?: string;
   limit?: number;
   page?: number;

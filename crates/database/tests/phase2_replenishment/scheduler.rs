@@ -524,14 +524,17 @@ async fn exact_boundary_and_dst_windows(db: TestDatabase) {
 }
 async fn admitted_request_adjustment_and_grant_share_wallet(db: TestDatabase) {
     use cyder_database::{
-        terminal_v23::{TerminalPersistOutcomeV23, TerminalStoreV23, TerminalWriteControlV23},
-        test_support::phase3_terminal as fixture,
+        terminal_v24::{TerminalPersistOutcomeV24, TerminalStoreV24, TerminalWriteControlV24},
+        test_support::v24_terminal as fixture,
     };
     use cyder_domain::{
         cost::{
             accounting::AccountingMode,
             rate_card::v5::ValidatedPricingPayloadV5,
-            rating::v22::{FrozenOwnerPricingV22, FrozenRateCardV5, FrozenRequestPricingV22},
+            rating::{
+                v22::{FrozenOwnerPricingV22, FrozenRateCardV5},
+                v24::FrozenRequestPricingV24,
+            },
         },
         model::BillingScene,
         request_evidence::v22::{FactIdV22, MoneyCurrencyV22},
@@ -566,15 +569,16 @@ async fn admitted_request_adjustment_and_grant_share_wallet(db: TestDatabase) {
         )
         .unwrap(),
     );
-    let context = FrozenRequestPricingV22::try_new(
+    let context = FrozenRequestPricingV24::try_new(
         due,
         FrozenOwnerPricingV22::try_new(owner).unwrap(),
-        None,
+        Default::default(),
         context.wallet_currency(),
         context.fx(),
     )
     .unwrap();
-    let terminal = fixture::rated_input(graph, template.usage().clone(), Some(context));
+    let terminal =
+        fixture::rated_input(graph, fixture::token_observations(&template), Some(context));
     terminal.verify_first_write().unwrap();
     assert_eq!(terminal.cost_debit_picos(), Some(-3_000_000));
     let gate = Arc::new(Barrier::new(4));
@@ -599,10 +603,10 @@ async fn admitted_request_adjustment_and_grant_share_wallet(db: TestDatabase) {
         let gate = gate.clone();
         tokio::spawn(async move {
             gate.wait().await;
-            TerminalStoreV23::persist_with_test_control(
+            TerminalStoreV24::persist_with_test_control(
                 &db,
                 terminal,
-                TerminalWriteControlV23::with_now_ms(due + 1),
+                TerminalWriteControlV24::with_now_ms(due + 1),
             )
             .await
         })
@@ -612,7 +616,7 @@ async fn admitted_request_adjustment_and_grant_share_wallet(db: TestDatabase) {
     manual.await.unwrap().unwrap();
     assert!(matches!(
         request.await.unwrap().unwrap(),
-        TerminalPersistOutcomeV23::Inserted(_)
+        TerminalPersistOutcomeV24::Inserted(_)
     ));
     let wallet = Wallets::get(&db, 101).await.unwrap();
     assert_eq!(wallet.amounts().available(), 15_000_000);

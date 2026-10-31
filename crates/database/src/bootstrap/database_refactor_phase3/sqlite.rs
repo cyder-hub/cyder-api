@@ -54,7 +54,7 @@ fn no_temporary_objects(conn: &mut SqliteConnection) -> Result {
     }
     Ok(())
 }
-fn validate_values(conn: &mut SqliteConnection) -> Result {
+pub(in crate::bootstrap) fn validate_values(conn: &mut SqliteConnection) -> Result {
     let rows = diesel::sql_query("SELECT integrity_check AS value FROM pragma_integrity_check")
         .load::<TextRow>(conn)
         .map_err(|_| db("integrity check"))?;

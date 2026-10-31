@@ -1,161 +1,92 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { EChartsOption } from "echarts";
 import ECharts from "@/components/ECharts.vue";
 import HelpHint from "@/components/HelpHint.vue";
-import TokenAmount from "@/components/TokenAmount.vue";
-import { Button } from "@/components/ui/button";
-import type { StatisticsMoneyMetric, StatisticsPage } from "@/services/types/statistics";
-import { RouteName } from "@/router/route-names";
-import { formatPicoAmountString, formatTokenCount, formatIntegerString, formatRequestCount, formatAggregatePicoAmount, formatSeconds } from "@/utils/exactAmounts";
-import { recordDrilldownQuery } from "@/utils/operationsStatisticsPresentation";
-import { selectedMoney, modelRowIdentity, moneyTrendSeries, requestTrendSeries, tokenTrendSeries, ttftTrendSeries, tokenValueState, zeroFilledSeries } from "@/utils/statisticsPresentation";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableCaption } from "@/components/ui/table";
+import type { AdminCurrent } from "@/services/types/adminStatistics";
+import { adminTrendLines, type AdminChartLine } from "@/utils/adminStatisticsPresentation";
+import { formatIntegerString, formatPicoAmountString, formatRequestCount, formatTokenCount } from "@/utils/exactAmounts";
+import { statisticsTimestamp, statisticsTrendTooltip } from "@/pages/account-statistics/statisticsPresentation";
 
-type Kind = "request" | "token" | "money" | "ttft";
-interface Summary { label: string; value: string | null; tokens?: boolean }
-interface Line { name: string; values: (number | null)[]; exact: (index: number) => string }
-const props = defineProps<{ kind: Kind; page: StatisticsPage; home?: boolean }>();
-const emit = defineEmits<{metric:[StatisticsMoneyMetric]}>();
+const props = defineProps<{ kind: "request" | "token" | "money"; current: AdminCurrent }>();
 const { t, locale } = useI18n();
-const unavailable = () => props.home ? "/" : t("homeStats.noValidData");
-const integer = (value: string | number | bigint) => formatRequestCount(value, locale.value) ?? unavailable();
-const moneyText = (value: string) => formatAggregatePicoAmount(value, "USD") ?? unavailable();
-const average = (sum: string, count: string) => {
-  const value = formatSeconds(sum, count);
-  return value == null ? unavailable() : `${value} s`;
+const focused = ref<number | null>(null);
+const selected = ref<Record<string, boolean>>({});
+const lines = computed(() => adminTrendLines(props.current.trend, props.kind));
+const title = computed(() => t(`adminStatistics.trends.${props.kind}`));
+const label = (line: AdminChartLine) => props.kind === "money"
+  ? `${t(`adminStatistics.money.${line.metric}`)} · ${line.currency}`
+  : t(`adminStatistics.${props.kind === "request" ? "requests" : "tokens"}.${line.metric}`);
+const stamp = (index: number, short = false) => {
+  const point = props.current.trend[index];
+  return point ? statisticsTimestamp(point.bucket.start_ms, props.current.time.timezone, short) : "";
 };
-const availableTokens = computed(() => props.page.view === "REQUEST" || props.page.include_usage_details);
-const token = (quantity: StatisticsPage["current"]["totals"]["usage"]["input_tokens"]) => {
-  const value = tokenValueState(quantity.known_sum, [quantity]);
-  return { value: availableTokens.value ? value.known : null, tokens: true };
+const offset = (index: number) => {
+  const seconds = props.current.trend[index]?.bucket.utc_offset_seconds ?? 0, n = Math.abs(seconds);
+  return `UTC${seconds < 0 ? "-" : "+"}${String(Math.floor(n / 3600)).padStart(2, "0")}:${String(Math.floor(n % 3600 / 60)).padStart(2, "0")}`;
 };
-const amount = computed(() => selectedMoney(props.page.current.totals, props.page.metric));
-const summary = computed<Summary[]>(() => {
-  const totals = props.page.current.totals;
-  if (props.kind === "token") return [
-    ...(props.home ? [] : [{ label: t("usageStatistics.totalTokens"), ...token(totals.usage.known_token_lower_bound) }]),
-    { label: t("homeStats.totalInput"), ...token(totals.usage.input_tokens) },
-    { label: t("homeStats.output"), ...token(totals.usage.output_tokens) },
-    { label: t("homeStats.cacheRead"), ...token(totals.usage.cache_read_input_tokens) },
-  ];
-  if (props.kind === "request") return [
-    { label: t("homeStats.requests"), value: integer(totals.requests.total) },
-    { label: t("homeStats.success"), value: integer(totals.requests.success) },
-    { label: t("homeStats.failureIncludesCancelled"), value: integer(BigInt(totals.requests.error) + BigInt(totals.requests.cancelled)) },
-  ];
-  if (props.kind === "money") return [
-    { label: t("homeStats.knownUsd"), value: moneyText(amount.value.known_usd_picos) },
-  ];
-  return [
-    { label: t("homeStats.averageTtft"), value: average(totals.quality.ttft.sum_ms, totals.quality.ttft.valid_samples) },
-    { label: t("homeStats.validSamples"), value: integer(totals.quality.ttft.valid_samples) },
-  ];
-});
-const sourceAmounts = computed(() => Object.entries(amount.value.source_picos).sort(([a],[b])=>a.localeCompare(b)).map(([currency,value])=>({currency,text:formatAggregatePicoAmount(value,currency)})));
-const help = computed(() => {
-  if (props.kind === "token" && !availableTokens.value) return t("statisticsV22.usageDetailsHelp");
-  if (props.kind === "ttft") return t(props.page.view === "COMPONENT" ? "operationsStatistics.componentQuality" : "operationsStatistics.timingDefinitions.ttft");
-  if (props.kind === "money") return t(`operationsStatistics.moneyDefinitions.${props.page.metric}`);
-  return "";
-});
-const labels = computed(() => {
-  const format = new Intl.DateTimeFormat(locale.value, {
-    timeZone: props.page.timezone, ...(props.home ? {} : { month: "2-digit" as const, day: "2-digit" as const }),
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-  });
-  const times = props.page.current.trend.length ? props.page.current.trend.map(point => point.bucket.start_ms)
-    : [props.page.current.range.start_ms, props.page.current.range.end_ms];
-  return times.map(at => format.format(new Date(at)));
-});
-const lines = computed<Line[]>(() => {
-  const trend = props.page.current.trend;
-  if (props.kind === "request") {
-    const values = requestTrendSeries(trend);
-    return [
-      { name: t("homeStats.requests"), values: values.total, exact: index => integer(trend[index]?.totals.requests.total ?? "0") },
-      { name: t("homeStats.success"), values: values.success, exact: index => integer(trend[index]?.totals.requests.success ?? "0") },
-      { name: t("homeStats.failureIncludesCancelled"), values: values.failure, exact: index => integer(BigInt(trend[index]?.totals.requests.error ?? "0") + BigInt(trend[index]?.totals.requests.cancelled ?? "0")) },
-    ];
-  }
-  if (props.kind === "token") {
-    const values = tokenTrendSeries(trend);
-    return ([["input_tokens", "totalInput", values.input], ["cache_read_input_tokens", "cacheRead", values.cacheRead], ["output_tokens", "output", values.output]] as const).map(([key, label, points]) => ({
-      name: t(`homeStats.${label}`), values: availableTokens.value ? points : points.map(() => 0),
-      exact: index => {
-        const quantity = trend[index]?.totals.usage[key];
-        const state = quantity && token(quantity);
-        return state?.value != null ? `${formatTokenCount(state.value, locale.value)}${BigInt(state.value) >= 1_000_000n ? ` (${formatIntegerString(state.value, locale.value)})` : ""}` : "0";
-      },
-    }));
-  }
-  if (props.kind === "money") return [{
-    name: t("homeStats.knownUsd"), values: moneyTrendSeries(trend, props.page.metric), exact: index => {
-      const value = trend[index] && selectedMoney(trend[index].totals, props.page.metric);
-      return value ? moneyText(value.known_usd_picos) : "USD 0.000";
+const exact = (line: AdminChartLine, index: number) => {
+  const value = line.exact[index];
+  if (props.kind === "money") return value ? `${formatPicoAmountString(value.original_picos, line.currency)} · ${formatPicoAmountString(value.usd_picos, "USD")}` : t("adminStatistics.unknown");
+  return value?.value === null || value?.value === undefined ? t("adminStatistics.unknown") : formatIntegerString(value.value, locale.value)!;
+};
+const detail = (index: number) => lines.value.filter(line => selected.value[line.key] !== false).map(line => ({ label: label(line), value: exact(line, index), color: line.color }));
+const option = computed<EChartsOption>(() => ({
+  animationDuration: 150, color: lines.value.map(line => line.color),
+  tooltip: { trigger: "axis", triggerOn: "mousemove|click|mousewheel", enterable: true, confine: true,
+    extraCssText: "max-width:min(28rem,calc(100vw - 3rem));max-height:15rem;overflow-y:auto;white-space:normal;overflow-wrap:anywhere;",
+    formatter: (params: unknown) => {
+      const values = (Array.isArray(params) ? params : [params]) as { dataIndex?: number }[];
+      const index = values[0]?.dataIndex;
+      return index === undefined ? "" : statisticsTrendTooltip(stamp(index), detail(index), offset(index));
     },
-  }];
-  return [{ name: t("homeStats.averageTtft"), values: props.page.view === "COMPONENT" ? trend.map(() => 0) : ttftTrendSeries(trend),
-    exact: index => { const value = trend[index]?.totals.quality.ttft; return value && props.page.view === "REQUEST" ? average(value.sum_ms, value.valid_samples) : "0 s"; } }];
-});
-const chartOption = computed<EChartsOption>(() => ({
-  animationDuration: 180, color: ["#111827", "#6b7280", "#9ca3af", "#d1d5db"],
-  tooltip: { trigger: "axis", renderMode: "richText", appendToBody: true, formatter: (params: unknown) => {
-    const items = (Array.isArray(params) ? params : [params]) as { dataIndex?: number }[];
-    const index = items[0]?.dataIndex ?? -1;
-    return index < 0 ? "" : [labels.value[index], ...lines.value.map(line => `${line.name}: ${line.exact(index)}`)].join("\n");
-  } },
-  legend: { show: lines.value.length > 1, type: "scroll", top: 0, icon: "roundRect", textStyle: { color: "#6b7280", fontSize: 11 } },
-  grid: { left: 8, right: 12, top: lines.value.length > 1 ? 40 : 14, bottom: 24, containLabel: true },
-  xAxis: { type: "category", boundaryGap: false, data: labels.value, axisLabel: { color: "#6b7280", hideOverlap: true }, axisLine: { lineStyle: { color: "#e5e7eb" } }, axisTick: { show: false } },
-  yAxis: { type: "value", min: 0, axisLabel: { color: "#6b7280", formatter: (value: number) => props.kind === "token" ? formatTokenCount(BigInt(Math.round(value)), locale.value) ?? "0" : props.kind === "request" ? formatRequestCount(BigInt(Math.round(value)), locale.value) ?? "0" : props.kind === "ttft" ? String(Number(value.toFixed(3))) : value.toFixed(3) }, splitLine: { lineStyle: { color: "#e5e7eb", type: "dashed" } } },
-  series: lines.value.map(line => ({ name: line.name, type: "line" as const, showSymbol: false, connectNulls: false, data: zeroFilledSeries(line.values), lineStyle: { width: 2 } })),
+  },
+  legend: { type: "scroll", top: 0, icon: "roundRect", selected: Object.fromEntries(lines.value.map(line => [label(line), selected.value[line.key] !== false])), textStyle: { color: "#6b7280", fontSize: 11 } },
+  grid: { left: 6, right: 8, top: 42, bottom: 10, containLabel: true },
+  xAxis: { type: "category", boundaryGap: false, data: props.current.trend.map((_, index) => stamp(index, ["DAY", "MONTH"].includes(props.current.time.granularity))),
+    axisLabel: { hideOverlap: true, color: "#6b7280" }, axisTick: { show: false }, axisLine: { lineStyle: { color: "#e5e7eb" } } },
+  yAxis: { type: "value", min: 0, name: props.kind === "money" ? "USD" : undefined,
+    axisLabel: { color: "#6b7280", formatter: (value: number) => props.kind === "money" ? value.toFixed(3) : (props.kind === "token" ? formatTokenCount : formatRequestCount)(BigInt(Math.max(0, Math.round(value))), locale.value) ?? "" },
+    splitLine: { lineStyle: { color: "#e5e7eb" } } },
+  series: lines.value.map(line => ({ id: line.key, name: label(line), type: "line" as const, showSymbol: false, connectNulls: false, data: line.values, lineStyle: { width: 2, type: "solid" as const }, itemStyle: { color: line.color } })),
 }));
-const ranks = computed(() => props.page.models.items.map(row => {
-  const identity = { id: modelRowIdentity(row), label: row.name ?? (row.group.id ? `#${row.group.id}` : t(`usageStatistics.groupKinds.${row.group.kind}`)), query: Object.fromEntries(recordDrilldownQuery(props.page, row.group)) };
-  if (props.kind === "request") return { ...identity, value: row.current.requests.total, display: integer(row.current.requests.total), tokens: false };
-  if (props.kind === "token") { const state = token(row.current.usage.known_token_lower_bound); return { ...identity, ...state, value: state.value ?? "0", display: state.value, tokens: true }; }
-  if (props.kind === "money") { const value = selectedMoney(row.current, props.page.metric); return { ...identity, value: value.known_usd_picos, display: formatPicoAmountString(value.known_usd_picos, "USD") ?? unavailable(), tokens: false }; }
-  const value = row.current.quality.ttft;
-  return { ...identity, value: props.page.view === "REQUEST" && BigInt(value.valid_samples) > 0n ? String(BigInt(value.sum_ms) * 1000n / BigInt(value.valid_samples)) : "0", display: `${props.page.view === "REQUEST" ? average(value.sum_ms, value.valid_samples) : unavailable()} · n=${integer(value.valid_samples)}`, tokens: false };
-}));
-const rankMax = computed(() => ranks.value.reduce((max, row) => BigInt(row.value) > max ? BigInt(row.value) : max, 0n));
-const width = (value: string) => rankMax.value > 0n ? `${Number(BigInt(value) * 1000n / rankMax.value) / 10}%` : "0%";
+function step(direction: number) {
+  if (!props.current.trend.length) return;
+  focused.value = Math.max(0, Math.min(props.current.trend.length - 1, (focused.value ?? 0) + direction));
+}
+function choose(event: unknown) {
+  const index = (event as { dataIndex?: unknown })?.dataIndex;
+  if (typeof index === "number" && index >= 0 && index < props.current.trend.length) focused.value = index;
+}
+function legendChanged(event: unknown) {
+  const values=(event as {selected?:Record<string,boolean>})?.selected;
+  if (values) selected.value=Object.fromEntries(lines.value.map(line=>[line.key,values[label(line)]!==false]));
+}
 </script>
 
 <template>
-  <section class="@container flex min-w-0 flex-col gap-4 border-t border-border pt-5" :data-home-group="home ? kind : undefined" :data-usage-group="home ? undefined : kind">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div class="min-w-0">
-        <div class="flex items-center gap-1.5"><h2 class="text-base font-semibold">{{ t(`homeStats.groups.${kind}`) }}</h2><HelpHint v-if="help" :label="t(`homeStats.groups.${kind}`)" :content="help" class="size-5" /></div>
-        <div class="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
-          <span v-for="(item, index) in summary" :key="index">{{ item.label }} <strong class="font-medium text-foreground tabular-nums"><TokenAmount v-if="item.tokens" :value="item.value" /><span v-else>{{ item.value }}</span></strong></span>
-        </div>
-        <div v-if="kind === 'money' && sourceAmounts.length" class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums"><span v-for="item in sourceAmounts" :key="item.currency">{{ item.text }}</span></div>
-      </div>
-      <div v-if="home && kind === 'money'" class="flex shrink-0 gap-1" :aria-label="t('homeStats.moneyMetric')">
-        <Button size="sm" :variant="page.metric === 'VALUATION' ? 'default' : 'outline'" @click="emit('metric', 'VALUATION')">{{ t('homeStats.valuation') }}</Button>
-        <Button size="sm" :variant="page.metric === 'COST' ? 'default' : 'outline'" @click="emit('metric', 'COST')">{{ t('homeStats.cost') }}</Button>
-      </div>
+  <section class="min-w-0" :data-usage-group="kind">
+    <div class="flex items-center gap-1.5">
+      <h3 class="text-sm font-semibold">{{ title }}</h3>
+      <HelpHint v-if="kind === 'money'" :label="title" :content="t('adminStatistics.moneyChartHelp')" />
     </div>
-    <div class="grid min-w-0 gap-4 @min-[32rem]:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-      <div class="min-w-0 rounded-lg border border-border bg-background p-3" data-statistics-trend>
-        <h3 class="text-xs font-medium text-muted-foreground">{{ t(home ? 'homeStats.todayTrend' : 'usageStatistics.trend') }}</h3>
-        <div class="mt-2" :class="home ? 'h-60 min-h-60' : 'h-64 min-h-64'"><ECharts class="size-full" :option="chartOption" /></div>
-      </div>
-      <div class="min-w-0 rounded-lg border border-border bg-background p-3" data-statistics-ranks>
-        <h3 class="text-xs font-medium text-muted-foreground">{{ t('usageStatistics.modelsOrdered', {order:t(`usageStatistics.orders.${page.models.order}`)}) }}</h3>
-        <ol v-if="ranks.length" class="mt-3 flex max-h-60 flex-col gap-3 overflow-y-auto">
-          <li v-for="(row, index) in ranks" :key="row.id" class="min-w-0">
-            <div class="flex min-w-0 flex-wrap justify-between gap-x-2 gap-y-1 text-xs">
-              <RouterLink :to="{ name: RouteName.Record, query: row.query }" class="min-w-0 break-words underline-offset-4 hover:underline focus-visible:underline">{{ page.models.offset + index + 1 }}. {{ row.label }}</RouterLink>
-              <span class="min-w-0 font-medium tabular-nums"><TokenAmount v-if="row.tokens" :value="row.display" /><span v-else>{{ row.display }}</span></span>
-            </div>
-            <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-muted"><div class="h-full rounded-full bg-gray-700" :style="{ width: width(row.value) }" /></div>
-          </li>
-        </ol>
-        <p v-else class="mt-5 text-xs text-muted-foreground">{{ home ? '/' : t('homeStats.noValidData') }}</p>
-      </div>
+    <div class="mt-3 h-64 min-w-0 focus-visible:outline focus-visible:outline-1 focus-visible:outline-ring" tabindex="0" :aria-label="t('adminStatistics.chartKeyboard', { title })"
+      @focus="focused = current.trend.length ? 0 : null" @blur="focused = null"
+      @keydown.right.prevent="step(1)" @keydown.left.prevent="step(-1)">
+      <ECharts class="size-full" :option="option" @click="choose" @legendselectchanged="legendChanged" />
+    </div>
+    <dl v-if="focused !== null" class="mt-2 grid min-w-0 gap-1 text-xs tabular-nums" aria-live="polite" data-admin-chart-focus>
+      <dt class="text-muted-foreground">{{ stamp(focused) }} · {{ offset(focused) }}</dt>
+      <dd v-for="row in detail(focused)" :key="row.label" class="flex flex-wrap justify-between gap-x-3 gap-y-1">
+        <span class="flex min-w-0 items-center gap-1.5"><span class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: row.color }" aria-hidden="true" />{{ row.label }}</span><span class="min-w-0 break-all">{{ row.value }}</span>
+      </dd>
+    </dl>
+    <div class="sr-only" :data-admin-trend-data="kind">
+      <Table><TableCaption>{{ title }}</TableCaption><TableHeader><TableRow><TableHead>{{ t('adminStatistics.bucket') }}</TableHead><TableHead v-for="line in lines" :key="line.key">{{ label(line) }}</TableHead></TableRow></TableHeader>
+        <TableBody><TableRow v-for="(_, index) in current.trend" :key="index"><TableCell>{{ stamp(index) }} · {{ offset(index) }}</TableCell><TableCell v-for="line in lines" :key="line.key">{{ exact(line, index) }}</TableCell></TableRow></TableBody>
+      </Table>
     </div>
   </section>
 </template>

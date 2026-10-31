@@ -37,7 +37,7 @@ use crate::service::runtime::{
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 use crate::service::user_model_access::{UserModelAccessError, UserModelAccessService};
-use cyder_database::request_artifact::v22::RequestArtifactRepositoryV22;
+use cyder_database::request_artifact::v24::RequestArtifactRepositoryV24;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_transform::TransformContext;
 
@@ -226,7 +226,7 @@ impl AppStateBuilder {
                 ))
             }
         };
-        if RequestArtifactRepositoryV22::backend_mismatch_exists(
+        if RequestArtifactRepositoryV24::backend_mismatch_exists(
             &database,
             artifact_backend.storage_backend(),
         )

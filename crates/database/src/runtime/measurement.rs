@@ -43,6 +43,8 @@ pub struct DatabaseMeasurementSnapshot {
     pub statistics_batches: u64,
     pub statistics_max_batch_rows: usize,
     pub statistics_max_billing_bytes: usize,
+    /// Counts forbidden saved-body/JSON projections without retaining SQL or binds.
+    pub request_json_read_statements: u64,
 }
 
 #[derive(Clone, Default)]
@@ -83,6 +85,27 @@ impl DatabaseMeasurement {
                         kind = 2;
                     } else if prefix.starts_with("SELECT") || prefix.starts_with("WITH") {
                         value.reads += 1;
+                        let statement = prefix
+                            .split("-- binds")
+                            .next()
+                            .unwrap_or(prefix)
+                            .to_ascii_lowercase();
+                        if [
+                            "detail_json",
+                            "billing_json",
+                            "diagnostic_json",
+                            "json_extract(",
+                            "jsonb_",
+                            "json_each(",
+                            "row_to_json(",
+                            "d.*",
+                            "t.*",
+                        ]
+                        .iter()
+                        .any(|term| statement.contains(term))
+                        {
+                            value.request_json_read_statements += 1;
+                        }
                         kind = 1;
                     } else if prefix.starts_with("INSERT")
                         || prefix.starts_with("UPDATE")

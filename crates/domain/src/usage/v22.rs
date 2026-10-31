@@ -200,16 +200,16 @@ fn priority(q: &UsageV22) -> (u32, bool, bool) {
 }
 
 #[derive(Default)]
-struct Total {
-    known: Option<u128>,
-    applicable: bool,
-    complete: bool,
-    conflict: bool,
+pub(super) struct Total {
+    pub known: Option<u128>,
+    pub applicable: bool,
+    pub complete: bool,
+    pub conflict: bool,
 }
 
 /// Select disjoint known roots; a broad disclosed total wins over its children.
 /// DETAIL is used only for containment checks, never as an additive quantity.
-fn total(
+pub(super) fn total(
     usage: &[UsageV22],
     measure: UsageMeasure,
     direction: UsageDirection,
@@ -520,6 +520,21 @@ fn owner(
         },
         partial,
     ))
+}
+
+pub(super) fn normalize_owner_observation(
+    component: &UsageComponent,
+    fact: &RequestUsageFact,
+) -> Result<(NormalizedUsageV22, UsageStatusV22), EvidenceV22Error> {
+    let (body, _, partial) = owner(component, fact)?;
+    let status = if component.finality() != UsageFactFinality::Final {
+        UsageStatusV22::NonFinal
+    } else if partial {
+        UsageStatusV22::FinalPartial
+    } else {
+        UsageStatusV22::FinalComplete
+    };
+    Ok((body, status))
 }
 
 /// Pricing tiers use the same reconciled input as query summaries, but require

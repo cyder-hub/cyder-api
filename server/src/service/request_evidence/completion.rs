@@ -435,50 +435,72 @@ impl RequestCompletionNotifier {
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);
     }
 
-    pub(super) fn set_terminal_v23(
+    pub(super) fn set_terminal_v24(
         &mut self,
-        terminal: &cyder_domain::request_evidence::v23::TerminalRecordV23,
+        terminal: &cyder_domain::request_evidence::v24::TerminalRecordV24,
     ) {
-        use cyder_domain::request_evidence::v22::{
-            MoneyCurrencyV22, PricingStatusV22 as P, WalletSettlementStatusV22 as W,
+        use cyder_domain::{
+            cost::rating::v24::aggregate_wallet_status_v24,
+            request_evidence::v22::{PricingStatusV22 as P, WalletSettlementStatusV22 as W},
+            statistics::v24::{MoneyTotalsV24, UsageTotalsV24},
         };
         let input = terminal.input();
         let data = &input.data;
+        let statuses = std::iter::once(data.primary_cost_status)
+            .chain(input.tools.iter().map(|t| t.cost_status))
+            .collect::<Vec<_>>();
+        let mut money = MoneyTotalsV24::default();
+        for owner in std::iter::once(data.money()).chain(
+            input
+                .tools
+                .iter()
+                .map(|t| t.money(data.wallet_currency_code)),
+        ) {
+            money.observe(owner).expect("bounded validated owner sums");
+        }
+        let subtotal = if money.cost.len() == 1 {
+            money.cost.first_key_value()
+        } else {
+            None
+        };
+        let incomplete = statuses
+            .iter()
+            .filter(|s| !matches!(s, P::Rated | P::NotBillable))
+            .count();
+        let unknown = statuses
+            .iter()
+            .filter(|s| matches!(s, P::Unrated | P::RatingFailed))
+            .count();
+        let wallet = aggregate_wallet_status_v24(
+            std::iter::once(data.primary_wallet_settlement_status)
+                .chain(input.tools.iter().map(|t| t.wallet_settlement_status)),
+        );
         self.cost = if input.record.upstream_request_sent_after_ms.is_none() {
             RequestCompletionCost::not_applicable()
         } else {
-            let statuses = if let Some(tool) = &input.tool {
-                vec![tool.primary_cost_status, tool.tool_cost_status]
-            } else {
-                vec![data.cost_status]
-            };
             RequestCompletionCost {
                 applicability: RequestCompletionCostApplicability::Applicable,
-                currency: data.pricing_currency_code.map(|c| {
+                currency: subtotal.map(|(c, _)| {
                     CurrencyCode::parse(match c {
-                        MoneyCurrencyV22::Usd => "USD",
-                        MoneyCurrencyV22::Cny => "CNY",
+                        cyder_domain::request_evidence::v22::MoneyCurrencyV22::Usd => "USD",
+                        cyder_domain::request_evidence::v22::MoneyCurrencyV22::Cny => "CNY",
                     })
                     .expect("native currency")
                 }),
-                amount_picos: data.cost_amount_picos.map(|n| {
-                    ExactPicos::try_new(i128::from(n.get())).expect("validated native picos")
+                amount_picos: subtotal.map(|(_, a)| {
+                    ExactPicos::try_new(a.original_picos).expect("bounded native picos")
                 }),
-                completeness: match data.cost_status {
-                    P::Rated | P::NotBillable => CostCompleteness::Complete,
-                    P::PartiallyRated => CostCompleteness::Partial,
-                    _ => CostCompleteness::Unknown,
+                completeness: if incomplete == 0 {
+                    CostCompleteness::Complete
+                } else if unknown == statuses.len() {
+                    CostCompleteness::Unknown
+                } else {
+                    CostCompleteness::Partial
                 },
-                component_count: statuses.len() as u16,
-                unknown_component_count: statuses
-                    .iter()
-                    .filter(|s| matches!(s, P::Unrated | P::RatingFailed))
-                    .count() as u16,
-                incomplete_component_count: statuses
-                    .iter()
-                    .filter(|s| !matches!(s, P::Rated | P::NotBillable))
-                    .count() as u16,
-                settlement_status: match data.wallet_settlement_status {
+                component_count: u16::try_from(statuses.len()).unwrap_or(u16::MAX),
+                unknown_component_count: u16::try_from(unknown).unwrap_or(u16::MAX),
+                incomplete_component_count: u16::try_from(incomplete).unwrap_or(u16::MAX),
+                settlement_status: match wallet {
                     W::NotRequired => None,
                     W::Settled => Some(CreditSettlementStatus::Settled),
                     W::PartiallySettled => Some(CreditSettlementStatus::PartiallySettled),
@@ -486,9 +508,19 @@ impl RequestCompletionNotifier {
                 },
             }
         };
+        let owners = std::iter::once(data.usage())
+            .chain(input.tools.iter().map(|t| t.usage()))
+            .collect::<Vec<_>>();
+        let usage = UsageTotalsV24::observe_request(&owners).expect("bounded owner quantities");
+        let quantity = |index: usize| {
+            let q = usage.quantities[index];
+            (q.known_samples > 0)
+                .then(|| u64::try_from(q.known_sum).ok())
+                .flatten()
+        };
         self.usage = RequestCompletionUsage {
-            input_tokens: data.known_input_tokens.map(|n| n.get() as u64),
-            output_tokens: data.known_output_tokens.map(|n| n.get() as u64),
+            input_tokens: quantity(1),
+            output_tokens: quantity(2),
         };
         self.fallback_reason = EvidenceGapReason::WorkerPanicked;
         self.fallback_category = Some(EvidenceErrorCategory::Invariant);

@@ -73,7 +73,7 @@ impl StatisticsOperationsQuery {
     }
 }
 
-fn validate_buckets(
+pub(in crate::statistics) fn validate_buckets(
     range: StatisticsRange,
     buckets: &[StatisticsBucket],
 ) -> Result<(), PersistenceError> {

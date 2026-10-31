@@ -1460,18 +1460,18 @@ impl ImageRouterFixture {
     pub(in crate::proxy) async fn committed_terminal(
         &self,
         request_id: &str,
-    ) -> cyder_domain::request_evidence::v23::TerminalRecordV23 {
+    ) -> cyder_domain::request_evidence::v24::TerminalRecordV24 {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             self.app_state.flush_request_records().await;
-            match cyder_database::test_support::phase3_terminal_read::load_terminal(
+            match cyder_database::test_support::v24_terminal_read::load_terminal(
                 self.app_state.database(),
                 request_id,
             )
             .await
             {
                 Ok(terminal) => return terminal,
-                Err(cyder_database::terminal_v23::TerminalStoreV23Error::Database(
+                Err(cyder_database::terminal_v24::TerminalStoreV24Error::Database(
                     diesel::result::Error::NotFound,
                 )) if Instant::now() < deadline
                     && self.app_state.evidence_writer().snapshot().gap_total == 0 =>
@@ -1489,7 +1489,7 @@ impl ImageRouterFixture {
         }
     }
 
-    pub(in crate::proxy) async fn assert_v23(
+    pub(in crate::proxy) async fn assert_v24(
         &self,
         request_id: &str,
         operation: &str,
@@ -1500,7 +1500,7 @@ impl ImageRouterFixture {
         let input = terminal.input();
         assert_eq!(input.record.request_id.as_str(), request_id);
         assert_eq!(input.record.record_id, input.data.request_record_id);
-        assert_eq!(input.data.record_format_version, 23);
+        assert_eq!(input.data.record_format_version, 24);
         assert_eq!(
             serde_json::to_value(input.record.operation).unwrap(),
             operation
@@ -1511,7 +1511,7 @@ impl ImageRouterFixture {
             dispatched
         );
         if dispatched {
-            assert!(input.data.usage_status.is_some());
+            assert!(input.data.primary_usage_flags.status().is_some());
             assert!(input.data.billing_json.billing_profile_version_id.is_some());
             assert!(input.data.billing_json.pricing_at.is_some());
             assert!(input.data.detail_json.producer_profile.is_some());
@@ -1523,13 +1523,12 @@ impl ImageRouterFixture {
                 );
             }
         } else {
-            assert!(input.data.usage_status.is_none());
+            assert!(input.data.primary_usage_flags.status().is_none());
             assert!(input.data.billing_json.usage.is_empty());
             assert!(input.data.billing_json.images.is_empty());
-            assert!(input.data.billing_json.tool.is_none());
-            assert!(input.tool.is_none());
-            assert_eq!(input.data.pricing_amount_picos.unwrap().get(), 0);
-            assert_eq!(input.data.wallet_amount_picos.get(), 0);
+            assert!(input.tools.is_empty());
+            assert_eq!(input.data.primary_amount_picos.get(), 0);
+            assert_eq!(input.data.primary_wallet_amount_picos.get(), 0);
         }
     }
 
@@ -1547,11 +1546,11 @@ impl ImageRouterFixture {
     pub(in crate::proxy) async fn request_summary(
         &self,
         request_id: &str,
-    ) -> cyder_database::query_v2::v22::RequestSummaryV22 {
+    ) -> cyder_database::query_v2::v24::RequestSummaryV24 {
         self.committed_terminal(request_id).await;
-        let mut page = cyder_database::query_v2::v22::RequestQueryRepositoryV22::list_numbered(
+        let mut page = cyder_database::query_v2::v24::RequestQueryRepositoryV24::list_numbered(
             self.app_state.database(),
-            cyder_database::query_v2::v22::RequestFiltersV22 {
+            cyder_database::query_v2::v24::RequestFiltersV24 {
                 request_id: Some(request_id.to_owned()),
                 ..Default::default()
             },
@@ -1735,7 +1734,7 @@ async fn native_openai_generation_dispatches_once_and_persists_v17() {
     assert_eq!(wire["model"], "upstream-image-model");
     assert_eq!(wire["prompt"], "draw a gateway");
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let terminal = fixture.committed_terminal(&request_id).await;
     assert_eq!(
@@ -1819,7 +1818,7 @@ async fn cliproxyapi_generation_preserves_owned_extensions_and_truthful_output_c
     assert_eq!(wire["opaque_text_extension"], "keep-native");
     assert_eq!(wire["response_format"], "url");
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1866,7 +1865,7 @@ async fn cliproxyapi_json_edit_forwards_external_and_data_urls_without_fetching(
         Some("data:image/png;base64,TUFTSw==")
     );
     fixture
-        .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1917,7 +1916,7 @@ async fn cliproxyapi_multipart_edit_binds_images_mask_and_text_extension_once() 
         assert!(wire.contains(expected), "missing {expected} in {wire}");
     }
     fixture
-        .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1960,7 +1959,7 @@ async fn cliproxyapi_image_stream_forwards_preview_and_completed_but_counts_one_
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let terminal = fixture.committed_terminal(&request_id).await;
     assert_eq!(
@@ -2007,7 +2006,7 @@ async fn non_cli_image_channels_reject_candidate_extensions_before_dispatch() {
             "{channel:?} must reject before dispatch"
         );
         fixture
-            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2055,7 +2054,7 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
             .starts_with("multipart/form-data; boundary=")
     );
     fixture
-        .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     assert_eq!(
         read_artifact_identity(
@@ -2113,7 +2112,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/images/generations");
     generation
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     generation_upstream.stop().await;
     generation.close().await;
@@ -2147,7 +2146,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
         wire.pointer("/image/0").and_then(Value::as_str),
         Some("data:image/png;base64,UE5H")
     );
-    edit.assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+    edit.assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     edit_upstream.stop().await;
     edit.close().await;
@@ -2190,7 +2189,7 @@ async fn gemini_bridge_generation_maps_once_and_persists_v17() {
         Some("bridge this")
     );
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let terminal = fixture.committed_terminal(&request_id).await;
     assert_eq!(
@@ -2237,7 +2236,7 @@ async fn gemini_compatible_bridge_uses_the_same_single_dispatch_contract() {
         PROVIDER_SECRET
     );
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2273,7 +2272,7 @@ async fn vertex_bridge_uses_cached_oauth_and_single_generate_content_dispatch() 
         "Bearer r102-vertex-token"
     );
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2306,7 +2305,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let (response, denied_request_id) = fixture
@@ -2322,7 +2321,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
         "closed direct entry must make zero additional business calls"
     );
     fixture
-        .assert_v23(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v24(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2351,7 +2350,7 @@ async fn image_generation_suffix_applies_the_images_contract_before_one_dispatch
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["x-r102-image-suffix"], "applied");
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2388,7 +2387,7 @@ async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_v17() {
             "{channel:?} pre-dispatch rejection must make zero business calls"
         );
         fixture
-            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2428,7 +2427,7 @@ async fn channels_without_independent_images_reject_without_fallback_or_dispatch
             "{channel:?} must not fall back to another API"
         );
         fixture
-            .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }

@@ -17,6 +17,7 @@ pub mod v20;
 pub mod v21;
 pub mod v22;
 pub mod v23;
+pub mod v24;
 
 pub use artifact::*;
 pub use channel_patch::*;

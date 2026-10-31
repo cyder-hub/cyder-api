@@ -148,7 +148,7 @@ async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logg
     .unwrap();
     let service =
         crate::service::admin::request_record::RequestRecordReadService::new(database.clone());
-    let metadata = RequestArtifactRepositoryV22::get_record_context(&database, id.as_str())
+    let metadata = RequestArtifactRepositoryV24::get_record_context(&database, id.as_str())
         .await
         .unwrap()
         .artifacts

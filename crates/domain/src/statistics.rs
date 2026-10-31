@@ -9,6 +9,8 @@ use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub mod admin_comparison;
+pub mod admin_time;
 pub mod buckets;
 pub mod comparison;
 pub mod operations;
@@ -16,6 +18,7 @@ pub mod quality;
 pub mod self_statistics;
 pub mod self_time;
 pub mod v22;
+pub mod v24;
 
 use crate::{
     cost::accounting::{CostAttribution, RetainedAccountingPolicy},

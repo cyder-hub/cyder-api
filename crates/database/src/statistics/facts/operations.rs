@@ -222,7 +222,6 @@ impl StatisticsRepository {
                     let ranges=std::iter::once(query.plan.current).chain(query.plan.previous).collect::<Vec<_>>();
                     let details=query.include_usage_details || (query.plan.selection.view==OperationsView::Component && query.order==crate::statistics::StatisticsOperationsOrder::OutputTokens);
                     let plan=FactReadPlan::ranges(query.plan.selection,ranges)?;
-                    let plan=if details {plan.with_usage()}else{plan};
                     let first_plan=plan.clone();
                     #[cfg(any(test, feature="test-support"))]
                     let first_plan=if let Some(barrier)=barrier {first_plan.test_pages(super::FACT_REQUEST_PAGE_SIZE,Some(barrier))?} else {first_plan};
@@ -237,6 +236,8 @@ impl StatisticsRepository {
                     let groups=Groups {rows:selected.iter().map(|group|(*group,StatisticsOperationsModelRow {
                         group:*group,name:None,current:FactTotals::empty(query.plan.selection.view),previous:query.plan.previous.map(|_|FactTotals::empty(query.plan.selection.view)),
                     })).collect(),labels:BTreeMap::new()};
+                    let mut first_plan=first_plan;
+                    first_plan.projection_groups=Some(selected.clone());
                     let (periods,mut groups)=scan::fold_connection(conn,&budget,first_plan,(Periods::new(&query.plan),groups),|state,source| {
                         let contribution=source.contribution(query.plan.selection)?;
                         state.0.fold(&source,&contribution.total,&query)?;

@@ -12,36 +12,13 @@ import {
 const ROOT = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, ROOT), "utf8");
 
-test("dashboard home uses one statistics response for four simultaneous groups and keeps current FX separate", async () => {
-  const [page, home, group, fx, service, types] = await Promise.all([
-    read("src/pages/dashboard/DashboardPage.vue"),
-    read("src/pages/dashboard/components/DashboardHomeOverview.vue"),
-    read("src/components/OperationsChartGroup.vue"),
-    read("src/pages/dashboard/components/DashboardFxRates.vue"),
-    read("src/services/statistics.ts"),
-    read("src/services/types/statistics.ts"),
-  ]);
-  assert.match(page, /DashboardHomeOverview/);
-  assert.doesNotMatch(page, /DashboardPeriodOverview/);
-  assert.match(home, /useStatisticsQuery\("HOME"\)/);
-  assert.match(home, /data-home-resources/);
-  assert.match(home, /data\.resources\.users/);
-  assert.match(home, /data\.resources\.enabled_users/);
-  assert.doesNotMatch(home, /data\.resources\.api_keys/);
-  assert.match(home, /data-home-cards/);
-  assert.match(home, /data-home-chart-groups/);
-  assert.match(home, /\["token", "request", "money", "ttft"\]/);
-  assert.match(home, /DashboardFxRates/);
-  assert.match(group, /data-home-group/);
-  assert.match(group, /row\.current\.quality\.ttft/);
-  assert.doesNotMatch(group,/combination_ttft/);
-  assert.match(group, /props\.page\.models\.items/);
-  assert.match(group,/selectedMoney\(row\.current/);
-  assert.doesNotMatch(fx, /setInterval|setTimeout|visibilitychange/);
-  assert.doesNotMatch(fx, /data-fx-refresh|common\.refresh/);
-  assert.match(service, /const BASE = "\/api\/admin\/statistics"/);
-  assert.match(service, /request\.post\(`\$\{BASE\}\/home`/);
-  assert.match(types,/type StatisticsPage = import\("\.\/operationsStatistics"\)\.OperationsStatisticsPage/);
+test("dashboard exposes independent native home blocks and delegates FX to the shared queue",async()=>{
+  const [page,home,fx,service]=await Promise.all([read("src/pages/dashboard/DashboardPage.vue"),read("src/pages/dashboard/components/DashboardHomeOverview.vue"),read("src/pages/dashboard/components/DashboardFxRates.vue"),read("src/services/statistics.ts")]);
+  assert.match(page,/DashboardHomeOverview/);assert.doesNotMatch(page,/PageHeader/);
+  assert.match(home,/createAdminHomeState/);assert.match(home,/data-home-resources/);assert.match(home,/enabled_users/);assert.match(home,/data-admin-home-block/);
+  assert.doesNotMatch(home,/OperationsChartGroup|OperationsModelTable|include_usage_details|RouterLink/);
+  assert.doesNotMatch(fx,/getCurrentFxRates|onMounted|setInterval|common\.refresh/);assert.match(fx,/emit\('retry'\)/);
+  for(const block of ["overview","today","lifetime"])assert.ok(service.includes("/"+block));
 });
 
 test("request rows expose API usage quantities and latency evidence", () => {

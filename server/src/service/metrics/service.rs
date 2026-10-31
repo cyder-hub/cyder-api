@@ -218,18 +218,6 @@ impl MetricsService {
         })
         .await
     }
-    pub async fn usage_metrics(
-        &self,
-        from_ms: i64,
-        to_ms: i64,
-    ) -> Result<Vec<cyder_database::statistics::facts::FactUsageMetric>, MetricsError> {
-        cyder_database::statistics::facts::validate_management_usage_range(from_ms, to_ms)?;
-        let db = Arc::clone(&self.database);
-        self.read_facts(move || async move {
-            StatisticsRepository::management_facts_usage(&db, from_ms, to_ms).await
-        })
-        .await
-    }
 }
 
 #[cfg(test)]

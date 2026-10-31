@@ -16,7 +16,7 @@ use super::{
 };
 use {
     cyder_database::{
-        request_artifact::v22::{PersistedRequestArtifactV22, RequestArtifactRepositoryV22},
+        request_artifact::v24::{PersistedRequestArtifactV24, RequestArtifactRepositoryV24},
         runtime::DatabaseRuntime,
     },
     cyder_domain::enums::{ActualResponseMode, RequestOperation},
@@ -104,7 +104,7 @@ impl ArtifactReader {
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         let context =
-            RequestArtifactRepositoryV22::get_record_context(&self.database, request_id.as_str())
+            RequestArtifactRepositoryV24::get_record_context(&self.database, request_id.as_str())
                 .await
                 .map_err(|error| match error {
                     cyder_database::error::PersistenceError::NotFound(_) => {
@@ -127,7 +127,7 @@ impl ArtifactReader {
     pub(crate) async fn open_persisted(
         &self,
         request_id: RequestRecordId,
-        artifact: PersistedRequestArtifactV22,
+        artifact: PersistedRequestArtifactV24,
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         let prepared =
@@ -189,7 +189,7 @@ impl ArtifactReader {
     fn prepare_persisted(
         &self,
         request_id: &RequestRecordId,
-        artifact: &PersistedRequestArtifactV22,
+        artifact: &PersistedRequestArtifactV24,
         expected_backend: ArtifactStorageBackendV4,
     ) -> Result<ArtifactPreparedRead, ArtifactReadOpenError> {
         let metadata = &artifact.metadata;
@@ -249,7 +249,7 @@ impl ArtifactReader {
         if previous_state != ArtifactObjectStateV4::Present {
             return Ok(());
         }
-        if RequestArtifactRepositoryV22::transition_state(
+        if RequestArtifactRepositoryV24::transition_state(
             &self.database,
             request_id,
             artifact_kind,
@@ -272,7 +272,7 @@ impl ArtifactReader {
         artifact_kind: ArtifactKindV4,
         previous_state: ArtifactObjectStateV4,
     ) -> Result<(), ArtifactReadOpenError> {
-        if RequestArtifactRepositoryV22::transition_state(
+        if RequestArtifactRepositoryV24::transition_state(
             &self.database,
             request_id,
             artifact_kind,
@@ -342,7 +342,7 @@ impl ArtifactReader {
             let at = now_millis();
             let (lifecycle_result, terminal) = match outcome {
                 BlockingReadOutcome::Verified(tail) => (
-                    RequestArtifactRepositoryV22::verify_state(
+                    RequestArtifactRepositoryV24::verify_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,
@@ -353,7 +353,7 @@ impl ArtifactReader {
                     tail.map(Ok),
                 ),
                 BlockingReadOutcome::Corrupt => (
-                    RequestArtifactRepositoryV22::transition_state(
+                    RequestArtifactRepositoryV24::transition_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,

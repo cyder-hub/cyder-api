@@ -256,28 +256,12 @@ test("late record directory responses cannot restore options after an account ch
   assert.equal(view.modelOptions.value.length, 0);
 });
 
-test("FX mounted while hidden remains idle; failed reads retain a deduplicated retry", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  const document = { visibilityState: "hidden" };
-  let reads = 0, finish;
-  const component = await setup("pages/dashboard/components/DashboardFxRates.vue", {
-    "@/services/accountScope": { onAccountScopeChange: () => () => {} },
-    "@/services/fxRates": { getCurrentFxRates: () => { reads++; return new Promise(resolve => { finish = resolve; }); } },
-  }, document);
-  for (const mount of component.mounted) mount();
-  assert.equal(reads, 0);
-  assert.equal(component.view.loading.value, false, "refresh must remain enabled when no request started");
-  document.visibilityState = "visible";
-  t.mock.timers.tick(65000);
-  assert.equal(reads, 0, "visibility and elapsed time do not poll business data");
-  assert.doesNotMatch(component.template.content, /common\.refresh/);
-  const refresh = component.view.load;
-  const first = refresh(); await refresh();
-  assert.equal(reads, 1);
-  assert.equal(component.view.loading.value, true);
-  finish({ health: "DISABLED" }); await first;
-  assert.equal(component.view.loading.value, false);
-  assert.equal(component.view.rates.value.health, "DISABLED");
+test("FX is a pure display; the home queue owns hidden cancellation and block-local retries",async()=>{
+  const source=await readFile(new URL("../src/pages/dashboard/components/DashboardFxRates.vue",import.meta.url),"utf8");
+  assert.match(source,/defineProps<\{rates:FxCurrentRates\|null;loading:boolean;issue:AdminReadIssue\|null\}>/);
+  assert.match(source,/@retry="emit\('retry'\)"/);
+  assert.match(source,/formatFxRatio/);assert.match(source,/fxSourceLabelKey/);
+  assert.doesNotMatch(source,/getCurrentFxRates|AbortController|onMounted|setTimeout|setInterval|visibilitychange|common\.refresh/);
 });
 
 test("model search debounces input, deduplicates trimmed queries and cancels work on reset or account verification", async t => {

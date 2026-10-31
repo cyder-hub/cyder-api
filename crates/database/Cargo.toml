@@ -45,6 +45,26 @@ path = "tests/statistics_performance.rs"
 required-features = ["test-support"]
 
 [[test]]
+name = "request_evidence_v24_migration"
+path = "tests/request_evidence_v24_migration.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "request_evidence_v24_terminal"
+path = "tests/request_evidence_v24_terminal.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "request_evidence_v24_records"
+path = "tests/request_evidence_v24_records.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "request_evidence_v24_statistics_time"
+path = "tests/request_evidence_v24_statistics_time.rs"
+required-features = ["test-support"]
+
+[[test]]
 name = "database_refactor_phase2_migration"
 path = "tests/database_refactor_phase2_migration.rs"
 required-features = ["test-support"]

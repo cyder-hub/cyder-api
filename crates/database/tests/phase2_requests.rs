@@ -1,19 +1,19 @@
-//! Native Current30 Artifact, source and hit-only sensitive summaries.
+//! Native Current31 Artifact, source and hit-only sensitive summaries.
 #[path = "phase2_requests/query.rs"]
 mod query;
 use cyder_database::{
     TestDatabase,
     error::PersistenceError,
-    request_artifact::{ArtifactLifecycleCursor, v22::RequestArtifactRepositoryV22 as Artifacts},
-    terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
+    request_artifact::{ArtifactLifecycleCursor, v24::RequestArtifactRepositoryV24 as Artifacts},
+    terminal_v24::{TerminalRequestInputV24, TerminalStoreV24},
     test_support::{
         phase2_source28_postgres as pg,
-        phase3_terminal::{self as fixture, input, seed},
+        v24_terminal::{self as fixture, input, seed},
     },
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
-    request_evidence::{v22::*, v23::*, *},
+    request_evidence::{v22::*, v24::*, *},
 };
 use diesel::{Connection, QueryableByName, RunQueryDsl, sql_types::BigInt};
 #[derive(QueryableByName)]
@@ -126,15 +126,15 @@ async fn persist(
     graph.artifacts = captures
         .iter()
         .map(|c| {
-            RequestArtifactV22::from_capture(graph.record.record_id, &graph.record.request_id, c)
+            RequestArtifactV24::from_capture(graph.record.record_id, &graph.record.request_id, c)
                 .unwrap()
         })
         .collect();
-    TerminalStoreV23::persist(
+    TerminalStoreV24::persist(
         db,
-        TerminalRequestInputV23::new(
-            TerminalRecordV23::try_new(graph).unwrap(),
-            value.usage().clone(),
+        TerminalRequestInputV24::new(
+            TerminalRecordV24::try_new(graph).unwrap(),
+            value.rated().clone(),
             value.pricing().cloned().map(Box::new),
             auxiliary.then(|| fixture::sensitive(record)),
         ),
@@ -153,13 +153,13 @@ async fn metadata(db: TestDatabase) {
         let context = Artifacts::get_record_context(&db, request(record).as_str())
             .await
             .unwrap();
-        assert_eq!(context.record_format_version, 23);
+        assert_eq!(context.record_format_version, 24);
         assert_eq!(context.downstream_http_status, Some(200));
         assert_eq!(context.artifacts.len(), 4);
         for (stored, original) in context.artifacts.iter().zip(&captured) {
             assert_eq!(
                 stored.metadata,
-                RequestArtifactV22::from_capture(
+                RequestArtifactV24::from_capture(
                     FactIdV22::try_new(record).unwrap(),
                     &request(record),
                     original
@@ -326,13 +326,13 @@ async fn adjuncts(db: TestDatabase) {
     seed(&db, AccountingMode::CostOnly, false).await;
     persist(&db, 9820, &[], true).await;
     persist(&db, 9821, &[], false).await;
-    use cyder_database::query_v2::v22::RequestQueryRepositoryV22 as Query;
+    use cyder_database::query_v2::v24::RequestQueryRepositoryV24 as Query;
     let formal = Query::get_request(&db, request(9820).as_str().into())
         .await
         .unwrap();
     assert_eq!(formal.record.model_version_id, Some(11));
     assert_eq!(formal.record.request_source, "ADMIN_DIAGNOSTIC");
-    assert_eq!(formal.data.record_format_version, 23);
+    assert_eq!(formal.data.record_format_version, 24);
     assert_eq!(formal.data.request_transform_status, "UNKNOWN");
     assert_eq!(formal.data.response_transform_status, "UNKNOWN");
     let summary =

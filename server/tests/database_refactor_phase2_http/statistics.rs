@@ -1,61 +1,53 @@
 use super::*;
-
 pub(super) async fn verify(router: &Router, admin: &str, manager: &str, user: &str, user_id: i64) {
-    let now = chrono::Utc::now().timestamp_millis();
-    let path = "/api/admin/statistics/usage";
-    let base = json!({"range":{"start_ms":now-86_400_000,"end_ms":now},
-        "filters":{"user_id":user_id.to_string()}});
+    let now = (chrono::Utc::now().timestamp_millis() + 999) / 1000 * 1000;
+    let wait = now - chrono::Utc::now().timestamp_millis();
+    if wait > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(wait as u64)).await;
+    }
+    let path = "/api/admin/statistics/current";
+    let base = json!({"time":{"kind":"PRESET","preset":"LAST_TWENTY_FOUR_HOURS"},"as_of_ms":now,"filters":{"user_id":user_id.to_string()}});
     for actor in [admin, manager] {
-        for (metric, expected) in [("VALUATION", "44"), ("COST", "22"), ("WALLET_DEBIT", "22")] {
-            let mut input = base.clone();
-            input["metric"] = json!(metric);
-            let (status, response, _) = send(
-                router,
-                request(Method::POST, path, Some(actor), Some(input)),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{response}");
-            let page = &response["data"];
-            assert_eq!(page["definition"]["quality_version"], 2);
-            assert_eq!(page["include_usage_details"], false);
-            let totals = &page["current"]["totals"];
-            assert_eq!(totals["requests"]["total"], "16");
-            assert_eq!(totals["requests"]["success"], "8");
-            let money = match metric {
-                "VALUATION" => &totals["valuation"],
-                "COST" => &totals["cost"],
-                _ => &totals["wallet_usd"],
-            };
-            assert_eq!(money["known_usd_picos"], expected);
-            for removed in [
-                "missing_fx",
-                "pending_projection",
-                "pending_settlement",
-                "unclassified_policy",
-            ] {
-                assert!(
-                    money["request_gaps"].get(removed).is_none(),
-                    "{removed}: {money}"
-                );
-            }
-            assert!(totals["quantities"].as_array().unwrap().is_empty());
-            assert!(totals["quality"]["generation_output_rate"].is_object());
-            assert!(totals["quality"]["end_to_end_output_rate"].is_object());
-        }
-        let mut details = base.clone();
-        details["include_usage_details"] = json!(true);
         let (status, response, _) = send(
             router,
-            request(Method::POST, path, Some(actor), Some(details)),
+            request(Method::POST, path, Some(actor), Some(base.clone())),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{response}");
-        assert_eq!(response["data"]["include_usage_details"], true);
-        assert!(
-            !response["data"]["current"]["totals"]["quantities"]
+        let data = &response["data"];
+        let totals = &data["summary"];
+        assert_eq!(data["definition"]["statistics_epoch"], 4);
+        assert_eq!(totals["requests"]["total"], "16");
+        assert_eq!(totals["requests"]["success"], "8");
+        for (metric, expected) in [("pricing", 44u128), ("cost", 22), ("wallet", 22)] {
+            let amount = totals["money"][metric]
                 .as_array()
                 .unwrap()
-                .is_empty()
+                .iter()
+                .map(|v| {
+                    v["usd_amount_picos"]
+                        .as_str()
+                        .unwrap()
+                        .parse::<u128>()
+                        .unwrap()
+                })
+                .sum::<u128>();
+            assert_eq!(amount, expected, "{metric} {response}");
+        }
+        assert!(totals["usage"]["cache_read_input"].is_object());
+        assert!(data["performance"]["generation_output_rate"].is_object());
+        assert!(data["performance"]["end_to_end_output_rate"].is_object());
+        assert!(data.get("include_usage_details").is_none() && totals.get("quantities").is_none());
+        let mut retired = base.clone();
+        retired["include_usage_details"] = json!(true);
+        assert_eq!(
+            send(
+                router,
+                request(Method::POST, path, Some(actor), Some(retired))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
         );
     }
     assert_eq!(

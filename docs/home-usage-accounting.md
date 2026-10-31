@@ -1,10 +1,66 @@
 # Home and usage accounting
 
-Management Dashboard and Usage Statistics read immutable V22/V23 request facts and
-posted wallet transactions. Admin and manager inspect gateway operations; all
-three enabled browser identities use only their own session-bound personal
-Account overview and Usage analysis. Account/wallet governance remains admin-only.
-Current migration and recovery are described in the [phase-three guide](database-refactor-phase3-upgrade.md).
+Current management and personal reads use immutable native Evidence V24 facts.
+The paired SQLite/PostgreSQL chain has 31 registrations, 43 business tables and
+401 columns, with a maximum of 30 columns per table. The four core tables
+`request_record`, `request_record_data`, `request_record_tool` and
+`request_artifact` have 30/28/26/14 columns. Step 31 converts supported V22/V23
+sources; normal writes and reads accept V24 only. See the
+[current upgrade and recovery guide](database-refactor-phase3-upgrade.md).
+
+## Management pages and independent reads
+
+Admin and fixed managers inspect gateway operations. Account/wallet governance
+remains admin-only; every personal page remains bound to its live User session.
+
+Management Home shows current Provider, physical/Logical Model, Rate Card,
+User/enabled-User and User Group counts, current USD/CNY, today's Request
+summary and retained-history summary. All three monetary views appear together.
+Home has no business filters, trends, model table, comparison, navigation cards,
+personal wallet or connection Base URL. Resources/FX, today and lifetime can
+finish or fail independently; a slow lifetime read does not hide today's data.
+
+Usage Statistics defaults to the last seven dates and REQUEST. Its time,
+Provider/physical-model cascade, Logical Model and operation are directly
+visible. More filters adds historical User/Key, primary kind and closed request
+attributes; all business restrictions combine with AND. Provider previews load
+their own model options without changing the applied filter. Reset preserves
+the time selection. REQUEST/COMPONENT changes the whole page.
+
+The current summary displays requests, authoritative Tokens and pricing/cost/
+wallet together; REQUEST additionally displays success rate and four eligible
+performance measures. Expandable analysis loads once on demand and adds
+first-response timing and P95/P99 histogram intervals. COMPONENT has no success
+rate or independent performance. Three current-only charts show requests,
+Tokens and all monetary views. Legends, tooltips and keyboard-accessible data
+stay local and do not cause queries or navigation.
+
+One model table groups by Provider, physical Model or Logical Model. Its five
+sorts are requests, Tokens, pricing, cost and wallet, in both directions; page
+sizes are 20/50/100. Sorting/grouping/paging reads models alone at the existing
+anchor. Latest names, disabled/deleted states, duplicate-name IDs and
+physical-model Provider prefixes remain explicit. There is no User/Key ranking,
+drilldown or chart-driven filter mutation.
+
+The management API under `/api/admin/statistics` consists of GET `context` and
+`overview`, and POST `resolve-range`, `today`, `lifetime`, `current`,
+`previous`, `models`, `analysis` and `options`. The definition is statistics
+epoch 4 / quality 2 / histogram 1. Definition conflicts return 409; clients do
+not adopt a future definition automatically. The retired combined `home`/
+`usage` and system usage endpoints return 404. Records, User detail and Provider
+Runtime links use the native contracts. Record amount and known-Token range
+bounds are retired and rejected; `money_metric` remains supported.
+
+Every management block is independent. Only current's summary, quality and
+trend share a database snapshot. Other blocks share ranges, filters and cutoff,
+without a cross-request MVCC promise. Filters/time/view clear affected blocks;
+table controls clear models only. Retrying a failed block preserves the anchor
+and other results. Options share the same two-read queue, retain the submitted
+search when loading more and discard obsolete responses. Hiding the page
+cancels unfinished reads; returning resumes only interrupted blocks. Account
+changes clear all prior ownership. URL state stores applied controls, never
+anchors, results or unapplied drafts. See
+[Statistics OpenAPI](openapi/manager-statistics.openapi.yaml).
 
 ## Personal whole-request aggregation contract
 
@@ -31,7 +87,7 @@ including today against all of yesterday and this month against all of last mont
 the current range ends at the query cutoff. Seven/30-day and custom selections
 compare the same number of complete preceding local dates. Last 1H/24H use adjacent
 absolute windows. Personal buckets use minute/five-minute/hour/day for spans up
-to 1H/2d/14d/longer, with at most 1000 points. Management selection is unchanged.
+to 1H/2d/14d/longer, with at most 1000 points. These personal limits remain independent of management time selection.
 
 The same time selection, `as_of_ms` and model/Key/operation filters feed three
 independent reads:
@@ -87,8 +143,8 @@ A terminal request counts once; success, error and cancelled remain distinct.
 Tools contribute their saved usage and money, not another primary call. Reads
 use saved whole-request token lower bounds and known input/output/cache/image
 summaries, covering all applicable modalities and owners. They do not add
-parent totals to DETAIL rows or infer Tokens from images. Explicit detailed
-usage expands `billing_json`; ordinary totals and ranking do not parse JSON.
+parent totals to DETAIL rows or infer Tokens from images. Record details read saved JSON on demand; every statistics block, including
+current, analysis and ranking, reads only ordinary columns.
 Unknown, known zero and inapplicable values remain distinct. Quantities and
 wide sums travel as exact decimal strings; clients use BigInt and convert only
 final chart coordinates to floating point. Personal numeric displays omit
@@ -115,107 +171,119 @@ pricing or settlement is incomplete. Partial pricing retains actual known
 wallet debit and separately reports incomplete coverage. It does not create
 pending projection/FX work or authorize an automatic later debit. Aggregates
 sum exact picos with checked wide integers; different currencies are not
-silently added. One primary contribution plus one tool contribution remains
-one request and one real debit in either personal grouping.
+silently added. One primary contribution plus any number of actual tool contributions remains
+one request and at most one real debit in either personal grouping.
 
-## Configure and interpret accounting
+## Owner pricing, wallet and saved USD
 
-Each supported model scene has an `accounting_mode` and optional card binding.
-The UI presents independent Wallet debit and Cost included switches:
-`VALUATION_ONLY` is off/off, `WALLET_ONLY` on/off, `COST_ONLY` off/on and
-`WALLET_AND_COST` on/on. New scenes default to `COST_ONLY` with no card; missing
-prices remain Unknown. Wallet modes require a configured usable card. Source 28
-modes/bindings are retained through 29/30; only an upgrade crossing historical 28
-first applies that phase's `VALUATION_ONLY`/no-card reset.
+Each primary or actual tool owner stores three independent nonnegative i64
+pico amounts: P in its pricing currency, W actually charged in the User wallet
+currency, and U as its frozen saved USD amount. Cost participation projects P/U
+only when the owner's cost bit is set. Wallet projects W/U only when W is
+positive. W=0 contributes neither wallet original money nor wallet USD, even if
+U>0; W>0 with U=0 remains a real tiny debit. Request totals sum these owner facts.
+They never subtract a tool from a parent total or reconstruct a primary amount.
 
-Pricing V5 fixes Token units at one million and Image/Request Count at one.
-USD/CNY prices, schedules and adjustment versions are frozen before execution.
-One effective committed USD/CNY fact is shared by wallet conversion, tool
-normalization and all three saved USD totals. No effective fact blocks model
-dispatch in all four modes; login and health/readiness remain available.
-Initialize FX through management. A refresh failure retains an already valid
-fact; current prices or FX never re-rate saved requests.
+The four modes retain independent Wallet debit / Cost included switches:
+`VALUATION_ONLY` off/off, `WALLET_ONLY` on/off, `COST_ONLY` off/on and
+`WALLET_AND_COST` on/on. New scenes default to COST_ONLY without a card; wallet
+modes require a usable card. Missing prices remain Unknown. Pricing V5 keeps
+fixed units of one million Tokens and one Image/Request Count.
 
-`VALUATION` includes applicable rated owner contributions. `COST` includes only
-owners whose frozen mode includes cost; it does not claim a Provider invoice.
-`WALLET_DEBIT` is actual wallet participation and posting. Each owner applies
-its own adjustment and half-up rounding once. Tool wallet conversion goes
-directly from its original currency to the wallet currency. Request totals
-are not adjusted again. Saved original-currency and USD summaries remain
-separate, with explicit partial/unknown statuses. A zero amount does not by
-itself establish complete settlement.
+Each dispatch freezes its model, Rate Card, calendar, adjustment and committed
+effective rational USD/CNY fact. Missing FX blocks dispatch in all four modes;
+login and health/readiness remain available so management can initialize FX.
+An owner applies its own adjustment and half-up rounding once. Tool conversion
+goes directly from its original currency to the wallet currency. Compatible
+tool observations merge only after their P/W/U values have been rounded;
+different contexts or participation remain separate. Request totals are not
+adjusted or converted again. Current prices/FX never rerate saved facts.
 
-For one request valued at USD 5 plus a USD 2 tool, where only the primary debits
-the wallet and only the tool includes cost, the totals are valuation USD 7,
-cost USD 2 and wallet USD 5 if those are the actual saved/posting facts. In a
-component view the saved USD tool share plus primary remainder equals the
-request USD total for each measure. Unknown contributions are not fabricated
-as zero, and tools do not gain independent request counts or TPS.
+The accounting bits mean cost included (1), wallet required (2), and positive-W
+wallet USD included (4). Pricing bits distinguish unpriced usage, unknown usage
+and adjustment; the request adjustment bit includes any owner adjustment.
+Usage flags distinguish known zero, unknown and inapplicable quantities.
+Saved JSON explains usage, price lines, images and frozen references; ordinary
+P/W/U amounts remain authoritative even if explanatory line sums differ.
+A before-adjustment subtotal is not reconstructed. Tools contribute usage and
+money, never another primary request, TPS or guessed ledger entry. One terminal
+graph posts at most one real debit equal to the sum of all W values.
 
-## Time ranges, filters, TPS and cache
+Aggregates use checked wide integers. Counts, quantities and amounts travel as
+exact decimal strings; the UI uses BigInt until final chart coordinates.
+Original currencies are kept separate and paired with saved USD. Aggregate
+money displays three decimal places while record/model amounts retain exact
+saved precision. Zero displays as zero without implying complete usage,
+pricing or settlement. See [USD ownership](request-cost-usd.md).
 
-Management REQUEST and COMPONENT views read one repeatable read-only snapshot.
-The first counts unique parent requests; the second separates primary/tool
-contributions and supports all three money measures, including saved wallet
-USD shares. The selected money measure and exact filters reach SQL before
-pagination and are preserved in record drilldowns. Personal statistics always
-remain User-owned whole requests and wallet money.
+## Management time, comparisons, TPS and cache
 
-The configured IANA timezone resolves presets and local boundaries, including
-explicit DST offsets and rejection of nonexistent local times. Fixed previous
-period comparisons retain their progress/equal-length definitions and coverage.
-Historical identity selectors use retained versions and current permission
-checks, not current model/Key metadata as a substitute for request ownership.
+Management has 11 presets: last hour, last 24 hours, today, yesterday, last
+seven/30 dates, this/last month, this/last year and last 365 dates. The configured
+IANA timezone and a whole-second server cutoff determine the range. There is
+no THIS_WEEK. Custom local date-times require seconds and explicit resolution
+of ambiguous offsets; nonexistent times, future ends and spans over 1827
+absolute days are rejected. Custom has no previous period. Calendar presets
+compare complete prior calendar periods; rolling hour/day windows compare
+adjacent equal absolute spans. Buckets stay within 1000 points, selecting
+minute/five-minute/hour/day/month and coarsening when necessary. Personal
+eight-preset and 31-local-date contracts above remain unchanged.
+
+Counts, Tokens and money use signed relative changes, with New for a zero
+baseline and new activity, -100% when activity falls to zero and +0% for two
+zeroes. Management success rate uses signed percentage-point subtraction.
+Money comparisons/axes use a sole original currency only when the effective
+currency union permits it; otherwise they use saved U, never current FX.
 
 For a record, N is saved primary output Tokens, E total duration, S upstream
 send offset and T first-token offset. Valid streaming output with N>1 and E>T
 uses `(N-1)*1000/(E-T)`; non-streaming or supported fallback uses
-`≈N*1000/(E-S)`. Invalid/missing bases are unavailable, never zero or infinity.
-Aggregate generation TPS uses summed valid successful `(N-1)/(E-T)` samples;
-end-to-end TPS uses summed valid successful `N/(E-S)` samples, each scaled by
-1000 and displayed with its own coverage. Ratios are not averaged and tools
-have no independent speed. Duration/TTFT quality retains bounded integer
-histograms and applicable-sample information, distinct from Prometheus buckets.
+`≈N*1000/(E-S)`. Invalid/missing bases are unavailable. Aggregate generation
+and end-to-end TPS divide summed eligible successful quantities by summed
+eligible durations rather than averaging per-request ratios. Mean duration,
+TTFT and analysis intervals retain their own valid sample counts. Histogram
+P95/P99 return the actual containing interval, without invented point values.
 
 Cache rate uses known C/I only when I>0 and 0<=C<=I. C=0 is valid 0%; unrelated
-partial output does not hide known input. Aggregate numerator and denominator
-come from the same eligible request set, including selected success/error/
-cancelled requests. Buckets/groups merge counts, not percentages. Detailed
-owner cache values use that owner's JSON usage, not duplicated parent totals.
+partial output does not hide known input. The numerator and denominator share
+the same eligible request set, including selected success/error/cancelled
+requests. Buckets/groups merge counts, not percentages.
 
-## Query budget and current migration
+## Bounded reads, records and migration
+
+All statistics read ordinary columns only: no detail/billing/diagnostic JSON,
+JSON length or JSON parsing. Primary and tool scans use independent batches of
+at most 512 rows; a single parent with more than 512 tools is not truncated.
+Request counts occur once on the primary; filters apply to the actual owner
+in COMPONENT. Model ranking uses exact integers, keeps known zero before
+unknown, uses stable ID ties and accumulates at most 100 selected groups.
 
 Management/personal records and statistics share two executing slots and at most
-128 accepted reads per AppState, including the executing reads. The startup-only `query_read.timeout_seconds` default is
-300 seconds, including waiting, SQL and response preparation. Cancellation
-retains the backend permit until actual cleanup; cancelled queued work never
-starts. Each data read uses one snapshot with bounded pages and checked exact sums,
-without a result cache or persisted statistics projection. Today, lifetime and
-previous use ordinary columns. Model paging validates the matching range with
-bounded ordinary reads before exact ranking, then accumulates only selected
-groups; paging is not a zero-scan or fixed-latency promise. Only current loads
-detailed billing JSON. Each personal page schedules at most two data reads,
-including option searches and the funding dialog. Hiding the page cancels
-unfinished work; same-account visibility/verification recovery resumes only
-interrupted blocks, preserving successful and failed terminal blocks. Local
-read retries do not refresh other blocks. See
-[Statistics OpenAPI](openapi/manager-statistics.openapi.yaml).
+128 accepted reads per AppState, including running reads. Startup-only
+`query_read.timeout_seconds` defaults to 300 seconds including admission, SQL
+and response preparation. Cancellation retains ownership until actual cleanup;
+cancelled queued work never starts. There is no result cache, statistics worker,
+projection table, rerating or USD backfill. Ranking/paging is not a fixed-latency
+or zero-scan promise.
 
-The current30-step chain reaches 43 tables/389 columns (maximum 30); core request
-tables have 30/30/12/14 columns. Step 30 preserves Source 29 request JSON, money,
-wallets, enabled plans and sessions while replacing diagnostic/audit/notification
-state. New writes are V23; retained V22 remains readable. Only earlier prefixes
-cross the frozen28/29 resets. See the
-[current upgrade guide](database-refactor-phase3-upgrade.md). Missing-price, unknown-usage and incomplete-settlement coverage remain
-explicit. MISSING_FX/PENDING_PROJECTION are retired categories, not current
-background work. Integrity errors do not trigger rerating, ledger repair or
-another debit.
+Record lists use narrow ordinary summaries and saved owner totals. Explicit
+record details read saved JSON and all tools by ordinal; Artifact bodies load
+only on request. Personal detail exposes permitted wallet pricing and actual
+posted consumption without internal cost, transforms or upstream credentials.
+Retained facts, body bytes and wallet transactions are not rewritten by reads.
 
-The following capacity/projection acceptance sections are historical evidence
-for their named implementations. They do not describe current query storage,
-current migrations or new performance guarantees. Million-scale validation is
-SKIPPED_NOT_REQUIRED; current bounded correctness/SQL-plan/real-browser evidence
-is recorded in tasks 34/35.
+Current 31 requires Source30's tool table to be empty before conversion and
+refuses incompatible saved money atomically. Do not delete historical tools to
+satisfy that guard. Historical steps 27–30 remain frozen; only prefixes crossing
+28/29 apply their resets. Matched program/UI/YAML/Secrets/DB/Artifact recovery
+requires the documented complete set and PostgreSQL physical backup/WAL path.
+See the [upgrade guide](database-refactor-phase3-upgrade.md).
+
+Current bounded correctness, paired PostgreSQL and real product-browser gates
+are recorded by the registered V24 tests and browser fixtures. Million-scale,
+throughput, production capacity/deployment and real Provider validation are
+SKIPPED_NOT_REQUIRED. The following measurements remain historical evidence for
+their named implementations and do not describe the current storage or SLA.
 
 ## Historical finite-load acceptance (projection implementation)
 

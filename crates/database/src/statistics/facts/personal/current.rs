@@ -63,7 +63,6 @@ impl StatisticsRepository {
             ),
             vec![query.scope.range],
         )?
-        .with_usage()
         .for_user(query.scope.user_id)?;
         let budget = database.clone();
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {

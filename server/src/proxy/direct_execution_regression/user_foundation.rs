@@ -141,7 +141,7 @@ async fn user_foundation_model_and_provider_disables_after_admission_preserve_fr
     let (response, request_id) = pending.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let after = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
@@ -265,7 +265,7 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
     let (first, first_id) = image_request(&fixture, &fixture.downstream_key, "first key").await;
     assert_eq!(consume(first).await.0, StatusCode::OK);
     fixture
-        .assert_v23(&first_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&first_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (denied, _) = image_request(&fixture, &same_user_key.api_key, "shared rpm").await;
     assert!(denied.status().is_client_error());
@@ -290,12 +290,12 @@ async fn user_foundation_real_proxy_shares_rpm_and_wallet_across_keys_without_cr
     let (second, second_id) = image_request(&fixture, &same_user_key.api_key, "second key").await;
     assert_eq!(consume(second).await.0, StatusCode::OK);
     fixture
-        .assert_v23(&second_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&second_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (third, third_id) = image_request(&fixture, &other_key.api_key, "other user").await;
     assert_eq!(consume(third).await.0, StatusCode::OK);
     fixture
-        .assert_v23(&third_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&third_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let original_after = UserRepository::get(fixture.database(), original.id)
@@ -429,10 +429,10 @@ async fn user_foundation_disable_after_dispatch_rejects_new_key_without_rewritin
     drop(stream);
     drop(same_user_stream);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     fixture
-        .assert_v23(&second_id, "IMAGE_GENERATION", "CANCELLED", true)
+        .assert_v24(&second_id, "IMAGE_GENERATION", "CANCELLED", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -511,7 +511,7 @@ async fn user_foundation_inflight_debit_survives_wallet_reduction_and_fences_the
     let (response, request_id) = pending.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let account = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await
@@ -579,7 +579,7 @@ async fn user_foundation_inflight_debit_survives_wallet_reduction_and_fences_the
     let (response, request_id) = pending_grant.await.unwrap();
     assert_eq!(consume(response).await.0, StatusCode::OK);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let after_grant_and_debit = UserRepository::get(fixture.database(), fixture.downstream_user_id)
         .await

@@ -23,6 +23,7 @@ pub(crate) mod database_refactor_phase3;
 pub(crate) mod facts_only;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod historical_fixture;
+pub(crate) mod request_evidence_v24;
 pub(crate) mod statistics_summary;
 pub(crate) mod statistics_summary_state;
 mod user_foundation;
@@ -107,6 +108,7 @@ enum MigrationState {
     Source28,
     Source29,
     Current,
+    Current31,
 }
 
 #[derive(Debug)]
@@ -119,7 +121,7 @@ impl fmt::Display for MigrationRegistrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} database has an unknown or non-contiguous migration registration ({} steps); expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
+            "{} database has an unknown or non-contiguous migration registration ({} steps); expected an empty registration or a prefix of [{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}]",
             self.backend,
             self.versions.len(),
             R101_BASELINE_VERSION,
@@ -151,7 +153,8 @@ impl fmt::Display for MigrationRegistrationError {
             facts_only::VERSION,
             database_refactor_phase1::sqlite::VERSION,
             database_refactor_phase2::VERSION,
-            database_refactor_phase3::VERSION
+            database_refactor_phase3::VERSION,
+            request_evidence_v24::VERSION
         )
     }
 }
@@ -223,6 +226,7 @@ fn classify_versions(
         ),
         (database_refactor_phase2::VERSION, MigrationState::Source29),
         (database_refactor_phase3::VERSION, MigrationState::Current),
+        (request_evidence_v24::VERSION, MigrationState::Current31),
     ];
     if versions.len() > CHAIN.len()
         || versions
@@ -324,10 +328,11 @@ fn require_supported_origin(state: MigrationState) -> MigrationBootstrapResult {
             | MigrationState::Source28
             | MigrationState::Source29
             | MigrationState::Current
+            | MigrationState::Current31
     ) {
         Ok(())
     } else {
-        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, 29-, or 30-step registration").into())
+        Err(std::io::Error::other("Current migration requires an empty database or the exact 16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, 29-, 30-, or 31-step registration").into())
     }
 }
 
@@ -646,7 +651,7 @@ fn run_sqlite_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
         }
         let expected = match target {
-            MigrationTarget::Current => MigrationState::Current,
+            MigrationTarget::Current => MigrationState::Current31,
             MigrationTarget::FactsOnly27 => MigrationState::FactsOnly27,
             MigrationTarget::Summary => MigrationState::Summary,
             MigrationTarget::Notifications => MigrationState::OperationsNotifications,
@@ -906,7 +911,7 @@ fn run_postgres_migrations_to_target(
             tx.run_migration(migration.as_ref())?;
         }
         let expected = match target {
-            MigrationTarget::Current => MigrationState::Current,
+            MigrationTarget::Current => MigrationState::Current31,
             MigrationTarget::FactsOnly27 => MigrationState::FactsOnly27,
             MigrationTarget::Summary => MigrationState::Summary,
             MigrationTarget::Notifications => MigrationState::OperationsNotifications,

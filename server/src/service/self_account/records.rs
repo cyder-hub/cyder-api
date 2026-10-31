@@ -5,8 +5,8 @@
 use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
-    query_v2::v22::{
-        RequestCursorV22, RequestFiltersV22, RequestQueryRepositoryV22, RequestSummaryV22,
+    query_v2::v24::{
+        RequestCursorV24, RequestFiltersV24, RequestQueryRepositoryV24, RequestSummaryV24,
     },
 };
 use cyder_domain::credit::format_picos_decimal;
@@ -123,9 +123,9 @@ impl SelfAccountService {
             Some(cursor) => parse_cursor(cursor)?,
             None => (Utc::now().timestamp_millis(), None),
         };
-        let page = RequestQueryRepositoryV22::list_cursor(
+        let page = RequestQueryRepositoryV24::list_cursor(
             &self.database,
-            RequestFiltersV22 {
+            RequestFiltersV24 {
                 user_id: Some(subject.user_id()),
                 api_key_id: filters.api_key_id,
                 request_id: None,
@@ -167,7 +167,7 @@ impl SelfAccountService {
             return Err(SelfAccountError::Invalid);
         }
         let current_items = self.current_record_model_options(subject, &search).await?;
-        let options = RequestQueryRepositoryV22::user_filter_options(
+        let options = RequestQueryRepositoryV24::user_filter_options(
             &self.database,
             subject.user_id(),
             search,
@@ -200,7 +200,7 @@ impl SelfAccountService {
         subject: &SelfSubject,
         request_id: String,
     ) -> Result<SelfRecordDetail, SelfAccountError> {
-        let request = RequestQueryRepositoryV22::get_user_detail(
+        let request = RequestQueryRepositoryV24::get_user_detail(
             &self.database,
             subject.user_id(),
             request_id.clone(),
@@ -232,7 +232,7 @@ fn read_error(error: PersistenceError) -> SelfAccountError {
     }
 }
 
-fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursorV22>), SelfAccountError> {
+fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursorV24>), SelfAccountError> {
     let parts = value.split(':').collect::<Vec<_>>();
     let [snapshot, received, record] = parts.as_slice() else {
         return Err(SelfAccountError::Invalid);
@@ -251,18 +251,29 @@ fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursorV22>), SelfAcco
     }
     Ok((
         snapshot,
-        Some(RequestCursorV22 {
+        Some(RequestCursorV24 {
             received_at: received,
             record_id: record,
         }),
     ))
 }
 
-fn project_summary(raw: RequestSummaryV22) -> SelfRecordSummary {
+fn project_summary(raw: RequestSummaryV24) -> SelfRecordSummary {
     let error = public_error(&raw.record.status, raw.record.error_code.as_deref());
     let consumption = public_consumption(
-        &raw.data.wallet_settlement_status,
-        raw.data.wallet_amount_picos,
+        match raw.totals.wallet_settlement_status {
+            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::NotRequired => {
+                "NOT_REQUIRED"
+            }
+            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::Settled => "SETTLED",
+            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::PartiallySettled => {
+                "PARTIALLY_SETTLED"
+            }
+            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::Unsettled => {
+                "UNSETTLED"
+            }
+        },
+        raw.totals.wallet_amount_picos.get(),
         raw.data.wallet_currency_code.clone(),
     );
     SelfRecordSummary {
@@ -285,17 +296,29 @@ fn project_summary(raw: RequestSummaryV22) -> SelfRecordSummary {
         upstream_request_sent_after_ms: raw.record.upstream_request_sent_after_ms,
         actual_response_mode: raw.record.actual_response_mode,
         usage: SelfRecordUsage {
-            status: raw.data.usage_status,
-            known_token_lower_bound: raw.data.known_token_lower_bound.map(|n| n.to_string()),
-            primary_output_tokens: raw.data.primary_output_tokens.map(|n| n.to_string()),
-            known_input_tokens: raw.data.known_input_tokens.map(|n| n.to_string()),
-            known_cache_read_input_tokens: raw
-                .data
-                .known_cache_read_input_tokens
-                .map(|n| n.to_string()),
-            known_output_tokens: raw.data.known_output_tokens.map(|n| n.to_string()),
-            known_input_images: raw.data.known_input_images.map(|n| n.to_string()),
-            known_output_images: raw.data.known_output_images.map(|n| n.to_string()),
+            status: raw.totals.usage.status.map(|s| {
+                match s {
+                    cyder_domain::request_evidence::v24::UsageStatusV22::FinalComplete => {
+                        "FINAL_COMPLETE"
+                    }
+                    cyder_domain::request_evidence::v24::UsageStatusV22::FinalPartial => {
+                        "FINAL_PARTIAL"
+                    }
+                    cyder_domain::request_evidence::v24::UsageStatusV22::NonFinal => "NON_FINAL",
+                }
+                .to_owned()
+            }),
+            known_token_lower_bound: raw.totals.usage.known_token_lower_bound,
+            primary_output_tokens: raw
+                .totals
+                .usage
+                .primary_output_tokens
+                .map(|n| n.get().to_string()),
+            known_input_tokens: raw.totals.usage.known_input_tokens,
+            known_cache_read_input_tokens: raw.totals.usage.known_cache_read_input_tokens,
+            known_output_tokens: raw.totals.usage.known_output_tokens,
+            known_input_images: raw.totals.usage.known_input_images,
+            known_output_images: raw.totals.usage.known_output_images,
         },
         consumption,
     }

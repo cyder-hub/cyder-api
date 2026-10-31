@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { savedUsageRows, savedOwnerSubtotals, usageQuantitiesNeedingAttention, recordUsageLabelKey } from "../src/pages/record/composables/recordUsageCost.ts";
+import { savedUsageRows, usageQuantitiesNeedingAttention, recordUsageLabelKey } from "../src/pages/record/composables/recordUsageCost.ts";
 const usage = (extra = {}) => ({ measure: "TOKEN", direction: "INPUT", modality: "TEXT", cache_kind: "UNCACHED", purpose: "STANDARD", accounting_role: "CHARGEABLE", quantity: "1", source: "PROVIDER_REPORTED", ...extra });
 const price = (amount) => ({ unit_amount_picos: amount, amount_picos: amount });
 test("Record list and overview display User attribution while retaining Key diagnostics", async () => {
@@ -88,29 +88,16 @@ test("image rows retain observed result class, dimensions and materialization wi
   assert.equal(savedUsageRows({}).length, 0);
 });
 
-test("saved subtotals match the domain half-up boundary once including a wide pre-adjustment sum", () => {
-  assert.deepEqual(savedOwnerSubtotals({ images: [{ price: price("1") }], adjustment_factor_ppm: 500000 }, "PARTIALLY_RATED", price("2")), { subtotal_before_picos: "3", subtotal_after_picos: "2" });
-  const max = "9223372036854775807";
-  assert.deepEqual(savedOwnerSubtotals({ images: [{ price: price(max) }], adjustment_factor_ppm: 500000 }, "RATED", price(max)), { subtotal_before_picos: "18446744073709551614", subtotal_after_picos: max });
-  const unknown = { subtotal_before_picos: null, subtotal_after_picos: null };
-  for (const state of ["UNRATED", "RATING_FAILED"]) assert.deepEqual(savedOwnerSubtotals({}, state), unknown);
-  for (const state of ["RATED", "PARTIALLY_RATED", "NOT_BILLABLE"]) assert.deepEqual(savedOwnerSubtotals({}, state), { subtotal_before_picos: "0", subtotal_after_picos: "0" });
-  assert.deepEqual(savedOwnerSubtotals({ images: [{ price: price(max) }] }, "RATED", price("1")), unknown);
-  assert.deepEqual(savedOwnerSubtotals({}, "NOT_BILLABLE", price("1")), unknown);
-  assert.deepEqual(savedOwnerSubtotals({ adjustment_factor_ppm: 10000001 }, "RATED"), unknown);
-});
-
 test("unpriced usage stays available without inventing prices and unknown remains distinct from rated zero", () => {
   const input = { usage: [usage({ quantity: "900" }), usage({ quantity: "0", direction: "OUTPUT" })] };
   assert.deepEqual(savedUsageRows(input).map(r => [r.quantity, r.price]), [["900", null], ["0", null]]);
-  assert.equal(savedOwnerSubtotals(input, "UNRATED").subtotal_after_picos, null);
-  assert.equal(savedOwnerSubtotals(input, "NOT_BILLABLE").subtotal_after_picos, "0");
 });
 
 test("saved pricing lineage uses immutable references and no current Catalog or synthetic sequence", async () => {
   const panel = await readFile(new URL("../src/pages/record/components/RecordUsageCostPanel.vue", import.meta.url), "utf8");
   for (const field of ["rate_card_version_id", "pricing_adjustment_id", "schedule.schedule_version_id"]) assert.ok(panel.includes(`owner.billing.${field}`));
-  assert.match(panel, /savedOwnerSubtotals/);
-  assert.match(panel, /owner\.saved\.subtotal_after_picos/);
+  assert.match(panel, /ownerFinancialPresentation/);
+  assert.match(panel, /primary_amount_picos/);
+  assert.doesNotMatch(panel, /savedOwnerSubtotals|requestUsdShares|consistent/);
   assert.doesNotMatch(panel, /version_no|getRateCard|Date\.now|pricing_quantity/);
 });

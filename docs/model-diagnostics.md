@@ -46,7 +46,7 @@ They assert the returned call count, name, and arguments before returning the
 tool result. Both steps retain tool definitions, and the second step carries
 the complete native assistant history. Output-limit truncation is reported
 separately from a missing call or answer. V1/V2 contexts retain
-their historical template meaning only in frozen Source verification; Current 30 does not retain old diagnostic context rows. A PREPARE credential signed for an older template is rejected under V3.
+their historical template meaning only in frozen Source verification; Current31 does not retain old diagnostic context rows. A PREPARE credential signed for an older template is rejected under V3.
 
 xAI and New API use saved Provider roots and the same consumer API Key,
 upstream credential, three execution permits, receipts, and cancellation
@@ -82,7 +82,7 @@ An omitted per-request price is optional. A usage selector observed with a known
 
 ## Evidence and troubleshooting
 
-Every dispatched formal step has one normal native Evidence V23 graph, saved usage/pricing facts, applicable cost and settlement result. The root source `ADMIN_DIAGNOSTIC` permits request filtering. Plans, templates/case selections, proofs, queue, progress, assertions and results stay in frontend/backend memory, including when ordinary runtime governance uses Redis. They are not stored in database, Redis or browser persistence. There is no persistent diagnostic report/context table or recovery handle. Normal request links, safe two-sided transform events, usage, cost, credit and runtime evidence remain available without high-cardinality Prometheus labels.
+Every dispatched formal step has one normal native Evidence V24 graph, saved usage/pricing facts, applicable cost and settlement result. The root source `ADMIN_DIAGNOSTIC` permits request filtering. Plans, templates/case selections, proofs, queue, progress, assertions and results stay in frontend/backend memory, including when ordinary runtime governance uses Redis. They are not stored in database, Redis or browser persistence. There is no persistent diagnostic report/context table or recovery handle. Normal request links, safe two-sided transform events, usage, cost, credit and runtime evidence remain available without high-cardinality Prometheus labels.
 
 Use the failure code and linked Request Record to distinguish target/plan staleness, consumer governance rejection, upstream transport/application failure, semantic assertion failure, cancellation, and Evidence persistence uncertainty. A successful upstream request whose diagnostic assertion fails remains a successful RequestRecord and is still charged according to its facts.
 
@@ -98,7 +98,7 @@ Prepared execution credentials bind the selected Key Root revision and current
 preview fingerprint for at most 15 minutes; no Key metadata-version identity is
 restored. The sole persistent selection is `system_setting` key
 `diagnostic.consumer_key_id`, a positive Key ID or null with normal revision CAS.
-Current 30 initializes null/revision 0 rather than inheriting the removed settings
+Frozen step30 initializes null/revision0; step31 preserves that selection rather than inheriting the removed settings
 row. Admin must explicitly reselect; this does not modify the Key. Manager can
 read and execute but cannot select a different consumer.
 

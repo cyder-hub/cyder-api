@@ -7,14 +7,14 @@ use cyder_database::{
 use cyder_domain::{
     cost::{
         rate_card::{ChargeTrigger, CurrencyCode, v2::PriceSelectorV2, v5::*},
-        rating::v22::*,
+        rating::{v22::*, v24::FrozenRequestPricingV24},
     },
     enums::{ActualResponseMode, RequestRecordStatus, ResponseVisibility, UpstreamOutcome},
     fx::FxRatio,
     model::BillingScene,
     request_evidence::v22::*,
     statistics::self_statistics::*,
-    usage::{v2::*, v22::*},
+    usage::{v2::*, v24::*},
 };
 
 fn id(value: i64) -> FactIdV22 {
@@ -39,7 +39,7 @@ fn input(
     input: u64,
     output: u64,
     status: RequestRecordStatus,
-) -> TerminalRequestInputV23 {
+) -> TerminalRequestInputV24 {
     let value = fixture::input_with_output(record, AccountingMode::WalletAndCost, None, output);
     let mut component = UsageComponentObservation::new_all_modality_token_totals(
         UsageComponentIdentity::new(
@@ -77,7 +77,7 @@ fn input(
     component.observe_terminal();
     let mut observation = RequestUsageObservation::default();
     observation.add_component(component).unwrap();
-    let usage = normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+    let usage = normalize_request_usage_v24(&observation.freeze(UsageFactFinality::Final).unwrap())
         .unwrap();
     let mut graph = value.terminal().input().clone();
     graph.artifacts.clear();
@@ -94,10 +94,10 @@ fn input(
     let mut owner = value.pricing().unwrap().primary().draft().clone();
     owner.model_version_id = id(model + 1);
     owner.billing_profile_version_id = id(model + 21);
-    let context = FrozenRequestPricingV22::try_new(
+    let context = FrozenRequestPricingV24::try_new(
         100,
         FrozenOwnerPricingV22::try_new(owner).unwrap(),
-        None,
+        Default::default(),
         Some(MoneyCurrencyV22::Usd),
         value.pricing().unwrap().fx(),
     )
@@ -184,7 +184,11 @@ pub(super) async fn model_rankings(db: TestDatabase) {
     graph.record.api_key_credential_id = id(600);
     persist(
         &db,
-        fixture::rated_input(graph, other.usage().clone(), other.pricing().cloned()),
+        fixture::rated_input(
+            graph,
+            fixture::token_observations(&other),
+            other.pricing().cloned(),
+        ),
     )
     .await;
     db.execute_batch("UPDATE api_key SET name='renamed revoked key',is_enabled=FALSE,revoked_at=200 WHERE id=50; UPDATE model SET current_public_name='renamed live model' WHERE id=10; UPDATE logical_model SET current_public_name='renamed live logical',deleted_at=200 WHERE id=60").await.unwrap();
@@ -281,8 +285,8 @@ pub(super) async fn model_rankings(db: TestDatabase) {
     assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
     assert_eq!(
         measurement.snapshot().reads,
-        6,
-        "currency, bounded integrity IDs/native rows, one ranking and selected IDs/native rows"
+        8,
+        "currency, bounded integrity parent/tool rows, one ranking and selected parent/tool rows"
     );
     assert_eq!(
         page(
@@ -460,12 +464,12 @@ async fn second_card(db: &TestDatabase, payload: ValidatedPricingPayloadV5) {
 }
 
 fn priced(
-    value: TerminalRequestInputV23,
+    value: TerminalRequestInputV24,
     payload: ValidatedPricingPayloadV5,
     model: i64,
     currency: MoneyCurrencyV22,
     fx: FrozenRequestFxV22,
-) -> TerminalRequestInputV23 {
+) -> TerminalRequestInputV24 {
     let mut owner = value.pricing().unwrap().primary().draft().clone();
     owner.billing_profile_version_id = id(if model == 20 { 42 } else { 31 });
     owner.card = Some(
@@ -479,17 +483,17 @@ fn priced(
         )
         .unwrap(),
     );
-    let context = FrozenRequestPricingV22::try_new(
+    let context = FrozenRequestPricingV24::try_new(
         100,
         FrozenOwnerPricingV22::try_new(owner).unwrap(),
-        None,
+        Default::default(),
         Some(currency),
         fx,
     )
     .unwrap();
     fixture::rated_input(
         value.terminal().input().clone(),
-        value.usage().clone(),
+        fixture::token_observations(&value),
         Some(context),
     )
 }

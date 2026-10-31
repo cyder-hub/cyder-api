@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Current30 product/router/UI and real Chrome; source28 cutover identities are private fixtures.
+// Current31 product/router/UI and real Chrome; source28 cutover identities are private fixtures.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -149,17 +149,17 @@ try {
   assert.equal(overLimit.total, 2);
   assert.equal((await api("POST", `/api/me/keys/${overLimit.items[0].id}/rotate`, { expected_revision: overLimit.items[0].revision }, aliceLogin.access_token)).status, 409, "N>L rejects rotation");
   await navigate("/app/account/keys");
-  await waitFor("document.body.innerText.includes('Above the current limit')", "over-limit Key UI");
+  await waitFor("document.body.innerText.includes('2 of 1 Keys in use')", "over-limit Key UI");
   assert.equal(await tab.eval("[...document.querySelectorAll('[data-self-keys] button')].filter((node) => node.textContent.trim() === 'Rotate').every((node) => node.disabled)"), true);
   expectOk(await api("POST", `/api/me/keys/${overLimit.items[0].id}/revoke`, { expected_revision: overLimit.items[0].revision }, aliceLogin.access_token), "revoke to release slot");
   await navigate("/app/account/keys");
   await waitFor("document.body.innerText.includes('1 of 1 Keys in use')", "Key slot released");
   assert.equal(await tab.eval("[...document.querySelectorAll('[data-self-keys] button')].some((node) => node.textContent.trim() === 'Rotate' && !node.disabled)"), true);
   await navigate("/app/account/models");
-  await waitFor("Boolean(document.querySelector('[data-self-models]'))", "Alice models");
+  await waitFor("Boolean(document.querySelector('[data-self-models] [data-model-card]'))", "Alice models");
   const visibleModelCount = await tab.eval("document.querySelectorAll('[data-self-models] [data-model-card]').length");
   const paidModelCount = aliceModels.items.filter((item) => item.billing !== "FREE" && item.scenes.some(scene => scene.status === "METERED")).length;
-  const priceEntryCount = await tab.eval("[...document.querySelectorAll('[data-self-models] [data-model-card] button')].filter((node) => node.textContent.trim() === 'Price details').length");
+  const priceEntryCount = await tab.eval("[...document.querySelectorAll('[data-self-models] [data-model-card] button')].filter((node) => node.getAttribute('aria-label') === 'Price details').length");
   assert.equal(priceEntryCount, paidModelCount, "only metered wallet prices expose price details");
   if (visibleModelCount > 0) {
     await tab.eval("Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value) => { window.__copiedModelName = value; } } })");
@@ -169,9 +169,9 @@ try {
     assert.ok(aliceModels.items.some((item) => item.direct_names.includes(copiedName)), "only a server-authorized direct identity is copied");
   }
   if (paidModelCount > 0) {
-    const focused = await tab.eval("(() => { const button = [...document.querySelectorAll('[data-self-models] button')].find((node) => node.textContent.includes('Price details')); const wasActive = document.activeElement === button; button.blur(); button.focus(); return { wasActive, active: document.activeElement === button, disabled: button.disabled, expanded: button.getAttribute('aria-expanded') }; })()");
+    const focused = await tab.eval("(() => { const button = [...document.querySelectorAll('[data-self-models] button')].find((node) => node.getAttribute('aria-label') === 'Price details'); const wasActive = document.activeElement === button; button.blur(); button.focus(); return { wasActive, active: document.activeElement === button, disabled: button.disabled, expanded: button.getAttribute('aria-expanded') }; })()");
     await delay(150);
-    const focusState = await tab.eval("(() => { const button = [...document.querySelectorAll('[data-self-models] button')].find((node) => node.textContent.includes('Price details')); return { expanded: button.getAttribute('aria-expanded') }; })()");
+    const focusState = await tab.eval("(() => { const button = [...document.querySelectorAll('[data-self-models] button')].find((node) => node.getAttribute('aria-label') === 'Price details'); return { expanded: button.getAttribute('aria-expanded') }; })()");
     assert.equal(focusState.expanded, "true", `price focus did not open: ${JSON.stringify({ ...focused, ...focusState })}`);
     await waitFor("Boolean(document.querySelector('[data-slot=popover-content]'))", "keyboard price popover");
     await tab.eval("document.activeElement.blur()");
@@ -182,8 +182,9 @@ try {
     await waitFor(`location.pathname === '/app/account${route}' && Boolean(document.querySelector('.app-page'))`, `mobile ${route || 'home'}`);
     assert.equal(await tab.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true, `mobile ${route || 'home'} must fit viewport`);
     if (route === "/models" && paidModelCount > 0) {
+      await waitFor("Boolean(document.querySelector('[data-self-models] button[aria-label=\"Price details\"]'))", "mobile price trigger");
       await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true });
-      const point = await tab.eval("(() => { const button = [...document.querySelectorAll('[data-self-models] button')].find((node) => node.textContent.includes('Price details')); button.scrollIntoView({ block: 'center' }); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()");
+      const point = await tab.eval("(() => { const button = [...document.querySelectorAll('[data-self-models] button')].find((node) => node.getAttribute('aria-label') === 'Price details'); button.scrollIntoView({ block: 'center' }); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()");
       await tab.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
       await tab.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       await waitFor("Boolean(document.querySelector('[data-slot=popover-content]'))", "touch price popover");

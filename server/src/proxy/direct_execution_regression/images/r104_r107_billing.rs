@@ -8,7 +8,7 @@
 
 use super::*;
 use cyder_database::credit_account::CreditAccountRepository;
-use cyder_database::request_artifact::v22::RequestArtifactRepositoryV22;
+use cyder_database::request_artifact::v24::RequestArtifactRepositoryV24;
 use cyder_database::statistics::StatisticsRepository;
 use cyder_domain::cost::rate_card::v2::{
     ImageSpecDimensionsV2, ImageSpecKeyV2, ImageSpecPriceRowV2,
@@ -151,9 +151,9 @@ fn token_partition(
 async fn persisted_record(
     fixture: &ImageRouterFixture,
     request_id: &str,
-) -> cyder_database::query_v2::v22::RequestDetailV22 {
+) -> cyder_database::query_v2::v24::RequestDetailV24 {
     fixture.committed_terminal(request_id).await;
-    cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.to_owned(),
     )
@@ -162,7 +162,7 @@ async fn persisted_record(
 }
 
 fn primary_issues(
-    record: &cyder_database::query_v2::v22::RequestDetailV22,
+    record: &cyder_database::query_v2::v24::RequestDetailV24,
 ) -> Vec<&cyder_domain::request_evidence::v22::PricingIssueV22> {
     record
         .billing
@@ -205,7 +205,7 @@ fn image_output_tokens() -> UsageQuantityKey {
 
 async fn settled_amount(fixture: &ImageRouterFixture, request_id: &str, operation: &str) -> i64 {
     fixture
-        .assert_v23(request_id, operation, "SUCCESS", true)
+        .assert_v24(request_id, operation, "SUCCESS", true)
         .await;
     let request = persisted_record(fixture, request_id).await;
     let issues = primary_issues(&request);
@@ -214,34 +214,21 @@ async fn settled_amount(fixture: &ImageRouterFixture, request_id: &str, operatio
         "a settled request must carry no rating issue: {issues:?}"
     );
     assert_eq!(
-        request.summary.data.wallet_settlement_status, "SETTLED",
+        request.summary.data.primary_wallet_settlement_status, "SETTLED",
         "{request:?}"
     );
     assert!(
-        request.billing.tool.is_none(),
+        request.tools.is_empty(),
         "one primary owner per ordinary operation"
     );
     assert_eq!(
         request.summary.record.model_id,
         Some(fixture.physical_model_id)
     );
-    assert_eq!(request.summary.data.pricing_status, "RATED");
-    let amount = request
-        .summary
-        .data
-        .pricing_amount_picos
-        .expect("known rated amount");
-    assert_eq!(request.summary.data.wallet_amount_picos, amount);
-    assert_eq!(
-        request
-            .pricing_amounts()
-            .unwrap()
-            .0
-            .subtotal_after_picos
-            .unwrap()
-            .get(),
-        amount
-    );
+    assert_eq!(request.summary.data.primary_pricing_status, "RATED");
+    let amount = request.summary.data.primary_amount_picos;
+    assert_eq!(request.summary.totals.wallet_amount_picos.get(), amount);
+    assert_eq!(request.summary.data.primary_amount_picos, amount);
     amount
 }
 
@@ -265,7 +252,7 @@ async fn quantity_of(
         .clone()
         .into_iter()
         .find(|row| {
-            record.billing.tool.is_none()
+            record.tools.is_empty()
                 && row.measure == key.measure
                 && row.direction == key.direction
                 && row.cache_kind == key.cache
@@ -564,9 +551,9 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         json!({}),
     )
     .await;
-    assert_eq!(all["current"]["totals"]["requests"]["total"], "5");
+    assert_eq!(all["current"]["summary"]["requests"]["total"], "5");
     assert_eq!(
-        super::accounting::statistics_money(&all)["known_usd_picos"],
+        super::accounting::statistics_usd(&all),
         expected_total.to_string()
     );
     for (operation, amount) in [
@@ -586,33 +573,33 @@ async fn r104_r107_openrouter_token_and_image_operations_settle_exact_amounts() 
         )
         .await;
         assert_eq!(
-            page["current"]["totals"]["requests"]["total"], "1",
+            page["current"]["summary"]["requests"]["total"], "1",
             "{operation}"
         );
         assert_eq!(
-            super::accounting::statistics_money(&page)["known_usd_picos"],
+            super::accounting::statistics_usd(&page),
             amount.to_string(),
             "{operation}"
         );
         if operation == "CONVERSATION" {
             assert_eq!(
-                page["current"]["totals"]["tokens"]["uncached_input"]["known_sum"],
+                page["current"]["summary"]["usage"]["uncached_input"]["known_sum"],
                 "72"
             );
             assert_eq!(
-                page["current"]["totals"]["tokens"]["cache_read_input"]["known_sum"],
+                page["current"]["summary"]["usage"]["cache_read_input"]["known_sum"],
                 "32"
             );
             assert_eq!(
-                page["current"]["totals"]["tokens"]["cache_write_input"]["known_sum"],
+                page["current"]["summary"]["usage"]["cache_write_input"]["known_sum"],
                 "16"
             );
             assert_eq!(
-                page["current"]["totals"]["tokens"]["output"]["known_sum"],
+                page["current"]["summary"]["usage"]["output"]["known_sum"],
                 "64"
             );
             assert_eq!(
-                page["current"]["totals"]["tokens"]["total_known_lower_bound"],
+                page["current"]["summary"]["usage"]["total"]["known_sum"],
                 "184"
             );
         }
@@ -839,14 +826,14 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
         "an unpriceable image request must never reach the platform"
     );
     fixture
-        .assert_v23(&refused_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v24(&refused_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let refused = persisted_record(&fixture, &refused_id).await;
     assert!(refused.billing.usage.is_empty());
     assert!(refused.billing.request_charge.is_none());
-    assert_eq!(refused.summary.data.pricing_amount_picos, Some(0));
-    assert_eq!(refused.summary.data.wallet_amount_picos, 0);
-    assert_eq!(refused.summary.data.pricing_status, "NOT_BILLABLE");
+    assert_eq!(refused.summary.data.primary_amount_picos, 0);
+    assert_eq!(refused.summary.totals.wallet_amount_picos.get(), 0);
+    assert_eq!(refused.summary.data.primary_pricing_status, "NOT_BILLABLE");
     let after_refusal =
         super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
             .await
@@ -877,13 +864,19 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
     assert_eq!(body["data"].as_array().unwrap().len(), 4);
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     // The declared token usage is priced, so the component is only partially
     // rated: the image price itself has no trusted specification.
     assert_eq!(
-        Some(request.summary.data.wallet_settlement_status.as_str()),
+        Some(
+            request
+                .summary
+                .data
+                .primary_wallet_settlement_status
+                .as_str()
+        ),
         Some("PARTIALLY_SETTLED")
     );
     let issues = primary_issues(&request);
@@ -892,11 +885,14 @@ async fn r104_r107_openrouter_spec_table_needs_a_trusted_specification() {
             == cyder_domain::request_evidence::v22::PricingIssueCodeV22::UnknownSpec),
         "a spec-table price without a trusted specification must stay unknown: {issues:?}"
     );
-    assert!(request.billing.tool.is_none());
-    assert_eq!(request.summary.data.pricing_status, "PARTIALLY_RATED");
+    assert!(request.tools.is_empty());
+    assert_eq!(
+        request.summary.data.primary_pricing_status,
+        "PARTIALLY_RATED"
+    );
     // Only explicitly zero-priced tokens contributed; images remain unpriced.
-    assert_eq!(request.summary.data.pricing_amount_picos, Some(0));
-    assert_eq!(request.summary.data.pricing_usd_amount_picos, Some(0));
+    assert_eq!(request.summary.data.primary_amount_picos, 0);
+    assert_eq!(request.summary.data.primary_usd_amount_picos, 0);
     assert!(
         request
             .billing
@@ -990,7 +986,7 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
     // The one dispatch really happened and produced real platform consumption.
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", true)
         .await;
     let request = persisted_record(&fixture, &request_id).await;
     assert!(request.summary.record.error_code.is_some(), "{request:?}");
@@ -1006,22 +1002,25 @@ async fn r104_r107_openrouter_post_dispatch_failure_is_never_reported_as_free() 
         "{quantities:?}"
     );
     assert!(
-        request.summary.data.primary_pricing_issue_flags & 2 != 0,
+        request.summary.data.pricing_flags & 2 != 0,
         "missing quantity pricing impact remains explicit"
     );
     // The platform's own `cost` of 0.5 never becomes an internal amount.
-    assert_ne!(request.summary.data.pricing_amount_picos, Some(500));
-    assert_ne!(request.summary.data.pricing_amount_picos, Some(5));
+    assert_ne!(request.summary.data.primary_amount_picos, 500);
+    assert_ne!(request.summary.data.primary_amount_picos, 5);
     // No image was delivered, so no per-image fact is invented either.
     assert!(request.billing.images.clone().is_empty());
     // A real zero-image input contributes a known zero while terminal quantities remain unknown.
     assert!(request.billing.rate_card_version_id.is_some());
     assert_eq!(
-        request.summary.data.wallet_settlement_status,
+        request.summary.data.primary_wallet_settlement_status,
         "PARTIALLY_SETTLED"
     );
-    assert_eq!(request.summary.data.pricing_status, "PARTIALLY_RATED");
-    assert_eq!(request.summary.data.pricing_amount_picos, Some(0));
+    assert_eq!(
+        request.summary.data.primary_pricing_status,
+        "PARTIALLY_RATED"
+    );
+    assert_eq!(request.summary.data.primary_amount_picos, 0);
     assert!(
         request
             .billing
@@ -1095,7 +1094,7 @@ async fn r104_r107_openrouter_artifact_capture_failure_does_not_change_the_respo
         20
     );
     let context =
-        RequestArtifactRepositoryV22::get_record_context(fixture.app_state.database(), &request_id)
+        RequestArtifactRepositoryV24::get_record_context(fixture.app_state.database(), &request_id)
             .await
             .unwrap();
     assert_eq!(context.artifacts.len(), 4);
@@ -1141,7 +1140,7 @@ async fn r104_r107_openrouter_original_bytes_and_url_only_references_stay_verbat
     // A URL-only reference is forwarded as the caller's own URL: the gateway
     // never downloads it and never rewrites it into bytes.
     router
-        .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);

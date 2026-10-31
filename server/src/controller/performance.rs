@@ -111,7 +111,7 @@ mod tests {
             );
         }
         assert_eq!(
-            operation(&Method::POST, "/api/admin/statistics/usage"),
+            operation(&Method::POST, "/api/admin/statistics/current"),
             Some(Operation::ManagementStatistics)
         );
         assert_eq!(

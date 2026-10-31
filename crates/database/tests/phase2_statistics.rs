@@ -1,4 +1,4 @@
-//! Independent Current30 statistics oracles over facts committed by the native Store.
+//! Independent Current31 statistics oracles over facts committed by the native Store.
 use cyder_database::{
     TestDatabase,
     statistics::{
@@ -6,8 +6,8 @@ use cyder_database::{
         StatisticsOperationsQuery, StatisticsRepository, StatisticsSelfCurrentQuery,
         StatisticsSelfRangeQuery, facts::FactOperationsSnapshot,
     },
-    terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
-    test_support::{phase2_source28_postgres as pg, phase3_terminal as fixture},
+    terminal_v24::{TerminalRequestInputV24, TerminalStoreV24},
+    test_support::{phase2_source28_postgres as pg, v24_terminal as fixture},
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
@@ -86,12 +86,12 @@ async fn snapshot(
     .await
     .unwrap()
 }
-async fn persist(db: &TestDatabase, value: TerminalRequestInputV23) {
-    TerminalStoreV23::persist(
+async fn persist(db: &TestDatabase, value: TerminalRequestInputV24) {
+    TerminalStoreV24::persist(
         db,
-        TerminalRequestInputV23::new(
+        TerminalRequestInputV24::new(
             value.terminal().clone(),
-            value.usage().clone(),
+            value.rated().clone(),
             value.pricing().cloned().map(Box::new),
             None,
         ),
@@ -298,7 +298,7 @@ async fn rates_and_cache(db: TestDatabase) {
     use cyder_domain::{
         enums::*,
         model::BillingScene,
-        usage::{v2::*, v22::*},
+        usage::{v2::*, v24::*},
     };
     fixture::seed(&db, AccountingMode::CostOnly, false).await;
     for (record, status, mode, n, s, e, t, input, cache) in [
@@ -414,7 +414,7 @@ async fn rates_and_cache(db: TestDatabase) {
         let mut observation = RequestUsageObservation::default();
         observation.add_component(primary).unwrap();
         let usage =
-            normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+            normalize_request_usage_v24(&observation.freeze(UsageFactFinality::Final).unwrap())
                 .unwrap();
         let mut graph = value.terminal().input().clone();
         graph.artifacts.clear();
@@ -616,7 +616,7 @@ async fn wide_money(db: TestDatabase) {
     use cyder_domain::{
         cost::{
             rate_card::{ChargeTrigger, v2::PriceSelectorV2, v5::*},
-            rating::v22::*,
+            rating::{v22::*, v24::FrozenRequestPricingV24},
         },
         fx::FxRatio,
         model::BillingScene,
@@ -646,7 +646,7 @@ async fn wide_money(db: TestDatabase) {
     .unwrap();
     fixture::seed_with_pricing(&db, AccountingMode::CostOnly, false, payload.clone()).await;
     let id = |n| FactIdV22::try_new(n).unwrap();
-    let context = FrozenRequestPricingV22::try_new(
+    let context = FrozenRequestPricingV24::try_new(
         100,
         FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
             model_version_id: id(11),
@@ -663,7 +663,7 @@ async fn wide_money(db: TestDatabase) {
             dispatch_issues: vec![],
         })
         .unwrap(),
-        None,
+        Default::default(),
         None,
         FrozenRequestFxV22::try_new(id(500), FxRatio::try_new(7, 1).unwrap(), 1).unwrap(),
     )
@@ -674,7 +674,7 @@ async fn wide_money(db: TestDatabase) {
             &db,
             fixture::rated_input(
                 value.terminal().input().clone(),
-                value.usage().clone(),
+                fixture::token_observations(&value),
                 Some(context.clone()),
             ),
         )
@@ -794,7 +794,7 @@ async fn filters_and_options(db: TestDatabase) {
             assert_eq!(page.models.total, 2);
             assert_eq!(page.models.items.len(), 1);
             assert_eq!(page.models.items[0].group, OperationsGroup::Physical(20));
-            assert_eq!(page.models.items[0].name.as_deref(), Some("native-tool"));
+            assert_eq!(page.models.items[0].name.as_deref(), Some("new tool"));
         } else {
             assert_eq!(page.models.total, 1);
             assert!(page.models.items.is_empty());
@@ -832,7 +832,7 @@ async fn filters_and_options(db: TestDatabase) {
                     options
                         .items
                         .iter()
-                        .any(|o| o.id == 20 && o.name.as_deref() == Some("native-tool"))
+                        .any(|o| o.id == 20 && o.name.as_deref() == Some("new tool"))
                 );
             }
         }
@@ -970,13 +970,13 @@ async fn combined_personal_pages(db: TestDatabase) {
         assert_eq!(summary.usage, value.totals.usage);
         assert_eq!(summary.wallet, value.totals.wallet);
         assert_eq!(measurement.snapshot().source_assemblies, count);
-        assert_eq!(measurement.snapshot().statistics_batches, 2);
+        assert_eq!(measurement.snapshot().statistics_batches, 3);
         assert_eq!(measurement.snapshot().statistics_max_batch_rows, 512);
         assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
         assert_eq!(
             measurement.snapshot().reads,
-            5,
-            "currency and two bounded ID/native batches, without ranking"
+            7,
+            "currency and two independent ID/parent/tool batches, without ranking"
         );
     }
 
@@ -1085,14 +1085,14 @@ async fn byte_bounded_pages(db: TestDatabase) {
     let postgres = db.database_url().starts_with("postgres");
     let (drop, restore, spaces) = if postgres {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable ON request_record_data",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
+            "DROP TRIGGER trg_v24_request_record_data_immutable ON request_record_data",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
             "repeat(' ',4718592)",
         )
     } else {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable_update",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
+            "DROP TRIGGER trg_v24_request_record_data_immutable_update",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
             "printf('%4718592s','')",
         )
     };
@@ -1118,8 +1118,7 @@ async fn byte_bounded_pages(db: TestDatabase) {
             end_ms: 1000,
         }],
     )
-    .unwrap()
-    .with_usage();
+    .unwrap();
     let ids = StatisticsFacts::fold(&runtime, plan.clone(), Vec::new(), |ids, source| {
         ids.push(source.request.dimensions().request_record_id);
         Ok(())
@@ -1129,11 +1128,12 @@ async fn byte_bounded_pages(db: TestDatabase) {
     assert_eq!(
         ids,
         [34000, 34001, 34002],
-        "short byte-limited pages must not skip their unconsumed IDs"
+        "large saved JSON cannot split or suppress ordinary parent pages"
     );
-    assert_eq!(measurement.snapshot().statistics_batches, 3);
-    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 1);
-    assert!(measurement.snapshot().statistics_max_billing_bytes <= 8 * 1024 * 1024);
+    assert_eq!(measurement.snapshot().statistics_batches, 1);
+    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 3);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    assert_eq!(measurement.snapshot().request_json_read_statements, 0);
     db.execute_batch("INSERT INTO credit_account VALUES(7,'USD',0,0,0,0,1)")
         .await
         .unwrap();
@@ -1143,9 +1143,10 @@ async fn byte_bounded_pages(db: TestDatabase) {
         .unwrap();
     assert_eq!(current.totals.requests.total_count().unwrap(), 3);
     assert_eq!(current.trend[0], current.totals);
-    assert_eq!(measurement.snapshot().statistics_batches, 3);
-    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 1);
-    assert!(measurement.snapshot().statistics_max_billing_bytes <= 8 * 1024 * 1024);
+    assert_eq!(measurement.snapshot().statistics_batches, 1);
+    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 3);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    assert_eq!(measurement.snapshot().request_json_read_statements, 0);
     measurement.reset();
     let previous =
         StatisticsRepository::personal_facts_previous(&runtime, personal_query(0, 1000).scope)
@@ -1164,8 +1165,9 @@ async fn byte_bounded_pages(db: TestDatabase) {
     .await
     .unwrap();
     assert_eq!(count, 3);
-    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 1);
-    assert!(measurement.snapshot().statistics_max_billing_bytes > 8 * 1024 * 1024);
+    assert_eq!(measurement.snapshot().statistics_max_batch_rows, 3);
+    assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
+    assert_eq!(measurement.snapshot().request_json_read_statements, 0);
     assert!(runtime.close_and_drain().await.completed);
 }
 
@@ -1181,11 +1183,15 @@ async fn keyset_order(db: TestDatabase) {
         graph.data.detail_json.upstream_request_sent_at = Some(at);
         persist(
             &db,
-            fixture::rated_input(graph, value.usage().clone(), value.pricing().cloned()),
+            fixture::rated_input(
+                graph,
+                fixture::token_observations(&value),
+                value.pricing().cloned(),
+            ),
         )
         .await;
     }
-    for usage in [false, true] {
+    for _repeated_read in [false, true] {
         for size in [2, 256] {
             let plan = FactReadPlan::ranges(
                 query(
@@ -1204,7 +1210,6 @@ async fn keyset_order(db: TestDatabase) {
             .unwrap()
             .test_pages(size, None)
             .unwrap();
-            let plan = if usage { plan.with_usage() } else { plan };
             let ids = StatisticsFacts::fold(&db, plan, Vec::new(), |ids, source| {
                 ids.push(source.request.dimensions().request_record_id);
                 Ok(())
@@ -1280,7 +1285,11 @@ async fn personal_home_additions(db: TestDatabase) {
         graph.data.detail_json.upstream_request_sent_at = Some(at + 10);
         persist(
             &db,
-            fixture::rated_input(graph, value.usage().clone(), value.pricing().cloned()),
+            fixture::rated_input(
+                graph,
+                fixture::token_observations(&value),
+                value.pricing().cloned(),
+            ),
         )
         .await;
     }
@@ -1336,7 +1345,7 @@ async fn personal_home_additions(db: TestDatabase) {
     );
     assert_eq!(
         measurement.snapshot().reads,
-        3,
+        4,
         "no model ranking or other period queries"
     );
     measurement.reset();
@@ -1586,14 +1595,14 @@ async fn personal_ordinary_summaries(db: TestDatabase) {
         }
         let pricing = if owner == 8 {
             use cyder_domain::{
-                cost::rating::v22::FrozenRequestPricingV22, request_evidence::v22::MoneyCurrencyV22,
+                cost::rating::v24::FrozenRequestPricingV24, request_evidence::v22::MoneyCurrencyV22,
             };
             let context = value.pricing().unwrap();
             Some(
-                FrozenRequestPricingV22::try_new(
+                FrozenRequestPricingV24::try_new(
                     100,
                     context.primary().clone(),
-                    context.tool().cloned(),
+                    Default::default(),
                     Some(MoneyCurrencyV22::Cny),
                     context.fx(),
                 )
@@ -1604,7 +1613,7 @@ async fn personal_ordinary_summaries(db: TestDatabase) {
         };
         persist(
             &db,
-            fixture::rated_input(graph, value.usage().clone(), pricing),
+            fixture::rated_input(graph, fixture::token_observations(&value), pricing),
         )
         .await;
     }
@@ -1640,8 +1649,8 @@ async fn personal_ordinary_summaries(db: TestDatabase) {
     );
     assert_eq!(
         measurement.snapshot().reads,
-        3,
-        "only currency, range IDs and one ordinary batch, no ranking"
+        4,
+        "only currency, range IDs, parent and tool batches, no ranking"
     );
     assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
     measurement.reset();
@@ -1659,7 +1668,7 @@ async fn personal_ordinary_summaries(db: TestDatabase) {
     assert_eq!(lifetime.wallet.known_debit_picos, 40);
     assert_eq!(lifetime.wallet.partial_requests, 4);
     assert_eq!(measurement.snapshot().source_assemblies, 4);
-    assert_eq!(measurement.snapshot().reads, 3);
+    assert_eq!(measurement.snapshot().reads, 4);
     assert_eq!(measurement.snapshot().statistics_max_billing_bytes, 0);
     let other = StatisticsRepository::personal_facts_today(&runtime, 8, range)
         .await
@@ -1716,15 +1725,15 @@ async fn personal_ordinary_summaries(db: TestDatabase) {
     let postgres = db.database_url().starts_with("postgres");
     let (drop_data, restore_data, drop_ledger, restore_ledger) = if postgres {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable ON request_record_data",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
+            "DROP TRIGGER trg_v24_request_record_data_immutable ON request_record_data",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable BEFORE UPDATE OR DELETE ON request_record_data FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
             "DROP TRIGGER trg_phase2_credit_transaction_immutable ON credit_transaction",
             "CREATE TRIGGER trg_phase2_credit_transaction_immutable BEFORE UPDATE OR DELETE ON credit_transaction FOR EACH ROW EXECUTE FUNCTION phase2_reject_fact_mutation()",
         )
     } else {
         (
-            "DROP TRIGGER trg_phase2_request_record_data_immutable_update",
-            "CREATE TRIGGER trg_phase2_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
+            "DROP TRIGGER trg_v24_request_record_data_immutable_update",
+            "CREATE TRIGGER trg_v24_request_record_data_immutable_update BEFORE UPDATE ON request_record_data BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
             "DROP TRIGGER trg_phase2_credit_transaction_immutable_update",
             "CREATE TRIGGER trg_phase2_credit_transaction_immutable_update BEFORE UPDATE ON credit_transaction BEGIN SELECT RAISE(ABORT,'phase2 fact is immutable'); END",
         )
@@ -1748,13 +1757,18 @@ async fn personal_ordinary_summaries(db: TestDatabase) {
             .unwrap(),
         today
     );
-    assert!(
-        matches!(
-            StatisticsRepository::personal_facts_current(&runtime, personal_query(200, 500)).await,
-            Err(PersistenceError::DatabaseFatal(_))
-        ),
-        "current selects billing details and must reject malformed evidence"
+    let current = StatisticsRepository::personal_facts_current(&runtime, personal_query(200, 500))
+        .await
+        .unwrap();
+    assert_eq!(
+        current.totals.requests.total_count().unwrap(),
+        today.requests.total().unwrap()
     );
+    assert_eq!(
+        current.totals.wallet, today.wallet,
+        "current also ignores unrelated saved JSON"
+    );
+    assert_eq!(measurement.snapshot().request_json_read_statements, 0);
     db.execute_transactional_fixture_batch(format!("{drop_ledger}; UPDATE credit_transaction SET amount_picos=-11 WHERE request_record_id=39300; {restore_ledger};")).await.unwrap();
     assert_eq!(
         StatisticsRepository::personal_facts_today(&runtime, 7, range)
@@ -1777,7 +1791,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
     use cyder_domain::{
         cost::{
             rate_card::{ChargeTrigger, v2::PriceSelectorV2, v5::*},
-            rating::v22::*,
+            rating::{v22::*, v24::FrozenRequestPricingV24},
         },
         fx::FxRatio,
         model::BillingScene,
@@ -1807,7 +1821,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
     .unwrap();
     fixture::seed_with_pricing(&db, AccountingMode::WalletAndCost, true, payload.clone()).await;
     let id = |value| FactIdV22::try_new(value).unwrap();
-    let context = FrozenRequestPricingV22::try_new(
+    let context = FrozenRequestPricingV24::try_new(
         100,
         FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
             model_version_id: id(11),
@@ -1824,7 +1838,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
             dispatch_issues: vec![],
         })
         .unwrap(),
-        None,
+        Default::default(),
         Some(MoneyCurrencyV22::Usd),
         FrozenRequestFxV22::try_new(id(500), FxRatio::try_new(7, 1).unwrap(), 1).unwrap(),
     )
@@ -1837,7 +1851,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
             &db,
             fixture::rated_input(
                 value.terminal().input().clone(),
-                value.usage().clone(),
+                fixture::token_observations(&value),
                 Some(context.clone()),
             ),
         )
@@ -1875,7 +1889,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
     assert_eq!(current.trend[0], current.totals);
     // A saved zero with incomplete settlement remains a known lower bound.
     let missing = fixture::input(39402, AccountingMode::WalletAndCost, None);
-    let unpriced = FrozenRequestPricingV22::try_new(
+    let unpriced = FrozenRequestPricingV24::try_new(
         100,
         FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
             model_version_id: id(11),
@@ -1889,7 +1903,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
             dispatch_issues: vec![],
         })
         .unwrap(),
-        None,
+        Default::default(),
         Some(MoneyCurrencyV22::Usd),
         context.fx(),
     )
@@ -1898,7 +1912,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
         &db,
         fixture::rated_input(
             missing.terminal().input().clone(),
-            missing.usage().clone(),
+            fixture::token_observations(&missing),
             Some(unpriced),
         ),
     )
@@ -1908,10 +1922,10 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
     let mut no_debit = context.primary().draft().clone();
     no_debit.billing_profile_version_id = id(32);
     no_debit.mode = AccountingMode::CostOnly;
-    let no_debit = FrozenRequestPricingV22::try_new(
+    let no_debit = FrozenRequestPricingV24::try_new(
         100,
         FrozenOwnerPricingV22::try_new(no_debit).unwrap(),
-        None,
+        Default::default(),
         None,
         context.fx(),
     )
@@ -1921,7 +1935,7 @@ async fn personal_wide_wallet_and_coverage(db: TestDatabase) {
         &db,
         fixture::rated_input(
             value.terminal().input().clone(),
-            value.usage().clone(),
+            fixture::token_observations(&value),
             Some(no_debit),
         ),
     )
@@ -2013,8 +2027,8 @@ async fn personal_current_snapshot(db: TestDatabase) {
     assert_eq!(measurement.snapshot().source_assemblies, 2);
     assert_eq!(
         measurement.snapshot().reads,
-        3,
-        "one currency read and one ID/native pair"
+        4,
+        "one currency read and one ID/parent/tool batch"
     );
     measurement.reset();
     let previous = StatisticsRepository::personal_facts_previous(&runtime, query.scope.clone())
@@ -2068,7 +2082,7 @@ async fn personal_partial_token_lower_bounds(db: TestDatabase) {
         model::BillingScene,
         request_evidence::v22::UsageStatusV22,
         statistics::self_statistics::*,
-        usage::{v2::*, v22::*},
+        usage::{v2::*, v24::*},
     };
     fixture::seed(&db, AccountingMode::WalletAndCost, true).await;
     let value = fixture::input(39900, AccountingMode::WalletAndCost, None);
@@ -2102,7 +2116,7 @@ async fn personal_partial_token_lower_bounds(db: TestDatabase) {
     component.observe_terminal();
     let mut observation = RequestUsageObservation::default();
     observation.add_component(component).unwrap();
-    let usage = normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+    let usage = normalize_request_usage_v24(&observation.freeze(UsageFactFinality::Final).unwrap())
         .unwrap();
     let partial = fixture::rated_input(
         value.terminal().input().clone(),
@@ -2110,7 +2124,12 @@ async fn personal_partial_token_lower_bounds(db: TestDatabase) {
         value.pricing().cloned(),
     );
     assert_eq!(
-        partial.terminal().input().data.usage_status,
+        partial
+            .terminal()
+            .input()
+            .data
+            .primary_usage_flags
+            .request_status(),
         Some(UsageStatusV22::FinalPartial)
     );
     assert_eq!(
@@ -2118,8 +2137,7 @@ async fn personal_partial_token_lower_bounds(db: TestDatabase) {
             .terminal()
             .input()
             .data
-            .known_token_lower_bound
-            .unwrap()
+            .primary_token_lower_bound
             .get(),
         5
     );

@@ -237,7 +237,7 @@ fn current30_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
     )
     .get_result::<Row>(&mut c)
     .unwrap();
-    assert_eq!(marker.value, "[30,\"20261022120000\"]");
+    assert_eq!(marker.value, "[31,\"20261030120000\"]");
     let tables=diesel::sql_query("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'").get_result::<Row>(&mut c).unwrap();
     assert_eq!(tables.value, "43");
 }

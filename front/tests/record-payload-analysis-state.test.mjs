@@ -30,7 +30,7 @@ const artifact = (kind, overrides = {}) => ({
 });
 
 const metadata = (requestId, artifacts, overrides = {}) => ({
-  record_format_version: 22,
+  record_format_version: 24,
   request_id: requestId,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,

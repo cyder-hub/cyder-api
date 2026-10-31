@@ -21,7 +21,7 @@ use super::{
 pub(crate) struct FrozenRequestEvidence {
     pub(crate) request_id: RequestRecordId,
     pub(crate) request_record: super::RequestRecordInput,
-    pub(crate) native: Option<super::terminal_v23::NativeCaptureV23>,
+    pub(crate) native: Option<super::terminal_v24::NativeCaptureV24>,
     #[cfg(test)]
     pub(crate) source_api_key_version_id: Option<i64>,
     pub(crate) user_identity: Option<cyder_domain::user::UserIdentity>,
@@ -83,7 +83,7 @@ impl FrozenRequestEvidence {
 
         let sequence = writer.allocate_submission_sequence();
         let record_id = writer.allocate_record_id();
-        let prepared = (|| -> Result<super::writer::TerminalRequestInput, super::terminal_v23::NativeTerminalErrorV23> {
+        let prepared = (|| -> Result<super::writer::TerminalRequestInput, super::terminal_v24::NativeTerminalErrorV24> {
             #[cfg(test)]
             if let Some(source_version) = source_api_key_version_id {
                 let input = super::source16_finalizer::build_terminal_input_v19(
@@ -112,7 +112,7 @@ impl FrozenRequestEvidence {
                 };
             }
             let identity = user_identity.ok_or("authenticated User identity missing")?;
-            let input = super::terminal_v23::build_terminal_input_v23(
+            let input = super::terminal_v24::build_terminal_input_v24(
                 record_id,
                 chrono::Utc::now().timestamp_millis(),
                 identity,
@@ -123,9 +123,9 @@ impl FrozenRequestEvidence {
                 sensitive_content_summary,
             )?;
             if let Some(completion) = completion.as_mut() {
-                completion.set_terminal_v23(&input.terminal());
+                completion.set_terminal_v24(&input.terminal());
             }
-            process_metrics.record_terminal_v23(&input.terminal(), &diagnostic_events);
+            process_metrics.record_terminal_v24(&input.terminal(), &diagnostic_events);
             #[cfg(test)]
             writer.capture_native_input_for_test(&input);
             Ok(input.into())

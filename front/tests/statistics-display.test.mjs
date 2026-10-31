@@ -7,8 +7,8 @@ import ts from "typescript";
 import * as vue from "vue";
 import * as amounts from "../src/utils/exactAmounts.ts";
 import { formatTokenCount } from "../src/utils/exactAmounts.ts";
-import { zeroFilledSeries, tokenValueState, moneyDisplayState } from "../src/utils/statisticsPresentation.ts";
-import { absoluteTimeDraft } from "../src/composables/statisticsQueryState.ts";
+import { adminQuantity } from "../src/utils/adminStatisticsPresentation.ts";
+import { adminTimeForRange } from "../src/utils/operationsStatisticsPresentation.ts";
 
 test("aggregate Tokens use exact decimal thresholds and up to three decimals without trailing zeros", () => {
   for (const [raw, display] of [
@@ -34,18 +34,17 @@ test("requests remain full integers below one million; money and latency retain 
   assert.equal(amounts.formatTps(23.456), "23.46");
 });
 
-test("empty and missing chart values draw zero without changing source coverage", () => {
-  const source = [null, 0, 12, undefined, NaN, Infinity];
-  assert.deepEqual(zeroFilledSeries(source), [0, 0, 12, 0, 0, 0]);
-  assert.deepEqual(zeroFilledSeries([]), [0, 0]);
-  assert.equal(source[0], null);
-  assert.deepEqual(tokenValueState("0", [{known_sum:"0", known_samples:"0", unknown_samples:"1"}]), {known:null,partial:false});
-  assert.equal(moneyDisplayState({complete:false,known_usd_components:"0"}), "UNKNOWN");
+test("unknown saved quantities stay distinct from known zero without changing the source", () => {
+  const unknown={known_sum:"0",known_samples:"0",unknown_samples:"1"};
+  assert.deepEqual(adminQuantity(unknown),{value:null,partial:false});
+  assert.deepEqual(adminQuantity({...unknown,known_samples:"1"}),{value:"0",partial:true});
+  assert.deepEqual(adminQuantity({known_sum:"0",known_samples:"1",unknown_samples:"0"}),{value:"0",partial:false});
+  assert.equal(unknown.known_samples,"0");
 });
 
 test("custom range starts in the application timezone, including exact DST offsets", () => {
   const range = {start_ms:Date.parse("2026-11-01T05:30:00Z"),end_ms:Date.parse("2026-11-01T06:30:00Z")};
-  const draft = absoluteTimeDraft(range, "America/New_York");
+  const draft = adminTimeForRange(range, "America/New_York");
   assert.equal(draft.start_local, "2026-11-01T01:30:00");
   assert.equal(draft.end_local, "2026-11-01T01:30:00");
   assert.equal(draft.start_offset_seconds, -14400);

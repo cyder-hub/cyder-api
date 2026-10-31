@@ -261,7 +261,7 @@ remain within the existing request-cleanup ownership and fixed 10-task superviso
 
 Historical migration 20 added the encrypted policy and request-summary tables;
 21/22 later added roles/TOTP and rebuilt historical projections. Current startup
-runs the30-step chain. Historical28/29 preserve encrypted policies but clear
+runs the31-step chain. Historical28/29 preserve encrypted policies but clear
 their approved old request graph, including summary rows. Step30 preserves
 Source29 summaries and policies; diagnostic-context retirement does not remove
 the sensitive-content summary table. New summaries are hit-only;
@@ -316,7 +316,7 @@ A saved summary contains frozen User/Provider, policy/catalog revision, safe rul
 IDs/actions and actual counts, never originals, target/marker text, affixes, restore
 maps or arbitrary text. Removing a current rule does not change its historical ID.
 Writer rejects zero-hit or fabricated summaries. Its digest and presence commit
-atomically with the native V23 graph; the independent adjunct digest and
+atomically with the native V24 graph; the independent adjunct digest and
 idempotency comparison bind its presence. Diagnostic context persistence is removed; retained request JSON and Artifact formats
 are unchanged. Diagnostics use the selected consumer User's policy.
 

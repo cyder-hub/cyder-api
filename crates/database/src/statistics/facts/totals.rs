@@ -6,6 +6,7 @@ use cyder_domain::{
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactTotals {
+    pub paired: cyder_domain::statistics::v24::MoneyTotalsV24,
     pub totals: StatisticsTotalsV22,
     pub quality: OperationsQualityTotals,
     pub invalid_timing_count: u64,
@@ -15,6 +16,7 @@ pub struct FactTotals {
 impl FactTotals {
     pub fn empty(view: OperationsView) -> Self {
         Self {
+            paired: Default::default(),
             totals: StatisticsTotalsV22::empty(view),
             quality: OperationsQualityTotals::default(),
             invalid_timing_count: 0,
@@ -26,6 +28,7 @@ impl FactTotals {
     /// COMPONENT parent participation overlaps across physical model groups.
     pub fn merge(&mut self, other: &Self) -> Result<(), PersistenceError> {
         let mut next = self.clone();
+        next.paired.merge(&other.paired).map_err(integrity)?;
         next.totals.merge(&other.totals).map_err(integrity)?;
         next.quality.merge(&other.quality).map_err(integrity)?;
         for (target, value) in [
@@ -52,15 +55,14 @@ impl FactTotals {
         selection: OperationsSelection,
     ) -> Self {
         let mut quality = cell.request.quality.clone();
-        if selection.filters.status.is_none()
-            && source.request.dimensions().status != RequestRecordStatus::Success
-        {
+        if source.request.dimensions().status != RequestRecordStatus::Success {
             quality = cyder_domain::statistics::quality::OperationsQualityTotals {
                 requests: quality.requests,
                 ..Default::default()
             };
         }
         FactTotals {
+            paired: cell.money.paired.clone(),
             totals: StatisticsTotalsV22 {
                 requests: cell.request.counts,
                 owner_count: cell.usage.owner_count,

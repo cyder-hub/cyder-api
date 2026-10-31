@@ -11,7 +11,7 @@ impl super::RequestRecordReadService {
     pub(crate) async fn open_artifact_for_access(
         &self,
         request_id: cyder_domain::request_evidence::RequestRecordId,
-        artifact: PersistedRequestArtifactV22,
+        artifact: PersistedRequestArtifactV24,
         encoding: ArtifactReadEncoding,
         reader: &ArtifactReader,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
@@ -23,8 +23,8 @@ impl super::RequestRecordReadService {
 }
 
 use {
-    cyder_database::request_artifact::v22::{
-        PersistedRequestArtifactV22, RequestArtifactRecordContextV22,
+    cyder_database::request_artifact::v24::{
+        PersistedRequestArtifactV24, RequestArtifactRecordContextV24,
     },
     cyder_domain::enums::ActualResponseMode,
     cyder_domain::request_evidence::{
@@ -64,7 +64,7 @@ pub(crate) struct RequestArtifactListView {
 }
 
 impl RequestArtifactListView {
-    pub(super) fn from_context(request_id: &str, context: RequestArtifactRecordContextV22) -> Self {
+    pub(super) fn from_context(request_id: &str, context: RequestArtifactRecordContextV24) -> Self {
         Self {
             record_format_version: context.record_format_version,
             request_id: request_id.to_string(),
@@ -75,8 +75,8 @@ impl RequestArtifactListView {
     }
 }
 
-impl From<PersistedRequestArtifactV22> for RequestArtifactMetadataView {
-    fn from(artifact: PersistedRequestArtifactV22) -> Self {
+impl From<PersistedRequestArtifactV24> for RequestArtifactMetadataView {
+    fn from(artifact: PersistedRequestArtifactV24) -> Self {
         let metadata = artifact.metadata;
         Self {
             artifact_kind: metadata.artifact_kind,

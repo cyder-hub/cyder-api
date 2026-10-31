@@ -19,7 +19,7 @@ use super::{
 use crate::config::RequestArtifactConfig;
 use crate::service::lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard};
 use cyder_database::{
-    request_artifact::{ArtifactLifecycleCursor, v22::RequestArtifactRepositoryV22},
+    request_artifact::{ArtifactLifecycleCursor, v24::RequestArtifactRepositoryV24},
     runtime::DatabaseRuntime,
 };
 
@@ -395,7 +395,7 @@ impl ArtifactReconciler {
             {
                 continue;
             }
-            let exists = RequestArtifactRepositoryV22::final_reference_exists(
+            let exists = RequestArtifactRepositoryV24::final_reference_exists(
                 &self.database,
                 key.request_id(),
                 key.artifact_kind(),
@@ -534,7 +534,7 @@ impl ArtifactReconciler {
             .expect("Artifact database cursor mutex poisoned")
             .cursor
             .clone();
-        let rows = match RequestArtifactRepositoryV22::list_present(
+        let rows = match RequestArtifactRepositoryV24::list_present(
             &self.database,
             cursor,
             self.batch_size,
@@ -615,7 +615,7 @@ impl ArtifactReconciler {
             let Some((next_state, transition)) = transition else {
                 continue;
             };
-            match RequestArtifactRepositoryV22::transition_state(
+            match RequestArtifactRepositoryV24::transition_state(
                 &self.database,
                 &row.request_id,
                 metadata.artifact_kind,

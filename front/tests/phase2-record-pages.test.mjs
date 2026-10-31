@@ -10,9 +10,7 @@ import { useRecordList } from "../src/pages/record/composables/useRecordList.ts"
 import * as usage from "../src/pages/record/composables/recordUsageCost.ts";
 import * as selfBilling from "../src/pages/account-record/billingPresentation.ts";
 import { calculateRecordTokensPerSecond as speed, calculateRecordCacheRate as cache, buildRecordTimingMetrics as timing, buildRecordUsageMetrics } from "../src/pages/record/composables/recordListPresentation.ts";
-import { DEFAULT_RECORD_FILTERS, buildRecordListParams, parseRecordRouteState, mergeRecordFiltersIntoQuery, validRecordMoneyFilters } from "../src/pages/record/composables/useRecordQuery.ts";
-import { buildRecordListQuery } from "../src/services/query.ts";
-import { requestFinancialPresentation } from "../src/pages/record/composables/costPresentation.ts";
+import { DEFAULT_RECORD_FILTERS, buildRecordListParams, parseRecordRouteState, mergeRecordFiltersIntoQuery } from "../src/pages/record/composables/useRecordQuery.ts";
 const read = path => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 const base = { primary_output_tokens: "25", upstream_request_sent_after_ms: 100, first_token_after_ms: 200, total_duration_ms: 1200, actual_response_mode: "STREAMING" };
 async function component(path, modules) {
@@ -51,17 +49,16 @@ test("paired cache facts preserve zero and incomplete totals without accepting c
   assert.deepEqual(buildRecordUsageMetrics({ known_input_tokens: "0", known_output_tokens: null, known_input_images: null, known_output_images: null, known_token_lower_bound: "0" }), [{ key: "inputTokens", value: "0" }]);
 });
 
-test("amount basis, exact picos bounds and false adjustment predicates go to server before paging", () => {
-  const filters = { ...DEFAULT_RECORD_FILTERS, money_metric: "WALLET_DEBIT", amount_min: "0", amount_max: "9223372.036854775807", has_pricing_adjustment: "false" };
-  assert.equal(validRecordMoneyFilters(filters), true);
-  const params = buildRecordListParams(filters, "", 20, 4, 123);
-  assert.equal(params.amount_picos_min, "0"); assert.equal(params.amount_picos_max, "9223372036854775807");
-  assert.equal(params.has_pricing_adjustment, false); assert.equal(params.money_metric, "WALLET_DEBIT"); assert.equal(params.page, 4); assert.equal(params.snapshot_at, 123);
-  const route = mergeRecordFiltersIntoQuery({}, filters);
-  assert.deepEqual(parseRecordRouteState(route).filters, filters);
-  assert.equal(new URLSearchParams(buildRecordListQuery(params)).get("amount_picos_max"), "9223372036854775807");
-  for (const extra of [{ amount_min: "2", amount_max: "1" }, { amount_min: "-1" }, { amount_min: "0.0000000000001" }, { amount_max: "9223372.036854775808" }]) assert.equal(validRecordMoneyFilters({ ...filters, ...extra }), false);
-  assert.equal(parseRecordRouteState({ money_metric: "LEGACY" }).filters.money_metric, "VALUATION");
+test("retired money and Token bounds require reset while amount display and adjustment predicates remain",()=>{
+  const retired=["amount_min","amount_max","amount_picos_min","amount_picos_max","known_token_lower_bound_min","known_token_lower_bound_max"];
+  const raw=Object.fromEntries(retired.map(key=>[key,"0"]));
+  const parsed=parseRecordRouteState({...raw,money_metric:"WALLET_DEBIT",has_pricing_adjustment:"false"});
+  assert.deepEqual(parsed.retiredFilterKeys,retired);
+  const params=buildRecordListParams(parsed.filters,"",20,4,123);
+  for(const key of retired)assert.equal(key in params,false);
+  assert.equal(params.money_metric,"WALLET_DEBIT");assert.equal(params.has_pricing_adjustment,false);assert.equal(params.page,4);assert.equal(params.snapshot_at,123);
+  const reset=mergeRecordFiltersIntoQuery(raw,DEFAULT_RECORD_FILTERS);
+  for(const key of retired)assert.equal(key in reset,false);
 });
 
 test("saved usage pagination bounds rendered rows and resets when the selected request changes", async () => {
@@ -74,11 +71,11 @@ test("saved usage pagination bounds rendered rows and resets when the selected r
 });
 
 test("personal billing renders only safe owners with missing prices kept unavailable", async () => {
-  const billing = vue.reactive({ usage: [], images: [], pricing: null, request_charge: null, tool: null });
+  const billing = vue.reactive({ usage: [], images: [], pricing: null, request_charge: null, tools: [] });
   const module = await component("pages/account-record/WalletPricingComponents.vue", { vue, "vue-i18n": { useI18n: () => i18n }, "./billingPresentation": selfBilling });
   const view = module.setup({ billing }, { expose() {} });
   assert.equal(view.owners.value.length, 1); assert.equal(view.owners.value[0].value.pricing, null);
-  billing.tool = { usage: [], images: [], pricing: { wallet_amount_picos: "0", wallet_currency: "USD", wallet_settlement_status: "UNSETTLED" } };
+  billing.tools = [{tool_ordinal:0,tool_kind:"IMAGE_MODEL",model_name:"image",usage:[],images:[],pricing:{wallet_amount_picos:"0",wallet_currency:"USD",wallet_settlement_status:"UNSETTLED"}}];
   assert.equal(view.owners.value.length, 2); assert.equal(view.owners.value[1].charge, null);
   const source = await read("src/pages/account-record/WalletPricingComponents.vue");
   assert.equal(view.unitPrice("2.00"), "2");
@@ -87,26 +84,6 @@ test("personal billing renders only safe owners with missing prices kept unavail
   assert.match(source, /hasPricingAdjustment\(owner.value.pricing\)/);
   assert.doesNotMatch(source, /cost_amount|cost_status|rate_card_version_id|billing_profile_version_id|fx_rate_fact_id|api\/admin|fetch\(/);
 });
-
-test("retained22 and current23 details share the exact HTTP golden saved-price subset", async () => {
-  const retained = JSON.parse(await read("tests/fixtures/phase2-record-detail.json"));
-  const current = JSON.parse(await read("tests/fixtures/phase3-record-detail.json"));
-  assert.equal(retained.record_format_version, 22);
-  assert.equal(current.record_format_version, 23);
-  const { record_format_version: oldVersion, ...oldMoney } = retained;
-  const { record_format_version: currentVersion, ...currentMoney } = current;
-  assert.deepEqual(currentMoney, oldMoney);
-  for (const golden of [retained, current]) {
-    const amounts = usage.savedOwnerSubtotals(golden.billing, "RATED", golden.billing.request_charge);
-    assert.deepEqual(amounts, golden.pricing);
-    const view = requestFinancialPresentation({ ...golden, wallet_currency_code: "USD", pricing_usd_amount_picos: "10", cost_usd_amount_picos: "10", wallet_usd_amount_picos: "0", pricing_status: "RATED", cost_status: "RATED", wallet_settlement_status: "NOT_REQUIRED" });
-    assert.equal(view.valuation.amount, "USD 0.00000000001"); assert.equal(view.cost.amount, view.valuation.amount); assert.equal(view.wallet.amount, "USD 0");
-  }
-  const rust = await read("../server/tests/database_refactor_phase2_http/records.rs");
-  assert.match(rust, /include_str!\([\s\S]*phase3-record-detail.json/);
-});
-
-
 
 test("retired record links require an explicit reset and never become valid unfiltered cache hits", () => {
   const query = { transform_outcome: "FAILED", transform_failure_origin_is_null: "true", transform_future: "X", upstream_protocol: "OPENAI", user_id: "9007199254740993", record_tab: "overview" };

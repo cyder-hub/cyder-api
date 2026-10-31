@@ -19,15 +19,15 @@ import CreditMoneyInput from "@/components/credit/CreditMoneyInput.vue";
 import CreditPlanFields from "@/components/credit/CreditPlanFields.vue";
 import { buildCreditAdjustmentPayload, buildCreditPlanPayload, emptyCreditPlanDraft, newCreditOperationId, planDraftFromPlan, type CreditPlanDraft } from "@/composables/creditAccountState";
 import { adjustUserWallet, disableUserPlan, enableUserPlan, getUser, getUserKey, getUserPlan, listUserKeys, replaceUserPlan, resetUserPassword, revealUserKey, revokeUserKey, rotateUserKey, setUserKeySecret, updateUser } from "@/services/users";
-import { getUsageStatistics } from "@/services/statistics";
+import { getStatisticsCurrent } from "@/services/statistics";
 import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
 import { confirm, toastController } from "@/services/uiFeedback";
 import type { CreditAdjustmentOperation } from "@/services/types/creditAccounts";
-import type { StatisticsPage } from "@/services/types/statistics";
+import { ADMIN_STATISTICS_DEFINITION, type AdminCurrent } from "@/services/types/adminStatistics";
 import type { User, UserKeyDetail, UserKeyIssued, UserKeyPage, UserPlan, UserWalletAdjustment } from "@/services/types/users";
-import { formatIntegerString, formatPicoAmountString, formatAggregatePicoAmount, isNegativePicoAmountString } from "@/utils/exactAmounts";
-import { tokenValueState } from "@/utils/statisticsPresentation";
+import { formatRequestCount, formatPicoAmountString, formatAggregatePicoAmount, isNegativePicoAmountString } from "@/utils/exactAmounts";
+import { adminQuantity } from "@/utils/adminStatisticsPresentation";
 import { normalizeError } from "@/utils/error";
 import { buildUserUpdate, committedUserReceipt, committedUserChildReceipt, type UserChildCommittedReceipt } from "./userState";
 import UserKeyDialog from "./UserKeyDialog.vue";
@@ -48,7 +48,7 @@ const isCurrent = (id: number) => !disposed && generation === currentAccountGene
 const user = ref<User | null>(null);
 const plan = ref<UserPlan | null>(null);
 const keys = ref<UserKeyPage>({ items: [], total: 0 });
-const usage = ref<StatisticsPage | null>(null);
+const usage = ref<AdminCurrent | null>(null);
 const usageLoading = ref(false);
 const usageError = ref(false);
 let usageController: AbortController | null = null;
@@ -89,21 +89,14 @@ const resetOutcomeUnknown = ref(false);
 const resetError = ref(false);
 const KEY_PAGE_SIZE = 20;
 const usageTokens = computed(() => {
-  const quantity = usage.value?.current.totals.usage.known_token_lower_bound;
-  return quantity ? tokenValueState(quantity.known_sum, [quantity]) : null;
+  const quantity = usage.value?.summary.usage.total;
+  return quantity ? adminQuantity(quantity) : null;
 });
 const usageWalletDebit = computed(() => {
   const currency = user.value?.wallet.currency_code;
-  const amount = currency ? usage.value?.current.totals.wallet?.currencies[currency]?.known_debit_picos : null;
-  return formatPicoAmountString(amount, currency);
+  const amount = currency ? usage.value?.summary.money.wallet.find(row=>row.currency===currency)?.amount_picos ?? (usage.value ? '0' : null) : null;
+  return formatAggregatePicoAmount(amount, currency);
 });
-const usageWalletPartial = computed(() => {
-  const currency = user.value?.wallet.currency_code;
-  const money = currency ? usage.value?.current.totals.wallet?.currencies[currency] : null;
-  return !!money && (BigInt(money.unknown_requests) > 0n || BigInt(money.partial_requests) > 0n);
-});
-const formattedCount = (value: string | number) =>
-  formatIntegerString(String(value), locale.value) ?? t("homeStats.noValidData");
 
 async function loadUsage(id: number) {
   usageController?.abort();
@@ -113,11 +106,11 @@ async function loadUsage(id: number) {
   usageError.value = false;
   usageLoading.value = true;
   try {
-    const page = await getUsageStatistics(
-      { preset:"LAST_THIRTY_DAYS", filters: { user_id: String(id) }, metric: "WALLET_DEBIT" },
+    const page = await getStatisticsCurrent(
+      { time:{kind:"PRESET",preset:"LAST_THIRTY_DAYS"},view:"REQUEST",filters:{user_id:String(id)},expected_definition:ADMIN_STATISTICS_DEFINITION },
       controller.signal,
     );
-    if (usageController === controller && !controller.signal.aborted) usage.value = page;
+    if (usageController === controller && !controller.signal.aborted && isCurrent(id)) usage.value = page;
   } catch {
     if (usageController === controller && !controller.signal.aborted) usageError.value = true;
   } finally {
@@ -442,14 +435,14 @@ onMounted(load);
       <section id="user-usage-summary" class="space-y-4 border-b border-gray-100 pb-5">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div><h2 class="text-base font-semibold">{{ t("userPage.usageSummary") }}</h2><p class="text-xs text-gray-500">{{ t("userPage.lastThirtyDays") }}</p></div>
-          <Button variant="outline" @click="router.push({ name: RouteName.UsageStatistics, query: { st_user: String(user.id) } })">{{ t("userPage.viewUsage") }}</Button>
+          <Button variant="outline" @click="router.push({ name: RouteName.UsageStatistics, query: { st_time:'PRESET',st_preset:'LAST_THIRTY_DAYS',st_user:String(user.id) } })">{{ t("userPage.viewUsage") }}</Button>
         </div>
         <p v-if="usageLoading" class="text-sm text-gray-500">{{ t("common.loading") }}</p>
         <div v-else-if="usageError" class="flex items-center gap-2 text-sm text-gray-600"><span>{{ t("userPage.usageUnavailable") }}</span><Button variant="outline" size="sm" @click="loadUsage(user.id)">{{ t("userPage.retry") }}</Button></div>
         <div v-else-if="usage" class="grid gap-3 sm:grid-cols-3">
-          <div class="py-3"><p class="text-xs text-gray-500">{{ t("usageStatistics.cards.requests") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ formattedCount(usage.current.totals.requests.total) }}</p></div>
-          <div class="py-3"><p class="text-xs text-gray-500">{{ t("userPage.knownTokens") }}</p><p class="mt-1 text-lg font-semibold tabular-nums"><TokenAmount :value="usageTokens?.known" /></p></div>
-          <div class="py-3"><p class="text-xs text-gray-500">{{ t("userPage.knownWalletDebit") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ usageWalletDebit ?? t("homeStats.noValidData") }}<span v-if="usageWalletPartial" class="ml-1 text-xs font-normal text-amber-700">{{ t("homeStats.partial") }}</span></p></div>
+          <div class="py-3"><p class="text-xs text-gray-500">{{ t("usageStatistics.cards.requests") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ formatRequestCount(usage.summary.requests.total,locale) }}</p></div>
+          <div class="py-3"><p class="text-xs text-gray-500">{{ t("userPage.knownTokens") }}</p><p class="mt-1 text-lg font-semibold tabular-nums"><TokenAmount v-if="usageTokens?.value!=null" :value="usageTokens.value" /><span v-else>{{t('adminStatistics.unknown')}}</span></p></div>
+          <div class="py-3"><p class="text-xs text-gray-500">{{ t("userPage.knownWalletDebit") }}</p><p class="mt-1 text-lg font-semibold tabular-nums">{{ usageWalletDebit ?? t("homeStats.noValidData") }}</p></div>
         </div>
       </section>
       <section class="flex flex-col gap-4 border-b border-gray-100 pb-5">

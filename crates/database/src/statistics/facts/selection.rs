@@ -1,8 +1,7 @@
 //! Shared native parent and owner predicates, with bound values before paging.
 use super::{PersistenceError, invalid};
-use crate::query_v2::v22::{RequestFiltersV22, filter::Bind as NativeBind};
+use crate::query_v2::v24::{RequestFiltersV24, filter::Bind as NativeBind};
 use cyder_domain::statistics::operations::*;
-use serde::Serialize;
 #[derive(Clone, Debug)]
 pub(crate) enum Bind {
     Number(i64),
@@ -21,20 +20,9 @@ impl Builder {
         self.values.push(Bind::Number(value));
         format!("${}", self.values.len())
     }
-    pub(in crate::statistics) fn text(&mut self, value: impl Into<String>) -> String {
-        self.values.push(Bind::Text(value.into()));
-        format!("${}", self.values.len())
-    }
-    pub(in crate::statistics) fn wire<T: Serialize>(
-        &mut self,
-        value: T,
-    ) -> Result<String, PersistenceError> {
-        let value =
-            serde_json::to_value(value).map_err(|_| invalid("closed dimension encoding"))?;
-        Ok(self.text(value.as_str().ok_or_else(|| invalid("closed dimension"))?))
-    }
 }
-pub(in crate::statistics) const JOINS: &str = "JOIN request_record_data d ON d.request_record_id=r.record_id LEFT JOIN request_record_tool t ON t.request_record_id=r.record_id LEFT JOIN model_version tmv ON tmv.id=t.tool_model_version_id";
+pub(in crate::statistics) const JOINS: &str =
+    "JOIN request_record_data d ON d.request_record_id=r.record_id";
 pub(in crate::statistics) struct SourceSelection {
     pub scope: Scope,
     pub primary: String,
@@ -50,7 +38,7 @@ impl SourceSelection {
         selection: OperationsSelection,
         group: Option<OperationsGroup>,
     ) -> Result<Self, PersistenceError> {
-        let predicate = RequestFiltersV22 {
+        let predicate = RequestFiltersV24 {
             operations: Some(selection),
             group,
             ..Default::default()
@@ -67,7 +55,7 @@ impl SourceSelection {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut builder = Builder { values };
-        let mut primary = vec!["r.model_id IS NOT NULL".to_owned()];
+        let mut primary = vec!["1=1".to_owned()];
         let mut tool = vec!["t.request_record_id IS NOT NULL".to_owned()];
         for (pc, tc, value) in [
             (
@@ -77,7 +65,7 @@ impl SourceSelection {
             ),
             (
                 "r.provider_id",
-                "tmv.provider_id",
+                "COALESCE(tmv.provider_id,r.provider_id)",
                 selection.filters.provider_id,
             ),
         ] {

@@ -29,7 +29,7 @@
           <template v-if="record.request_source === 'ADMIN_DIAGNOSTIC'">
             <Field :label="t('recordV2.selectedChannelApi')" :value="`${label(record.channel_type)} · ${label(record.api_id)}`" mono />
           </template>
-          <Field v-if="record.usage_status !== null" :label="t('recordV22.usageStatus')" :value="t(`recordV22.usageStatuses.${record.usage_status}`)" />
+          <Field v-if="record.totals.usage.status !== null" :label="t('recordV22.usageStatus')" :value="t(`recordV22.usageStatuses.${record.totals.usage.status}`)" />
           <Field :label="t('recordV22.upstreamReportedModel')" :value="record.upstream_reported_model ?? '—'" />
         </dl>
         <p v-if="record.error_code" class="mt-4 rounded-md bg-destructive/5 px-3 py-2 text-sm text-destructive">{{ label(record.error_code) }}</p>

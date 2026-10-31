@@ -1,28 +1,52 @@
-# Phase-three upgrade and matched recovery
+# Current 31 upgrade and matched recovery
 
-This guide describes the implemented Source 29 → Current 30 boundary. Only isolated
-SQLite and PostgreSQL17 rehearsals have been performed. It is not a deployment
-record or authorization to migrate an existing development or business database.
-Historical [phase one](database-refactor-phase1-upgrade.md) and
-[phase two](database-refactor-phase2-upgrade.md) retain their original resets.
+This guide covers Source30 → Current31 and the frozen Source29 →30 effects
+crossed by earlier prefixes. Only isolated SQLite/PostgreSQL17 and local product
+browser rehearsals were performed. This is not deployment authorization or a
+record of migrating a development/business database. Historical
+[phase one](database-refactor-phase1-upgrade.md) and
+[phase two](database-refactor-phase2-upgrade.md) keep their original resets.
 
-## Current contract
+## Current contract and source preconditions
 
-The paired chain has 30 registrations, 43 business tables and 389 columns, with
-at most 30 columns per table. The Diesel migration table is excluded from those
-counts. The appended migration is `2026-10-22-120000_database_refactor_phase3`,
-registration `20261022120000`; the first 29 steps remain frozen. Empty databases,
-supported contiguous 16–29 prefixes and Current 30 are validated by normal startup.
-Current 30 restarts do not repeat cleanup. Unknown or discontinuous registrations
-fail closed. No down migration can recover the deleted facts.
+The paired chain has 31 registrations, 43 business tables and 401 columns,
+maximum 30 per table; the Diesel migration table is excluded. Core
+`request_record`/`request_record_data`/`request_record_tool`/`request_artifact`
+columns are 30/28/26/14. The appended migration is
+`2026-10-30-120000_request_evidence_v24`, registration `20261030120000`.
+Normal startup supports empty databases, exact contiguous 16–30 prefixes and
+Current31 validation. Unknown/discontinuous markers or catalog drift fail closed.
 
-New requests write Evidence V23. Retained V22 requests remain readable under their
-original format. `request_record`/`request_record_data` have 30 columns each;
-`request_record_tool`/`request_artifact` retain12/14. Request, applicable financial
-facts and at most one actual wallet debit remain one atomic, idempotent commit.
-Known posted zero, partial settlement and Unknown remain distinct.
+Step 31 requires Source30's `request_record_tool` to be empty. Any existing tool
+row rejects the upgrade before conversion. Do not remove or rewrite tool history
+to pass this guard. There is no compatible skip, export/delete or alternate
+migration mode. Rehearse the actual source in a private clone first.
 
-## Exact29 →30 effects
+Source30 V22/V23 request and billing documents are decoded only at this conversion
+boundary. Step 31 preserves entity/version IDs, saved usage, P in pricing
+currency, W in wallet currency, U in saved USD, frozen price/FX references,
+independent transform states, safe diagnostic meaning, Artifact metadata/body
+keys and posted financial facts. Redundant legacy cost representation is
+normalized into owner participation. Each request's saved pricing/cost/wallet
+USD must agree with the new projection; mismatch fails the entire transaction.
+It never uses current FX/prices or another request's offsetting difference.
+
+Native V24 explanation JSON/digests and ordinary columns are written together.
+Old JSON byte identity is not promised across conversion. Wallets, ledger,
+receipts, enabled plans, sessions, Secrets and object bodies are not changed by
+step 31. It adds no debit, diagnostic selection reset, table or supervised owner.
+Root/data/tools/Artifact and at most one real debit remain atomic and idempotent;
+new calls can save multiple actual tools. Normal writes/reads accept V24 only.
+Current31 restart validates without converting or repeating resets.
+
+The whole pending chain shares one transaction. If a Source29 →30 →31 startup
+fails, step 30's intermediate cleanup/initialization is rolled back too. Never
+edit markers, delete unapproved rows or install compatibility tables to resume.
+
+## Frozen Source29 →30 effects
+
+The following table describes step 30 before step 31 runs. Its historical
+43-table/389-column, 30/30/12/14 boundary and original V22/V23 codecs stay frozen.
 
 | Object | Effect |
 | --- | --- |
@@ -33,120 +57,110 @@ Known posted zero, partial settlement and Unknown remain distinct.
 | `operations_notification_settings`, `operations_notification_gate`, `operations_event`, `operations_event_stage`, `operations_notification_admission`, `operations_notification_outbox`, `operations_notification_attempt` | Drop all seven tables, including settings, encrypted notification Secrets, history, queued work, leases and attempts. No export copy, recovery queue, resend or compatibility API is created. |
 | Users, sessions, challenges, Keys, Provider/model versions, Groups, Patch, pricing/calendars/adjustments, sensitive policies, FX, wallets, transactions, receipts, enabled replenishment plans and other settings/Secrets | Preserve their business rows and ownership. No wallet zeroing, plan disabling, session revocation, Secret rotation or Redis clearing is added by step 30. |
 
-Twelve old tables disappear in total; `operation_audit` remains under its existing
-name with the new schema. DDL, copying, initialization, constraints, preservation
-checks and the registration share one database transaction. Failure leaves the
-source database and connection settings unchanged; do not repair it by deleting
-unapproved data or adding compatibility tables.
 
-The sole diagnostic setting is `system_setting` key `diagnostic.consumer_key_id`:
-JSON positive Key ID or `null`, new revision 0 and migration update time. It does
-not inherit the old selection/revision/time. Admin must explicitly select a real
-consumer Key again; manager reads and executes with that selection. This does not
-change the Key. Plans, proofs, queues, results and assertions stay in process/browser
-memory, including when the existing runtime uses Redis. They are not resumed.
+Twelve old tables disappear at step 30; `operation_audit` keeps its name with
+the new eight-column result schema. Only this step resets diagnostic selection
+to JSON null/revision0 in `system_setting` key `diagnostic.consumer_key_id`.
+Admin must reselect a consumer Key after crossing it. Existing Source30
+selection survives step 31. Plans/proofs/queues/results remain in memory.
 
-Old V22 JSON that mentions `ADMIN_DIAGNOSTIC` can coexist with the initialized
-`STANDARD` root. That historical combination is valid. Do not rewrite it, invent
-conversion evidence, rerate it or allow an old identity to debit a second time.
-New V23 stores reliable independent request/response transform states and optional
-safe events; observation failure does not invalidate a legitimate terminal commit.
-
-Only supported historical prefixes cross the frozen step 28/29 resets. In
-particular, step 29 still revokes older sessions, zeros wallets and disables plans.
-Those effects must never be applied again to an existing Source 29 by step 30.
+Source29 V22 roots initialized as STANDARD/UNKNOWN/UNKNOWN can retain historical
+JSON mentioning ADMIN_DIAGNOSTIC; conversion preserves that uncertainty rather
+than inventing reliable observations. No old context/projection is copied back.
+Only prefixes crossing historical 28/29 perform their separately approved
+wallet, plan, session or accounting resets. Source29/30 upgrades do not repeat them.
 
 ## Stop, back up and rehearse
 
-1. Prepare the matching old and proposed program/UI artifacts and their hashes.
-   Keep the selected YAML, its explicit JWT/encryption Secrets and any old
-   encryption key needed by that program. Preserve service ownership,0700 data
-   directories and 0600 Secret-bearing files. Configuration remains startup-only:
-   typed defaults, one selected YAML and the existing five allowlisted field
-   overrides; no migration flag or extra configuration layer is added.
-2. Stop new traffic and stop the old process through its existing graceful
-   shutdown. Stop notification claims, cancel and join in-flight send owners and
-   confirm process exit before opening the database with the new program.
-   Cancellation cannot retract a remote acceptance. An interrupted send may be
-   accepted remotely while its local outcome remains unknown. Never describe it
-   as definitely unsent or fabricate cancellation/recovery facts.
-3. After shutdown, take a consistent SQLite backup or a verified PostgreSQL
-   physical backup plus the required WAL and backup manifest. Preserve the
-   matching Local object tree or S3 object/version set, config/Secrets, old
-   program and UI as one recovery set. A logical dump is not equivalent to exact
-   PostgreSQL catalog recovery at this boundary. Cyder provides no cross-system
-   point-in-time backup utility; the operator owns consistency of the set.
-4. Rehearse in a private clone with outbound traffic constrained to controlled
-   local fixtures. Use the existing commands below. `check config` is read-only:
-   it does not migrate, connect to PostgreSQL/Redis/S3/Providers, validate external
-   credentials or initialize runtime services. Only ordinary `serve` performs
-   startup migration. No manual product migration command is supported.
-5. Start the proposed program with matching built UI and selected YAML. Check
-   readiness,30 registrations,43/389/max30, constraints, ten supervised owners,
-   retained request JSON/body hashes, wallet/receipt/plan/session/Secret ownership
-   and absence of old notification tables/API/metrics. Confirm no old queue is
-   continued. Re-select the diagnostic consumer Key through management before a
-   controlled formal call. Restart and verify no repeated cleanup or debit.
+1. Keep matching old/proposed program and built UI artifacts and hashes. Preserve
+   the selected startup YAML, explicit JWT/encryption Secrets and any previous
+   encryption key needed by that program. Keep service ownership,0700 data
+   directories and0600 Secret-bearing files. Configuration retains exactly its
+   existing three layers/five field overrides; there is no migration flag.
+2. Stop traffic, gracefully stop and join the old process, and confirm exit
+   before opening its database with the new program. For pre-30 programs also
+   stop notification claims/sends. Cancellation cannot retract a remote
+   acceptance; an interrupted old send can remain locally unknown.
+3. Take a consistent SQLite backup or a verified PostgreSQL physical backup with
+   required WAL/manifest. Preserve matching Local objects or S3 object/version
+   sets, config/Secrets, program and UI as one recovery set. Logical dumps are
+   not equivalent to exact PostgreSQL catalog recovery. Cyder provides no
+   cross-system point-in-time backup utility.
+4. Rehearse a private clone with outbound access restricted to local fixtures.
+   Confirm Source30 has no tool rows. Run the read-only `check config`: it does
+   not migrate, initialize runtime, connect to external services or validate
+   reachability/credentials. Only ordinary `serve` performs startup migration.
+5. Start the matching proposed program/UI/config. Verify readiness,31 markers,
+   43/401/max30, core30/28/26/14, constraints and ten supervised owners. Check
+   approved P/W/U conversion per request, entity/version ownership and unchanged
+   financial/body hashes. Check personal/management records, all three money
+   views, statistics and retired API absence. Reselect diagnostics only when
+   step 30 was crossed, then make a controlled local formal call.
+6. Restart and verify no further conversion, cleanup, wallet reset or debit.
 
 ```bash
 cargo build --locked -p cyder-api --bin cyder-api
 npm --prefix front ci
 npm --prefix front run build
-# With CYDER_DATA_DIR/CYDER_CONFIG_PATH pointing only to the private clone:
+# CYDER_DATA_DIR/CYDER_CONFIG_PATH must select only the private clone.
 target/debug/cyder-api check config --format human
 target/debug/cyder-api serve
 ```
 
-The paths above are source-checkout build paths; release operators use the same
-`cyder-api` commands from their matched image. Preserve the documented `/app`
-static-asset layout when rehearsing outside the image. Do not point a test
-fixture or schema-reset command at an operator database.
+These are source-checkout paths; release operators use the same product binary
+commands and matching `/app` asset layout. Never direct a fixture/reset command
+at an operator database.
 
 ## Recovery after commit
 
-The old Source 29 binary rejects a Current 30 database without modifying it. Do not
-open the upgraded database with an old image, edit migration markers, execute a
-down SQL or restore only selected retired tables.
+Old programs reject Current31. Do not open it with an old image, edit migration
+markers, run down SQL or restore selected retired tables. Stop the new process
+and preserve its post-switch database/WAL, objects and configuration separately.
 
-Stop the new process and preserve its database, WAL, objects and config separately.
-Restore the entire pre-switch set with the matching old program/UI/config/Secrets
-and objects. SQLite requires the consistent saved database; PostgreSQL requires
-the compatible physical cluster backup/WAL path and verified recovery, including
-raw catalog identities where required. Verify old request/body and session
-ownership before admitting traffic. Restoring a Source 29 snapshot also restores
-its old notification state and behavior: constrain egress and do not assume old
-unknown leases cannot send. Current 30's no-replay promise does not apply to an
-old program restored with its old queue.
+Restore the complete pre-switch set with its matching old program/UI/YAML/
+Secrets/objects. SQLite needs the consistent saved database. PostgreSQL needs
+the verified compatible physical cluster backup/WAL recovery, including raw
+catalog identity where required. Check request/body, financial and session
+ownership before admitting traffic. Restoring a pre-30 snapshot also restores
+old notification behavior; restrict egress and do not assume unknown leases
+cannot send.
 
-This recovery discards every request, wallet adjustment, debit, session and other
-fact created after the snapshot. It is not a lossless downgrade or a merge. Keep
-post-switch facts separately and prefer forward repair when they must survive.
+Restore discards every post-snapshot request, debit, adjustment, session and
+other fact. It is not a lossless downgrade or merge. Preserve post-switch facts
+and prefer forward repair when those facts must survive.
 
 ## Reproducible isolated verification
 
-Run the three registered database targets with native Cargo. Default cases use
-isolated SQLite. Explicit PostgreSQL cases require the guarded loopback17
-`postgres` identity and database `cyder_database_refactor_phase3_test`; list first
-and require a nonzero selection, then serialize cases sharing that fixture.
-`CYDER_TEST_POSTGRES_URL` is a test variable, never a product config override.
+V24 targets use isolated SQLite by default and guarded dedicated loopback
+PostgreSQL17 cases explicitly. The exact database names differ per target:
+`cyder_request_evidence_v24_test`, `cyder_request_evidence_v24_terminal_test`,
+`cyder_request_evidence_v24_records_test` and
+`cyder_request_evidence_v24_statistics_test`. Set only the test variable
+`CYDER_TEST_POSTGRES_URL`, list ignored selections first, require a nonzero
+selection, and run dedicated/cold-DDL suites sequentially. This variable is
+not a product configuration override.
 
 ```bash
-cargo test --locked -p cyder-database --test database_refactor_phase3_migration
-cargo test --locked -p cyder-database --test phase3_requests
-cargo test --locked -p cyder-database --test phase3_operation_records
-cargo test --locked -p cyder-database --test database_refactor_phase3_migration postgres -- --ignored --list
-cargo test --locked -p cyder-database --test database_refactor_phase3_migration postgres -- --ignored --test-threads=1
-cargo test --locked -p cyder-database --test phase3_requests postgres -- --ignored --list
-cargo test --locked -p cyder-database --test phase3_requests postgres -- --ignored --test-threads=1
-cargo test --locked -p cyder-database --test phase3_operation_records postgres -- --ignored --list
-cargo test --locked -p cyder-database --test phase3_operation_records postgres -- --ignored --test-threads=1
-node front/tests/browser/database-refactor-phase3-smoke.mjs --redis-url=redis://127.0.0.1:6379/
+cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_migration
+cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_terminal
+cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_records
+cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_statistics_time
+# Set the matching dedicated PostgreSQL URL for each target before:
+cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_migration postgres17_ -- --ignored --test-threads=1
+node front/tests/browser/pre1-operations-smoke.mjs --section statistics
+node front/tests/browser/pre1-user-console-smoke.mjs
+node front/tests/browser/database-refactor-phase3-records-smoke.mjs
+node front/tests/browser/account-model-layout-smoke.mjs
 ```
 
-The browser gate requires the built product/UI, Chrome (`CHROME_BIN` when needed)
-and a dedicated loopback Redis. It covers saved22/23 records plus actual
-diagnostic calls/cancellation in memory and Redis modes with a local upstream.
-It creates private disposable data and makes no real Provider calls.
+Browser gates require the actual built product/UI and Chrome; they create
+private disposable data and use local upstreams. Native V24 money, >512 tools,
+exact ranks, no-JSON statistics, cancellation, account fences, formal diagnostics,
+Artifact bodies and personal ownership have bounded current coverage. No
+existing business database, deployment, real Provider or capacity run is
+implied. Million-scale/throughput/production capacity are SKIPPED_NOT_REQUIRED.
+
+## Historical phase-three evidence
 
 Task 27 evidence includes the clean Source 29 program/UI build, actual stop/join,
 SQLite matched restore and PostgreSQL `pg_basebackup`, WAL replay,

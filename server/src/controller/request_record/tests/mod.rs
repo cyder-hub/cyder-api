@@ -1,6 +1,72 @@
 use super::*;
 
 #[tokio::test]
+async fn v24_records_reject_all_retired_ranges_and_keep_saved_money_selector() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use cyder_database::{
+        TestDatabase, terminal_v24::TerminalStoreV24, test_support::v24_terminal as fixture,
+    };
+    use tower::ServiceExt;
+    let db = TestDatabase::new_sqlite_default("v24-record-http-ranges.sqlite").await;
+    let mode = cyder_domain::cost::accounting::AccountingMode::WalletAndCost;
+    fixture::seed(&db, mode, true).await;
+    fixture::seed_tools(&db, 3).await;
+    TerminalStoreV24::persist(&db, fixture::input_with_tools(12345, mode, 3))
+        .await
+        .unwrap();
+    let state = crate::service::app_state::create_test_app_state(db.clone()).await;
+    let router = create_request_record_router().with_state(state.clone());
+    for retired in [
+        "known_token_lower_bound_min",
+        "known_token_lower_bound_max",
+        "amount_picos_min",
+        "amount_picos_max",
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/request-records?page=1&{retired}=0"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{retired}");
+    }
+    for metric in ["VALUATION", "COST", "WALLET_DEBIT"] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/request-records?page=1&has_tool=true&money_metric={metric}"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{metric}");
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(body["data"]["total"], 1);
+        assert_eq!(body["data"]["items"][0]["tool_count"], 3);
+        assert_eq!(
+            body["data"]["items"][0]["totals"]["wallet_amount_picos"],
+            "13"
+        );
+        assert!(body["data"]["items"][0].get("billing").is_none());
+    }
+    state.shutdown_persistence().await;
+    assert!(db.runtime().close_and_drain().await.completed);
+}
+
+#[tokio::test]
 async fn native_detail_cost_and_diagnostic_http_share_the_record_query_slots() {
     use axum::{
         body::{Body, to_bytes},
@@ -99,7 +165,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     .expect("manager RequestRecord OpenAPI should parse");
     assert_eq!(
         document["info"]["version"].as_str(),
-        Some("3.0.0-record-format23")
+        Some("4.0.0-record-format24")
     );
     for path in [
         "/api/admin/request-evidence/runtime",
@@ -151,10 +217,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "model_id",
         "status",
         "received_at_from",
-        "known_token_lower_bound_min",
         "money_metric",
-        "amount_picos_min",
-        "amount_picos_max",
         "has_tool",
         "tool_model_id",
         "has_pricing_adjustment",
@@ -172,7 +235,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     assert_eq!(
         schemas["RequestEvidenceRuntime"]["properties"]["evidence_schema_version"]["const"]
             .as_u64(),
-        Some(23)
+        Some(24)
     );
     for field in [
         "billing_profile_version_id",
@@ -182,7 +245,6 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "adjustment_factor_ppm",
         "usage",
         "images",
-        "tool",
         "fx",
     ] {
         assert!(
@@ -196,17 +258,21 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "terminal_stage",
         "transform_outcome",
         "transform_failure_origin_is_null",
+        "known_token_lower_bound_min",
+        "known_token_lower_bound_max",
+        "amount_picos_min",
+        "amount_picos_max",
     ] {
         assert!(!parameter_names.contains(name), "retired filter {name}");
     }
     for schema in ["DiagnosticFacts", "ArtifactList"] {
         assert_eq!(
-            schemas[schema]["properties"]["record_format_version"]["enum"],
-            serde_yaml::to_value([22, 23]).unwrap()
+            schemas[schema]["properties"]["record_format_version"]["const"],
+            serde_yaml::to_value(24).unwrap()
         );
         assert!(
             schemas[schema]["properties"]["record_format_version"]
-                .get("const")
+                .get("enum")
                 .is_none()
         );
     }
@@ -252,13 +318,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
             assert!(schemas[schema]["properties"].get(old).is_none());
         }
     }
-    for field in [
-        "detail",
-        "billing",
-        "pricing",
-        "tool_pricing",
-        "sensitive_content",
-    ] {
+    for field in ["detail", "billing", "tools", "sensitive_content"] {
         assert!(schemas["RequestRecordDetail"]["properties"][field].is_mapping());
     }
     for field in ["unit_amount_picos", "amount_picos"] {

@@ -211,18 +211,18 @@ const identityText = (
 ) => modelIdentity(record)[key] ?? "";
 const usageSummary = (record: RequestRecordListItem, exact = false) =>
   [
-    ...buildRecordUsageMetrics(record)
+    ...buildRecordUsageMetrics(record.totals.usage)
       .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: !exact && (item.key === "inputTokens" || item.key === "outputTokens") ? formatIntegerString(String(item.value), locale.value) ?? integer(item.value) : integer(item.value) })),
     (() => {
       const rate = calculateRecordCacheRate(
-        record.known_cache_read_input_tokens,
-        record.known_input_tokens,
+        record.totals.usage.known_cache_read_input_tokens,
+        record.totals.usage.known_input_tokens,
       );
       return rate == null ? null : `${t("recordPage.table.cacheRate")} ${(rate * 100).toFixed(1)}%`;
     })(),
   ].filter(Boolean).join(" · ");
 const timingSummary = (record: RequestRecordListItem) =>
-  buildRecordTimingMetrics(record)
+  buildRecordTimingMetrics({...record,primary_output_tokens:record.totals.usage.primary_output_tokens})
     .map((item) => item.unit === "ms"
       ? t(`recordV2.timingMetric.${item.key}`, { value: formatMilliseconds(item.value) })
       : t(`recordV2.timingMetric.${item.key}`, { value: formatTps(item.value) }))

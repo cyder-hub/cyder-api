@@ -138,9 +138,9 @@ async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner
         let request = match index {
             0 => request(
                 Method::POST,
-                "/api/admin/statistics/usage",
+                "/api/admin/statistics/current",
                 &access,
-                Some(json!({"range":{"start_ms":0,"end_ms":300000}})),
+                Some(chunk.clone()),
             ),
             1 => request(
                 Method::POST,

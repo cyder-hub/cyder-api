@@ -1,44 +1,14 @@
 import { request } from "./http";
-import type {
-  StatisticsContext,
-  StatisticsPage,
-  StatisticsResolveRequest,
-  StatisticsResolvedRange,
-  StatisticsUsageRequest,
-} from "./types/statistics";
-
+import type { AdminAnalysis, AdminContext, AdminCurrent, AdminHome, AdminHomeInput, AdminModels, AdminModelsInput, AdminOptions, AdminOptionsInput, AdminOverview, AdminPrevious, AdminReadInput, AdminTimeInput, AdminTimePlan } from "./types/adminStatistics";
 const BASE = "/api/admin/statistics";
-
-export function getOperationsStatisticsOptions(
-  payload: import("./types/operationsStatistics").OperationsOptionsRequest,
-  signal?: AbortSignal,
-): Promise<import("./types/operationsStatistics").OperationsOptions> {
-  return request.post(`${BASE}/options`, payload, { signal });
-}
-
-export function getStatisticsContext(signal?:AbortSignal):Promise<StatisticsContext> {
-  return request.get(`${BASE}/context`,{signal});
-}
-
-export function resolveStatisticsRange(
-  payload: StatisticsResolveRequest,
-  signal?: AbortSignal,
-): Promise<StatisticsResolvedRange> {
-  return request.post(`${BASE}/resolve-range`, payload, { signal });
-}
-
-export function getHomeStatistics(
-  input: import("./types/operationsStatistics").OperationsHomeRequest,
-  signal?: AbortSignal,
-  parent?: string,
-): Promise<StatisticsPage> {
-  return request.post(`${BASE}/home`, input, { signal, _cyderPerformanceParent: parent });
-}
-
-export function getUsageStatistics(
-  payload: StatisticsUsageRequest,
-  signal?: AbortSignal,
-  parent?: string,
-): Promise<StatisticsPage> {
-  return request.post(`${BASE}/usage`, payload, { signal, _cyderPerformanceParent: parent });
-}
+const config = (signal?: AbortSignal, parent?: string) => ({ signal, _cyderPerformanceParent: parent });
+export const getStatisticsContext = (signal?: AbortSignal, parent?: string): Promise<AdminContext> => request.get(`${BASE}/context`, config(signal, parent));
+export const resolveStatisticsRange = (input: AdminTimeInput, signal?: AbortSignal, parent?: string): Promise<AdminTimePlan> => request.post(`${BASE}/resolve-range`, input, config(signal, parent));
+export const getStatisticsOverview = (signal?: AbortSignal, parent?: string): Promise<AdminOverview> => request.get(`${BASE}/overview`, config(signal, parent));
+export const getStatisticsToday = (input: AdminHomeInput, signal?: AbortSignal, parent?: string): Promise<AdminHome> => request.post(`${BASE}/today`, input, config(signal, parent));
+export const getStatisticsLifetime = (input: AdminHomeInput, signal?: AbortSignal, parent?: string): Promise<AdminHome> => request.post(`${BASE}/lifetime`, input, config(signal, parent));
+export const getStatisticsCurrent = (input: AdminReadInput, signal?: AbortSignal, parent?: string): Promise<AdminCurrent> => request.post(`${BASE}/current`, input, config(signal, parent));
+export const getStatisticsPrevious = (input: AdminReadInput, signal?: AbortSignal, parent?: string): Promise<AdminPrevious> => request.post(`${BASE}/previous`, input, config(signal, parent));
+export const getStatisticsModels = (input: AdminModelsInput, signal?: AbortSignal, parent?: string): Promise<AdminModels> => request.post(`${BASE}/models`, input, config(signal, parent));
+export const getStatisticsAnalysis = (input: AdminReadInput, signal?: AbortSignal, parent?: string): Promise<AdminAnalysis> => request.post(`${BASE}/analysis`, input, config(signal, parent));
+export const getOperationsStatisticsOptions = (input: AdminOptionsInput, signal?: AbortSignal, parent?: string): Promise<AdminOptions> => request.post(`${BASE}/options`, input, config(signal, parent));

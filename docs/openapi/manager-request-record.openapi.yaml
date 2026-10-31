@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Cyder Manager Request Record API
-  version: 3.0.0-record-format23
-  description: Current30 saved format22/23 summaries and closed detail/billing facts; independent safe conversion diagnostics. Identities and money use exact decimal strings. Primary/tool prices, adjustments and USD amounts are saved evidence. The independently persisted SensitiveContentSummaryV1 adjunct remains unchanged.
+  version: 4.0.0-record-format24
+  description: Current31 V24 ordinary-column summaries and closed detail/billing facts; independent safe conversion diagnostics. Identities and money use exact decimal strings. Primary/tool prices, adjustments and USD amounts are saved evidence. The independently persisted SensitiveContentSummaryV1 adjunct remains unchanged.
 x-cyder-artifact-content-access:
   authorization: Current admin/manager OperationsRead authorization, persisted record/Artifact existence and encoding/range validation precede object access. Ordinary Users cannot use management routes.
   integrity: Existing gzip negotiation, bounded reader, complete saved-byte integrity verification and Artifact lifecycle writeback remain required; no-store/nosniff and range rejection apply.
@@ -33,7 +33,7 @@ paths:
     get:
       operationId: listRequestRecords
       description: >-
-        Lists request-cardinal projections from retained format22 and current format23 evidence. All predicates, including the selected saved USD amount and actual adjustment, apply before pagination. Unknown or retired parameters return HTTP 400. Supplying page, page_size, or snapshot_at selects
+        Lists one projection per V24 parent request, then independently batches tool facts. All filters apply before pagination; tool quantities never multiply parent counts. Saved P/W/U and frozen flags are authoritative; reads do not rate prices or convert money. Amount and token ranges are retired; money_metric remains accepted. Unknown or retired parameters return HTTP 400. Supplying page, page_size, or snapshot_at selects
         stable numbered pagination; the first numbered response returns snapshot_at and subsequent
         pages must reuse it. Current evidence filters require numbered pagination. Cursor and limit
         remain available only for the unfiltered compatibility query and cannot be combined with
@@ -72,11 +72,7 @@ paths:
         - { name: received_at_to, in: query, schema: { type: integer, format: int64, minimum: 0 } }
         - { name: total_duration_ms_min, in: query, schema: { type: integer, format: int64, minimum: 0 } }
         - { name: total_duration_ms_max, in: query, schema: { type: integer, format: int64, minimum: 0 } }
-        - { name: known_token_lower_bound_min, in: query, schema: { type: integer, format: int64, minimum: 0 } }
-        - { name: known_token_lower_bound_max, in: query, schema: { type: integer, format: int64, minimum: 0 } }
         - { name: money_metric, in: query, schema: { type: string, enum: [VALUATION, COST, WALLET_DEBIT], default: VALUATION } }
-        - { name: amount_picos_min, in: query, schema: { type: string, pattern: '^(0|[1-9][0-9]*)$', maxLength: 19 } }
-        - { name: amount_picos_max, in: query, schema: { type: string, pattern: '^(0|[1-9][0-9]*)$', maxLength: 19 } }
         - { name: has_tool, in: query, schema: { type: boolean }, description: Actual saved tool evidence only. }
         - { name: tool_model_id, in: query, schema: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19 } }
         - { name: has_pricing_adjustment, in: query, schema: { type: boolean }, description: Any actually applied primary or tool adjustment. }
@@ -191,7 +187,7 @@ components:
     RequestSummary:
       type: object
       additionalProperties: false
-      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, request_transform_status, response_transform_status, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source]
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, record_format_version, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals]
       properties:
         record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
@@ -273,13 +269,12 @@ components:
         received_at: { type: integer }
         persisted_at: { type: integer }
         total_duration_ms: { type: integer }
-        record_format_version: { type: integer, enum: [22, 23] }
-        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
-        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
         upstream_request_sent_after_ms:
           anyOf:
             - { type: "null" }
             - { type: integer }
+        record_format_version: { type: integer, const: 24 }
         first_response_body_after_ms:
           anyOf:
             - { type: "null" }
@@ -288,140 +283,27 @@ components:
           anyOf:
             - { type: "null" }
             - { type: integer }
-        usage_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: FINAL_COMPLETE }
-            - { type: string, const: FINAL_PARTIAL }
-            - { type: string, const: NON_FINAL }
-        known_token_lower_bound:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_input_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_cache_read_input_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_output_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_input_images:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_output_images:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        primary_output_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_currency_code:
-          anyOf:
-            - { type: "null" }
-            - { type: string, enum: [USD, CNY] }
-        wallet_currency_code:
-          anyOf:
-            - { type: "null" }
-            - { type: string, enum: [USD, CNY] }
-        pricing_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        cost_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        cost_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        wallet_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
-        cost_status: { $ref: "#/components/schemas/PricingStatus" }
-        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
-        has_pricing_adjustment: { type: boolean }
-        primary_pricing_issue_flags: { type: integer }
-        tool_model_version_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        tool_pricing_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        tool_cost_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        tool_wallet_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        primary_pricing_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        tool_pricing_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        primary_cost_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        tool_cost_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        primary_wallet_settlement_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: NOT_REQUIRED }
-            - { type: string, const: SETTLED }
-            - { type: string, const: PARTIALLY_SETTLED }
-            - { type: string, const: UNSETTLED }
-        tool_wallet_settlement_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: NOT_REQUIRED }
-            - { type: string, const: SETTLED }
-            - { type: string, const: PARTIALLY_SETTLED }
-            - { type: string, const: UNSETTLED }
-        tool_pricing_issue_flags:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
+        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        primary_usage_flags: { type: integer, minimum: 0 }
+        accounting_flags: { type: integer, minimum: 0 }
+        pricing_flags: { type: integer, minimum: 0 }
+        primary_token_lower_bound: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_uncached_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_cache_read_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_cache_write_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_input_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_pricing_currency_code: { anyOf: [{ type: string, enum: [USD, CNY] }, { type: "null" }] }
+        wallet_currency_code: { anyOf: [{ type: string, enum: [USD, CNY] }, { type: "null" }] }
+        primary_pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        primary_cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        primary_wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
         user_name: { type: string }
         api_key_name: { type: string }
         api_key_mask: { type: string }
@@ -464,19 +346,8 @@ components:
             - { type: string, const: OPENCODE_ZEN }
             - { type: string, const: XAI }
             - { type: string, const: NEW_API }
-        tool_model_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        tool_model_name:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        tool_upstream_model_name:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        tool_count: { type: integer, minimum: 0 }
+        totals: { $ref: "#/components/schemas/RequestTotalsV24" }
     DownstreamProtocol:
       type: string
       enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -526,19 +397,8 @@ components:
     RequestRecordDetail:
       type: object
       additionalProperties: false
-      required: [detail, billing, pricing, tool_pricing, sensitive_content, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, request_transform_status, response_transform_status, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source]
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, record_format_version, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals, detail, billing, tools, sensitive_content]
       properties:
-        detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
-        billing: { $ref: "#/components/schemas/RequestBilling" }
-        pricing: { $ref: "#/components/schemas/SavedPriceAmounts" }
-        tool_pricing:
-          anyOf:
-            - { type: "null" }
-            - { $ref: "#/components/schemas/SavedPriceAmounts" }
-        sensitive_content:
-          anyOf:
-            - { type: "null" }
-            - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
         record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
         client_request_id:
@@ -619,13 +479,12 @@ components:
         received_at: { type: integer }
         persisted_at: { type: integer }
         total_duration_ms: { type: integer }
-        record_format_version: { type: integer, enum: [22, 23] }
-        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
-        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
         upstream_request_sent_after_ms:
           anyOf:
             - { type: "null" }
             - { type: integer }
+        record_format_version: { type: integer, const: 24 }
         first_response_body_after_ms:
           anyOf:
             - { type: "null" }
@@ -634,140 +493,27 @@ components:
           anyOf:
             - { type: "null" }
             - { type: integer }
-        usage_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: FINAL_COMPLETE }
-            - { type: string, const: FINAL_PARTIAL }
-            - { type: string, const: NON_FINAL }
-        known_token_lower_bound:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_input_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_cache_read_input_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_output_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_input_images:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_output_images:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        primary_output_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_currency_code:
-          anyOf:
-            - { type: "null" }
-            - { type: string, enum: [USD, CNY] }
-        wallet_currency_code:
-          anyOf:
-            - { type: "null" }
-            - { type: string, enum: [USD, CNY] }
-        pricing_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        cost_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        cost_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        wallet_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
-        cost_status: { $ref: "#/components/schemas/PricingStatus" }
-        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
-        has_pricing_adjustment: { type: boolean }
-        primary_pricing_issue_flags: { type: integer }
-        tool_model_version_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        tool_pricing_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        tool_cost_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        tool_wallet_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        primary_pricing_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        tool_pricing_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        primary_cost_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        tool_cost_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        primary_wallet_settlement_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: NOT_REQUIRED }
-            - { type: string, const: SETTLED }
-            - { type: string, const: PARTIALLY_SETTLED }
-            - { type: string, const: UNSETTLED }
-        tool_wallet_settlement_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: NOT_REQUIRED }
-            - { type: string, const: SETTLED }
-            - { type: string, const: PARTIALLY_SETTLED }
-            - { type: string, const: UNSETTLED }
-        tool_pricing_issue_flags:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
+        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        primary_usage_flags: { type: integer, minimum: 0 }
+        accounting_flags: { type: integer, minimum: 0 }
+        pricing_flags: { type: integer, minimum: 0 }
+        primary_token_lower_bound: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_uncached_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_cache_read_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_cache_write_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_input_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_pricing_currency_code: { anyOf: [{ type: string, enum: [USD, CNY] }, { type: "null" }] }
+        wallet_currency_code: { anyOf: [{ type: string, enum: [USD, CNY] }, { type: "null" }] }
+        primary_pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        primary_cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        primary_wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
         user_name: { type: string }
         api_key_name: { type: string }
         api_key_mask: { type: string }
@@ -810,19 +556,15 @@ components:
             - { type: string, const: OPENCODE_ZEN }
             - { type: string, const: XAI }
             - { type: string, const: NEW_API }
-        tool_model_id:
+        tool_count: { type: integer, minimum: 0 }
+        totals: { $ref: "#/components/schemas/RequestTotalsV24" }
+        detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
+        billing: { $ref: "#/components/schemas/RequestBilling" }
+        tools: { type: array, items: { $ref: "#/components/schemas/RequestToolDetailV24" } }
+        sensitive_content:
           anyOf:
             - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        tool_model_name:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        tool_upstream_model_name:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+            - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
     RequestTerminalDetail:
       type: object
       additionalProperties: false
@@ -899,27 +641,17 @@ components:
       properties:
         pricing_at: { type: integer }
         request_charge: { $ref: "#/components/schemas/SavedRequestCharge" }
-        tool: { $ref: "#/components/schemas/SavedToolBilling" }
         fx:
           type: array
+          maxItems: 1
           items:
             type: object
             additionalProperties: false
             required: [fx_rate_fact_id, uses]
             properties:
               fx_rate_fact_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-              uses:
-                type: array
-                items: { type: string, enum: [TOOL_TO_PRICING, PRIMARY_TO_WALLET, TOOL_TO_WALLET, PRICING_TO_USD, WALLET_TO_USD] }
-              issues:
-                type: array
-                items:
-                  type: object
-                  additionalProperties: false
-                  required: [use, code]
-                  properties:
-                    use: { type: string, enum: [TOOL_TO_PRICING, PRIMARY_TO_WALLET, TOOL_TO_WALLET, PRICING_TO_USD, WALLET_TO_USD] }
-                    code: { type: string, const: OVERFLOW }
+              uses: { type: array, minItems: 1, items: { $ref: "#/components/schemas/FxOwnerUseV24" } }
+              issues: { type: array, items: { $ref: "#/components/schemas/FxIssueV24" } }
         billing_profile_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         rate_card_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         schedule:
@@ -1012,8 +744,7 @@ components:
       additionalProperties: false
       required: []
       properties:
-        source_currency_code: { type: string, enum: [USD, CNY] }
-        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        request_charge: { $ref: "#/components/schemas/SavedRequestCharge" }
         billing_profile_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         rate_card_version_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         schedule:
@@ -1080,25 +811,105 @@ components:
     SavedFxUse:
       type: string
       enum: [TOOL_TO_PRICING, PRIMARY_TO_WALLET, TOOL_TO_WALLET, PRICING_TO_USD, WALLET_TO_USD]
-    SavedPriceAmounts:
+    RequestToolDetailV24:
       type: object
       additionalProperties: false
-      required: [subtotal_before_picos, subtotal_after_picos]
+      required: [request_record_id, model_version_id, model_id, provider_id, tool_ordinal, tool_kind, upstream_reported_model, model_name, provider_name, upstream_model_name, call_count, token_lower_bound, input_tokens, output_tokens, uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens, input_images, output_images, amount_picos, wallet_amount_picos, usd_amount_picos, usage_flags, accounting_flags, pricing_flags, pricing_currency_code, pricing_status, cost_status, wallet_settlement_status, detail, billing]
       properties:
-        subtotal_before_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
-        subtotal_after_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+        request_record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19 }
+        model_version_id: { anyOf: [{ type: string, pattern: "^[1-9][0-9]*$", maxLength: 19 }, { type: "null" }] }
+        model_id: { anyOf: [{ type: string, pattern: "^[1-9][0-9]*$", maxLength: 19 }, { type: "null" }] }
+        provider_id: { anyOf: [{ type: string, pattern: "^[1-9][0-9]*$", maxLength: 19 }, { type: "null" }] }
+        tool_ordinal: { type: integer, minimum: 0, maximum: 2147483647 }
+        tool_kind: { type: string, enum: [IMAGE_MODEL, ADVISOR_MODEL, SEARCH] }
+        upstream_reported_model: { anyOf: [{ type: string }, { type: "null" }] }
+        model_name: { anyOf: [{ type: string }, { type: "null" }] }
+        provider_name: { anyOf: [{ type: string }, { type: "null" }] }
+        upstream_model_name: { anyOf: [{ type: string }, { type: "null" }] }
+        call_count: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        token_lower_bound: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        output_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        uncached_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cache_read_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        cache_write_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        input_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        output_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        usage_flags: { type: integer, minimum: 0 }
+        accounting_flags: { type: integer, minimum: 0 }
+        pricing_flags: { type: integer, minimum: 0 }
+        pricing_currency_code: { anyOf: [{ type: string, enum: [USD, CNY] }, { type: "null" }] }
+        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
+        detail: { type: object, additionalProperties: false, properties: { producer_profile: { type: string } } }
+        billing: { $ref: "#/components/schemas/SavedToolBilling" }
+    RequestCurrencyAmountV24:
+      type: object
+      additionalProperties: false
+      required: [currency, amount_picos, usd_amount_picos]
+      properties:
+        currency: { type: string, enum: [USD, CNY] }
+        amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+        usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
+    RequestMoneyTotalsV24:
+      type: object
+      additionalProperties: false
+      required: [pricing, cost, wallet]
+      properties:
+        pricing: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/RequestCurrencyAmountV24" } }
+        cost: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/RequestCurrencyAmountV24" } }
+        wallet: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/RequestCurrencyAmountV24" } }
+    RequestUsageSummaryV24:
+      type: object
+      additionalProperties: false
+      required: [status, known_token_lower_bound, known_input_tokens, known_output_tokens, known_uncached_input_tokens, known_cache_read_input_tokens, known_cache_write_input_tokens, known_input_images, known_output_images, primary_output_tokens]
+      properties:
+        status: { anyOf: [{ type: string, enum: [FINAL_COMPLETE, FINAL_PARTIAL, NON_FINAL] }, { type: "null" }] }
+        known_token_lower_bound: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        known_input_tokens: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        known_output_tokens: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        known_uncached_input_tokens: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        known_cache_read_input_tokens: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        known_cache_write_input_tokens: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        known_input_images: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        known_output_images: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+        primary_output_tokens: { anyOf: [{ type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }, { type: "null" }] }
+    RequestTotalsV24:
+      type: object
+      additionalProperties: false
+      required: [usage, money, pricing_status, cost_status, wallet_settlement_status, wallet_amount_picos]
+      properties:
+        usage: { $ref: "#/components/schemas/RequestUsageSummaryV24" }
+        money: { $ref: "#/components/schemas/RequestMoneyTotalsV24" }
+        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
+        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+    FxOwnerUseV24:
+      type: object
+      additionalProperties: false
+      required: [tool_ordinal, use]
+      properties:
+        tool_ordinal: { anyOf: [{ type: integer, minimum: 0, maximum: 2147483647 }, { type: "null" }] }
+        use: { type: string, enum: [PRICING_TO_USD, USD_TO_WALLET, PRIMARY_TO_WALLET, WALLET_TO_USD, TOOL_TO_PRICING, TOOL_TO_WALLET] }
+    FxIssueV24:
+      type: object
+      additionalProperties: false
+      required: [tool_ordinal, use, code]
+      properties:
+        tool_ordinal: { anyOf: [{ type: integer, minimum: 0, maximum: 2147483647 }, { type: "null" }] }
+        use: { type: string, enum: [PRICING_TO_USD, USD_TO_WALLET, PRIMARY_TO_WALLET, WALLET_TO_USD, TOOL_TO_PRICING, TOOL_TO_WALLET] }
+        code: { type: string, const: OVERFLOW }
     DiagnosticFacts:
       type: object
       additionalProperties: false
       required: [record_format_version, request_id, request_source, status, error_code, request_transform_status, response_transform_status, detail, transform, sensitive_content]
       properties:
-        record_format_version: { type: integer, enum: [22, 23] }
+        record_format_version: { type: integer, const: 24 }
         request_id: { type: string, format: uuid }
         status: { $ref: "#/components/schemas/RequestRecordStatus" }
         error_code:
@@ -1243,7 +1054,7 @@ components:
       additionalProperties: false
       required: [record_format_version, request_id, actual_response_mode, downstream_http_status, artifacts]
       properties:
-        record_format_version: { type: integer, enum: [22, 23] }
+        record_format_version: { type: integer, const: 24 }
         request_id: { type: string, format: uuid }
         actual_response_mode: { $ref: "#/components/schemas/ActualResponseMode" }
         downstream_http_status:
@@ -1258,7 +1069,7 @@ components:
       additionalProperties: false
       required: [evidence_schema_version, lifecycle, accepting, degraded, queue_capacity, queue_depth, queue_high_water, max_buffered_bytes, buffered_bytes, buffered_bytes_high_water, admission_waiters, admission_waiters_high_water, in_flight, in_flight_high_water, enqueued, inserted, already_persisted, conflicts, retry_attempts, retry_exhausted, permanent_failures, gap_total, gaps_by_reason, notification_pending, notification_completed, notification_deferred, notification_failed, finalizations_active, finalizations_high_water, worker_panics, last_success_at, last_error_at, last_recovery_at]
       properties:
-        evidence_schema_version: { type: integer, const: 23 }
+        evidence_schema_version: { type: integer, const: 24 }
         lifecycle: { $ref: "#/components/schemas/RequestEvidenceLifecycle" }
         accepting: { type: boolean }
         degraded: { type: boolean }
@@ -1324,15 +1135,8 @@ components:
     CostFact:
       type: object
       additionalProperties: false
-      required: [detail, billing, pricing, tool_pricing, record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, record_format_version, request_transform_status, response_transform_status, upstream_request_sent_after_ms, first_response_body_after_ms, first_token_after_ms, usage_status, known_token_lower_bound, known_input_tokens, known_cache_read_input_tokens, known_output_tokens, known_input_images, known_output_images, primary_output_tokens, pricing_currency_code, wallet_currency_code, pricing_amount_picos, cost_amount_picos, wallet_amount_picos, pricing_usd_amount_picos, cost_usd_amount_picos, wallet_usd_amount_picos, pricing_status, cost_status, wallet_settlement_status, has_pricing_adjustment, primary_pricing_issue_flags, tool_model_version_id, tool_pricing_usd_amount_picos, tool_cost_usd_amount_picos, tool_wallet_usd_amount_picos, primary_pricing_status, tool_pricing_status, primary_cost_status, tool_cost_status, primary_wallet_settlement_status, tool_wallet_settlement_status, tool_pricing_issue_flags, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_model_id, tool_model_name, tool_upstream_model_name, request_source]
+      required: [record_id, request_id, client_request_id, user_id, api_key_id, api_key_credential_id, logical_model_id, logical_model_version_id, model_id, model_version_id, provider_id, provider_version_id, provider_credential_id, api_id, requested_model_name, resolved_patch_suffix, upstream_reported_model, operation, downstream_protocol, status, visibility, error_code, upstream_outcome, actual_response_mode, upstream_http_status, received_at, persisted_at, total_duration_ms, request_source, upstream_request_sent_after_ms, record_format_version, first_response_body_after_ms, first_token_after_ms, request_transform_status, response_transform_status, primary_usage_flags, accounting_flags, pricing_flags, primary_token_lower_bound, primary_input_tokens, primary_output_tokens, primary_uncached_input_tokens, primary_cache_read_input_tokens, primary_cache_write_input_tokens, primary_input_images, primary_output_images, primary_amount_picos, primary_wallet_amount_picos, primary_usd_amount_picos, primary_pricing_currency_code, wallet_currency_code, primary_pricing_status, primary_cost_status, primary_wallet_settlement_status, user_name, api_key_name, api_key_mask, provider_name, provider_credential_mask, physical_model_name, upstream_model_name, logical_model_name, channel_type, tool_count, totals, detail, billing, tools]
       properties:
-        detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
-        billing: { $ref: "#/components/schemas/RequestBilling" }
-        pricing: { $ref: "#/components/schemas/SavedPriceAmounts" }
-        tool_pricing:
-          anyOf:
-            - { type: "null" }
-            - { $ref: "#/components/schemas/SavedPriceAmounts" }
         record_id: { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
         request_id: { type: string, format: uuid }
         client_request_id:
@@ -1413,13 +1217,12 @@ components:
         received_at: { type: integer }
         persisted_at: { type: integer }
         total_duration_ms: { type: integer }
-        record_format_version: { type: integer, enum: [22, 23] }
-        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
-        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
         upstream_request_sent_after_ms:
           anyOf:
             - { type: "null" }
             - { type: integer }
+        record_format_version: { type: integer, const: 24 }
         first_response_body_after_ms:
           anyOf:
             - { type: "null" }
@@ -1428,140 +1231,27 @@ components:
           anyOf:
             - { type: "null" }
             - { type: integer }
-        usage_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: FINAL_COMPLETE }
-            - { type: string, const: FINAL_PARTIAL }
-            - { type: string, const: NON_FINAL }
-        known_token_lower_bound:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_input_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_cache_read_input_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_output_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_input_images:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        known_output_images:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        primary_output_tokens:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_currency_code:
-          anyOf:
-            - { type: "null" }
-            - { type: string, enum: [USD, CNY] }
-        wallet_currency_code:
-          anyOf:
-            - { type: "null" }
-            - { type: string, enum: [USD, CNY] }
-        pricing_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        cost_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        cost_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        wallet_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        pricing_status: { $ref: "#/components/schemas/PricingStatus" }
-        cost_status: { $ref: "#/components/schemas/PricingStatus" }
-        wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
-        has_pricing_adjustment: { type: boolean }
-        primary_pricing_issue_flags: { type: integer }
-        tool_model_version_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        tool_pricing_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        tool_cost_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        tool_wallet_usd_amount_picos:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
-        primary_pricing_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        tool_pricing_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        primary_cost_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        tool_cost_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: RATED }
-            - { type: string, const: PARTIALLY_RATED }
-            - { type: string, const: UNRATED }
-            - { type: string, const: RATING_FAILED }
-            - { type: string, const: NOT_BILLABLE }
-        primary_wallet_settlement_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: NOT_REQUIRED }
-            - { type: string, const: SETTLED }
-            - { type: string, const: PARTIALLY_SETTLED }
-            - { type: string, const: UNSETTLED }
-        tool_wallet_settlement_status:
-          anyOf:
-            - { type: "null" }
-            - { type: string, const: NOT_REQUIRED }
-            - { type: string, const: SETTLED }
-            - { type: string, const: PARTIALLY_SETTLED }
-            - { type: string, const: UNSETTLED }
-        tool_pricing_issue_flags:
-          anyOf:
-            - { type: "null" }
-            - { type: integer }
+        request_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        response_transform_status: { $ref: "#/components/schemas/RequestTransformStatus" }
+        primary_usage_flags: { type: integer, minimum: 0 }
+        accounting_flags: { type: integer, minimum: 0 }
+        pricing_flags: { type: integer, minimum: 0 }
+        primary_token_lower_bound: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_uncached_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_cache_read_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_cache_write_input_tokens: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_input_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_output_images: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_wallet_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19 }
+        primary_pricing_currency_code: { anyOf: [{ type: string, enum: [USD, CNY] }, { type: "null" }] }
+        wallet_currency_code: { anyOf: [{ type: string, enum: [USD, CNY] }, { type: "null" }] }
+        primary_pricing_status: { $ref: "#/components/schemas/PricingStatus" }
+        primary_cost_status: { $ref: "#/components/schemas/PricingStatus" }
+        primary_wallet_settlement_status: { $ref: "#/components/schemas/WalletSettlementStatus" }
         user_name: { type: string }
         api_key_name: { type: string }
         api_key_mask: { type: string }
@@ -1604,24 +1294,16 @@ components:
             - { type: string, const: OPENCODE_ZEN }
             - { type: string, const: XAI }
             - { type: string, const: NEW_API }
-        tool_model_id:
-          anyOf:
-            - { type: "null" }
-            - { type: string, pattern: "^[1-9][0-9]*$", maxLength: 19, description: "Exact positive i64 identity, at most 9223372036854775807." }
-        tool_model_name:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        tool_upstream_model_name:
-          anyOf:
-            - { type: "null" }
-            - { type: string }
-        request_source: { type: string, enum: [STANDARD, ADMIN_DIAGNOSTIC] }
+        tool_count: { type: integer, minimum: 0 }
+        totals: { $ref: "#/components/schemas/RequestTotalsV24" }
+        detail: { $ref: "#/components/schemas/RequestTerminalDetail" }
+        billing: { $ref: "#/components/schemas/RequestBilling" }
+        tools: { type: array, items: { $ref: "#/components/schemas/RequestToolDetailV24" } }
     SensitiveContentSummaryV1:
       type: object
       additionalProperties: false
       required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V23 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V24 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
         schema_version: { const: 1 }
         request_id: { type: string, format: uuid }

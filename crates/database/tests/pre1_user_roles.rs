@@ -710,7 +710,7 @@ async fn sqlite_supported_origins_upgrade_preserves_history() {
     }
     let db = TestDatabase::new_sqlite_source16_default("role-empty.sqlite").await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 30);
+    assert_eq!(previous::markers(&db).len(), 31);
     db.runtime().close_and_drain().await;
 }
 macro_rules! sqlite_case {
@@ -748,7 +748,7 @@ async fn postgres17_supported_origins_upgrade_preserves_history() {
     TestDatabase::reset_dedicated_postgres17_schema(&url, PG_DB, "postgres");
     let db = TestDatabase::new_postgres_source16(&url).await;
     drop(start(&db).unwrap());
-    assert_eq!(previous::markers(&db).len(), 30);
+    assert_eq!(previous::markers(&db).len(), 31);
     db.runtime().close_and_drain().await;
 }
 macro_rules! postgres_case {

@@ -24,7 +24,7 @@ pub(crate) enum TerminalRequestInput {
     V20(TerminalRequestInputV20),
     #[cfg(test)]
     V21(TerminalRequestInputV21),
-    V23(Box<super::super::terminal_v23::NativeTerminalInputV23>),
+    V24(Box<super::super::terminal_v24::NativeTerminalInputV24>),
 }
 
 #[cfg(test)]
@@ -62,16 +62,16 @@ impl From<TerminalRequestInputV21> for TerminalRequestInput {
     }
 }
 
-impl From<super::super::terminal_v23::NativeTerminalInputV23> for TerminalRequestInput {
-    fn from(input: super::super::terminal_v23::NativeTerminalInputV23) -> Self {
-        Self::V23(Box::new(input))
+impl From<super::super::terminal_v24::NativeTerminalInputV24> for TerminalRequestInput {
+    fn from(input: super::super::terminal_v24::NativeTerminalInputV24) -> Self {
+        Self::V24(Box::new(input))
     }
 }
 
 impl TerminalRequestInput {
     pub(super) fn user_id(&self) -> Option<i64> {
         match self {
-            Self::V23(input) => Some(input.terminal().input().record.user_id.get()),
+            Self::V24(input) => Some(input.terminal().input().record.user_id.get()),
             #[cfg(test)]
             Self::V21(input) => Some(input.envelope.user_identity().user_id()),
             #[cfg(test)]
@@ -91,14 +91,14 @@ impl TerminalRequestInput {
             Self::V19(input) => input.envelope.request_id(),
             #[cfg(test)]
             Self::V20(input) => input.envelope.request_id(),
-            Self::V23(input) => &input.terminal().input().record.request_id,
+            Self::V24(input) => &input.terminal().input().record.request_id,
             #[cfg(test)]
             Self::V21(input) => input.envelope.request_id(),
         }
     }
     pub(super) fn api_key_id(&self) -> i64 {
         match self {
-            Self::V23(input) => input.terminal().input().record.api_key_id.get(),
+            Self::V24(input) => input.terminal().input().record.api_key_id.get(),
             #[cfg(test)]
             Self::V21(input) => input.envelope.request_record().api_key_id,
             #[cfg(test)]
@@ -114,7 +114,7 @@ impl TerminalRequestInput {
     #[cfg(test)]
     pub(super) fn request_record(&self) -> Option<&RequestRecordV17> {
         match self {
-            Self::V23(_) => None,
+            Self::V24(_) => None,
             Self::V17(input) => Some(input.envelope.request_record()),
             Self::V18(input) => Some(input.envelope.request_record()),
             Self::V19(input) => Some(input.envelope.request_record()),
@@ -125,7 +125,7 @@ impl TerminalRequestInput {
     }
     pub(super) fn record_id(&self) -> i64 {
         match self {
-            Self::V23(input) => input.terminal().input().record.record_id.get(),
+            Self::V24(input) => input.terminal().input().record.record_id.get(),
             #[cfg(test)]
             Self::V17(input) => input.record_id,
             #[cfg(test)]
@@ -140,7 +140,7 @@ impl TerminalRequestInput {
     }
     pub(super) fn received_at(&self) -> i64 {
         match self {
-            Self::V23(input) => input.terminal().input().record.received_at,
+            Self::V24(input) => input.terminal().input().record.received_at,
             #[cfg(test)]
             Self::V17(input) => input.received_at,
             #[cfg(test)]
@@ -155,7 +155,7 @@ impl TerminalRequestInput {
     }
     pub(super) fn total_duration_ms(&self) -> i64 {
         match self {
-            Self::V23(input) => input.terminal().input().record.total_duration_ms,
+            Self::V24(input) => input.terminal().input().record.total_duration_ms,
             #[cfg(test)]
             Self::V17(input) => input.total_duration_ms,
             #[cfg(test)]
@@ -170,7 +170,7 @@ impl TerminalRequestInput {
     }
     pub(super) fn canonical_size_bytes(&self) -> usize {
         match self {
-            Self::V23(input) => input.canonical_size_bytes(),
+            Self::V24(input) => input.canonical_size_bytes(),
             #[cfg(test)]
             Self::V17(input) => input.canonical_size_bytes(),
             #[cfg(test)]
@@ -185,7 +185,7 @@ impl TerminalRequestInput {
     }
     pub(super) fn buffered_size_bytes(&self) -> Result<usize, super::EvidenceGapReason> {
         match self {
-            Self::V23(input) => input
+            Self::V24(input) => input
                 .buffered_size_bytes()
                 .map_err(|_| super::EvidenceGapReason::EnvelopeExceedsBufferBudget),
             #[cfg(test)]
@@ -204,7 +204,7 @@ impl TerminalRequestInput {
             Self::V20(_) => 20,
             #[cfg(test)]
             Self::V21(_) => 21,
-            Self::V23(_) => 23,
+            Self::V24(_) => 24,
         }
     }
 }

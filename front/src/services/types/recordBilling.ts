@@ -1,12 +1,12 @@
 import type { ApiRequestContractId } from "./requestPatch";
-/** Saved format-22 billing bodies. All quantities, money and fact identities are exact strings. */
+/** Saved V24 owner billing bodies. All quantities, money and fact identities are exact strings. */
 export type PricingStatus = "RATED" | "PARTIALLY_RATED" | "UNRATED" | "RATING_FAILED" | "NOT_BILLABLE";
 export type WalletSettlementStatus = "NOT_REQUIRED" | "SETTLED" | "PARTIALLY_SETTLED" | "UNSETTLED";
 export type SavedUsageSource = "PROVIDER_REPORTED" | "GATEWAY_OBSERVED" | "CONTRACT_GUARANTEED" | "CALCULATED_RESIDUAL";
 export type SavedUsageUnknownReason = "NOT_OBSERVED" | "MISSING_PARTITION_MEMBER" | "CONFLICTING_OBSERVATION" | "ARITHMETIC_OVERFLOW" | "SNAPSHOT_REGRESSION" | "TERMINAL_NOT_OBSERVED";
 export type SavedImageSource = "PROVIDER_RESPONSE" | "STREAM_EVENT" | "GATEWAY_DECODED";
 export type SavedImageSpecSource = "PROVIDER_REPORTED" | "DECODED_HEADER" | "CONTRACT_GUARANTEED" | "REQUEST_DECLARED";
-export type SavedFxUse = "TOOL_TO_PRICING" | "PRIMARY_TO_WALLET" | "TOOL_TO_WALLET" | "PRICING_TO_USD" | "WALLET_TO_USD";
+export type SavedFxUse = "TOOL_TO_PRICING" | "PRIMARY_TO_WALLET" | "TOOL_TO_WALLET" | "PRICING_TO_USD" | "WALLET_TO_USD" | "USD_TO_WALLET";
 export type SavedProducerProfile = "OPEN_AI_CONVERSATION" | "OPEN_AI_CONVERSATION_IMAGES" | "RESPONSES_CONVERSATION" | "ANTHROPIC_CONVERSATION" | "GEMINI_CONVERSATION" | "OPEN_AI_IMAGES" | "OPEN_AI_COMPATIBLE_IMAGES" | "GEMINI_IMAGES_BRIDGE" | "HOSTED_IMAGE_TOOL" | "EMBEDDING" | "RERANK" | "COUNT_TOKENS";
 export interface SavedUsageDimension {
   measure: "TOKEN" | "IMAGE";
@@ -54,20 +54,13 @@ export interface SavedOwnerBilling {
   usage?: SavedUsage[];
   images?: SavedImage[];
   issues?: SavedPricingIssue[];
+  request_charge?: SavedRequestCharge;
 }
-export interface SavedToolBilling extends SavedOwnerBilling {
-  source_currency_code?: "USD" | "CNY";
-  wallet_amount_picos?: string;
-}
+export interface SavedToolBilling extends SavedOwnerBilling {}
 export interface RequestBilling extends SavedOwnerBilling {
   pricing_at?: number;
   request_charge?: SavedRequestCharge;
-  tool?: SavedToolBilling;
-  fx?: { fx_rate_fact_id: string; uses: SavedFxUse[]; issues?: { use: SavedFxUse; code: "OVERFLOW" }[] }[];
-}
-export interface SavedPriceAmounts {
-  subtotal_before_picos: string | null;
-  subtotal_after_picos: string | null;
+  fx?: { fx_rate_fact_id: string; uses: { tool_ordinal: number | null; use: SavedFxUse }[]; issues?: { tool_ordinal: number | null; use: SavedFxUse; code: "OVERFLOW" }[] }[];
 }
 export interface SavedPatchRule { version_id: string; rule_ordinal: number }
 export interface RequestTerminalDetail {

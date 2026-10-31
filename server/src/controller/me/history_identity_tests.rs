@@ -7,9 +7,9 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use cyder_database::test_support::phase3_terminal as fixture;
+use cyder_database::test_support::v24_terminal as fixture;
 use cyder_database::{
-    TestDatabase, query_v2::v22::RequestQueryRepositoryV22, terminal_v23::TerminalStoreV23,
+    TestDatabase, query_v2::v24::RequestQueryRepositoryV24, terminal_v24::TerminalStoreV24,
 };
 use serde_json::Value;
 use tower::ServiceExt;
@@ -44,7 +44,8 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
     let db = TestDatabase::new_sqlite_default("phase2-history-personal-http.sqlite").await;
     let mode = cyder_domain::cost::accounting::AccountingMode::WalletAndCost;
     fixture::seed(&db, mode, true).await;
-    let input = fixture::input(24000, mode, None);
+    fixture::seed_tools(&db, 3).await;
+    let input = fixture::input_with_tools(24000, mode, 3);
     let request_id = input
         .terminal()
         .input()
@@ -54,8 +55,8 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         .to_owned();
     let owner_id = 7;
     let provider_credential_id = 3;
-    TerminalStoreV23::persist(&db, input).await.unwrap();
-    let old_mask = RequestQueryRepositoryV22::get_request(&db, request_id.clone())
+    TerminalStoreV24::persist(&db, input).await.unwrap();
+    let old_mask = RequestQueryRepositoryV24::get_request(&db, request_id.clone())
         .await
         .unwrap()
         .display
@@ -115,7 +116,9 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         provider_credential_id.to_string()
     );
     assert_eq!(manager["billing"]["rate_card_version_id"], "101");
-    assert_eq!(manager["record_format_version"], 23);
+    assert_eq!(manager["record_format_version"], 24);
+    assert_eq!(manager["tools"].as_array().unwrap().len(), 3);
+    assert_eq!(manager["totals"]["wallet_amount_picos"], "13");
     let facts = serde_json::to_value(
         state
             .admin()
@@ -125,7 +128,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(facts["record_format_version"], 23);
+    assert_eq!(facts["record_format_version"], 24);
     let artifacts = serde_json::to_value(
         state
             .admin()
@@ -135,7 +138,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(artifacts["record_format_version"], 23);
+    assert_eq!(artifacts["record_format_version"], 24);
 
     let manager_router =
         crate::controller::request_record::create_request_record_router().with_state(state.clone());
@@ -160,7 +163,7 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         )
         .unwrap();
         if path == "/request-evidence/runtime" {
-            assert_eq!(body["data"]["evidence_schema_version"], 23);
+            assert_eq!(body["data"]["evidence_schema_version"], 24);
         } else if expected == StatusCode::OK {
             assert_eq!(body["data"]["api_key_mask"], old_mask);
             assert_eq!(
@@ -192,6 +195,15 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         body["data"]["billing"]["pricing"]["subtotal_after_picos"],
         "10"
     );
+    assert_eq!(
+        body["data"]["billing"]["tools"].as_array().unwrap().len(),
+        3
+    );
+    assert_eq!(
+        body["data"]["billing"]["tools"][2]["pricing"]["wallet_amount_picos"],
+        "1"
+    );
+    assert_eq!(summary["consumption"]["amount"], "0.000000000013");
     fn assert_closed(value: &Value) {
         match value {
             Value::Object(map) => {

@@ -24,15 +24,15 @@ async fn assert_persisted_price(
     matched: bool,
 ) -> Vec<u8> {
     fixture
-        .assert_v23(request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v24(request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.to_owned(),
     )
     .await
     .unwrap();
-    assert!(saved.billing.tool.is_none());
+    assert!(saved.tools.is_empty());
     assert_eq!(
         saved.billing.rate_card_version_id.unwrap().get(),
         card_version_id
@@ -47,7 +47,7 @@ async fn assert_persisted_price(
     assert_eq!(card_root.id, card_id);
     assert_eq!(card_version.pricing_schema_version, 5);
     assert_eq!(card_version.schedule_id, Some(schedule_id));
-    assert_eq!(saved.summary.data.pricing_amount_picos, Some(amount_picos));
+    assert_eq!(saved.summary.data.primary_amount_picos, amount_picos);
     let schedule = saved
         .billing
         .schedule
@@ -71,23 +71,14 @@ async fn assert_persisted_price(
         .expect("saved request charge");
     assert_eq!(charge.unit_amount_picos.get(), amount_picos);
     assert_eq!(charge.amount_picos.get(), amount_picos);
+    assert_eq!(saved.summary.data.primary_amount_picos, amount_picos);
     assert_eq!(
-        saved
-            .pricing_amounts()
-            .unwrap()
-            .0
-            .subtotal_after_picos
-            .unwrap()
-            .get(),
-        amount_picos
-    );
-    assert_eq!(
-        saved.summary.data.wallet_settlement_status,
+        saved.summary.data.primary_wallet_settlement_status,
         "PARTIALLY_SETTLED"
     );
-    assert_eq!(saved.summary.data.wallet_amount_picos, amount_picos);
+    assert_eq!(saved.summary.totals.wallet_amount_picos.get(), amount_picos);
     assert!(
-        saved.summary.data.primary_pricing_issue_flags != 0,
+        saved.summary.data.pricing_flags != 0,
         "unpriced tokens remain unknown"
     );
     assert_eq!(
@@ -344,7 +335,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         )
         .await;
         assert_ne!(fingerprint, fingerprints[index]);
-        let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_request(
+        let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_request(
             fixture.database(),
             request_id,
         )
@@ -362,7 +353,11 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         assert_eq!(retained.versions[0].schedule_id, Some(schedule_id));
     }
 
-    let start_ms = last_prior_received_at + 1;
+    let start_ms = (last_prior_received_at / 1000 + 1) * 1000;
+    let remaining = start_ms - chrono::Utc::now().timestamp_millis();
+    if remaining > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)).await;
+    }
     let mut mode_fingerprints = Vec::new();
     for mode in AccountingMode::ALL {
         let detail = fixture
@@ -402,16 +397,16 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
-        let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
             fixture.database(),
             request_id.clone(),
         )
         .await
         .unwrap();
-        assert!(saved.billing.tool.is_none());
-        assert_eq!(saved.summary.data.pricing_amount_picos, Some(20));
+        assert!(saved.tools.is_empty());
+        assert_eq!(saved.summary.data.primary_amount_picos, 20);
         assert_eq!(
             saved.billing.rate_card_version_id.unwrap().get(),
             first_card_version_id
@@ -447,11 +442,18 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
             mode
         );
         assert_eq!(
-            saved.summary.data.cost_amount_picos,
-            Some(if mode.includes_cost() { 20 } else { 0 })
+            saved
+                .summary
+                .totals
+                .money
+                .cost
+                .first()
+                .map(|m| m.amount_picos.parse::<i64>().unwrap())
+                .unwrap_or(0),
+            if mode.includes_cost() { 20 } else { 0 }
         );
         assert_eq!(
-            saved.summary.data.wallet_amount_picos,
+            saved.summary.totals.wallet_amount_picos.get(),
             if mode.requires_wallet() { 20 } else { 0 }
         );
         assert_eq!(
@@ -462,7 +464,7 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
                 vec![]
             }
         );
-        let stored = serde_json::to_vec(&saved.billing).unwrap();
+        let stored = serde_json::to_vec(&json!({"billing":saved.billing,"accounting_flags":saved.summary.data.accounting_flags})).unwrap();
         assert_ne!(stored, fingerprints[0]);
         mode_fingerprints.push(stored);
     }
@@ -490,11 +492,8 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         json!({}),
     )
     .await;
-    assert_eq!(page["current"]["totals"]["requests"]["total"], "4");
-    assert_eq!(
-        super::accounting::statistics_money(&page)["known_usd_picos"],
-        "80"
-    );
+    assert_eq!(page["current"]["summary"]["requests"]["total"], "4");
+    assert_eq!(super::accounting::statistics_usd(&page), "80");
     let debit = super::accounting::manager_usage(
         &fixture,
         &tokens.access_token,
@@ -504,19 +503,12 @@ async fn two_rate_cards_share_schedule_publication_and_persist_distinct_frozen_e
         json!({}),
     )
     .await;
-    assert_eq!(debit["current"]["totals"]["requests"]["total"], "4");
+    assert_eq!(debit["current"]["summary"]["requests"]["total"], "4");
     assert_eq!(
-        debit["current"]["totals"]["wallet"]["currencies"]["USD"]["known_requests"],
-        "2"
+        debit["current"]["summary"]["money"]["wallet"],
+        json!([{"currency":"USD","amount_picos":"40","usd_amount_picos":"40"}])
     );
-    assert_eq!(
-        debit["current"]["totals"]["wallet"]["excluded_requests"],
-        "2"
-    );
-    assert_eq!(
-        super::accounting::statistics_money(&debit)["known_usd_picos"],
-        "40"
-    );
+    assert_eq!(super::accounting::statistics_usd(&debit), "40");
     fixture.close().await;
     upstream.stop().await;
 }

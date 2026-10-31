@@ -14,7 +14,7 @@ if(section==='retirement') {const {runNotificationRetirementSmoke}=await import(
 assert.equal(section, "audit", "implemented sections are audit/statistics/retirement");
 const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8")).operationAudit;
 const app = await productionConsole();
-const report = { result: "pending", chrome: app.version, production_router: true, sqlite_steps: 30, sections: ["audit"], checks: [], artifactDir: app.artifactDir };
+const report = { result: "pending", chrome: app.version, production_router: true, sqlite_steps: 31, sections: ["audit"], checks: [], artifactDir: app.artifactDir };
 const upstreamCalls = [];
 const upstream = createServer(async (request, response) => {
   let body = ""; for await (const part of request) body += part;

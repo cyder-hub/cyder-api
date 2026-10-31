@@ -1,5 +1,6 @@
+import { ADMIN_STATISTICS_DEFINITION } from "../../../services/types/adminStatistics.ts";
+import { adminTimeForRange } from "../../../utils/operationsStatisticsPresentation.ts";
 import { REQUEST_ERROR_CODES, REQUEST_TRANSFORM_STATUSES } from "../../../services/types/records.ts";
-import { parsePicoAmount } from "../../rate-card/composables/rateCardNumbers.ts";
 import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from "vue-router";
 import type {
   ChannelApiId,
@@ -20,7 +21,7 @@ import type {
 
 export const DEFAULT_RECORD_LIMIT = 50;
 export const DEFAULT_RECORD_FILTERS: RecordFilters = {
-  money_metric: "VALUATION", amount_min: "", amount_max: "", has_pricing_adjustment: "ALL",
+  money_metric: "VALUATION", has_pricing_adjustment: "ALL",
   view: "ALL", grouping: "ALL", group_kind: "ALL", group_id: "", primary_model_id: "",
   response_mode: "ALL", source: "ALL", failure_category: "ALL",
   request_source: "ALL",
@@ -47,12 +48,10 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
   received_at_to: "",
   total_duration_ms_min: "",
   total_duration_ms_max: "",
-  known_token_lower_bound_min: "",
-  known_token_lower_bound_max: "",
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
-  "amount_min", "amount_max", "has_pricing_adjustment",
+  "has_pricing_adjustment",
   "view", "grouping", "group_kind", "group_id", "primary_model_id", "response_mode", "source", "failure_category",
   "request_id",
   "client_request_id",
@@ -69,8 +68,6 @@ export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
   "received_at_to",
   "total_duration_ms_min",
   "total_duration_ms_max",
-  "known_token_lower_bound_min",
-  "known_token_lower_bound_max",
 ];
 
 export const RECORD_TABS = ["overview", "diagnostics", "payload"] as const;
@@ -108,7 +105,7 @@ export const RECORD_ERROR_CODES = REQUEST_ERROR_CODES;
 const ERROR_CODES = new Set<string>(RECORD_ERROR_CODES);
 
 const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
-  money_metric: "money_metric", amount_min: "amount_min", amount_max: "amount_max", has_pricing_adjustment: "has_pricing_adjustment",
+  money_metric: "money_metric", has_pricing_adjustment: "has_pricing_adjustment",
   view: "view", grouping: "grouping", group_kind: "group_kind", group_id: "group_id", primary_model_id: "primary_model_id",
   response_mode: "response_mode", source: "source", failure_category: "failure_category",
   request_source: "request_source",
@@ -135,8 +132,6 @@ const ROUTE_FILTER_KEYS: Record<keyof RecordFilters, string> = {
   received_at_to: "received_at_to",
   total_duration_ms_min: "total_duration_ms_min",
   total_duration_ms_max: "total_duration_ms_max",
-  known_token_lower_bound_min: "known_token_lower_bound_min",
-  known_token_lower_bound_max: "known_token_lower_bound_max",
 };
 export const RECORD_LIST_ROUTE_KEYS = [
   ...Object.values(ROUTE_FILTER_KEYS),
@@ -170,7 +165,7 @@ const payloadStages = new Set<string>(PAYLOAD_ROUTE_STAGES);
 const payloadModes = new Set<string>(PAYLOAD_ROUTE_MODES);
 
 const isRetiredRecordFilter = (key: string) => key.startsWith("transform_") ||
-  ["stream_mode", "upstream_protocol", "upstream_protocol_is_null", "terminal_stage"].includes(key);
+  ["stream_mode", "upstream_protocol", "upstream_protocol_is_null", "terminal_stage", "amount_min", "amount_max", "amount_picos_min", "amount_picos_max", "known_token_lower_bound_min", "known_token_lower_bound_max"].includes(key);
 
 export interface ParsedRecordRouteState {
   filters: RecordFilters;
@@ -202,8 +197,6 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
     retiredFilterKeys: Object.keys(query).filter(isRetiredRecordFilter),
     filters: {
       money_metric: text("money_metric") === "COST" || text("money_metric") === "WALLET_DEBIT" ? text("money_metric") as RecordFilters["money_metric"] : "VALUATION",
-      amount_min: amountPicos(text("amount_min")) === undefined ? "" : text("amount_min"),
-      amount_max: amountPicos(text("amount_max")) === undefined ? "" : text("amount_max"),
       has_pricing_adjustment: text("has_pricing_adjustment") === "true" || text("has_pricing_adjustment") === "false" ? text("has_pricing_adjustment") as RecordFilters["has_pricing_adjustment"] : "ALL",      view: enumValue(text("view"), new Set(OPERATIONS_VIEWS)),
       grouping: enumValue(text("grouping"), new Set(OPERATIONS_GROUPINGS)),
       group_kind: enumValue(text("group_kind"), new Set(OPERATIONS_GROUP_KINDS)),
@@ -235,8 +228,6 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       received_at_to: text("received_at_to"),
       total_duration_ms_min: nonNegativeNumberString(text("total_duration_ms_min")),
       total_duration_ms_max: nonNegativeNumberString(text("total_duration_ms_max")),
-      known_token_lower_bound_min: nonNegativeInt64String(text("known_token_lower_bound_min")),
-      known_token_lower_bound_max: nonNegativeInt64String(text("known_token_lower_bound_max")),
     },
     cursor: single(query.cursor),
     limit: Number.isInteger(rawLimit) && rawLimit > 0 && rawLimit <= 100 ? rawLimit : DEFAULT_RECORD_LIMIT,
@@ -250,16 +241,6 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
       (rawMode && (!selectedRequestId || !modeValid)),
     ),
   };
-}
-
-function amountPicos(value: string): string | undefined {
-  if (!value.trim()) return undefined;
-  try { return parsePicoAmount(value); } catch { return undefined; }
-}
-export function validRecordMoneyFilters(filters: RecordFilters): boolean {
-  const min = amountPicos(filters.amount_min), max = amountPicos(filters.amount_max);
-  return (!filters.amount_min.trim() || min !== undefined) && (!filters.amount_max.trim() || max !== undefined)
-    && (min === undefined || max === undefined || BigInt(min) <= BigInt(max));
 }
 
 const numericParam = (value: string) => {
@@ -280,11 +261,12 @@ const timestampParam = (value: string) => {
 const selected = <T extends string>(value: T | "ALL") => value === "ALL" ? undefined : value;
 
 /** Shared historical identities; extra record-only predicates are outside this selector contract. */
-export function buildOperationsHistoryScope(filters:RecordFilters):import('../../../services/types/operationsStatistics').OperationsOptionsRequest {
+export function buildOperationsHistoryScope(filters:RecordFilters,context:import('../../../services/types/adminStatistics').AdminContext):import('../../../services/types/adminStatistics').AdminReadInput {
   const from=timestampParam(filters.received_at_from),to=timestampParam(filters.received_at_to);
   return {
-    ...(from!==undefined && to!==undefined ? {range:{start_ms:from,end_ms:to}} : {preset:'LAST_THIRTY_DAYS' as const}),
-    view:filters.view==='ALL'?'REQUEST':filters.view,grouping:filters.grouping==='ALL'?'PHYSICAL':filters.grouping,
+    time:from!==undefined&&to!==undefined?adminTimeForRange({start_ms:Math.floor(from/1000)*1000,end_ms:Math.floor(to/1000)*1000},context.timezone):{kind:'PRESET',preset:'LAST_THIRTY_DAYS'},
+    as_of_ms:context.server_time_ms,expected_definition:ADMIN_STATISTICS_DEFINITION,
+    view:filters.view==='ALL'?'REQUEST':filters.view,
     filters:{user_id:filters.user_id||undefined,api_key_id:filters.api_key_id||undefined,provider_id:filters.provider_id||undefined,
       physical_model_id:filters.model_id||undefined,primary_model_id:filters.primary_model_id||undefined,logical_model_id:filters.logical_model_id||undefined,
       channel_api:selected(filters.api_id),protocol:selected(filters.downstream_protocol),operation:selected(filters.operation),status:selected(filters.status),
@@ -311,7 +293,7 @@ export function buildRecordListParams(
   snapshotAt?: number | null,
 ): RequestRecordListParams {
   return {
-    money_metric: filters.money_metric, amount_picos_min: amountPicos(filters.amount_min), amount_picos_max: amountPicos(filters.amount_max),
+    money_metric: filters.money_metric,
     has_pricing_adjustment: filters.has_pricing_adjustment === "ALL" ? undefined : filters.has_pricing_adjustment === "true",
     view: selected(filters.view), grouping: selected(filters.grouping), group_kind: selected(filters.group_kind),
     group_id: historicalKeyId(filters.group_id) || undefined, primary_model_id: historicalKeyId(filters.primary_model_id) || undefined,
@@ -340,8 +322,6 @@ export function buildRecordListParams(
     received_at_to: timestampParam(filters.received_at_to),
     total_duration_ms_min: numericParam(filters.total_duration_ms_min),
     total_duration_ms_max: numericParam(filters.total_duration_ms_max),
-    known_token_lower_bound_min: filters.known_token_lower_bound_min || undefined,
-    known_token_lower_bound_max: filters.known_token_lower_bound_max || undefined,
     page,
     page_size: limit,
     snapshot_at: snapshotAt ?? undefined,

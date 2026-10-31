@@ -1,4 +1,4 @@
-import type { SavedOwnerBilling, SavedRequestCharge, SavedPriceAmounts, PricingStatus, SavedUsage, SavedImage, SavedPrice, SavedPricingIssue } from "@/services/types/recordBilling";
+import type { SavedOwnerBilling, SavedRequestCharge, SavedUsage, SavedImage, SavedPrice, SavedPricingIssue } from "@/services/types/recordBilling";
 
 export type RecordUsageLabelKey =
   | "requestCount"
@@ -77,24 +77,6 @@ export function savedUsageRows(owner: SavedOwnerBilling, requestCharge?: SavedRe
   if (requestCharge) rows.unshift({ key: "request", labelKey: "requestCount", quantity: "1", detail: false,
     measure: "REQUEST_COUNT", price: requestCharge, unknownReason: null, image: null, issues: requestCharge.issues ?? [] });
   return rows;
-}
-
-/** Sum saved line picos, then apply the saved factor once with the domain's half-up rounding. */
-export function savedOwnerSubtotals(owner: SavedOwnerBilling, status: PricingStatus, requestCharge?: SavedRequestCharge | null): SavedPriceAmounts {
-  const unknown = { subtotal_before_picos: null, subtotal_after_picos: null };
-  if (status === "UNRATED" || status === "RATING_FAILED") return unknown;
-  const factor = owner.adjustment_factor_ppm ?? 1_000_000;
-  if (!Number.isSafeInteger(factor) || factor < 0 || factor > 10_000_000) return unknown;
-  let sum = 0n;
-  for (const row of savedUsageRows(owner, requestCharge)) {
-    if (row.price === null) continue;
-    if (!/^(0|[1-9]\d*)$/.test(row.price.amount_picos)) return unknown;
-    sum += BigInt(row.price.amount_picos);
-  }
-  if (status === "NOT_BILLABLE" && sum !== 0n) return unknown;
-  const after = (sum * BigInt(factor) + 500_000n) / 1_000_000n;
-  if (after > 9_223_372_036_854_775_807n) return unknown;
-  return { subtotal_before_picos: sum.toString(), subtotal_after_picos: after.toString() };
 }
 
 export function usageQuantitiesNeedingAttention(owner: SavedOwnerBilling): SavedUsage[] {

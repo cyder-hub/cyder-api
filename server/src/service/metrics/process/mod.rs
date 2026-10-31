@@ -415,9 +415,9 @@ impl ProcessMetrics {
         );
     }
 
-    pub(crate) fn record_terminal_v23(
+    pub(crate) fn record_terminal_v24(
         &self,
-        terminal: &cyder_domain::request_evidence::v23::TerminalRecordV23,
+        terminal: &cyder_domain::request_evidence::v24::TerminalRecordV24,
         diagnostic_events: &[DiagnosticEventV5],
     ) {
         use cyder_domain::request_evidence::v22::{
@@ -425,19 +425,22 @@ impl ProcessMetrics {
         };
         let input = terminal.input();
         let data = &input.data;
-        let no_wallet = data.wallet_settlement_status == W::NotRequired;
+        let no_wallet = !data
+            .accounting_flags
+            .contains(cyder_domain::request_evidence::v24::AccountingFlagsV24::WALLET_REQUIRED)
+            && input.tools.iter().all(|t| {
+                !t.accounting_flags.contains(
+                    cyder_domain::request_evidence::v24::AccountingFlagsV24::WALLET_REQUIRED,
+                )
+            });
         self.record_best_effort(RecordingComponent::Usage, |inner| {
-            record_native_usage_v23(inner, input, no_wallet)
+            record_native_usage_v24(inner, input, no_wallet)
         });
         if input.record.upstream_request_sent_after_ms.is_some() {
             self.record_best_effort(RecordingComponent::Cost, |inner| {
-                let mut wallet = vec![data.wallet_settlement_status];
-                if let Some(tool) = &input.tool {
-                    wallet = vec![
-                        tool.primary_wallet_settlement_status,
-                        tool.tool_wallet_settlement_status,
-                    ];
-                }
+                let wallet = std::iter::once(data.primary_wallet_settlement_status)
+                    .chain(input.tools.iter().map(|t| t.wallet_settlement_status))
+                    .collect::<Vec<_>>();
                 let any_wallet = wallet.iter().any(|s| *s != W::NotRequired);
                 let any_no_wallet = wallet.contains(&W::NotRequired);
                 let billing_mode = match (any_no_wallet, any_wallet) {
@@ -445,7 +448,21 @@ impl ProcessMetrics {
                     (false, true) => "metered",
                     _ => "free",
                 };
-                let rating_status = match data.pricing_status {
+                let statuses = std::iter::once(data.primary_pricing_status)
+                    .chain(input.tools.iter().map(|t| t.pricing_status))
+                    .collect::<Vec<_>>();
+                let status = if statuses.iter().all(|s| *s == P::Rated) {
+                    P::Rated
+                } else if statuses.contains(&P::RatingFailed) {
+                    P::RatingFailed
+                } else if statuses.contains(&P::Rated) || statuses.contains(&P::PartiallyRated) {
+                    P::PartiallyRated
+                } else if statuses.iter().all(|s| *s == P::NotBillable) {
+                    P::NotBillable
+                } else {
+                    P::Unrated
+                };
+                let rating_status = match status {
                     P::Rated => "rated",
                     P::PartiallyRated => "partially_rated",
                     P::Unrated => "unrated",
@@ -461,9 +478,20 @@ impl ProcessMetrics {
                     1,
                     RecordingComponent::Cost,
                 );
-                if let Some((currency, amount)) =
-                    data.pricing_currency_code.zip(data.pricing_amount_picos)
-                {
+                for (currency, amount, pricing_status) in std::iter::once((
+                    data.primary_pricing_currency_code,
+                    data.primary_amount_picos,
+                    data.primary_pricing_status,
+                ))
+                .chain(
+                    input
+                        .tools
+                        .iter()
+                        .map(|t| (t.pricing_currency_code, t.amount_picos, t.pricing_status)),
+                ) {
+                    let Some(currency) = currency else {
+                        continue;
+                    };
                     increment_counter(
                         inner,
                         &inner
@@ -474,7 +502,7 @@ impl ProcessMetrics {
                                     MoneyCurrencyV22::Cny => "CNY",
                                 }
                                 .to_owned(),
-                                amount_kind: if data.pricing_status == P::Rated {
+                                amount_kind: if pricing_status == P::Rated {
                                     "calculated"
                                 } else {
                                     "known_subtotal"
@@ -783,9 +811,9 @@ fn record_usage_fact_for_policy(
     }
 }
 
-fn record_native_usage_v23(
+fn record_native_usage_v24(
     inner: &ProcessMetricsInner,
-    input: &cyder_domain::request_evidence::v23::TerminalRecordInputV23,
+    input: &cyder_domain::request_evidence::v24::TerminalRecordInputV24,
     no_wallet: bool,
 ) {
     use cyder_domain::request_evidence::v22::UsageStatusV22;
@@ -795,7 +823,7 @@ fn record_native_usage_v23(
     } else {
         "billable"
     };
-    let status = input.data.usage_status;
+    let status = input.data.primary_usage_flags.request_status();
     increment_counter(
         inner,
         &inner.usage_facts.get_or_create_owned(&UsageFactLabels {
@@ -814,14 +842,13 @@ fn record_native_usage_v23(
         u64::from(sent),
         RecordingComponent::Usage,
     );
-    for quantity in input.data.billing_json.usage.iter().chain(
-        input
-            .data
-            .billing_json
-            .tool
-            .iter()
-            .flat_map(|t| t.usage.iter()),
-    ) {
+    for quantity in input
+        .data
+        .billing_json
+        .usage
+        .iter()
+        .chain(input.tools.iter().flat_map(|t| t.billing_json.usage.iter()))
+    {
         let meter = match quantity.measure {
             UsageMeasure::Token => "token",
             UsageMeasure::Image => "image",

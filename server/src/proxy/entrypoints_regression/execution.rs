@@ -86,9 +86,9 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
                 Some(fixture.requested_model())
             );
             summaries.push(summary);
-            let page = cyder_database::query_v2::v22::RequestQueryRepositoryV22::list_numbered(
+            let page = cyder_database::query_v2::v24::RequestQueryRepositoryV24::list_numbered(
                 fixture.database(),
-                cyder_database::query_v2::v22::RequestFiltersV22 {
+                cyder_database::query_v2::v24::RequestFiltersV24 {
                     request_id: Some(request_id.clone()),
                     downstream_protocol: Some(protocol.into()),
                     ..Default::default()
@@ -105,46 +105,44 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
                 "{path} must persist {protocol} identity"
             );
             fixture
-                .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+                .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
                 .await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed semantic JSON: {api:?}");
         assert_eq!(
-            summaries[0].data.known_input_tokens,
-            summaries[1].data.known_input_tokens
+            summaries[0].data.primary_input_tokens,
+            summaries[1].data.primary_input_tokens
         );
         assert_eq!(
-            summaries[0].data.known_output_tokens,
-            summaries[1].data.known_output_tokens
+            summaries[0].data.primary_output_tokens,
+            summaries[1].data.primary_output_tokens
         );
         assert_eq!(
-            summaries[0].data.usage_status,
-            summaries[1].data.usage_status
+            summaries[0].data.primary_usage_flags,
+            summaries[1].data.primary_usage_flags
         );
         assert_eq!(
             (
-                summaries[0].data.pricing_currency_code.as_deref(),
-                summaries[0].data.pricing_amount_picos,
-                summaries[0].data.pricing_usd_amount_picos,
-                summaries[0].data.cost_amount_picos,
-                summaries[0].data.cost_usd_amount_picos,
-                summaries[0].data.pricing_status.as_str(),
-                summaries[0].data.cost_status.as_str()
+                summaries[0].data.primary_pricing_currency_code.as_deref(),
+                summaries[0].data.primary_amount_picos,
+                summaries[0].data.primary_usd_amount_picos,
+                &summaries[0].totals.money.cost,
+                summaries[0].data.primary_pricing_status.as_str(),
+                summaries[0].data.primary_cost_status.as_str()
             ),
             (
-                summaries[1].data.pricing_currency_code.as_deref(),
-                summaries[1].data.pricing_amount_picos,
-                summaries[1].data.pricing_usd_amount_picos,
-                summaries[1].data.cost_amount_picos,
-                summaries[1].data.cost_usd_amount_picos,
-                summaries[1].data.pricing_status.as_str(),
-                summaries[1].data.cost_status.as_str()
+                summaries[1].data.primary_pricing_currency_code.as_deref(),
+                summaries[1].data.primary_amount_picos,
+                summaries[1].data.primary_usd_amount_picos,
+                &summaries[1].totals.money.cost,
+                summaries[1].data.primary_pricing_status.as_str(),
+                summaries[1].data.primary_cost_status.as_str()
             )
         );
-        assert_eq!(summaries[0].tool, summaries[1].tool);
+        assert_eq!(summaries[0].tool_count, summaries[1].tool_count);
         assert_eq!(
-            summaries[0].data.wallet_settlement_status,
-            summaries[1].data.wallet_settlement_status
+            summaries[0].data.primary_wallet_settlement_status,
+            summaries[1].data.primary_wallet_settlement_status
         );
         let requests = upstream.requests().await;
         assert_eq!(requests.len(), 2);
@@ -204,7 +202,7 @@ async fn downstream_api_execution_utility_and_image_aliases_keep_operation_and_f
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             bodies.push(json_body(response).await);
             assert_eq!(upstream.requests().await.len(), call + 1);
-            fixture.assert_v23(&request_id, operation, "SUCCESS", true).await;
+            fixture.assert_v24(&request_id, operation, "SUCCESS", true).await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed utility/Image JSON: {operation}");
         let requests = upstream.requests().await;
@@ -248,7 +246,7 @@ async fn downstream_api_execution_multipart_edit_aliases_preserve_attachment_byt
         bodies.push(json_body(response).await);
         assert_eq!(upstream.requests().await.len(), call + 1);
         fixture
-            .assert_v23(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+            .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
             .await;
     }
     assert_eq!(bodies[0], bodies[1]);
@@ -381,13 +379,13 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
         1
     );
     fixture
-        .assert_v23(&first_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v24(&first_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let limited_summary = fixture.request_summary(&limited_id).await;
     assert_eq!(limited_summary.record.request_id, limited_id);
     assert_eq!(limited_summary.record.status, "ERROR");
     assert!(
-        cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
             fixture.database(),
             limited_id.clone()
         )

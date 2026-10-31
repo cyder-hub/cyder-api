@@ -3,8 +3,6 @@
 mod context;
 mod diagnostics;
 pub(crate) mod filter;
-#[cfg(test)]
-mod filter_tests;
 mod options;
 mod rows;
 pub use context::{HistoricalOwnerV22, HistoricalRequestContextV22};

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Current product acceptance: saved 22/23 records and real diagnostic cancellation.
+// Current product acceptance: historical 22/23 sources migrate to native V24 records, with real diagnostic cancellation.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";

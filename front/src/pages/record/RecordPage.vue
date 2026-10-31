@@ -2,7 +2,6 @@
   <div ref="pageElement" class="app-page">
     <div class="app-page-shell" data-record-scroll-root>
       <div class="app-section app-section--fill min-h-full gap-4 sm:gap-6">
-        <PageHeader :title="t('recordPage.title')" />
         <Button v-if="statisticsBacklink" as-child variant="outline" class="self-start" data-statistics-backlink><RouterLink :to="{name:RouteName.UsageStatistics,query:statisticsBacklink}">{{ t('operationsStatistics.backToStatistics') }}</RouterLink></Button>
         <RecordFilters
           :filters="draftFilters"
@@ -12,9 +11,6 @@
           :provider-options="filterOptions.providers"
           :model-options="filterOptions.models"
           :logical-model-options="filterOptions.logicalModels"
-          :user-options="filterOptions.users"
-          :user-search="userSearch"
-          :more-users="userNextOffset !== null"
           :credential-options="filterOptions.credentials"
           @update-filter="updateDraftFilter"
           @select-filter="applyDiscreteFilters"
@@ -22,11 +18,9 @@
           @apply="applyFilters"
           @reset="resetFilters"
           @remove-filter="removeAppliedFilter"
-          @update-user-search="userSearch = $event"
-          @search-users="fetchUserOptions(true)"
-          @more-users="fetchUserOptions(false)"
         >
-          <template #key-filter><OperationsHistoryFilter kind="API_KEY" :scope="recordHistoryScope" :selected="store.filters.api_key_id || undefined" @select="value=>applyDiscreteFilters({api_key_id:value ?? ''})" /></template>
+          <template #user-filter><OperationsHistoryFilter kind="USER" :selected="store.filters.user_id||undefined" :selected-name="historyNames['USER:'+store.filters.user_id]" :block="historyState.USER" @select="(id,name)=>selectHistory('USER','user_id',id,name)" @open="historyOptions.open('USER')" @search="historyOptions.open('USER',$event)" @more="historyOptions.open('USER','',true)" @close="historyOptions.close('USER')" @retry="historyOptions.retry('USER')" /></template>
+          <template #key-filter><OperationsHistoryFilter kind="KEY" :selected="store.filters.api_key_id||undefined" :selected-name="historyNames['KEY:'+store.filters.api_key_id]" :block="historyState.KEY" @select="(id,name)=>selectHistory('KEY','api_key_id',id,name)" @open="historyOptions.open('KEY')" @search="historyOptions.open('KEY',$event)" @more="historyOptions.open('KEY','',true)" @close="historyOptions.close('KEY')" @retry="historyOptions.retry('KEY')" /></template>
         </RecordFilters>
         <RecordTable
           :records="records"
@@ -89,7 +83,6 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
-import PageHeader from "@/components/PageHeader.vue";
 import { Button } from "@/components/ui/button";
 import OperationsHistoryFilter from "@/components/OperationsHistoryFilter.vue";
 import { RouteName } from "@/router/route-names";
@@ -98,10 +91,10 @@ import * as recordService from "@/services/records";
 import * as providerService from "@/services/providers";
 import * as modelService from "@/services/models";
 import * as logicalModelService from "@/services/logicalModels";
-import { getOperationsStatisticsOptions } from "@/services/statistics";
-import { toastController } from "@/services/uiFeedback";
-import { normalizeError } from "@/utils/error";
+import { getStatisticsContext, getOperationsStatisticsOptions } from "@/services/statistics";
 import { downloadManagerArtifact } from "@/services/managerArtifactRuntime";
+import { accountVerificationState, currentAccountGeneration, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
+import { createRecordHistoryOptions } from "./composables/recordHistoryOptions";
 import { useAuthStore } from "@/store/authStore";
 import RecordDetailDrawer from "./components/RecordDetailDrawer.vue";
 import RecordFilters from "./components/RecordFilters.vue";
@@ -120,14 +113,12 @@ import {
   DEFAULT_PAYLOAD_ROUTE_STAGE,
   DEFAULT_RECORD_LIMIT,
   DEFAULT_RECORD_FILTERS,
-  validRecordMoneyFilters,
   buildClosedRecordQuery,
   buildOpenRecordLocation,
   buildPayloadAnalysisQuery,
   buildRecordTabQuery,
   mergeRecordFiltersIntoQuery,
   parseRecordRouteState,
-  buildOperationsHistoryScope,
   recordListRouteMatches,
   type PayloadRouteStage,
   type RecordTab,
@@ -140,7 +131,6 @@ const route = useRoute();
 const retiredFiltersPresent = computed(() => parseRecordRouteState(route.query).retiredFilterKeys.length > 0);
 const router = useRouter();
 const statisticsBacklink=computed(()=>statisticsBacklinkQuery(route.query.statistics_scope));
-const recordHistoryScope=computed(()=>buildOperationsHistoryScope(parseRecordRouteState(route.query).filters));
 const authStore = useAuthStore();
 const listScrollElement = ref<HTMLElement | null>(null);
 const pageElement = ref<HTMLElement | null>(null);
@@ -157,36 +147,21 @@ const filterOptions = reactive({
   providers: [] as FilterOption[],
   models: [] as FilterOption[],
   logicalModels: [] as FilterOption[],
-  users: [] as FilterOption[],
   credentials: [] as FilterOption[],
 });
-const userSearch = ref("");
-const userNextOffset = ref<number | null>(null);
-let userOptionRequest: AbortController | null = null;
-async function fetchUserOptions(reset: boolean) {
-  if (disposed) return;
-  userOptionRequest?.abort();
-  const controller = new AbortController();
-  userOptionRequest = controller;
-  try {
-    const result = await getOperationsStatisticsOptions({
-      ...recordHistoryScope.value,
-      kind:"USER",search:userSearch.value.trim(),page:{offset:reset ? 0 : userNextOffset.value ?? 0,limit:100},
-    },controller.signal);
-    if (controller.signal.aborted) return;
-    const items = result.items.map((user) => ({ value:user.id,label:user.name ?? `#${user.id}` }));
-    filterOptions.users = reset ? items : [...filterOptions.users, ...items];
-    userNextOffset.value=result.offset+result.items.length<result.total ? result.offset+result.items.length : null;
-    const selected = parseRecordRouteState(route.query).filters.user_id;
-    if (selected && !filterOptions.users.some((option) => option.value === String(selected))) {
-      filterOptions.users.unshift({ value: String(selected), label: `#${selected}` });
-    }
-  } catch (cause) {
-    if (!controller.signal.aborted) toastController.error(normalizeError(cause, t("recordPage.filter.usersLoadFailed")).message);
-  } finally {
-    if (userOptionRequest === controller) userOptionRequest = null;
-  }
+const historyRevision=ref(0),historyNames=ref<Record<string,string>>({});
+const verification=ref(accountVerificationState());
+const historyOptions=createRecordHistoryOptions({context:getStatisticsContext,options:getOperationsStatisticsOptions,generation:currentAccountGeneration,
+  blocked:()=>disposed||retiredFiltersPresent.value||verification.value.pending||verification.value.failed||document.visibilityState!=="visible"},()=>historyRevision.value++);
+const historyState=computed(()=>{historyRevision.value;return {USER:{...historyOptions.state.USER},KEY:{...historyOptions.state.KEY}};});
+function selectHistory(kind:"USER"|"KEY",key:"user_id"|"api_key_id",id?:string,name?:string|null) {
+  if(id&&name)historyNames.value={...historyNames.value,[kind+":"+id]:name};
+  void applyDiscreteFilters({[key]:id??""});
 }
+function historyVisibility(){if(document.visibilityState!=="visible")historyOptions.pause();else historyOptions.resume();}
+const stopHistoryScope=onAccountScopeChange(()=>{historyOptions.clear();historyOptions.scope(parseRecordRouteState(route.query).filters);historyNames.value={};});
+const stopHistoryVerification=onAccountVerificationChange(value=>{verification.value=value;if(value.pending||value.failed)historyOptions.pause();else historyOptions.resume();});
+watch(()=>parseRecordRouteState(route.query).filters,value=>historyOptions.scope(value),{immediate:true});
 
 const list = useRecordList(t, recordService);
 const { records, currentPage, pageSize, total, loading, loadingMore, error, loadFirst, loadPage, store } = list;
@@ -212,7 +187,6 @@ const loadFilterOptions = async () => {
     value: String(logical.id),
     label: logical.public_name,
   }));
-  await fetchUserOptions(true);
   if (disposed) return;
   filterOptions.credentials = providerItems.flatMap(({ provider, provider_credentials: credentials }) =>
     credentials.map((credential) => ({
@@ -338,7 +312,6 @@ const replaceListFilters = async () => {
   if (refreshUnchangedQuery) await loadFirst(draftFilters, "", DEFAULT_RECORD_LIMIT);
 };
 const applyFilters = async () => {
-  if (!validRecordMoneyFilters(draftFilters)) { toastController.error(t("recordV22.invalidMoneyRange")); return; }
   advancedFiltersOpen.value = false;
   dirtyInputFilters.clear();
   await replaceListFilters();
@@ -423,7 +396,6 @@ watch(() => route.query, async () => {
   await normalizeRoute();
   if (!disposed) await applyRouteState();
 });
-watch(()=>JSON.stringify(recordHistoryScope.value),()=>{void fetchUserOptions(true);});
 watch(() => payload.metadata.value, (metadata) => { if (metadata) payloadAnalysis.reconcileMetadata(metadata); });
 watch(() => authStore.lifecycle, (lifecycle) => {
   if (lifecycle === "anonymous") {
@@ -441,6 +413,7 @@ watch([selectedRequestId, activeRecordTab, () => detail.record.value?.operation]
 });
 
 onMounted(async () => {
+  document.addEventListener("visibilitychange",historyVisibility);
   listScrollElement.value = pageElement.value?.closest<HTMLElement>("[data-page-scroll-root]") ?? null;
   listScrollElement.value?.addEventListener("scroll", rememberScroll, { passive: true });
   void loadFilterOptions();
@@ -457,7 +430,7 @@ onBeforeUnmount(() => {
   detail.dispose();
   diagnostics.dispose();
   list.cancelPending();
-  userOptionRequest?.abort();
+  document.removeEventListener('visibilitychange',historyVisibility);stopHistoryScope();stopHistoryVerification();historyOptions.clear();
   payload.reset();
   payloadAnalysis.dispose();
   payloadOutput.dispose();

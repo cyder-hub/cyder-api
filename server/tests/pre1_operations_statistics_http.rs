@@ -395,7 +395,7 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
             .filter(|(_, action)| action.as_str() != Some("remove"))
             .map(|(table, _)| table.clone())
             .collect::<std::collections::BTreeSet<_>>(),
-        "the production router uses the complete Current30 inventory"
+        "the production router uses the complete Current31 inventory"
     );
     let original: serde_json::Value = serde_json::from_str(include_str!(
         "../../task/evidence/database-facts-only/baseline/source-inventory.json"
@@ -495,22 +495,26 @@ async fn verify_operations_reads(
         model_name: String,
     }
     let mut conn = diesel::SqliteConnection::establish(db).unwrap();
-    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,r.model_id,r.provider_id,r.request_id,kv.name AS key_name,m.public_name AS model_name FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_version m ON m.id=r.model_version_id JOIN api_key kv ON kv.id=r.api_key_id WHERE d.record_format_version=23 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
+    let roots = diesel::sql_query("SELECT r.api_key_id AS key_id,r.user_id,r.model_id,r.provider_id,r.request_id,kv.name AS key_name,m.public_name AS model_name FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id JOIN model_version m ON m.id=r.model_version_id JOIN api_key kv ON kv.id=r.api_key_id WHERE d.record_format_version=24 ORDER BY r.record_id").load::<Root>(&mut conn).unwrap();
     assert!(
         !roots.is_empty(),
-        "production diagnostic supplied real V22 evidence"
+        "production diagnostic supplied real V24 evidence"
     );
     drop(conn);
     let root = &roots[0];
-    let range = json!({"start_ms":chrono::Utc::now().timestamp_millis()-86_400_000,"end_ms":chrono::Utc::now().timestamp_millis()});
-    let definition = json!({"statistics_epoch":3,"quality_version":2,"histogram_version":1});
+    let anchor = (chrono::Utc::now().timestamp_millis() + 999) / 1000 * 1000;
+    let wait = anchor - chrono::Utc::now().timestamp_millis();
+    if wait > 0 {
+        tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+    }
+    let time = json!({"kind":"PRESET","preset":"LAST_TWENTY_FOUR_HOURS"});
+    let definition = json!({"statistics_epoch":4,"quality_version":2,"histogram_version":1});
     let before = business_snapshot(db);
     for actor in [admin, manager] {
         for path in [
             "/api/admin/system/dashboard",
             "/api/admin/system/overview",
             "/api/admin/system/today_record_stats",
-            "/api/admin/system/usage_stats",
             "/api/admin/provider/runtime/snapshot",
         ] {
             let (status, response, _) =
@@ -521,17 +525,11 @@ async fn verify_operations_reads(
                 response["data"].get("transform_diagnostics").is_none(),
                 "retired global Transform summary must not be projected"
             );
-            if path.ends_with("usage_stats") {
-                for item in response["data"].as_array().unwrap() {
-                    assert!(item["known_quantity_sum"].is_string());
-                }
-            }
         }
     }
     for actor in [Some(user), None] {
         for path in [
             "/api/admin/system/dashboard",
-            "/api/admin/system/usage_stats",
             "/api/admin/provider/runtime/snapshot",
         ] {
             let (status, _, _) = send(router, request(Method::GET, path, actor, None)).await;
@@ -558,18 +556,18 @@ async fn verify_operations_reads(
         .await;
         assert_eq!(status, StatusCode::OK, "{context}");
         assert!(no_store);
-        assert_eq!(context["data"]["operations_definition"], definition);
+        assert_eq!(context["data"]["definition"], definition);
         pages::assert_wire("ContextEnvelope", &context);
         pages::verify(
             router,
             db,
             actor,
-            &range,
+            anchor,
             &definition,
             json!({"user_id":root.user_id.to_string(),"api_key_id":root.key_id.to_string(),"physical_model_id":root.model_id.to_string(),"primary_model_id":root.model_id.to_string(),"provider_id":root.provider_id.to_string(),"source":"FORMAL_DIAGNOSTIC","response_mode":"NON_STREAMING"}),
         ).await;
         for view in ["REQUEST", "COMPONENT"] {
-            let payload = json!({"range":range,"view":view,"grouping":"PHYSICAL","kind":"API_KEY","filters":{"user_id":root.user_id.to_string(),"api_key_id":i64::MAX.to_string(),"physical_model_id":root.model_id.to_string(),"provider_id":root.provider_id.to_string(),"source":"FORMAL_DIAGNOSTIC"},"expected_definition":definition});
+            let payload = json!({"time":time,"as_of_ms":anchor,"view":view,"kind":"KEY","filters":{"user_id":root.user_id.to_string(),"api_key_id":i64::MAX.to_string(),"physical_model_id":root.model_id.to_string(),"provider_id":root.provider_id.to_string(),"source":"FORMAL_DIAGNOSTIC"},"expected_definition":definition});
             let (status, options, no_store) = send(
                 router,
                 request(
@@ -588,7 +586,7 @@ async fn verify_operations_reads(
                 json!([{"id":root.key_id.to_string(),"name":root.key_name}])
             );
             assert_eq!(
-                options["data"]["total"], 1,
+                options["data"]["total"], "1",
                 "selected Key option drops only its own condition"
             );
             let mut primary = payload.clone();
@@ -624,7 +622,7 @@ async fn verify_operations_reads(
             )
             .await;
             assert_eq!(status, StatusCode::OK, "{options}");
-            assert_eq!(options["data"]["total"], 0);
+            assert_eq!(options["data"]["total"], "0");
             let path = format!(
                 "/api/admin/request-records?view={view}&grouping=PHYSICAL&group_kind=PHYSICAL&group_id={}&api_key_id={}&user_id={}&model_id={}&primary_model_id={}&provider_id={}&source=FORMAL_DIAGNOSTIC&response_mode=NON_STREAMING&page=1&page_size=100",
                 root.model_id,
@@ -684,11 +682,11 @@ async fn verify_operations_reads(
             assert_eq!(conflict["definition"], definition);
         }
         for payload in [
-            json!({"range":range,"kind":"API_KEY","filters":{"api_key_id":"01"}}),
-            json!({"range":range,"kind":"API_KEY","filters":{"credential":true}}),
-            json!({"range":range,"kind":"API_KEY","page":{"limit":101}}),
-            json!({"range":range,"kind":"API_KEY","preset":"TODAY"}),
-            json!({"range":range,"kind":"KEY_CONFIG"}),
+            json!({"time":time,"as_of_ms":anchor,"kind":"KEY","filters":{"api_key_id":"01"}}),
+            json!({"time":time,"as_of_ms":anchor,"kind":"KEY","filters":{"credential":true}}),
+            json!({"time":time,"as_of_ms":anchor,"kind":"KEY","page":{"limit":101}}),
+            json!({"time":time,"as_of_ms":anchor,"kind":"KEY","preset":"TODAY"}),
+            json!({"time":time,"as_of_ms":anchor,"kind":"KEY_CONFIG"}),
         ] {
             let (status, body, _) = send(
                 router,
@@ -732,15 +730,22 @@ async fn verify_operations_reads(
                 Method::POST,
                 "/api/admin/statistics/options",
                 Some(actor),
-                Some(json!({"range":range,"kind":"API_KEY","page":{"offset":1000}})),
+                Some(json!({"time":time,"as_of_ms":anchor,"kind":"KEY","page":{"offset":1000}})),
             ),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{page}");
         assert_eq!(page["data"]["items"], json!([]));
-        assert!(page["data"]["total"].as_u64().unwrap() > 0);
+        assert!(
+            page["data"]["total"]
+                .as_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap()
+                > 0
+        );
     }
-    let cached_payload = json!({"range":range,"kind":"API_KEY"});
+    let cached_payload = json!({"time":time,"as_of_ms":anchor,"kind":"KEY"});
     assert_eq!(
         send(
             router,
@@ -760,8 +765,24 @@ async fn verify_operations_reads(
         (None, StatusCode::UNAUTHORIZED),
     ] {
         for (path, payload) in [
-            ("/api/admin/statistics/home", json!({})),
-            ("/api/admin/statistics/usage", json!({"range":range})),
+            ("/api/admin/statistics/today", json!({"as_of_ms":anchor})),
+            ("/api/admin/statistics/lifetime", json!({"as_of_ms":anchor})),
+            (
+                "/api/admin/statistics/current",
+                json!({"time":time,"as_of_ms":anchor}),
+            ),
+            (
+                "/api/admin/statistics/previous",
+                json!({"time":time,"as_of_ms":anchor}),
+            ),
+            (
+                "/api/admin/statistics/models",
+                json!({"time":time,"as_of_ms":anchor}),
+            ),
+            (
+                "/api/admin/statistics/analysis",
+                json!({"time":time,"as_of_ms":anchor}),
+            ),
         ] {
             assert_eq!(
                 send(
@@ -822,6 +843,34 @@ async fn verify_operations_reads(
         .0,
         StatusCode::FORBIDDEN
     );
+    for actor in [None, Some(admin), Some(manager), Some(user)] {
+        for (method, path) in [
+            (Method::POST, "/api/admin/statistics/home"),
+            (Method::POST, "/api/admin/statistics/usage"),
+            (Method::GET, "/api/admin/system/usage_stats"),
+        ] {
+            assert_eq!(
+                send(router, request(method, path, actor, Some(json!({}))))
+                    .await
+                    .0,
+                StatusCode::NOT_FOUND
+            );
+        }
+    }
+    assert_eq!(
+        send(
+            router,
+            request(
+                Method::GET,
+                &format!("/api/admin/user/{}", root.user_id),
+                Some(manager),
+                None
+            )
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
     let after = business_snapshot(db);
     let changes = before
         .iter()
@@ -835,73 +884,41 @@ async fn verify_operations_reads(
 }
 
 #[test]
-fn operations_options_and_drilldown_openapi_are_closed_and_exact() {
+fn native_management_openapi_paths_and_references_are_closed() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../docs/openapi/manager-statistics.openapi.yaml"
     ))
     .unwrap();
-    let schemas = &document["components"]["schemas"];
     pages::assert_references(&document);
+    let paths = document["paths"].as_mapping().unwrap();
+    assert_eq!(paths.len(), 10);
+    for path in ["home", "usage"] {
+        assert!(document["paths"][format!("/api/admin/statistics/{path}")].is_null());
+    }
+    assert!(document["paths"]["/api/admin/system/usage_stats"].is_null());
+    assert_eq!(
+        document["components"]["schemas"]["Definition"]["properties"]["statistics_epoch"]["const"]
+            .as_i64(),
+        Some(4)
+    );
     for name in [
-        "Page",
-        "OperationsPeriod",
-        "OperationsTotals",
-        "OperationsQuality",
-        "OperationsModelRow",
-        "HomeRequest",
-        "UsageRequest",
+        "FactsInput",
+        "HomeInput",
+        "Summary",
+        "ModelsInput",
+        "OptionsInput",
+        "Current",
+        "Previous",
+        "Models",
+        "Analysis",
+        "Overview",
+        "Home",
+        "Options",
     ] {
         assert_eq!(
-            schemas[name]["additionalProperties"].as_bool(),
+            document["components"]["schemas"][name]["additionalProperties"].as_bool(),
             Some(false),
             "{name}"
         );
-    }
-    assert!(document["paths"]["/api/admin/statistics/options"]["post"].is_mapping());
-    let item = &schemas["OperationsOptions"]["properties"]["items"]["items"];
-    assert_eq!(item["additionalProperties"].as_bool(), Some(false));
-    assert_eq!(
-        item["properties"]
-            .as_mapping()
-            .unwrap()
-            .keys()
-            .map(|k| k.as_str().unwrap())
-            .collect::<std::collections::BTreeSet<_>>(),
-        ["id", "name"].into_iter().collect()
-    );
-    assert_eq!(item["properties"]["id"]["type"], "string");
-    let request = &schemas["OperationsOptionsRequest"];
-    assert_eq!(request["additionalProperties"].as_bool(), Some(false));
-    assert_eq!(
-        schemas["OperationsFilters"]["additionalProperties"].as_bool(),
-        Some(false)
-    );
-    assert_eq!(
-        schemas["OperationsDefinitionConflict"]["properties"]["code"]["const"].as_i64(),
-        Some(1260)
-    );
-    assert_eq!(
-        schemas["OperationsDefinition"]["properties"]["statistics_epoch"]["const"].as_i64(),
-        Some(3)
-    );
-    let records: serde_yaml::Value = serde_yaml::from_str(include_str!(
-        "../../docs/openapi/manager-request-record.openapi.yaml"
-    ))
-    .unwrap();
-    let params = records["paths"]["/api/admin/request-records"]["get"]["parameters"]
-        .as_sequence()
-        .unwrap();
-    for name in [
-        "view",
-        "grouping",
-        "group_kind",
-        "group_id",
-        "primary_model_id",
-        "response_mode",
-        "source",
-        "failure_category",
-        "api_key_id",
-    ] {
-        assert!(params.iter().any(|p| p["name"] == name), "{name}");
     }
 }

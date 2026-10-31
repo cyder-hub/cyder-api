@@ -17,8 +17,6 @@ export type RequestedModelVariantFilter = "BASE" | "SUFFIX";
 
 export interface RecordFilters {
   money_metric: RequestMoneyMetric;
-  amount_min: string;
-  amount_max: string;
   has_pricing_adjustment: AllValue | "true" | "false";
   view: AllValue | OperationsView;
   grouping: AllValue | OperationsGrouping;
@@ -52,8 +50,6 @@ export interface RecordFilters {
   received_at_to: string;
   total_duration_ms_min: string;
   total_duration_ms_max: string;
-  known_token_lower_bound_min: string;
-  known_token_lower_bound_max: string;
 
 }
 export interface FilterOption {

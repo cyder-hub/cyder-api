@@ -144,10 +144,10 @@ async fn current_finalizer_persists_v21_user_and_credential_identity_on_a_reject
             .is_err()
     );
     let stored =
-        cyder_database::test_support::phase3_terminal_read::load_terminal(&database, request_id)
+        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
             .await
             .unwrap();
-    assert_eq!(stored.input().data.record_format_version, 23);
+    assert_eq!(stored.input().data.record_format_version, 24);
     assert_eq!(stored.input().record.user_id.get(), user.user.id());
     assert_eq!(stored.input().record.api_key_id.get(), key.id);
     assert_eq!(
@@ -205,7 +205,7 @@ fn diagnostic_context(request_id: &str) -> DiagnosticRequestContext {
 }
 
 async fn seed_diagnostic_identities(database: &TestDatabase) {
-    cyder_database::test_support::phase3_terminal::seed(
+    cyder_database::test_support::v24_terminal::seed(
         database,
         cyder_domain::cost::accounting::AccountingMode::CostOnly,
         false,
@@ -288,7 +288,7 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1, "{flush:?}");
     let stored =
-        cyder_database::test_support::phase3_terminal_read::load_terminal(&database, request_id)
+        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
             .await
             .unwrap();
     use cyder_domain::request_evidence::v23::{RequestSourceV23, TransformStatusV23};
@@ -296,7 +296,7 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
         stored.input().record.request_source,
         RequestSourceV23::AdminDiagnostic
     );
-    assert_eq!(stored.input().data.record_format_version, 23);
+    assert_eq!(stored.input().data.record_format_version, 24);
     assert!(stored.input().record.model_version_id.is_none());
     assert_eq!(
         stored.input().data.request_transform_status,
@@ -333,7 +333,7 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 2);
     let ordinary =
-        cyder_database::test_support::phase3_terminal_read::load_terminal(&database, ordinary_id)
+        cyder_database::test_support::v24_terminal_read::load_terminal(&database, ordinary_id)
             .await
             .unwrap();
     assert_eq!(
@@ -390,12 +390,12 @@ async fn diagnostic_completion_receipt_reports_the_committed_predispatch_termina
     assert_eq!(receipt.cost.amount_picos, None);
 
     let stored =
-        cyder_database::test_support::phase3_terminal_read::load_terminal(&database, request_id)
+        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
             .await
             .unwrap();
-    assert_eq!(stored.input().data.wallet_amount_picos.get(), 0);
+    assert_eq!(stored.input().data.primary_wallet_amount_picos.get(), 0);
     assert_eq!(
-        stored.input().data.wallet_settlement_status,
+        stored.input().data.primary_wallet_settlement_status,
         cyder_domain::request_evidence::v22::WalletSettlementStatusV22::NotRequired
     );
     assert!(writer.close_and_drain().await.completed);
@@ -488,7 +488,7 @@ async fn dropped_or_timed_out_receipt_receiver_does_not_cancel_terminal_persiste
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1, "{flush:?}");
     let stored =
-        cyder_database::test_support::phase3_terminal_read::load_terminal(&database, request_id)
+        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
             .await
             .unwrap();
     assert_eq!(stored.input().record.request_id.as_str(), request_id);
@@ -658,7 +658,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
         },
     )
     .unwrap();
-    cyder_database::test_support::phase3_terminal::seed_with_pricing(
+    cyder_database::test_support::v24_terminal::seed_with_pricing(
         &database,
         AccountingMode::CostOnly,
         false,
@@ -860,13 +860,12 @@ async fn current_dispatch_receipt(fail_usd: bool) {
         }
     } else {
         assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
-        let stored = cyder_database::test_support::phase3_terminal_read::load_terminal(
-            &database, request_id,
-        )
-        .await
-        .unwrap();
-        assert_eq!(stored.input().data.record_format_version, 23);
-        assert_eq!(stored.input().data.cost_amount_picos.unwrap().get(), 175);
+        let stored =
+            cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
+                .await
+                .unwrap();
+        assert_eq!(stored.input().data.record_format_version, 24);
+        assert_eq!(stored.input().data.primary_amount_picos.get(), 175);
         assert_eq!(
             stored
                 .input()

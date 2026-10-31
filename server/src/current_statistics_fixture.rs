@@ -1,22 +1,22 @@
-//! Current30 fixtures use the native calculator and atomic Store.
+//! Current31 fixtures use the native calculator and atomic Store.
 use cyder_database::{
     TestDatabase,
-    terminal_v23::{TerminalRequestInputV23, TerminalStoreV23},
-    test_support::phase3_terminal as fixture,
+    terminal_v24::{TerminalRequestInputV24, TerminalStoreV24},
+    test_support::v24_terminal as fixture,
     user::{UserKeyRepository, UserKeySnapshot},
 };
 use cyder_domain::{
     cost::accounting::AccountingMode,
     enums::*,
-    request_evidence::{v22::*, v23::*},
-    usage::{v2::*, v22::*},
+    request_evidence::{v22::*, v24::*},
+    usage::{v2::*, v24::*},
 };
 
 pub(crate) fn cancelled(
     database: &TestDatabase,
     key: &UserKeySnapshot,
     received_at: i64,
-) -> TerminalRequestInputV23 {
+) -> TerminalRequestInputV24 {
     let record = database.runtime().id_generator().generate_id();
     let template = fixture::input(record, AccountingMode::CostOnly, None);
     let mut g = template.terminal().input().clone();
@@ -48,7 +48,7 @@ pub(crate) fn cancelled(
         "terminal_stage":"PRE_DISPATCH","error_summary":"SECRET_UPSTREAM_FAILURE"
     }))
     .unwrap();
-    fixture::rated_input(g, NormalizedRequestUsageV22::default(), None)
+    fixture::rated_input(g, NormalizedRequestUsageV24::default(), None)
 }
 
 pub(crate) async fn seed(database: &TestDatabase) -> UserKeySnapshot {
@@ -104,14 +104,14 @@ pub(crate) async fn seed(database: &TestDatabase) -> UserKeySnapshot {
     tool.observe_execution();
     tool.observe_terminal();
     observation.add_component(tool).unwrap();
-    let usage = normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+    let usage = normalize_request_usage_v24(&observation.freeze(UsageFactFinality::Final).unwrap())
         .unwrap();
     let mut graph = value.terminal().input().clone();
     graph.artifacts.clear();
     graph.record.received_at = 120000;
     graph.record.persisted_at = 120010;
     graph.data.detail_json.upstream_request_sent_at = Some(120000);
-    TerminalStoreV23::persist(
+    TerminalStoreV24::persist(
         database,
         fixture::rated_input(graph, usage, value.pricing().cloned()),
     )
@@ -129,13 +129,17 @@ pub(crate) async fn seed(database: &TestDatabase) -> UserKeySnapshot {
     graph.record.total_duration_ms = 20;
     graph.data.detail_json.upstream_request_sent_at = Some(119000);
     graph.data.detail_json.terminal_stage = TerminalStageV22::Upstream;
-    TerminalStoreV23::persist(
+    TerminalStoreV24::persist(
         database,
-        fixture::rated_input(graph, value.usage().clone(), value.pricing().cloned()),
+        fixture::rated_input(
+            graph,
+            fixture::token_observations(&value),
+            value.pricing().cloned(),
+        ),
     )
     .await
     .unwrap();
-    TerminalStoreV23::persist(database, cancelled(database, &key, 118000))
+    TerminalStoreV24::persist(database, cancelled(database, &key, 118000))
         .await
         .unwrap();
     key

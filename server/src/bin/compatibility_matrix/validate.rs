@@ -31,7 +31,7 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
     let expected = ProductBoundary {
         administrator_model: "single_administrator_gateway".into(),
         max_business_dispatches: 1,
-        evidence_schema: "V23".into(),
+        evidence_schema: "V24".into(),
         usage_schema: "V2".into(),
         cost_schema: "request_record_data + request_record_tool".into(),
         settlement_schema: "wallet_settlement_status + credit_transaction".into(),
@@ -71,6 +71,9 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "phase3-v23-format".into(),
             "phase3-v23-terminal".into(),
             "phase3-browser-current".into(),
+            "v24-format".into(),
+            "v24-rating".into(),
+            "v24-migration".into(),
         ],
     };
     (boundary == &expected)
@@ -333,8 +336,8 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
         "issue",
     ];
     if usage.schema_version != 2
-        || usage.evidence_schema_version != 23
-        || usage.storage != "request_record_data.billing_json"
+        || usage.evidence_schema_version != 24
+        || usage.storage != "request_record_data.billing_json + request_record_tool.billing_json"
         || usage
             .semantic_dimensions
             .iter()
@@ -361,9 +364,11 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
                 "phase2-v5-pricing".to_string(),
                 "phase3-v23-format".to_string(),
                 "phase3-v23-terminal".to_string(),
+                "v24-format".to_string(),
+                "v24-rating".to_string(),
             ]
     {
-        return Err("usage contract must pin Usage V2 keys, Evidence V23, saved billing JSON, and explicit unknowns".into());
+        return Err("usage contract must pin Usage V2 keys, Evidence V24, saved primary/tool billing JSON, and explicit unknowns".into());
     }
     Ok(())
 }

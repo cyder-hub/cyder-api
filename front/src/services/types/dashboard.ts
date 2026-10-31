@@ -62,19 +62,6 @@ export interface ProviderRuntimeMetric {
   last_request_at: number | null;
   last_error_at: number | null;
 }
-export interface UsageMetric {
-  measure: string;
-  direction: string;
-  modality: string;
-  cache_kind: string;
-  purpose: string;
-  accounting_scope: string;
-  known_quantity_sum: string;
-  known_count: number;
-  unknown_count: number;
-  partial_fact_count: number;
-  non_final_fact_count: number;
-}
 export interface SystemOverviewStats extends DashboardOverviewStats {
   runtime_state_backend: RuntimeStateBackendStatus;
   task_supervision: TaskSupervision;

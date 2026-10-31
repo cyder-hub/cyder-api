@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Built Vue + production process/30-step SQLite + three roles + a loopback mock.
+// Built Vue + production process/31-step SQLite + three roles + a loopback mock.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +11,7 @@ import { hostedToolFixture, assertJointStatistics } from "./fixtures/pre1HostedT
 const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
 const env = await productionConsole({ controlledClock: true });
 const { api, ok } = env;
-const report = { passed: false, browser: env.version, production_router: true, sqlite_steps: 30, viewports: [[1440,1000],[390,844]], checks: [] };
+const report = { passed: false, browser: env.version, production_router: true, sqlite_steps: 31, viewports: [[1440,1000],[390,844]], checks: [] };
 const calls = [], active = new Set();
 let mockFailure = null, testTab = null;
 const upstream = createServer(async (request, response) => {
@@ -88,7 +88,7 @@ try {
   assert.equal((await api("GET", `/api/me/request-records/${records.items[0].request_id}`, undefined, bobAccess)).status, 404);
   report.statistics = await assertJointStatistics(env, actors[2].access, alice.user.id, toolFixture.toolId, 6);
   report.controlled_clock = "child process realtime only; forward advance; monotonic clocks unchanged";
-  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT COUNT(*) FROM __diesel_schema_migrations').fetchone()[0]))"); assert.equal(schema, 30);
+  const schema = database(env.dbPath, "import sqlite3,sys,json;c=sqlite3.connect(sys.argv[1]);print(json.dumps(c.execute('SELECT COUNT(*) FROM __diesel_schema_migrations').fetchone()[0]))"); assert.equal(schema, 31);
   console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("real success/error/cancel/unknown evidence", "actual wallet debit and owned ledger association", "Bob HTTP isolation");
 
   const tab = await env.tab(); testTab = tab;

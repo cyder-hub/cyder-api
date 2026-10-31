@@ -41,7 +41,7 @@ const artifact = (kind = "DOWNSTREAM_REQUEST", overrides = {}) => ({
   ...overrides,
 });
 const metadata = (artifacts) => ({
-  record_format_version: 22,
+  record_format_version: 24,
   request_id: REQUEST_ID,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,

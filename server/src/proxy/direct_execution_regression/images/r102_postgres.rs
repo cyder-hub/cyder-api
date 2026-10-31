@@ -1,6 +1,6 @@
 use super::*;
 
-use cyder_database::query_v2::v22::RequestQueryRepositoryV22;
+use cyder_database::query_v2::v24::RequestQueryRepositoryV24;
 
 fn registered_versions(database: &TestDatabase) -> Vec<String> {
     use diesel::{Connection, PgConnection, QueryableByName, RunQueryDsl, sql_types::Text};
@@ -74,30 +74,30 @@ async fn postgres17_current30_metered_image_dispatch_persists_one_v23_graph_and_
     if status != StatusCode::OK {
         fixture.app_state.flush_request_records().await;
         let request =
-            RequestQueryRepositoryV22::get_detail(fixture.app_state.database(), request_id.clone())
+            RequestQueryRepositoryV24::get_detail(fixture.app_state.database(), request_id.clone())
                 .await
                 .expect("failed PostgreSQL request evidence");
         panic!("unexpected PostgreSQL response {status}: {body}; request={request:?}");
     }
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let request =
-        RequestQueryRepositoryV22::get_detail(fixture.app_state.database(), request_id.clone())
+        RequestQueryRepositoryV24::get_detail(fixture.app_state.database(), request_id.clone())
             .await
             .expect("persisted PostgreSQL request");
     let data = &request.summary.data;
-    assert_eq!(data.record_format_version, 23);
-    assert_eq!(data.wallet_settlement_status, "SETTLED");
-    assert_eq!(data.pricing_status, "RATED");
-    assert_eq!(data.cost_status, "RATED");
-    assert_eq!(data.pricing_currency_code.as_deref(), Some("USD"));
-    assert_eq!(data.pricing_amount_picos, Some(7));
-    assert_eq!(data.cost_amount_picos, Some(7));
-    assert_eq!(data.wallet_amount_picos, 7);
-    assert!(request.billing.tool.is_none());
+    assert_eq!(data.record_format_version, 24);
+    assert_eq!(data.primary_wallet_settlement_status, "SETTLED");
+    assert_eq!(data.primary_pricing_status, "RATED");
+    assert_eq!(data.primary_cost_status, "RATED");
+    assert_eq!(data.primary_pricing_currency_code.as_deref(), Some("USD"));
+    assert_eq!(data.primary_amount_picos, 7);
+    assert_ne!(data.accounting_flags & 1, 0);
+    assert_eq!(data.primary_wallet_amount_picos, 7);
+    assert!(request.tools.is_empty());
     assert_eq!(request.billing.images.len(), 1);
     assert_eq!(request.billing.usage.len(), 1);
     assert_eq!(request.billing.usage[0].measure, UsageMeasure::Image);
@@ -141,11 +141,8 @@ async fn postgres17_current30_metered_image_dispatch_persists_one_v23_graph_and_
             json!({}),
         )
         .await;
-        assert_eq!(page["current"]["totals"]["requests"]["total"], "1");
-        assert_eq!(
-            super::accounting::statistics_money(&page)["known_usd_picos"],
-            "7"
-        );
+        assert_eq!(page["current"]["summary"]["requests"]["total"], "1");
+        assert_eq!(super::accounting::statistics_usd(&page), "7");
     }
     assert_eq!(registered_versions(&fixture.database), versions);
     let after_statistics =

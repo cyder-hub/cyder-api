@@ -1,9 +1,11 @@
-//! Native ordinary summaries plus explicitly selected owner usage. No legacy graph.
+//! V24 ordinary-column interpretation. Parent and tool pages have independent bounds.
 pub(in crate::statistics) mod batch;
 pub(super) mod query;
 use super::{
-    FactSnapshot, PersistenceError, integrity,
-    native::{NativeFactV22, NativeRowV22},
+    FactCell, FactContribution, FactMoneyDelta, FactOwnerIdentity, FactRequest, FactRequestDelta,
+    FactSnapshot, FactUsageDelta, PersistenceError, integrity,
+    native24::{ParentV24, closed},
+    scan::FactReadPlan,
 };
 pub(in crate::statistics) use batch::load_batch;
 use cyder_domain::{
@@ -11,600 +13,734 @@ use cyder_domain::{
     cost::rate_card::CurrencyCode,
     credit::AccountCurrency,
     enums::*,
-    request_evidence::v22::*,
+    request_evidence::v24::*,
     statistics::{
-        KnownQuantity, TokenTotals, operations::*, quality::*,
-        self_statistics::SelfStatisticsWalletObservation, v22::*,
+        TokenTotals,
+        operations::*,
+        quality::*,
+        self_statistics::{SelfStatisticsLabel, SelfStatisticsWalletObservation},
+        v22::{RequestOutputRatesV22, RequestUsageTotalsV22, StatisticsTotalsV22},
+        v24::{RequestUsageAccumulatorV24, UsageTotalsV24},
     },
     usage::{
         v2::{UsageFactCompleteness, UsageFactFinality},
-        v22::{UsageSummaryV22, summarize_billing_usage_v22},
+        v24::OwnerUsageSummaryV24,
     },
 };
-use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
-fn closed<T: DeserializeOwned>(value: &str) -> Result<T, PersistenceError> {
-    serde_json::from_value(serde_json::Value::String(value.to_owned()))
-        .map_err(|_| integrity("invalid closed native statistics dimension"))
+
+#[derive(Default)]
+struct Accumulator {
+    request_usage: RequestUsageAccumulatorV24,
+    owner_usage: UsageTotalsV24,
+    money: FactMoneyDelta,
+    owners: u64,
+    primary: bool,
+    label: Option<SelfStatisticsLabel>,
 }
-fn amount(value: Option<i64>) -> Result<Option<NonnegativeV22>, PersistenceError> {
-    value
-        .map(|n| NonnegativeV22::try_new(n).map_err(integrity))
-        .transpose()
+fn checked_count(target: &mut u64, value: u64) -> Result<(), PersistenceError> {
+    *target = target
+        .checked_add(value)
+        .ok_or_else(|| integrity("V24 count overflow"))?;
+    Ok(())
 }
-fn observation(
-    usd: Option<i64>,
-    status: PricingStatusV22,
-    flags: u8,
+fn saved_money(
+    included: bool,
+    currency: Option<MoneyCurrencyV22>,
+    original: i64,
+    usd: i64,
+    flags: PricingFlagsV24,
     uncertain: bool,
-) -> Result<OperationsMoneyObservation, PersistenceError> {
-    if flags > 3 {
-        return Err(integrity("invalid native pricing flags"));
-    }
-    if status == PricingStatusV22::NotBillable && usd != Some(0) {
-        return Err(integrity(
-            "non-billable native USD summary must be explicit zero",
-        ));
-    }
-    let result = OperationsMoneyObservation {
-        amount: if status == PricingStatusV22::NotBillable {
-            OperationsMoneyAmount::Excluded(OperationsMoneyExclusion::Policy)
-        } else {
-            OperationsMoneyAmount::RecordedUsd { picos: usd, status }
-        },
-        gaps: OperationsMoneyGaps {
-            unpriced: flags & 1 != 0,
-            unknown_usage: flags & 2 != 0,
-            uncertain_settlement: uncertain,
-            ..Default::default()
-        },
-    };
-    result.validate().map_err(integrity)?;
-    Ok(result)
-}
-fn split(
-    total: Option<i64>,
-    tool: Option<i64>,
-    primary_status: PricingStatusV22,
-) -> Result<Option<i64>, PersistenceError> {
-    let primary = match primary_status {
-        PricingStatusV22::NotBillable => Some(0),
-        PricingStatusV22::Unrated | PricingStatusV22::RatingFailed => None,
-        _ => total
-            .map(|n| {
-                n.checked_sub(tool.unwrap_or(0))
-                    .filter(|n| *n >= 0)
-                    .ok_or_else(|| integrity("native USD share exceeds request"))
-            })
-            .transpose()?,
-    };
-    let sum = primary
-        .unwrap_or(0)
-        .checked_add(tool.unwrap_or(0))
-        .ok_or_else(|| integrity("native USD share overflow"))?;
-    if total.is_some_and(|n| n != sum) || total.is_none() && sum != 0 {
-        return Err(integrity("native USD shares do not conserve request total"));
-    }
-    Ok(primary)
-}
-fn wallet_status(status: WalletSettlementStatusV22, whole_request: bool) -> PricingStatusV22 {
-    match status {
-        WalletSettlementStatusV22::NotRequired => PricingStatusV22::NotBillable,
-        WalletSettlementStatusV22::Settled => PricingStatusV22::Rated,
-        WalletSettlementStatusV22::PartiallySettled => PricingStatusV22::PartiallyRated,
-        WalletSettlementStatusV22::Unsettled => {
-            if whole_request {
-                PricingStatusV22::PartiallyRated
-            } else {
-                PricingStatusV22::Unrated
-            }
-        }
-    }
-}
-fn uncertain(status: WalletSettlementStatusV22) -> bool {
-    matches!(
-        status,
-        WalletSettlementStatusV22::PartiallySettled | WalletSettlementStatusV22::Unsettled
-    )
-}
-fn request_money(
-    source: Option<i64>,
-    currency: Option<&str>,
-    observation: &OperationsMoneyObservation,
 ) -> Result<OperationsMoneyTotals, PersistenceError> {
-    let mut result = OperationsMoneyTotals::from_observations([observation]).map_err(integrity)?;
-    if let Some(value) = source {
-        if value < 0 {
-            return Err(integrity("negative native monetary summary"));
-        }
-        if let Some(currency) = currency {
-            result.source_picos.insert(
-                CurrencyCode::parse(currency).map_err(integrity)?,
-                i128::from(value),
-            );
-            result.known_source_components = u64::from(!matches!(
-                observation.amount,
-                OperationsMoneyAmount::Excluded(_)
-            ));
-        } else if value != 0 {
-            return Err(integrity("native source amount has no currency"));
-        }
-    }
-    Ok(result)
-}
-fn owner(
-    model: OperationsFrozenIdentity,
-    provider: OperationsFrozenIdentity,
-    usage: Option<&[UsageV22]>,
-    status: Option<UsageStatusV22>,
-    valuation: OperationsMoneyObservation,
-    cost: OperationsMoneyObservation,
-    wallet_usd: OperationsMoneyObservation,
-) -> Result<OwnerStatisticsV22, PersistenceError> {
-    model.validate().map_err(integrity)?;
-    provider.validate().map_err(integrity)?;
-    let mut summary = None;
-    let mut tokens = TokenTotals::default();
-    let mut quantities = BTreeMap::new();
-    if let Some((usage, status)) = usage.zip(status) {
-        let value = summarize_billing_usage_v22(usage, status).map_err(integrity)?;
-        tokens = billing_token_totals_v22(usage, &value).map_err(integrity)?;
-        summary = Some(RequestUsageTotalsV22::observe(&value).map_err(integrity)?);
-        for q in usage
-            .iter()
-            .filter(|q| q.accounting_role == Some(BillingUsageRoleV22::Chargeable))
-        {
-            quantities
-                .entry(q.dimension())
-                .or_insert_with(KnownQuantity::default)
-                .add(q.quantity.map(|n| n.get() as u64))
-                .map_err(integrity)?;
-        }
-    }
-    Ok(OwnerStatisticsV22 {
-        model,
-        provider,
-        usage: summary,
-        tokens,
-        quantities,
-        valuation,
-        cost,
-        wallet_usd,
-    })
-}
-pub(super) fn assemble(fact: NativeFactV22) -> Result<FactSnapshot, PersistenceError> {
-    let _performance = crate::runtime::observation::DatabaseObservationScope::phase(
-        crate::runtime::observation::DatabaseObservationPhase::SourceAssembly,
-    );
-    #[cfg(any(test, feature = "test-support"))]
-    let _measurement = crate::runtime::measurement::measure_source_assembly();
-    let NativeFactV22 { row, billing } = fact;
-    let NativeRowV22 {
-        summary: s,
-        tool_provider_id,
-        tool_provider_name,
-        ..
-    } = row;
-    let r = &s.record;
-    let d = &s.data;
-    let t = &s.tool;
-    let status: RequestRecordStatus = closed(&r.status)?;
-    let mode: ActualResponseMode = closed(&r.actual_response_mode)?;
-    let operation: RequestOperation = closed(&r.operation)?;
-    let outcome: UpstreamOutcome = closed(&r.upstream_outcome)?;
-    let api_id: Option<ChannelApiId> = r.api_id.as_deref().map(closed).transpose()?;
-    let usage_status: Option<UsageStatusV22> = d.usage_status.as_deref().map(closed).transpose()?;
-    let p_status: PricingStatusV22 = closed(
-        t.primary_pricing_status
-            .as_deref()
-            .unwrap_or(&d.pricing_status),
-    )?;
-    let c_status: PricingStatusV22 =
-        closed(t.primary_cost_status.as_deref().unwrap_or(&d.cost_status))?;
-    let w_status: WalletSettlementStatusV22 = closed(
-        t.primary_wallet_settlement_status
-            .as_deref()
-            .unwrap_or(&d.wallet_settlement_status),
-    )?;
-    let price_status: PricingStatusV22 = closed(&d.pricing_status)?;
-    let cost_status: PricingStatusV22 = closed(&d.cost_status)?;
-    let wallet: WalletSettlementStatusV22 = closed(&d.wallet_settlement_status)?;
-    let p_flags = u8::try_from(d.primary_pricing_issue_flags)
-        .map_err(|_| integrity("native pricing flags"))?;
-    let t_flags = t
-        .tool_pricing_issue_flags
-        .map(u8::try_from)
-        .transpose()
-        .map_err(|_| integrity("native tool pricing flags"))?
-        .unwrap_or(0);
-    if p_flags > 3 || t_flags > 3 {
-        return Err(integrity("invalid native pricing flags"));
-    }
-    let has_tool = t.tool_model_version_id.is_some();
-    let primary_price = if has_tool {
-        split(
-            d.pricing_usd_amount_picos,
-            t.tool_pricing_usd_amount_picos,
-            p_status,
-        )?
-    } else {
-        d.pricing_usd_amount_picos
-    };
-    let primary_cost = if has_tool {
-        split(
-            d.cost_usd_amount_picos,
-            t.tool_cost_usd_amount_picos,
-            c_status,
-        )?
-    } else {
-        d.cost_usd_amount_picos
-    };
-    let primary_wallet = if has_tool {
-        split(
-            d.wallet_usd_amount_picos,
-            t.tool_wallet_usd_amount_picos,
-            wallet_status(w_status, false),
-        )?
-    } else {
-        d.wallet_usd_amount_picos
-    };
-    let primary = if let Some(id) = r.model_id {
-        Some(owner(
-            OperationsFrozenIdentity {
-                id,
-                name: s.display.physical_model_name.clone(),
-            },
-            OperationsFrozenIdentity {
-                id: r
-                    .provider_id
-                    .ok_or_else(|| integrity("primary provider identity missing"))?,
-                name: s.display.provider_name.clone(),
-            },
-            billing.as_ref().map(|b| b.usage.as_slice()),
-            usage_status,
-            observation(
-                primary_price,
-                p_status,
-                if p_status == PricingStatusV22::NotBillable {
-                    0
-                } else {
-                    p_flags
-                },
-                false,
-            )?,
-            observation(
-                primary_cost,
-                c_status,
-                if c_status == PricingStatusV22::NotBillable {
-                    0
-                } else {
-                    p_flags
-                },
-                false,
-            )?,
-            observation(
-                primary_wallet,
-                if has_tool {
-                    wallet_status(w_status, false)
-                } else {
-                    wallet_status(w_status, true)
-                },
-                if w_status == WalletSettlementStatusV22::NotRequired {
-                    0
-                } else {
-                    p_flags
-                },
-                uncertain(w_status),
-            )?,
-        )?)
-    } else {
-        None
-    };
-    let tool_cost_status = t
-        .tool_cost_status
-        .as_deref()
-        .map(closed::<PricingStatusV22>)
-        .transpose()?;
-    let tool_wallet_status = t
-        .tool_wallet_settlement_status
-        .as_deref()
-        .map(closed::<WalletSettlementStatusV22>)
-        .transpose()?;
-    let tool = if has_tool {
-        let ts: PricingStatusV22 = closed(
-            t.tool_pricing_status
-                .as_deref()
-                .ok_or_else(|| integrity("tool price status missing"))?,
-        )?;
-        let cs = tool_cost_status.ok_or_else(|| integrity("tool cost status missing"))?;
-        let ws = tool_wallet_status.ok_or_else(|| integrity("tool wallet status missing"))?;
-        Some(owner(
-            OperationsFrozenIdentity {
-                id: s
-                    .display
-                    .tool_model_id
-                    .ok_or_else(|| integrity("tool model missing"))?,
-                name: s.display.tool_model_name.clone(),
-            },
-            OperationsFrozenIdentity {
-                id: tool_provider_id.ok_or_else(|| integrity("tool provider missing"))?,
-                name: tool_provider_name,
-            },
-            billing
-                .as_ref()
-                .and_then(|b| b.tool.as_ref())
-                .map(|b| b.usage.as_slice()),
-            usage_status,
-            observation(
-                t.tool_pricing_usd_amount_picos,
-                ts,
-                if ts == PricingStatusV22::NotBillable {
-                    0
-                } else {
-                    t_flags
-                },
-                false,
-            )?,
-            observation(
-                t.tool_cost_usd_amount_picos,
-                cs,
-                if cs == PricingStatusV22::NotBillable {
-                    0
-                } else {
-                    t_flags
-                },
-                false,
-            )?,
-            observation(
-                t.tool_wallet_usd_amount_picos,
-                wallet_status(ws, false),
-                if ws == WalletSettlementStatusV22::NotRequired {
-                    0
-                } else {
-                    t_flags
-                },
-                uncertain(ws),
-            )?,
-        )?)
-    } else {
-        None
-    };
-    let summary = UsageSummaryV22 {
-        usage_status,
-        known_token_lower_bound: amount(d.known_token_lower_bound)?,
-        known_input_tokens: amount(d.known_input_tokens)?,
-        known_cache_read_input_tokens: amount(d.known_cache_read_input_tokens)?,
-        known_output_tokens: amount(d.known_output_tokens)?,
-        known_input_images: amount(d.known_input_images)?,
-        known_output_images: amount(d.known_output_images)?,
-        primary_output_tokens: amount(d.primary_output_tokens)?,
-    };
-    let mut totals = StatisticsTotalsV22::empty(OperationsView::Request);
-    totals.requests = OperationsRequestCounts::one(status);
-    totals.owner_count = u64::from(primary.is_some()) + u64::from(tool.is_some());
-    totals.usage = RequestUsageTotalsV22::observe(&summary).map_err(integrity)?;
-    for o in primary.iter().chain(tool.iter()) {
-        totals.tokens.merge(o.tokens).map_err(integrity)?;
-        for (key, value) in &o.quantities {
-            totals
-                .quantities
-                .entry(*key)
-                .or_default()
-                .merge(*value)
-                .map_err(integrity)?;
-        }
-    }
-    // Default totals use the saved request values even when no JSON was selected.
-    totals.tokens.output = totals.usage.output_tokens;
-    totals.tokens.cache_ratio = totals.usage.cache_ratio;
-    let flags = p_flags | t_flags;
-    let cost_flags = (if c_status != PricingStatusV22::NotBillable {
-        p_flags
-    } else {
-        0
-    }) | (if tool_cost_status.is_some_and(|s| s != PricingStatusV22::NotBillable) {
-        t_flags
-    } else {
-        0
-    });
-    let wallet_flags =
-        (if w_status != WalletSettlementStatusV22::NotRequired {
-            p_flags
-        } else {
-            0
-        }) | (if tool_wallet_status.is_some_and(|s| s != WalletSettlementStatusV22::NotRequired) {
-            t_flags
-        } else {
-            0
-        });
-    let valuation = observation(
-        d.pricing_usd_amount_picos,
-        price_status,
-        if price_status == PricingStatusV22::NotBillable {
-            0
-        } else {
-            flags
-        },
-        false,
-    )?;
-    let cost = observation(
-        d.cost_usd_amount_picos,
-        cost_status,
-        if cost_status == PricingStatusV22::NotBillable {
-            0
-        } else {
-            cost_flags
-        },
-        false,
-    )?;
-    let wallet_usd = observation(
-        d.wallet_usd_amount_picos,
-        wallet_status(wallet, true),
-        if wallet == WalletSettlementStatusV22::NotRequired {
-            0
-        } else {
-            wallet_flags
-        },
-        uncertain(wallet),
-    )?;
-    totals.valuation = request_money(
-        d.pricing_amount_picos,
-        d.pricing_currency_code.as_deref(),
-        &valuation,
-    )?;
-    totals.cost = request_money(
-        d.cost_amount_picos,
-        d.pricing_currency_code.as_deref(),
-        &cost,
-    )?;
-    totals.wallet_usd = request_money(
-        Some(d.wallet_amount_picos),
-        d.wallet_currency_code.as_deref(),
-        &wallet_usd,
-    )?;
-    let personal_wallet = if let Some(currency) = s.integrity.account_currency.as_deref() {
-        SelfStatisticsWalletObservation::from_posted_request(
-            wallet,
-            currency.parse::<AccountCurrency>().map_err(integrity)?,
-            d.wallet_amount_picos,
-            s.integrity.debit_amount_picos,
-        )
-        .map_err(integrity)?
-    } else if d.wallet_amount_picos == 0 && wallet == WalletSettlementStatusV22::NotRequired {
-        SelfStatisticsWalletObservation::Unknown
-    } else {
-        return Err(integrity("native wallet owner missing"));
-    };
-    totals.wallet = Some(if wallet == WalletSettlementStatusV22::NotRequired {
-        OperationsWalletTotals {
-            excluded_requests: 1,
+    if !included {
+        return Ok(OperationsMoneyTotals {
+            excluded_components: 1,
             ..Default::default()
-        }
-    } else {
-        OperationsWalletTotals::observe(personal_wallet)
-    });
-    let dispatched = r.upstream_request_sent_after_ms.is_some();
-    let failure = classify_quality_failure(QualityFailureEvidence {
-        status,
-        code: r.error_code.as_deref().map(closed).transpose()?,
-        dispatched: Some(dispatched),
-        upstream_outcome: Some(outcome),
-        upstream_http_status: r
-            .upstream_http_status
-            .map(u16::try_from)
-            .transpose()
-            .map_err(integrity)?,
-        user_known: true,
-        primary_model_known: primary.is_some(),
-    });
-    let dimensions = OperationsDimensions {
-        request_record_id: r.record_id,
-        received_at: r.received_at,
-        user: Some(OperationsFrozenIdentity {
-            id: r.user_id,
-            name: Some(s.display.user_name.clone()),
-        }),
-        api_key: Some(OperationsFrozenIdentity {
-            id: r.api_key_id,
-            name: Some(s.display.api_key_name.clone()),
-        }),
-        logical_model: r.logical_model_id.map(|id| OperationsFrozenIdentity {
-            id,
-            name: s.display.logical_model_name.clone(),
-        }),
-        protocol: closed(&r.downstream_protocol)?,
-        operation,
-        status,
-        response_mode: Some(mode),
-        source: match r.request_source.as_str() {
-            "STANDARD" => OperationsTrafficSource::Traffic,
-            "ADMIN_DIAGNOSTIC" => OperationsTrafficSource::FormalDiagnostic,
-            _ => OperationsTrafficSource::Unknown,
-        },
-        failure_category: failure.map(|f| f.category),
+        });
+    }
+    let gaps = OperationsMoneyGaps {
+        unpriced: flags.contains(PricingFlagsV24::UNPRICED),
+        unknown_usage: flags.contains(PricingFlagsV24::UNKNOWN_USAGE),
+        uncertain_settlement: uncertain,
+        ..Default::default()
     };
-    let timing = QualityTiming {
-        total_duration_ms: Some(u64::try_from(r.total_duration_ms).map_err(integrity)?),
-        upstream_request_sent_after_ms: r
-            .upstream_request_sent_after_ms
-            .map(u64::try_from)
-            .transpose()
+    // These are already saved facts. Status and usage never gate an amount.
+    let mut total = OperationsMoneyTotals {
+        known_usd_picos: i128::from(usd),
+        known_usd_components: u64::from(currency.is_some()),
+        known_source_components: u64::from(currency.is_some()),
+        affected_components: u64::from(gaps.any()),
+        affected_requests: u64::from(gaps.any()),
+        component_gaps: OperationsGapCounts::observe(gaps),
+        request_gaps: OperationsGapCounts::observe(gaps),
+        ..Default::default()
+    };
+    if (original != 0 || usd != 0)
+        && let Some(currency) = currency
+    {
+        total.source_picos.insert(
+            CurrencyCode::parse(match currency {
+                MoneyCurrencyV22::Usd => "USD",
+                MoneyCurrencyV22::Cny => "CNY",
+            })
             .map_err(integrity)?,
-        first_response_body_after_ms: d
-            .first_response_body_after_ms
-            .map(u64::try_from)
-            .transpose()
-            .map_err(integrity)?,
-        first_token_after_ms: d
-            .first_token_after_ms
-            .map(u64::try_from)
-            .transpose()
-            .map_err(integrity)?,
+            i128::from(original),
+        );
     }
-    .validate()
-    .map_err(integrity)?;
-    // Shared histograms interpret timing only; both rates use the saved all-modality N.
-    let mut quality = OperationsQualityTotals::observe(
-        &QualityRequestInput {
-            status,
-            operation,
-            response_mode: Some(mode),
-            dispatched: Some(dispatched),
-            timing,
-            primary: None,
-            primary_finality: None,
-        },
-        QualitySelection {
-            status: Some(status),
-        },
-    )
-    .map_err(integrity)?;
-    let rates = RequestOutputRatesV22::observe(
-        status,
-        mode,
-        d.primary_output_tokens
-            .map(u64::try_from)
-            .transpose()
-            .map_err(integrity)?,
-        timing.total_duration_ms.unwrap(),
-        timing.upstream_request_sent_after_ms,
-        timing.first_token_after_ms,
-    );
-    quality.output_rate = rates.generation;
-    quality.end_to_end_output_rate = rates.end_to_end;
-    let mut usage_quantities = Vec::new();
-    if let Some(billing) = billing {
-        usage_quantities.extend(billing.usage);
-        if let Some(tool) = billing.tool {
-            usage_quantities.extend(tool.usage);
+    Ok(total)
+}
+fn finish_gaps(total: &mut OperationsMoneyTotals) {
+    let c = &mut total.request_gaps;
+    for value in [
+        &mut c.unpriced,
+        &mut c.unknown_usage,
+        &mut c.missing_fx,
+        &mut c.pending_settlement,
+        &mut c.uncertain_settlement,
+        &mut c.pending_projection,
+        &mut c.unclassified_policy,
+    ] {
+        *value = u64::from(*value != 0);
+    }
+    total.affected_requests = u64::from(total.affected_requests != 0);
+}
+impl Accumulator {
+    fn observe(
+        &mut self,
+        usage: OwnerUsageSummaryV24,
+        money: OwnerMoneyV24,
+        pricing_flags: i32,
+        wallet_status: WalletSettlementStatusV22,
+        primary: bool,
+    ) -> Result<(), PersistenceError> {
+        self.request_usage.observe(usage).map_err(integrity)?;
+        self.owner_usage
+            .merge(UsageTotalsV24::observe_owner(usage).map_err(integrity)?)
+            .map_err(integrity)?;
+        self.money.paired.observe(money).map_err(integrity)?;
+        let flags = PricingFlagsV24::try_new(u32::try_from(pricing_flags).map_err(integrity)?)
+            .map_err(integrity)?;
+        self.money
+            .valuation
+            .merge(&saved_money(
+                true,
+                money.pricing_currency,
+                money.amount_picos.get(),
+                money.usd_amount_picos.get(),
+                flags,
+                false,
+            )?)
+            .map_err(integrity)?;
+        self.money
+            .cost
+            .merge(&saved_money(
+                money
+                    .accounting_flags
+                    .contains(AccountingFlagsV24::COST_INCLUDED),
+                money.pricing_currency,
+                money.amount_picos.get(),
+                money.usd_amount_picos.get(),
+                flags,
+                false,
+            )?)
+            .map_err(integrity)?;
+        self.money
+            .wallet_usd
+            .merge(&saved_money(
+                money.wallet_amount_picos.get() > 0,
+                money.wallet_currency,
+                money.wallet_amount_picos.get(),
+                money.usd_amount_picos.get(),
+                flags,
+                matches!(
+                    wallet_status,
+                    WalletSettlementStatusV22::PartiallySettled
+                        | WalletSettlementStatusV22::Unsettled
+                ),
+            )?)
+            .map_err(integrity)?;
+        checked_count(&mut self.owners, 1)?;
+        self.primary |= primary;
+        Ok(())
+    }
+    fn finish(
+        mut self,
+        view: OperationsView,
+        status: RequestRecordStatus,
+        quality: &OperationsQualityTotals,
+        failure: Option<QualityFailureClassification>,
+        wallet: Option<OperationsWalletTotals>,
+    ) -> FactCell {
+        let quantities = if view == OperationsView::Request {
+            self.request_usage.finish()
+        } else {
+            self.owner_usage
+        };
+        let q = quantities.quantities;
+        self.money.wallet = wallet;
+        for total in [
+            &mut self.money.valuation,
+            &mut self.money.cost,
+            &mut self.money.wallet_usd,
+        ] {
+            finish_gaps(total);
+        }
+        FactCell {
+            request: FactRequestDelta {
+                counts: if self.primary {
+                    OperationsRequestCounts::one(status)
+                } else {
+                    Default::default()
+                },
+                quality: if view == OperationsView::Request && self.primary {
+                    quality.clone()
+                } else {
+                    Default::default()
+                },
+                failure: (view == OperationsView::Request && self.primary)
+                    .then_some(failure)
+                    .flatten(),
+            },
+            usage: FactUsageDelta {
+                owner_count: self.owners,
+                tokens: TokenTotals {
+                    uncached_input: q[3],
+                    cache_read_input: q[4],
+                    cache_write_input: q[5],
+                    output: q[2],
+                    cache_ratio: quantities.cache_ratio,
+                },
+                usage: RequestUsageTotalsV22 {
+                    known_token_lower_bound: q[0],
+                    input_tokens: q[1],
+                    output_tokens: q[2],
+                    cache_read_input_tokens: q[4],
+                    input_images: q[6],
+                    output_images: q[7],
+                    cache_ratio: quantities.cache_ratio,
+                },
+                quantities: Default::default(),
+            },
+            money: self.money,
+            label: self.label,
         }
     }
-    Ok(FactSnapshot {
-        request: RequestStatisticsV22 {
-            dimensions,
-            api_id,
-            primary,
-            tool,
-            totals,
-        },
-        quality,
-        failure,
-        invalid_timing: false,
-        personal_wallet,
-        usage_quantities,
-        usage_completeness: usage_status.map(|s| {
-            if s == UsageStatusV22::FinalComplete {
-                UsageFactCompleteness::Complete
-            } else {
-                UsageFactCompleteness::Partial
+}
+fn totals(cell: &FactCell) -> StatisticsTotalsV22 {
+    StatisticsTotalsV22 {
+        requests: cell.request.counts,
+        owner_count: cell.usage.owner_count,
+        usage: cell.usage.usage,
+        tokens: cell.usage.tokens,
+        quantities: cell.usage.quantities.clone(),
+        valuation: cell.money.valuation.clone(),
+        cost: cell.money.cost.clone(),
+        wallet_usd: cell.money.wallet_usd.clone(),
+        wallet: cell.money.wallet.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_amounts_ignore_usage_and_terminal_status_and_keep_wallet_owner_sets_paired() {
+        let n = |v| NonnegativeV22::try_new(v).unwrap();
+        for status in [RequestRecordStatus::Error, RequestRecordStatus::Cancelled] {
+            let mut acc = Accumulator::default();
+            for (index, (currency, p, w, u, flags)) in [
+                (Some(MoneyCurrencyV22::Usd), 1, 0, 1, 3),
+                (Some(MoneyCurrencyV22::Cny), 2, 1, 1, 6),
+                (Some(MoneyCurrencyV22::Cny), 1, 1, 0, 7),
+                (None, 0, 0, 0, 0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                acc.observe(
+                    OwnerUsageSummaryV24::default(),
+                    OwnerMoneyV24 {
+                        pricing_currency: currency,
+                        wallet_currency: Some(MoneyCurrencyV22::Usd),
+                        amount_picos: n(p),
+                        wallet_amount_picos: n(w),
+                        usd_amount_picos: n(u),
+                        accounting_flags: AccountingFlagsV24::try_new(flags).unwrap(),
+                    },
+                    if index == 3 { 0 } else { 3 },
+                    if w > 0 {
+                        WalletSettlementStatusV22::PartiallySettled
+                    } else if flags & 2 != 0 {
+                        WalletSettlementStatusV22::Unsettled
+                    } else {
+                        WalletSettlementStatusV22::NotRequired
+                    },
+                    index == 0,
+                )
+                .unwrap();
             }
-        }),
-        usage_finality: usage_status.map(|s| {
-            if s == UsageStatusV22::NonFinal {
-                UsageFactFinality::NonFinal
-            } else {
-                UsageFactFinality::Final
+            let cell = acc.finish(
+                OperationsView::Request,
+                status,
+                &Default::default(),
+                None,
+                None,
+            );
+            assert_eq!(cell.request.counts.total().unwrap(), 1);
+            assert_eq!(cell.usage.usage.output_tokens.known_sum, 0);
+            assert_eq!(cell.money.valuation.known_usd_picos, 2);
+            assert_eq!(cell.money.cost.known_usd_picos, 1);
+            assert_eq!(cell.money.wallet_usd.known_usd_picos, 1);
+            let paired = &cell.money.paired;
+            assert_eq!(
+                (
+                    paired.pricing[&MoneyCurrencyV22::Cny].original_picos,
+                    paired.pricing[&MoneyCurrencyV22::Cny].usd_picos
+                ),
+                (3, 1)
+            );
+            assert_eq!(
+                (
+                    paired.cost[&MoneyCurrencyV22::Cny].original_picos,
+                    paired.cost[&MoneyCurrencyV22::Cny].usd_picos
+                ),
+                (1, 0)
+            );
+            assert_eq!(
+                (
+                    paired.wallet[&MoneyCurrencyV22::Usd].original_picos,
+                    paired.wallet[&MoneyCurrencyV22::Usd].usd_picos
+                ),
+                (2, 1)
+            );
+            assert_eq!(paired.wallet.len(), 1);
+            assert_eq!(cell.money.valuation.request_gaps.unknown_usage, 1);
+            assert_eq!(cell.money.valuation.request_gaps.unpriced, 1);
+        }
+    }
+}
+
+/// At most one request accumulator plus the explicitly selected page of groups.
+/// Tool rows are consumed and released inside their own 512-row keyset pages.
+pub(super) struct RequestAccumulator {
+    parent: ParentV24,
+    whole: Accumulator,
+    selected: Accumulator,
+    groups: BTreeMap<OperationsGroup, Accumulator>,
+    wallet_amount: i64,
+    wallet_required: bool,
+    wallet_statuses: [bool; 4],
+}
+impl RequestAccumulator {
+    pub fn new(parent: ParentV24, plan: &FactReadPlan) -> Result<Self, PersistenceError> {
+        let mut value = Self {
+            parent,
+            whole: Default::default(),
+            selected: Default::default(),
+            groups: Default::default(),
+            wallet_amount: 0,
+            wallet_required: false,
+            wallet_statuses: [false; 4],
+        };
+        let owner = value.parent.record.model_id.map(|id| FactOwnerIdentity {
+            model: OperationsFrozenIdentity {
+                id,
+                name: value.parent.display.physical_model_name.clone(),
+            },
+            provider: OperationsFrozenIdentity {
+                id: value
+                    .parent
+                    .record
+                    .provider_id
+                    .expect("validated model/provider"),
+                name: value.parent.display.provider_name.clone(),
+            },
+        });
+        value.observe(
+            plan,
+            value.parent.data.usage()?,
+            value.parent.data.money()?,
+            value.parent.data.pricing_flags,
+            closed(&value.parent.data.primary_wallet_settlement_status)?,
+            true,
+            owner.as_ref(),
+        )?;
+        Ok(value)
+    }
+    fn matches(&self, plan: &FactReadPlan, owner: Option<&FactOwnerIdentity>) -> bool {
+        let f = plan.selection.filters;
+        f.physical_model_id
+            .is_none_or(|id| owner.is_some_and(|o| o.model.id == id))
+            && plan.group.is_none_or(|group| match group {
+                OperationsGroup::Physical(id) => owner.is_some_and(|o| o.model.id == id),
+                OperationsGroup::Unknown => {
+                    owner.is_none()
+                        && (plan.selection.grouping == OperationsGrouping::Physical
+                            || self.parent.record.logical_model_id.is_none())
+                }
+                OperationsGroup::PhysicalDirect => {
+                    owner.is_some() && self.parent.record.logical_model_id.is_none()
+                }
+                OperationsGroup::Logical(id) => self.parent.record.logical_model_id == Some(id),
+            })
+            && plan
+                .groups
+                .as_ref()
+                .is_none_or(|groups| groups.contains(&self.group(plan, owner).0))
+            && f.provider_id.is_none_or(|id| {
+                owner
+                    .map(|o| o.provider.id)
+                    .or(self.parent.record.provider_id)
+                    == Some(id)
+            })
+    }
+    fn group(
+        &self,
+        plan: &FactReadPlan,
+        owner: Option<&FactOwnerIdentity>,
+    ) -> (OperationsGroup, Option<SelfStatisticsLabel>) {
+        let label = |name: Option<String>| {
+            name.map(|name| SelfStatisticsLabel {
+                name,
+                received_at: self.parent.record.received_at,
+                request_record_id: self.parent.record.record_id,
+            })
+        };
+        match plan.selection.grouping {
+            OperationsGrouping::Physical => owner
+                .map(|o| {
+                    (
+                        OperationsGroup::Physical(o.model.id),
+                        label(o.model.name.clone()),
+                    )
+                })
+                .unwrap_or((OperationsGroup::Unknown, None)),
+            OperationsGrouping::Logical => self
+                .parent
+                .record
+                .logical_model_id
+                .map(|id| {
+                    (
+                        OperationsGroup::Logical(id),
+                        label(self.parent.display.logical_model_name.clone()),
+                    )
+                })
+                .unwrap_or((
+                    if owner.is_some() {
+                        OperationsGroup::PhysicalDirect
+                    } else {
+                        OperationsGroup::Unknown
+                    },
+                    None,
+                )),
+        }
+    }
+    fn observe(
+        &mut self,
+        plan: &FactReadPlan,
+        usage: OwnerUsageSummaryV24,
+        money: OwnerMoneyV24,
+        pricing_flags: i32,
+        status: WalletSettlementStatusV22,
+        primary: bool,
+        owner: Option<&FactOwnerIdentity>,
+    ) -> Result<(), PersistenceError> {
+        self.whole
+            .observe(usage, money, pricing_flags, status, primary)?;
+        self.wallet_amount = self
+            .wallet_amount
+            .checked_add(money.wallet_amount_picos.get())
+            .ok_or_else(|| integrity("request wallet sum overflow"))?;
+        self.wallet_required |= money
+            .accounting_flags
+            .contains(AccountingFlagsV24::WALLET_REQUIRED);
+        self.wallet_statuses[match status {
+            WalletSettlementStatusV22::NotRequired => 0,
+            WalletSettlementStatusV22::Settled => 1,
+            WalletSettlementStatusV22::PartiallySettled => 2,
+            WalletSettlementStatusV22::Unsettled => 3,
+        }] = true;
+        if plan.selection.view == OperationsView::Request {
+            return Ok(());
+        }
+        if !self.matches(plan, owner) {
+            return Ok(());
+        }
+        self.selected
+            .observe(usage, money, pricing_flags, status, primary)?;
+        let (group, label) = self.group(plan, owner);
+        let projected = plan.projection_groups.as_ref().or(plan.groups.as_ref());
+        if plan.group.is_some_and(|g| g != group)
+            || projected.is_none_or(|groups| !groups.contains(&group))
+        {
+            return Ok(());
+        }
+        let target = self.groups.entry(group).or_default();
+        target.label = label;
+        target.observe(usage, money, pricing_flags, status, primary)
+    }
+    pub fn tool(
+        &mut self,
+        plan: &FactReadPlan,
+        tool: crate::query_v2::v24::RequestToolSummaryV24,
+    ) -> Result<(), PersistenceError> {
+        let kind: ToolKindV24 = closed(&tool.tool_kind)?;
+        closed::<PricingStatusV22>(&tool.pricing_status)?;
+        closed::<PricingStatusV22>(&tool.cost_status)?;
+        if kind != ToolKindV24::Search && tool.model_id.is_none()
+            || tool.model_id.is_some() && tool.provider_id != self.parent.record.provider_id
+        {
+            return Err(integrity("tool saved model/provider association"));
+        }
+        let owner = tool.model_id.map(|id| FactOwnerIdentity {
+            model: OperationsFrozenIdentity {
+                id,
+                name: tool.model_name.clone(),
+            },
+            provider: OperationsFrozenIdentity {
+                id: tool
+                    .provider_id
+                    .unwrap_or(self.parent.record.provider_id.unwrap_or(0)),
+                name: tool.provider_name.clone(),
+            },
+        });
+        self.observe(
+            plan,
+            tool.usage()?,
+            tool.money(self.parent.data.money()?.wallet_currency)?,
+            tool.pricing_flags,
+            closed(&tool.wallet_settlement_status)?,
+            false,
+            owner.as_ref(),
+        )
+    }
+    pub fn finish(self, plan: &FactReadPlan) -> Result<FactSnapshot, PersistenceError> {
+        #[cfg(any(test, feature = "test-support"))]
+        let _assembly = crate::runtime::measurement::measure_source_assembly();
+        let wallet_status = self.parent.verify_wallet(
+            self.wallet_amount,
+            self.wallet_required,
+            self.wallet_statuses,
+        )?;
+        let r = &self.parent.record;
+        let d = &self.parent.data;
+        let status: RequestRecordStatus = closed(&r.status)?;
+        let mode: ActualResponseMode = closed(&r.actual_response_mode)?;
+        let operation = closed(&r.operation)?;
+        let outcome = closed(&r.upstream_outcome)?;
+        let dispatched = r.upstream_request_sent_after_ms.is_some();
+        let primary = r.model_id.map(|id| FactOwnerIdentity {
+            model: OperationsFrozenIdentity {
+                id,
+                name: self.parent.display.physical_model_name.clone(),
+            },
+            provider: OperationsFrozenIdentity {
+                id: r.provider_id.expect("validated primary provider"),
+                name: self.parent.display.provider_name.clone(),
+            },
+        });
+        let failure = classify_quality_failure(QualityFailureEvidence {
+            status,
+            code: r.error_code.as_deref().map(closed).transpose()?,
+            dispatched: Some(dispatched),
+            upstream_outcome: Some(outcome),
+            upstream_http_status: r
+                .upstream_http_status
+                .map(u16::try_from)
+                .transpose()
+                .map_err(integrity)?,
+            user_known: true,
+            primary_model_known: primary.is_some(),
+        });
+        let dimensions = OperationsDimensions {
+            request_record_id: r.record_id,
+            received_at: r.received_at,
+            user: Some(OperationsFrozenIdentity {
+                id: r.user_id,
+                name: Some(self.parent.display.user_name.clone()),
+            }),
+            api_key: Some(OperationsFrozenIdentity {
+                id: r.api_key_id,
+                name: Some(self.parent.display.api_key_name.clone()),
+            }),
+            logical_model: r.logical_model_id.map(|id| OperationsFrozenIdentity {
+                id,
+                name: self.parent.display.logical_model_name.clone(),
+            }),
+            protocol: closed(&r.downstream_protocol)?,
+            operation,
+            status,
+            response_mode: Some(mode),
+            source: match r.request_source.as_str() {
+                "STANDARD" => OperationsTrafficSource::Traffic,
+                "ADMIN_DIAGNOSTIC" => OperationsTrafficSource::FormalDiagnostic,
+                _ => OperationsTrafficSource::Unknown,
+            },
+            failure_category: failure.map(|f| f.category),
+        };
+        let timing = QualityTiming {
+            total_duration_ms: Some(u64::try_from(r.total_duration_ms).map_err(integrity)?),
+            upstream_request_sent_after_ms: r
+                .upstream_request_sent_after_ms
+                .map(u64::try_from)
+                .transpose()
+                .map_err(integrity)?,
+            first_response_body_after_ms: d
+                .first_response_body_after_ms
+                .map(u64::try_from)
+                .transpose()
+                .map_err(integrity)?,
+            first_token_after_ms: d
+                .first_token_after_ms
+                .map(u64::try_from)
+                .transpose()
+                .map_err(integrity)?,
+        }
+        .validate()
+        .map_err(integrity)?;
+        let mut quality = if plan.quality && status == RequestRecordStatus::Success {
+            OperationsQualityTotals::observe(
+                &QualityRequestInput {
+                    status,
+                    operation,
+                    response_mode: Some(mode),
+                    dispatched: Some(dispatched),
+                    timing,
+                    primary: None,
+                    primary_finality: None,
+                },
+                QualitySelection {
+                    status: Some(RequestRecordStatus::Success),
+                },
+            )
+            .map_err(integrity)?
+        } else {
+            OperationsQualityTotals::default()
+        };
+        let primary_usage = d.usage()?;
+        let rates = if plan.quality {
+            RequestOutputRatesV22::observe(
+                status,
+                mode,
+                primary_usage
+                    .flags
+                    .contains(UsageFlagsV24::SPEED_OUTPUT_COMPLETE)
+                    .then(|| {
+                        primary_usage.known(cyder_domain::usage::v24::UsageQuantityV24::Output)
+                    })
+                    .flatten(),
+                timing.total_duration_ms.unwrap(),
+                timing.upstream_request_sent_after_ms,
+                timing.first_token_after_ms,
+            )
+        } else {
+            RequestOutputRatesV22::default()
+        };
+        quality.output_rate = rates.generation;
+        quality.end_to_end_output_rate = rates.end_to_end;
+        let personal_wallet = self
+            .parent
+            .integrity
+            .account_currency
+            .as_deref()
+            .map(|c| {
+                SelfStatisticsWalletObservation::from_posted_request(
+                    wallet_status,
+                    c.parse::<AccountCurrency>().map_err(integrity)?,
+                    self.wallet_amount,
+                    self.parent.integrity.debit_amount_picos,
+                )
+                .map_err(integrity)
+            })
+            .transpose()?
+            .unwrap_or(SelfStatisticsWalletObservation::Unknown);
+        let wallet = Some(if !self.wallet_required {
+            OperationsWalletTotals {
+                excluded_requests: 1,
+                ..Default::default()
             }
-        }),
-    })
+        } else {
+            OperationsWalletTotals::observe(personal_wallet)
+        });
+        let request_group = self.group(plan, primary.as_ref());
+        let whole = self.whole.finish(
+            OperationsView::Request,
+            status,
+            &quality,
+            failure,
+            wallet.clone(),
+        );
+        let projected = if plan.selection.view == OperationsView::Request {
+            let (group, label) = request_group;
+            let mut cell = whole.clone();
+            cell.label = label;
+            FactContribution {
+                total: whole.clone(),
+                groups: BTreeMap::from([(group, cell)]),
+            }
+        } else {
+            FactContribution {
+                total: self.selected.finish(
+                    OperationsView::Component,
+                    status,
+                    &quality,
+                    failure,
+                    None,
+                ),
+                groups: self
+                    .groups
+                    .into_iter()
+                    .map(|(group, accumulator)| {
+                        (
+                            group,
+                            accumulator.finish(
+                                OperationsView::Component,
+                                status,
+                                &quality,
+                                failure,
+                                None,
+                            ),
+                        )
+                    })
+                    .collect(),
+            }
+        };
+        let usage_status = primary_usage.flags.request_status();
+        Ok(FactSnapshot {
+            request: FactRequest {
+                dimensions,
+                provider: r.provider_id.map(|id| OperationsFrozenIdentity {
+                    id,
+                    name: self.parent.display.provider_name.clone(),
+                }),
+                api_id: r
+                    .api_id
+                    .as_deref()
+                    .map(closed::<ChannelApiId>)
+                    .transpose()?,
+                primary,
+                totals: totals(&whole),
+            },
+            selection: plan.selection,
+            projected,
+            quality,
+            failure,
+            invalid_timing: false,
+            personal_wallet,
+            usage_completeness: usage_status.map(|s| {
+                if s == UsageStatusV22::FinalComplete {
+                    UsageFactCompleteness::Complete
+                } else {
+                    UsageFactCompleteness::Partial
+                }
+            }),
+            usage_finality: usage_status.map(|s| {
+                if s == UsageStatusV22::NonFinal {
+                    UsageFactFinality::NonFinal
+                } else {
+                    UsageFactFinality::Final
+                }
+            }),
+        })
+    }
 }

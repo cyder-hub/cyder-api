@@ -33,7 +33,7 @@ const upstream = createServer(async (request, response) => {
 });
 await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
 const facts = () => database(app.dbPath, String.raw`import sqlite3,json,sys
-c=sqlite3.connect(sys.argv[1]);pid=int(sys.argv[2]);uid=int(sys.argv[3]);q='SELECT r.request_id,r.request_source,r.status,d.request_transform_status,d.response_transform_status,CAST(d.wallet_amount_picos AS TEXT),d.record_format_version FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id=? ORDER BY r.record_id';rows=c.execute(q,(pid,)).fetchall();debits=c.execute('SELECT r.request_id,CAST(c.amount_picos AS TEXT) FROM credit_transaction c JOIN request_record r ON r.record_id=c.request_record_id WHERE c.user_id=? AND c.kind=\'COST_DEBIT\' ORDER BY c.id',(uid,)).fetchall();print(json.dumps({'rows':rows,'debits':debits,'wallet':str(c.execute('SELECT available_amount_picos FROM credit_account WHERE user_id=?',(uid,)).fetchone()[0])}));c.close()`, [String(pid), String(owner)]);
+c=sqlite3.connect(sys.argv[1]);pid=int(sys.argv[2]);uid=int(sys.argv[3]);q='SELECT r.request_id,r.request_source,r.status,d.request_transform_status,d.response_transform_status,CAST(d.primary_wallet_amount_picos AS TEXT),d.record_format_version FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.provider_id=? ORDER BY r.record_id';rows=c.execute(q,(pid,)).fetchall();debits=c.execute('SELECT r.request_id,CAST(c.amount_picos AS TEXT) FROM credit_transaction c JOIN request_record r ON r.record_id=c.request_record_id WHERE c.user_id=? AND c.kind=\'COST_DEBIT\' ORDER BY c.id',(uid,)).fetchall();print(json.dumps({'rows':rows,'debits':debits,'wallet':str(c.execute('SELECT available_amount_picos FROM credit_account WHERE user_id=?',(uid,)).fetchone()[0])}));c.close()`, [String(pid), String(owner)]);
 try {
   const login = async role => app.ok(await app.api("POST", "/api/auth/login/password", { username: actors[role].username, password: actors[role].password }), `${role} login`);
   access = (await login("admin")).access_token; owner = actors.user.user_id;
@@ -62,9 +62,9 @@ try {
   await page.wait("document.querySelectorAll('[data-diagnostic-status=success]').length>=5", "five real persisted successes");
   await wait(() => facts().rows.length === 5 && active.size === 0, "five actual Store commits");
   const completed = facts(); assert.equal(calls.length, 5);
-  assert.ok(completed.rows.every(row => row[1] === "ADMIN_DIAGNOSTIC" && row[2] === "SUCCESS" && row[3] === "PASSTHROUGH" && row[4] === "PASSTHROUGH" && row[5] === "3000000000" && row[6] === 23));
+  assert.ok(completed.rows.every(row => row[1] === "ADMIN_DIAGNOSTIC" && row[2] === "SUCCESS" && row[3] === "PASSTHROUGH" && row[4] === "PASSTHROUGH" && row[5] === "3000000000" && row[6] === 24));
   assert.equal(opening - BigInt(completed.wallet), 15_000_000_000n);
-  report.checks.push("real preview/PREPARE, five UI dispatches and native V23 source/two states, exact five charges and wallet delta; preview closes without cancelling execution");
+  report.checks.push("real preview/PREPARE, five UI dispatches and native V24 source/two states, exact five charges and wallet delta; preview closes without cancelling execution");
   const ordinary = await fetch(app.base + "/ai/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key.api_key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: "phase3-diagnostics/diagnostic-1", messages: [{ role: "user", content: "ordinary same selected Key" }] }) });
   assert.equal(ordinary.status, 200); await ordinary.json(); await wait(() => facts().rows.length === 6, "ordinary same-Key commit");
   assert.equal(facts().rows.filter(row => row[1] === "STANDARD").length, 1);

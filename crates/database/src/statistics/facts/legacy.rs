@@ -1,5 +1,5 @@
 //! Preserved management interfaces backed only by retained facts.
-use super::{FactReadPlan, FactSnapshot, PersistenceError, StatisticsFacts, integrity};
+use super::PersistenceError;
 use crate::{
     query_v2::{ProviderRuntimeV2, RequestStatV2},
     runtime::{
@@ -7,18 +7,12 @@ use crate::{
     },
     statistics::StatisticsRepository,
 };
-use cyder_domain::{
-    request_evidence::v22::UsageDimensionV22,
-    statistics::{StatisticsRange, operations::*},
-    usage::v2::{UsageFactCompleteness, UsageFactFinality},
-};
 use diesel::{
     QueryableByName,
     sql_types::{BigInt, Nullable},
 };
 use diesel_async::AsyncConnection;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, QueryableByName, Serialize)]
 pub struct FactManagementOverview {
@@ -98,18 +92,6 @@ pub fn validate_management_range(from: i64, to: i64) -> Result<(), PersistenceEr
     if from < 0 || to < from {
         return Err(PersistenceError::ParamInvalid(Some(
             "invalid management fact range".into(),
-        )));
-    }
-    Ok(())
-}
-pub fn validate_management_usage_range(from: i64, to: i64) -> Result<(), PersistenceError> {
-    validate_management_range(from, to)?;
-    if from == to
-        || (from > 0
-            && to - from > cyder_domain::statistics::MAX_STATISTICS_RANGE_DAYS * 86_400_000)
-    {
-        return Err(PersistenceError::ParamInvalid(Some(
-            "invalid usage metric range".into(),
         )));
     }
     Ok(())
@@ -247,138 +229,5 @@ impl StatisticsRepository {
                 })
             })
             .await
-    }
-}
-
-/// Exact decimal text replaces a SQL integer SUM; count columns retain their
-/// existing meaning, including quantities with non-chargeable roles.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct FactUsageMetric {
-    pub measure: String,
-    pub direction: String,
-    pub modality: String,
-    pub cache_kind: String,
-    pub purpose: String,
-    pub known_quantity_sum: String,
-    pub known_count: u64,
-    pub unknown_count: u64,
-    pub partial_fact_count: u64,
-    pub non_final_fact_count: u64,
-}
-#[derive(Default)]
-struct UsageTotal {
-    sum: u128,
-    known: u64,
-    unknown: u64,
-    partial: u64,
-    non_final: u64,
-}
-fn add(target: &mut u64, value: u64) -> Result<(), PersistenceError> {
-    *target = target
-        .checked_add(value)
-        .ok_or_else(|| integrity("legacy usage count overflow"))?;
-    Ok(())
-}
-fn fold_usage(
-    totals: &mut BTreeMap<UsageDimensionV22, UsageTotal>,
-    source: FactSnapshot,
-) -> Result<(), PersistenceError> {
-    // Closed key enums contain at most 2*3*3*5*6*2=1080 combinations;
-    // validate() reduces that set further. No identities enter this map.
-    let mut seen = BTreeSet::new();
-    for quantity in &source.usage_quantities {
-        let key = quantity.dimension();
-        let total = totals.entry(key).or_default();
-        if let Some(value) = quantity.quantity {
-            total.sum = total
-                .sum
-                .checked_add(value.get() as u128)
-                .ok_or_else(|| integrity("native usage sum overflow"))?;
-            add(&mut total.known, 1)?;
-        } else {
-            add(&mut total.unknown, 1)?;
-        }
-        if seen.insert(key) {
-            add(
-                &mut total.partial,
-                u64::from(source.usage_completeness == Some(UsageFactCompleteness::Partial)),
-            )?;
-            add(
-                &mut total.non_final,
-                u64::from(source.usage_finality == Some(UsageFactFinality::NonFinal)),
-            )?;
-        }
-    }
-    Ok(())
-}
-fn wire(value: impl Serialize) -> Result<String, PersistenceError> {
-    serde_json::to_value(value)
-        .map_err(integrity)?
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| integrity("invalid legacy usage dimension"))
-}
-impl StatisticsRepository {
-    pub async fn management_facts_usage(
-        database: &DatabaseRuntime,
-        from: i64,
-        to: i64,
-    ) -> Result<Vec<FactUsageMetric>, PersistenceError> {
-        validate_management_usage_range(from, to)?;
-        let selection = OperationsSelection {
-            view: OperationsView::Request,
-            grouping: OperationsGrouping::Physical,
-            money_metric: OperationsMoneyMetric::Valuation,
-            filters: OperationsFilters::default(),
-        };
-        // The preserved legacy endpoint explicitly supports an all-history
-        // query from epoch zero; regular bounded range plans stay unchanged.
-        let plan = if from == 0 {
-            FactReadPlan::lifetime_until(selection, to)?
-        } else {
-            FactReadPlan::ranges(
-                selection,
-                vec![StatisticsRange {
-                    start_ms: from,
-                    end_ms: to,
-                }],
-            )?
-        };
-        let mut items =
-            StatisticsFacts::fold(database, plan.with_usage(), BTreeMap::new(), fold_usage)
-                .await?
-                .into_iter()
-                .map(|(key, v)| {
-                    Ok(FactUsageMetric {
-                        measure: wire(key.measure)?,
-                        direction: wire(key.direction)?,
-                        modality: wire(key.modality)?,
-                        cache_kind: wire(key.cache_kind)?,
-                        purpose: wire(key.purpose)?,
-                        known_quantity_sum: v.sum.to_string(),
-                        known_count: v.known,
-                        unknown_count: v.unknown,
-                        partial_fact_count: v.partial,
-                        non_final_fact_count: v.non_final,
-                    })
-                })
-                .collect::<Result<Vec<_>, PersistenceError>>()?;
-        items.sort_by(|a, b| {
-            (
-                &a.measure,
-                &a.direction,
-                &a.modality,
-                &a.cache_kind,
-                &a.purpose,
-            )
-                .cmp(&(
-                    &b.measure,
-                    &b.direction,
-                    &b.modality,
-                    &b.cache_kind,
-                    &b.purpose,
-                ))
-        });
-        Ok(items)
     }
 }

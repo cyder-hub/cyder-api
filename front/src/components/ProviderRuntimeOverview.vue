@@ -13,8 +13,8 @@ import { getProviderRuntimeSnapshot } from "@/services/providerRuntime";
 import { beginPageMeasurement } from "@/services/performance";
 import type { ProviderRuntimeSnapshot, ProviderRuntimeWindow } from "@/services/types";
 import { formatTimestamp } from "@/utils/datetime";
-import { providerRuntimeStatisticsQuery, recordDrilldownQuery } from "@/utils/operationsStatisticsPresentation";
-import type { OperationsStatisticsPage } from "@/services/types/operationsStatistics";
+import { providerRuntimeStatisticsQuery, providerRuntimeRecordsQuery } from "@/utils/operationsStatisticsPresentation";
+import { getStatisticsContext } from "@/services/statistics";
 import { createLatestRequest } from "@/composables/latestRequest";
 import { normalizeError } from "@/utils/error";
 
@@ -23,6 +23,7 @@ const router = useRouter();
 const windowValue = ref<ProviderRuntimeWindow>("1h");
 const snapshot = ref<ProviderRuntimeSnapshot | null>(null);
 const loading = ref(false);
+const statisticsTimezone=ref<string|null>(null);
 const error = ref("");
 const requests = createLatestRequest();
 onUnmounted(() => requests.dispose());
@@ -33,8 +34,8 @@ const load = async () => {
   const measurement = beginPageMeasurement("PROVIDER_RUNTIME");
   let outcome: "SUCCESS"|"FAILURE"|"CANCELLED" = "CANCELLED";
   try {
-    const value = await getProviderRuntimeSnapshot({ window: windowValue.value }, request.signal,measurement?.parent_id);
-    if (request.current()) { measurement?.ready(); snapshot.value = value; outcome = "SUCCESS"; }
+    const [value,context] = await Promise.all([getProviderRuntimeSnapshot({ window: windowValue.value }, request.signal,measurement?.parent_id),getStatisticsContext(request.signal,measurement?.parent_id)]);
+    if (request.current()) { measurement?.ready(); snapshot.value = value;statisticsTimezone.value=context.timezone; outcome = "SUCCESS"; }
   }
   catch (cause) { if (request.current()) { outcome = "FAILURE"; error.value = normalizeError(cause, t("common.unknownError")).message; } }
   finally { if (request.current()) loading.value = false; measurement?.finish(outcome); }
@@ -51,12 +52,10 @@ const summary = computed(() => {
 });
 const date = (value: number | null) => value == null ? t("common.notAvailable") : formatTimestamp(value, locale.value) || t("common.notAvailable");
 function statisticsLink(providerId:number) {
-  return {name:RouteName.UsageStatistics,query:Object.fromEntries(providerRuntimeStatisticsQuery(snapshot.value!,String(providerId)))};
+  return {name:RouteName.UsageStatistics,query:Object.fromEntries(providerRuntimeStatisticsQuery(snapshot.value!,String(providerId),statisticsTimezone.value!))};
 }
 function recordsLink(providerId:number) {
-  const scope=providerRuntimeStatisticsQuery(snapshot.value!,String(providerId));
-  const page={current:{range:{start_ms:Number(scope.get('st_from_ms')),end_ms:Number(scope.get('st_to_ms'))}},filters:{provider_id:String(providerId)},view:'COMPONENT',grouping:'PHYSICAL',metric:'COST',models:{order:'REQUESTS',limit:50,offset:0}} as OperationsStatisticsPage;
-  return {name:RouteName.Record,query:Object.fromEntries(recordDrilldownQuery(page))};
+  return {name:RouteName.Record,query:providerRuntimeRecordsQuery(snapshot.value!,String(providerId),statisticsTimezone.value!)};
 }
 onMounted(load);
 </script>

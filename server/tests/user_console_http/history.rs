@@ -1,19 +1,19 @@
 //! Valid native historical facts, committed by the same Store as the gateway.
 use cyder_database::{
     catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as Cards, runtime::DatabaseRuntime,
-    terminal_v23::TerminalStoreV23, test_support::phase3_terminal,
+    terminal_v24::TerminalStoreV24, test_support::v24_terminal,
 };
 use cyder_domain::{
     cost::{
         accounting::AccountingMode,
         rate_card::{CurrencyCode, v2::PriceSelectorV2, v5::*},
-        rating::v22::*,
+        rating::{v22::*, v24::*},
     },
     enums::{RequestRecordStatus, UpstreamOutcome},
     fx::FxRatio,
     model::BillingScene,
     request_evidence::{RequestRecordId, v22::*},
-    usage::{v2::*, v22::*},
+    usage::{v2::*, v24::*},
 };
 use diesel::{Connection, connection::SimpleConnection};
 use serde_json::json;
@@ -138,7 +138,7 @@ pub async fn insert(
         let mut observation = RequestUsageObservation::default();
         observation.add_component(component).unwrap();
         let usage =
-            normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+            normalize_request_usage_v24(&observation.freeze(UsageFactFinality::Final).unwrap())
                 .unwrap();
         let owner = FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
             model_version_id: FactIdV22::try_new(version).unwrap(),
@@ -162,10 +162,10 @@ pub async fn insert(
             dispatch_issues: vec![],
         })
         .unwrap();
-        let context = FrozenRequestPricingV22::try_new(
+        let context = FrozenRequestPricingV24::try_new(
             at,
             owner,
-            None,
+            Default::default(),
             Some(MoneyCurrencyV22::Usd),
             FrozenRequestFxV22::try_new(
                 FactIdV22::try_new(500).unwrap(),
@@ -175,7 +175,7 @@ pub async fn insert(
             .unwrap(),
         )
         .unwrap();
-        let mut graph = phase3_terminal::input(record, AccountingMode::WalletAndCost, None)
+        let mut graph = v24_terminal::input(record, AccountingMode::WalletAndCost, None)
             .terminal()
             .input()
             .clone();
@@ -213,9 +213,9 @@ pub async fn insert(
             }
             .into(),
         );
-        TerminalStoreV23::persist(
+        TerminalStoreV24::persist(
             database,
-            phase3_terminal::rated_input(graph, usage, Some(context)),
+            v24_terminal::rated_input(graph, usage, Some(context)),
         )
         .await
         .unwrap();

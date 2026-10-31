@@ -1,20 +1,20 @@
 use super::*;
 use cyder_database::{
     catalog_v2::{CatalogV2Repository, rate_card_json::v5::RateCardPricingRepositoryV5 as Cards},
-    query_v2::v22::RequestQueryRepositoryV22,
-    terminal_v23::TerminalStoreV23,
-    test_support::phase3_terminal,
+    query_v2::v24::RequestQueryRepositoryV24,
+    terminal_v24::TerminalStoreV24,
+    test_support::v24_terminal,
 };
 use cyder_domain::{
     cost::{
         accounting::AccountingMode,
         rate_card::{ChargeTrigger, CurrencyCode, v2::*, v5::*},
-        rating::v22::*,
+        rating::{v22::*, v24::*},
     },
     fx::FxRatio,
     model::BillingScene,
     request_evidence::{RequestRecordId, v22::*},
-    usage::{v2::*, v22::*},
+    usage::{v2::*, v24::*},
 };
 use diesel::RunQueryDsl;
 
@@ -146,7 +146,7 @@ pub(super) async fn verify(
         let mut observation = RequestUsageObservation::default();
         observation.add_component(component).unwrap();
         let usage =
-            normalize_request_usage_v22(&observation.freeze(UsageFactFinality::Final).unwrap())
+            normalize_request_usage_v24(&observation.freeze(UsageFactFinality::Final).unwrap())
                 .unwrap();
         let owner = FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
             model_version_id: FactIdV22::try_new(11).unwrap(),
@@ -172,10 +172,10 @@ pub(super) async fn verify(
             dispatch_issues: vec![],
         })
         .unwrap();
-        let context = FrozenRequestPricingV22::try_new(
+        let context = FrozenRequestPricingV24::try_new(
             now,
             owner,
-            None,
+            Default::default(),
             mode.requires_wallet().then_some(MoneyCurrencyV22::Usd),
             FrozenRequestFxV22::try_new(
                 FactIdV22::try_new(500).unwrap(),
@@ -186,7 +186,7 @@ pub(super) async fn verify(
         )
         .unwrap();
         let request_id = format!("00000000-0000-0000-0000-{record:012}");
-        let mut graph = phase3_terminal::input(record, mode, None)
+        let mut graph = v24_terminal::input(record, mode, None)
             .terminal()
             .input()
             .clone();
@@ -200,9 +200,9 @@ pub(super) async fn verify(
         graph.record.persisted_at = now + 10;
         graph.record.total_duration_ms = 10;
         graph.data.detail_json.upstream_request_sent_at = Some(now);
-        TerminalStoreV23::persist(
+        TerminalStoreV24::persist(
             database,
-            phase3_terminal::rated_input(graph, usage, Some(context)),
+            v24_terminal::rated_input(graph, usage, Some(context)),
         )
         .await
         .unwrap();
@@ -223,7 +223,8 @@ pub(super) async fn verify(
         let billing = &detail["data"]["billing"];
         if mode.requires_wallet() {
             assert_eq!(billing["pricing"]["currency"], "USD");
-            assert_eq!(billing["pricing"]["subtotal_before_picos"], "1000");
+            assert!(billing["pricing"]["subtotal_before_picos"].is_null());
+            assert_eq!(billing["pricing"]["adjustment_factor_ppm"], 900_000);
             assert_eq!(billing["pricing"]["subtotal_after_picos"], "900");
             assert_eq!(billing["pricing"]["wallet_amount_picos"], "900");
             assert_eq!(billing["pricing"]["wallet_settlement_status"], "SETTLED");
@@ -261,19 +262,26 @@ pub(super) async fn verify(
                 "{forbidden}: {detail}"
             );
         }
-        let manager = RequestQueryRepositoryV22::get_detail(database, request_id)
+        let manager = RequestQueryRepositoryV24::get_detail(database, request_id)
             .await
             .unwrap();
-        assert_eq!(manager.summary.data.pricing_amount_picos, Some(900));
+        assert_eq!(manager.summary.data.primary_amount_picos, 900);
         assert_eq!(
-            manager.summary.data.cost_amount_picos,
-            Some(if mode.includes_cost() { 900 } else { 0 })
+            manager
+                .summary
+                .totals
+                .money
+                .cost
+                .first()
+                .map(|row| row.amount_picos.as_str())
+                .unwrap_or("0"),
+            if mode.includes_cost() { "900" } else { "0" }
         );
         assert_eq!(
-            manager.summary.data.wallet_amount_picos,
+            manager.summary.data.primary_wallet_amount_picos,
             if mode.requires_wallet() { 900 } else { 0 }
         );
-        assert!(manager.summary.data.has_pricing_adjustment);
+        assert_ne!(manager.summary.data.pricing_flags & 4, 0);
     }
     #[derive(diesel::QueryableByName)]
     struct Debits {

@@ -62,14 +62,20 @@ pub(super) async fn manager_component_usage(
     .await
 }
 
-pub(super) fn statistics_money(page: &Value) -> &Value {
-    let field = match page["metric"].as_str().expect("statistics metric") {
-        "VALUATION" => "valuation",
-        "COST" => "cost",
-        "WALLET_DEBIT" => "wallet_usd",
-        other => panic!("unexpected statistics metric {other}"),
-    };
-    &page["current"]["totals"][field]
+pub(super) fn statistics_usd(page: &Value) -> String {
+    page["selected_money"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            row["usd_amount_picos"]
+                .as_str()
+                .unwrap()
+                .parse::<u128>()
+                .unwrap()
+        })
+        .sum::<u128>()
+        .to_string()
 }
 
 async fn manager_usage_view(
@@ -86,16 +92,22 @@ async fn manager_usage_view(
         0,
         "Current facts do not install historical projection adjuncts"
     );
-    let body = json!({
-        "range": { "start_ms": start_ms, "end_ms": end_ms },
-        "filters": filters,
-        "metric": metric,
-        "view": view,
-        "include_usage_details": true,
-    });
+    // Native custom time is second-precise. Let the final seeded second close.
+    let end_ms = (end_ms + 999) / 1000 * 1000;
+    let wait = end_ms - chrono::Utc::now().timestamp_millis();
+    if wait > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(wait as u64)).await;
+    }
+    let local = |ms| {
+        chrono::DateTime::from_timestamp_millis(ms)
+            .unwrap()
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string()
+    };
+    let body = json!({"time":{"kind":"CUSTOM","start_local":local(start_ms/1000*1000),"end_local":local(end_ms)},"as_of_ms":end_ms,"filters":filters,"view":view});
     let mut request = Request::builder()
         .method(Method::POST)
-        .uri("/api/admin/statistics/usage")
+        .uri("/api/admin/statistics/current")
         .header(CONTENT_TYPE, "application/json")
         .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
         .body(Body::from(serde_json::to_vec(&body).unwrap()))
@@ -118,7 +130,44 @@ async fn manager_usage_view(
     let envelope: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(status, StatusCode::OK, "{envelope}");
     assert_eq!(envelope["code"], 0);
-    envelope["data"].clone()
+    let current = envelope["data"].clone();
+    let field = match metric {
+        "VALUATION" => "pricing",
+        "COST" => "cost",
+        "WALLET_DEBIT" => "wallet",
+        other => panic!("unknown test money metric {other}"),
+    };
+    let model_body = {
+        let mut body = body.clone();
+        body["grouping"] = json!("PHYSICAL");
+        body
+    };
+    let mut model_request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/statistics/models")
+        .header(CONTENT_TYPE, "application/json")
+        .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(serde_json::to_vec(&model_body).unwrap()))
+        .unwrap();
+    model_request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 31301))));
+    let response = crate::controller::create_application_router(
+        Arc::clone(&fixture.app_state),
+        Arc::new(ClientIdentityResolver::new(&ClientIdentityConfig::default())),
+    )
+    .with_state(Arc::clone(&fixture.app_state))
+    .oneshot(model_request)
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let models: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    json!({"selected_money":current["summary"]["money"][field],"current":current,"models":models["data"]})
 }
 
 struct FailingStatisticsSink;
@@ -207,20 +256,23 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let request = fixture.request_summary(&request_id).await;
-        let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
             fixture.database(),
             request_id.clone(),
         )
         .await
         .unwrap();
         assert_eq!(saved.summary, request);
-        assert!(saved.billing.tool.is_none());
-        assert_eq!(request.data.pricing_status, "RATED");
-        assert_eq!(request.data.pricing_currency_code.as_deref(), Some("USD"));
-        assert_eq!(request.data.pricing_amount_picos, Some(7));
+        assert!(saved.tools.is_empty());
+        assert_eq!(request.data.primary_pricing_status, "RATED");
+        assert_eq!(
+            request.data.primary_pricing_currency_code.as_deref(),
+            Some("USD")
+        );
+        assert_eq!(request.data.primary_amount_picos, 7);
         assert_eq!(
             saved.history.primary.as_ref().unwrap().accounting_mode,
             mode
@@ -235,14 +287,18 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(detail["record_format_version"], 23);
-        assert_eq!(detail["pricing_amount_picos"], "7");
+        assert_eq!(detail["record_format_version"], 24);
+        assert_eq!(detail["primary_amount_picos"], "7");
         assert_eq!(
-            detail["cost_amount_picos"],
-            if mode.includes_cost() { "7" } else { "0" }
+            detail["totals"]["money"]["cost"],
+            if mode.includes_cost() {
+                json!([{"currency":"USD","amount_picos":"7","usd_amount_picos":"7"}])
+            } else {
+                json!([])
+            }
         );
         assert_eq!(
-            detail["cost_status"],
+            detail["primary_cost_status"],
             if mode.includes_cost() {
                 "RATED"
             } else {
@@ -250,11 +306,11 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
             }
         );
         assert_eq!(
-            detail["wallet_amount_picos"],
+            detail["totals"]["wallet_amount_picos"],
             if mode.requires_wallet() { "7" } else { "0" }
         );
         assert_eq!(
-            detail["wallet_settlement_status"],
+            detail["totals"]["wallet_settlement_status"],
             if mode.requires_wallet() {
                 "SETTLED"
             } else {
@@ -301,12 +357,9 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         .unwrap();
     let access = &tokens.access_token;
     let valuation = manager_usage(&fixture, access, start_ms, end_ms, "VALUATION", json!({})).await;
-    assert_eq!(valuation["current"]["totals"]["requests"]["total"], "4");
-    assert_eq!(valuation["current"]["totals"]["requests"]["success"], "4");
-    assert_eq!(
-        super::accounting::statistics_money(&valuation)["known_usd_picos"],
-        "28"
-    );
+    assert_eq!(valuation["current"]["summary"]["requests"]["total"], "4");
+    assert_eq!(valuation["current"]["summary"]["requests"]["success"], "4");
+    assert_eq!(super::accounting::statistics_usd(&valuation), "28");
     assert_eq!(
         valuation["models"]["items"][0]["current"]["requests"]["total"],
         "4"
@@ -320,13 +373,10 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         json!({"user_id":fixture.downstream_user_id}),
     )
     .await;
-    assert_eq!(user["current"]["totals"]["requests"]["total"], "4");
+    assert_eq!(user["current"]["summary"]["requests"]["total"], "4");
     let cost = manager_usage(&fixture, access, start_ms, end_ms, "COST", json!({})).await;
-    assert_eq!(cost["current"]["totals"]["requests"]["total"], "4");
-    assert_eq!(
-        super::accounting::statistics_money(&cost)["known_usd_picos"],
-        "14"
-    );
+    assert_eq!(cost["current"]["summary"]["requests"]["total"], "4");
+    assert_eq!(super::accounting::statistics_usd(&cost), "14");
     let wallet = manager_usage(
         &fixture,
         access,
@@ -336,11 +386,8 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         json!({}),
     )
     .await;
-    assert_eq!(wallet["current"]["totals"]["requests"]["total"], "4");
-    assert_eq!(
-        super::accounting::statistics_money(&wallet)["known_usd_picos"],
-        "14"
-    );
+    assert_eq!(wallet["current"]["summary"]["requests"]["total"], "4");
+    assert_eq!(super::accounting::statistics_usd(&wallet), "14");
     let debit_only = manager_usage(
         &fixture,
         access,
@@ -350,33 +397,11 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         json!({}),
     )
     .await;
-    assert_eq!(debit_only["current"]["totals"]["requests"]["total"], "4");
-    assert_eq!(
-        debit_only["current"]["totals"]["wallet"]["currencies"]["USD"]["known_requests"],
-        "2"
-    );
-    assert_eq!(
-        debit_only["current"]["totals"]["wallet"]["excluded_requests"],
-        "2"
-    );
-    assert_eq!(
-        super::accounting::statistics_money(&debit_only)["known_usd_picos"],
-        "14"
-    );
+    assert_eq!(debit_only["current"]["summary"]["requests"]["total"], "4");
+    assert_eq!(super::accounting::statistics_usd(&debit_only), "14");
     let cost_only = manager_usage(&fixture, access, start_ms, end_ms, "COST", json!({})).await;
-    assert_eq!(cost_only["current"]["totals"]["requests"]["total"], "4");
-    assert_eq!(
-        super::accounting::statistics_money(&cost_only)["known_usd_components"],
-        "2"
-    );
-    assert_eq!(
-        super::accounting::statistics_money(&cost_only)["excluded_components"],
-        "2"
-    );
-    assert_eq!(
-        super::accounting::statistics_money(&cost_only)["known_usd_picos"],
-        "14"
-    );
+    assert_eq!(cost_only["current"]["summary"]["requests"]["total"], "4");
+    assert_eq!(super::accounting::statistics_usd(&cost_only), "14");
     fixture.close().await;
     upstream.stop().await;
 }
@@ -428,17 +453,17 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
-    let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.clone(),
     )
     .await
     .unwrap();
     assert_eq!(saved.summary, record);
-    assert!(saved.billing.tool.is_none());
+    assert!(saved.tools.is_empty());
     let (_, version) =
         cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_version(
             fixture.database(),
@@ -448,7 +473,7 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
         .await
         .unwrap();
     assert_eq!(version.pricing_schema_version, 5);
-    assert_eq!(record.data.pricing_amount_picos, Some(5));
+    assert_eq!(record.data.primary_amount_picos, 5);
     assert!(
         saved
             .history
@@ -468,9 +493,18 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
             .includes_cost()
     );
     assert_eq!(saved.billing.adjustment_factor_ppm, Some(500_000));
-    let prices = saved.pricing_amounts().unwrap().0;
-    assert_eq!(prices.subtotal_before_picos.as_deref(), Some("10"));
-    assert_eq!(prices.subtotal_after_picos.unwrap().get(), 5);
+    assert_eq!(
+        saved
+            .billing
+            .images
+            .iter()
+            .filter_map(|i| i.price.as_ref())
+            .chain(saved.billing.usage.iter().filter_map(|q| q.price.as_ref()))
+            .map(|p| p.amount_picos.get())
+            .sum::<i64>(),
+        10
+    );
+    assert_eq!(saved.summary.data.primary_amount_picos, 5);
     assert_eq!(native_debits(&fixture, &request_id).await.len(), 1);
     let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await
@@ -499,12 +533,8 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
             json!({}),
         )
         .await;
-        assert_eq!(page["current"]["totals"]["requests"]["total"], "1");
-        assert_eq!(
-            super::accounting::statistics_money(&page)["known_usd_picos"],
-            "5",
-            "{metric}"
-        );
+        assert_eq!(page["current"]["summary"]["requests"]["total"], "1");
+        assert_eq!(super::accounting::statistics_usd(&page), "5", "{metric}");
     }
     fixture.close().await;
     upstream.stop().await;
@@ -629,17 +659,17 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = fixture.request_summary(&request_id).await;
-        let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
             fixture.database(),
             request_id.clone(),
         )
         .await
         .unwrap();
         assert_eq!(saved.summary, record);
-        assert!(saved.billing.tool.is_none());
+        assert!(saved.tools.is_empty());
         let (card_root,card_version)=cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_version(fixture.database(),saved.billing.rate_card_version_id.unwrap().get(),chrono::Utc::now().timestamp_millis()).await.unwrap();
         assert_eq!(card_root.id, card.id);
         assert_eq!(card_version.pricing_schema_version, 5);
@@ -655,17 +685,8 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
             .unwrap();
         assert_eq!(schedule_root.id, schedule_id);
         assert!(schedule.matched, "saved alternate calendar branch");
-        assert_eq!(record.data.pricing_amount_picos, Some(20));
-        assert_eq!(
-            saved
-                .pricing_amounts()
-                .unwrap()
-                .0
-                .subtotal_after_picos
-                .unwrap()
-                .get(),
-            20
-        );
+        assert_eq!(record.data.primary_amount_picos, 20);
+        assert_eq!(saved.summary.data.primary_amount_picos, 20);
         assert_eq!(
             saved.history.primary.as_ref().unwrap().accounting_mode,
             mode
@@ -702,11 +723,8 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
             json!({}),
         )
         .await;
-        assert_eq!(page["current"]["totals"]["requests"]["total"], "4");
-        assert_eq!(
-            super::accounting::statistics_money(&page)["known_usd_picos"],
-            amount
-        );
+        assert_eq!(page["current"]["summary"]["requests"]["total"], "4");
+        assert_eq!(super::accounting::statistics_usd(&page), amount);
     }
     fixture.close().await;
     upstream.stop().await;
@@ -736,19 +754,19 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
-    let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.clone(),
     )
     .await
     .unwrap();
     assert_eq!(saved.summary, record);
-    assert!(saved.billing.tool.is_none());
-    assert_eq!(record.data.pricing_status, "UNRATED");
-    assert_eq!(record.data.pricing_amount_picos, None);
+    assert!(saved.tools.is_empty());
+    assert_eq!(record.data.primary_pricing_status, "UNRATED");
+    assert_eq!(record.data.primary_amount_picos, 0);
     let mode = saved.history.primary.as_ref().unwrap().accounting_mode;
     assert!(!mode.requires_wallet());
     assert!(mode.includes_cost());
@@ -780,22 +798,14 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
         json!({}),
     )
     .await;
-    assert_eq!(page["current"]["totals"]["requests"]["total"], "1");
-    assert_eq!(
-        super::accounting::statistics_money(&page)["known_usd_picos"],
-        "0"
-    );
-    assert_eq!(
-        super::accounting::statistics_money(&page)["complete"],
-        false
-    );
+    assert_eq!(page["current"]["summary"]["requests"]["total"], "1");
+    assert_eq!(super::accounting::statistics_usd(&page), "0");
     assert!(
-        super::accounting::statistics_money(&page)["unknown_amount_components"]
-            .as_str()
+        page["current"]["summary"]["money"]["cost"]
+            .as_array()
             .unwrap()
-            .parse::<u64>()
-            .unwrap()
-            > 0
+            .is_empty(),
+        "unpriced owners contribute no invented amount"
     );
     fixture.close().await;
     upstream.stop().await;
@@ -903,7 +913,7 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
     let (status, _) = consume(response).await;
     assert!(status.is_server_error(), "{status}");
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let record = fixture.request_summary(&request_id).await;
     assert_eq!(
@@ -963,12 +973,19 @@ async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit()
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v23(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let graph = fixture.committed_terminal(&request_id).await;
-    assert_eq!(graph.input().data.record_format_version, 23);
-    assert_eq!(graph.input().data.cost_amount_picos.unwrap().get(), 7);
-    assert_eq!(graph.input().data.wallet_amount_picos.get(), 7);
+    assert_eq!(graph.input().data.record_format_version, 24);
+    assert!(
+        graph
+            .input()
+            .data
+            .accounting_flags
+            .contains(cyder_domain::request_evidence::v24::AccountingFlagsV24::COST_INCLUDED)
+    );
+    assert_eq!(graph.input().data.primary_amount_picos.get(), 7);
+    assert_eq!(graph.input().data.primary_wallet_amount_picos.get(), 7);
     let audit = cyder_database::credit_account::v2::WalletRepositoryV2::audit(
         fixture.database(),
         before.user_id(),
@@ -1012,11 +1029,8 @@ async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit()
         json!({}),
     )
     .await;
-    assert_eq!(page["current"]["totals"]["requests"]["total"], "1");
-    assert_eq!(
-        super::accounting::statistics_money(&page)["known_usd_picos"],
-        "7"
-    );
+    assert_eq!(page["current"]["summary"]["requests"]["total"], "1");
+    assert_eq!(super::accounting::statistics_usd(&page), "7");
     let repaired = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await
         .unwrap()

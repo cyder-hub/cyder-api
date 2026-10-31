@@ -65,22 +65,22 @@ async fn default_import_is_visible_to_allow_group_executes_without_wallet_and_re
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let summary = fixture.request_summary(&request_id).await;
-    let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let detail = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.clone(),
     )
     .await
     .unwrap();
     assert_eq!(summary.record.model_id, Some(model_id));
-    assert!(detail.billing.tool.is_none());
+    assert!(detail.tools.is_empty());
     let profile = detail.history.primary.as_ref().unwrap();
     assert!(!profile.accounting_mode.requires_wallet());
     assert_eq!(profile.rate_card_version_id, None);
-    assert_eq!(summary.data.pricing_amount_picos, None);
-    assert_eq!(summary.data.pricing_status, "UNRATED");
+    assert_eq!(summary.data.primary_amount_picos, 0);
+    assert_eq!(summary.data.primary_pricing_status, "UNRATED");
     let after = user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await
         .unwrap()
@@ -101,7 +101,7 @@ async fn default_import_is_visible_to_allow_group_executes_without_wallet_and_re
     let (response, denied_id) = fixture.post_json("/openai/chat/completions", request).await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     fixture
-        .assert_v23(&denied_id, "CONVERSATION", "ERROR", false)
+        .assert_v24(&denied_id, "CONVERSATION", "ERROR", false)
         .await;
     assert_eq!(upstream.requests().await.len(), 1);
     fixture.close().await;

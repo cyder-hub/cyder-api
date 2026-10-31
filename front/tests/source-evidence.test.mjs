@@ -50,7 +50,9 @@ test("runtime and request projections have no Source authority or retired identi
   }
   assert.match(sources[0], /provider_id: number/);
   assert.match(sources[1], /billing: RequestBilling/);
-  assert.match(sources[1], /pricing: SavedPriceAmounts/);
+  assert.match(sources[1], /tools: RequestToolDetail\[\]/);
+  assert.match(sources[1], /primary_amount_picos: string/);
+  assert.match(sources[1], /totals:/);
   assert.doesNotMatch(sources[1], /usage_quantities|cost_components|cost_lines/);
   assert.match(sources[2], /item\.provider_id/);
 });

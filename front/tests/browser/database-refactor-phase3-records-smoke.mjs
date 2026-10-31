@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Real Current30 serve, native saved V22/V23 facts and Chrome; all Providers disabled.
+// Real Current31 serve, migrated V24 facts and Chrome; all Providers disabled.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,7 +7,7 @@ import { productionConsole, database, root, wait } from "./helpers/productionCon
 
 const app = await productionConsole({ phase3Records: true });
 const messages = JSON.parse(readFileSync(join(root, "front/src/i18n/locales/en/messages.json"), "utf8"));
-const report = { result: "pending", chrome: app.version, current_steps: 30, checks: [], million_scale: "SKIPPED_NOT_REQUIRED" };
+const report = { result: "pending", chrome: app.version, current_steps: 31, checks: [], million_scale: "SKIPPED_NOT_REQUIRED" };
 const samples = app.recordSamples.samples;
 const sample = name => samples.find(row => row.name === name);
 const actors = Object.fromEntries(app.recordSamples.accounts.map(actor => [actor.role, actor]));
@@ -30,7 +30,7 @@ const trackSecurity = event => {
 };
 try {
   const before = financial();
-  assert.equal(before.steps, 30); assert.equal(before.tables, 43); assert.deepEqual(before.formats, [[22, 1], [23, 9]]);
+  assert.equal(before.steps, 31); assert.equal(before.tables, 43); assert.deepEqual(before.formats, [[24, 10]]);
   page = await app.tab(); await page.viewport(1440, 1000);
   page.ws.addEventListener('message', trackSecurity); await page.send('Log.enable');
   await page.login(actors.admin.username, actors.admin.password);
@@ -93,7 +93,7 @@ try {
   for (const name of ['partial', 'history22']) {
     const row = sample(name);
     const metadata = app.ok(await app.api('GET', `/api/admin/request-records/${row.request_id}/artifacts`, undefined, access), `${name} artifact metadata`);
-    assert.equal(metadata.record_format_version, name === 'history22' ? 22 : 23);
+    assert.equal(metadata.record_format_version, 24);
     for (const [width, height] of [[1440,1000], [390,844]]) {
       await page.viewport(width,height);
       const start = page.requests.length;
@@ -110,7 +110,7 @@ try {
   }
   assert.deepEqual(drawerStyleViolations, [], 'record and payload drawers must not violate style-src-elem');
   page.ws.removeEventListener('message', trackSecurity);
-  report.checks.push('V22 and V23 payload metadata remains usable on desktop/mobile without eager body reads; external drawer CSS applies under the unchanged production CSP without inline-style violations');
+  report.checks.push('Migrated V24 payload metadata remains usable on desktop/mobile without eager body reads; external drawer CSS applies under the unchanged production CSP without inline-style violations');
   await page.viewport(1440, 1000); await page.navigate("/app/admin/record");
   await page.wait("!!document.querySelector('[data-record-filter=request_transform_status]')", "status filters");
   const advanced = async () => {
@@ -177,7 +177,7 @@ try {
   const own = app.ok(await app.api("GET", `/api/me/request-records/${partial.request_id}`, undefined, userAccess), "own record");
   assert.equal("transform" in own, false); assert.equal("provider_credential_id" in own, false); assert.equal("cost_amount_picos" in own.billing, false);
   await page.viewport(390, 844); await frames(); assert.equal(await page.eval("document.documentElement.scrollWidth<=innerWidth+1"), true); await page.screenshot("phase3-personal-record-mobile");
-  report.checks.push("real cross-tab manager-to-User login switch aborts paused old HTTP and clears old facts; ordinary User has no management dispatch and receives403 for diagnostics/Artifact; own shared22/23 projection retains wallet view without transform/internal cost/credentials");
+  report.checks.push("real cross-tab manager-to-User login switch aborts paused old HTTP and clears old facts; ordinary User has no management dispatch and receives403 for diagnostics/Artifact; own native V24 projection retains wallet view without transform/internal cost/credentials");
   assert.deepEqual(financial(), before); assert.deepEqual(page.errors, []);
   report.checks.push("saved evidence JSON, all request graph rows, exact wallet/transactions and FX facts remain byte-identical after all browser reads");
   report.result = "passed";

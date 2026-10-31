@@ -201,7 +201,7 @@ pub(super) async fn verify(
         .bind::<diesel::sql_types::Text,_>(request_id).bind::<BigInt,_>(user_id).bind::<BigInt,_>(key.id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         persisted.value, 1,
-        "the selected consumer owns native Evidence V23"
+        "the selected consumer owns native Evidence V24"
     );
     let records = diesel::sql_query("SELECT COUNT(*) AS value FROM operation_audit WHERE id>$1")
         .bind::<BigInt, _>(last_audit)
@@ -215,17 +215,17 @@ pub(super) async fn verify(
         .get_result::<Count>(&mut conn).unwrap();
     assert_eq!(retired.value, 0);
 
-    let usage=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.record_format_version=23 AND d.usage_status IS NOT NULL")
+    let usage=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.record_format_version=24 AND d.primary_usage_flags<>0")
         .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         usage.value, 1,
         "production dispatch commits immutable native usage"
     );
-    let money=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.cost_status='UNRATED' AND d.pricing_status='UNRATED' AND d.cost_amount_picos IS NULL AND d.pricing_usd_amount_picos IS NULL AND d.wallet_amount_picos=0")
+    let money=diesel::sql_query("SELECT COUNT(*) AS value FROM request_record_data d JOIN request_record r ON r.record_id=d.request_record_id WHERE r.request_id=$1 AND d.primary_cost_status='UNRATED' AND d.primary_pricing_status='UNRATED' AND d.primary_amount_picos=0 AND d.primary_usd_amount_picos=0 AND d.primary_wallet_amount_picos=0 AND (d.pricing_flags & 1)<>0")
         .bind::<diesel::sql_types::Text,_>(request_id).get_result::<Count>(&mut conn).unwrap();
     assert_eq!(
         money.value, 1,
-        "unbound cost and USD remain unknown in the same atomic terminal commit"
+        "unbound prices preserve unpriced flags and zero saved amounts in the same atomic terminal commit"
     );
     for tail in [
         "",
@@ -244,7 +244,7 @@ pub(super) async fn verify(
         assert!(no_store);
         if tail == "/diagnostics" {
             let facts = &body["data"];
-            assert_eq!(facts["record_format_version"], 23);
+            assert_eq!(facts["record_format_version"], 24);
             assert_eq!(facts["request_source"], "ADMIN_DIAGNOSTIC");
             assert!(facts.get("billing").is_none());
             assert!(facts.get("sensitive_content").is_some());

@@ -117,9 +117,9 @@ and a simultaneous debit are serialized through wallet ownership. There is
 no credit transfer between Users, checkout, payment processing, or end-user
 billing portal.
 
-New terminal requests write **Evidence V23** with retained V22 reads, binding actual User, Key Root and saved Credential ownership. The four core request tables hold immutable root/data/tool/Artifact facts, saved usage/pricing JSON and exact valuation/cost/wallet summaries; the same transaction posts at most one real debit. Legacy Usage/Cost/Settlement tables are not current read models. There is no Key metadata-version identity. Current Key/Provider names can change while saved Credential masks and model versions preserve historical identity. Personal views never expose upstream Credential details. Whole-request statistics read saved facts directly, with no rebuildable projection or Manager Key rank panel. Prometheus has no User/Key identity labels.
+New terminal requests write/read **Evidence V24**, binding actual User, subordinate Key and saved Credential ownership. The four immutable core tables have30/28/26/14 columns and save ordinary owner P/W/U, usage/participation/pricing flags and JSON explanations, with zero/one/many actual tools. The same transaction posts at most one real debit equal to all owner W values. Cost projects P/U only for cost-included owners; wallet projects W/U only for positive W. There is no Key metadata-version identity. Current labels can change while saved Credentials and model versions preserve historical identity. Personal views expose their own actual wallet and permitted pricing, without internal cost or upstream credentials. All statistics aggregate ordinary columns only, with no projection, JSON read, rerating or Manager Key rank panel. Prometheus has no User/Key identity labels.
 
-Current30 reaches43 business tables/389 columns and preserves Source29 request/financial facts, wallets, enabled plans, sessions and other Secrets. It replaces staged management logs, removes diagnostic/notification persistence and initializes the diagnostic consumer selection to null/revision0. New writes are V23; retained V22 bytes remain unchanged. Historical29 still zeros wallets, disables plans and revokes older sessions when crossed; only historical28 applies its `VALUATION_ONLY`/no-card reset. Current30 restart never repeats those resets. No effective USD/CNY fact blocks model dispatch in every accounting mode; initialize FX through management. Earlier preservation statements below belong to their historical boundaries. See [phase-three upgrade](database-refactor-phase3-upgrade.md), [usage accounting](home-usage-accounting.md), and [Prometheus](prometheus-metrics.md).
+Current31 reaches43 business tables/401 columns/max30. Frozen step30 retains Source29 request/financial facts, wallets, plans, sessions and Secrets except its approved old audit/diagnostic/notification state and consumer-selection reset. Step31 requires an empty Source30 tool table, converts V22/V23 explanations to native V24, validates each request's saved USD participation and preserves wallets/ledger/plans/sessions/selection/bodies without rerating or another debit. It rejects tool history or incompatible money atomically rather than deleting facts. Normal readers/writers accept V24 only; old JSON byte identity is not promised across conversion. Historical29 still zeros wallets, disables plans and revokes older sessions when crossed; only historical28 applies its VALUATION_ONLY/no-card reset. Current31 restart repeats none of those actions. Missing effective USD/CNY blocks dispatch in all modes; initialize FX through management. See [current upgrade](database-refactor-phase3-upgrade.md), [usage accounting](home-usage-accounting.md), and [Prometheus](prometheus-metrics.md).
 
 ## Manager workflow
 
@@ -193,7 +193,7 @@ Key capacity and personal-page behavior.
 
 Step 20 adds encrypted User sensitive-content policies and immutable request
 summary adjuncts. It enables no rules automatically and leaves prior evidence
-digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. At that historical stage startup accepted empty and supported contiguous 16- through 22-step registration; Current supports empty databases, contiguous16–29 prefixes and Current30 validation.
+digests and settled amounts unchanged. At that historical stage the paired chain had 20 steps. At that historical stage startup accepted empty and supported contiguous 16- through 22-step registration; Current supports empty databases, contiguous16–30 prefixes and Current31 validation.
 See [Sensitive content](sensitive-content.md) for policy ownership, rotation,
 coverage and fixed resource limits.
 
@@ -206,7 +206,7 @@ sessions, wallet, Keys, Groups and historical facts; migration itself does not
 revoke sessions. Only subsequent security commands invalidate their target.
 An old 20-step binary rejects the newer registration.
 
-Historical step 22 created/reset personal statistics projections. Historical step 27 removed the approved derived tables while preserving its source facts. Steps 28/29 later perform their separately approved resets. Current whole-request personal reads aggregate saved V22/V23 summaries and actual posted wallet facts with explicit usage/pricing/settlement coverage; no rerating, rebuild or extra debit occurs. See [usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
+Historical step 22 created/reset personal statistics projections. Historical step 27 removed the approved derived tables while preserving its source facts. Steps 28/29 later perform their separately approved resets. Current whole-request personal reads aggregate native V24 ordinary owner summaries and actual posted wallet facts with explicit usage/pricing/settlement coverage; no rerating, rebuild or extra debit occurs. See [usage accounting](home-usage-accounting.md) and [deployment](deployment.md).
 
 Rehearse on an isolated restored copy, stop all old writers/admission, and
 back up the full database, selected YAML/Secrets, Artifact/cache namespace and
@@ -268,7 +268,7 @@ SecretReleased，秘密值不入记录，也不证明客户端收到或人已阅
 个人密码、TOTP、恢复、退出和Key自助均不产生管理操作记录。
 
 正式诊断、Provider检查、发现/预览、普通查询和显式/自动FX网络刷新不记管理日志。
-诊断计划、证明、队列、断言和结果只在内存；实际派发仍产生V23请求/金融事实。
+诊断计划、证明、队列、断言和结果只在内存；实际派发仍产生V24请求/金融事实。
 唯一持久选择为system_setting diagnostic.consumer_key_id，admin修改、manager读取/
 执行，30步初始化null/revision0后须重选。设置的1236已提交读回失败回执保留，
 不以操作记录失败改变设置或重放；即时FX刷新仍有原1527业务回执但无审计屏障。

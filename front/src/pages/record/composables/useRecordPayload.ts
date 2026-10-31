@@ -271,7 +271,7 @@ export function validateArtifactList(
         value.downstream_http_status != null &&
         statusIsValid;
   if (
-    (value.record_format_version !== 22 && value.record_format_version !== 23) ||
+    value.record_format_version !== 24 ||
     value.request_id !== requestId ||
     value.artifacts.length > REQUEST_ARTIFACT_KINDS.length ||
     !actualFactsAreValid

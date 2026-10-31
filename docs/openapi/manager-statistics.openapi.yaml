@@ -1,1270 +1,1800 @@
-openapi: 3.1.0
+openapi: "3.1.0"
 info:
-  title: Cyder Manager Home and Usage Statistics API
-  version: 1.0.0-operations
-  description: >-
-    Read-only retained request, token and three-measure money facts. All dates
-    use the server application's IANA timezone; range bounds are UTC milliseconds
-    in a half-open [start_ms,end_ms) interval. This is a Manager read API, not
-    an external provider invoice or ledger mutation API.
-x-cyder-default-cache-control: no-store
+  title: "Cyder Management Statistics Blocks"
+  version: "1.0.0-native24"
+  description: "Read-only native V24 ordinary facts. Each block owns one independent transaction on the shared two-active/128-accepted read executor with the startup query budget (default 300 seconds). No cross-block MVCC promise, result cache or JSON payload reads. Counts and money are exact decimal strings; picos are 10^-12. Each original currency amount retains its separately saved USD share. Wallet includes only W>0, including W>0/U=0. Current FX never revalues historical facts."
 servers:
-  - url: /
+  -
+    url: "/"
 security:
-  - managerAccessToken: []
-x-cyder-admin-authorization: Access JWT plus current User/session/epoch check permits admin or manager for the documented operations; ordinary Users receive HTTP 403. Unclassified operations remain admin-only.
-x-cyder-metrics-authorization:
-  reads:
-    roles: [admin, manager]
-    routes:
-  commands:
-    roles: [admin]
-    routes:
-x-cyder-admin-errors:
-  '401': absent, invalid, expired, or revoked access credential
-  '403': authenticated User lacks the required operation permission or action approval
-x-cyder-roles: [admin, manager]
+  -
+    managerAccessToken: []
+x-cyder-default-cache-control: "no-store"
+x-cyder-roles:
+  - "admin"
+  - "manager"
 paths:
-  /api/admin/statistics/options:
-    post:
-      operationId: getOperationsStatisticsOptions
-      description: >-
-        Range-bound historical User/Key/physical/Logical/Provider identities with
-        the latest known frozen name. Removes only the selected option dimension;
-        all other conditions match the same parent/component as statistics and
-        record drilldowns. Items expose only exact decimal id and nullable name,
-        with no current configuration, credential, status, expiry or wallet data.
-        Uses the shared two-slot/128-waiter read owner and startup-configured absolute budget (300 seconds by default), without query-result caching. Authorization precedes admission.
-      requestBody:
-        required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/OperationsOptionsRequest' } } }
-      responses:
-        '200': { description: Frozen historical options in one read snapshot, headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }, content: { application/json: { schema: { $ref: '#/components/schemas/OperationsOptionsEnvelope' } } } }
-        '409': { description: 'Definition changed; symbol STATISTICS_DEFINITION_CONFLICT, numeric code 1260. Refresh context before retrying.', content: { application/json: { schema: { $ref: '#/components/schemas/OperationsDefinitionConflict' } } } }
-        '503': { $ref: '#/components/responses/CapacityError' }
-        default: { $ref: '#/components/responses/ManagerError' }
-  /api/admin/statistics/context:
+  "/api/admin/statistics/context":
     get:
-      operationId: getStatisticsContext
-      description: Application timezone, limits and current operations definition. Historical identities use POST options; this metadata does not expose current User/Key/catalog selectors.
+      operationId: "adminStatisticsContext"
+      description: "Pure metadata. Current definition, configured timezone, eleven presets and one server anchor. No historical selectors."
       responses:
-        '200': { $ref: '#/components/responses/ContextSuccess' }
-        default: { $ref: '#/components/responses/ManagerError' }
-  /api/admin/statistics/resolve-range:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ContextEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/resolve-range":
     post:
-      operationId: resolveStatisticsRange
-      description: >-
-        Presets are resolved at each call. For a repeated local DST time, CUSTOM
-        returns allowed_offsets_seconds and requires an explicit matching offset;
-        nonexistent local times and future endpoints are rejected.
+      operationId: "adminStatisticsResolveRange"
+      description: "Pure time calculation. Whole-second fixed anchor; strict local seconds and explicit repeated DST offset. Custom windows never have a previous period. Only current buckets; at most 1000."
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/ResolveRequest' } } }
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/TimeInput"
       responses:
-        '200': { $ref: '#/components/responses/ResolveSuccess' }
-        '400': { $ref: '#/components/responses/RangeError' }
-        default: { $ref: '#/components/responses/ManagerError' }
-  /api/admin/statistics/home:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ResolveEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/overview":
+    get:
+      operationId: "adminStatisticsOverview"
+      description: "Resource counts only. Independent FX information uses its existing endpoint and never converts historical facts."
+      responses:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/OverviewEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/today":
     post:
-      operationId: getHomeStatistics
-      description: Fixed unfiltered TODAY, explicit view/grouping, default five model rows and VALUATION or COST. Both periods share one permit and repeatable read. Authorization precedes admission; caller cancellation retains the DB owner until it exits.
+      operationId: "adminStatisticsToday"
+      description: "Unfiltered REQUEST summary for application-local today at the supplied anchor. Independent read."
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/HomeRequest' } } }
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/HomeInput"
       responses:
-        '200': { $ref: '#/components/responses/PageSuccess' }
-        '409': { description: 'Definition conflict 1260 / STATISTICS_DEFINITION_CONFLICT. Refresh context before retry.', content: { application/json: { schema: { $ref: '#/components/schemas/OperationsDefinitionConflict' } } } }
-        '503': { $ref: '#/components/responses/CapacityError' }
-        default: { $ref: '#/components/responses/ManagerError' }
-  /api/admin/statistics/usage:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/HomeEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/lifetime":
     post:
-      operationId: getUsageStatistics
-      description: Absolute or calendar range with independent AND parent/component filters; default 50 model rows, maximum 100. Provider and physical model match the same actual component. Both periods share one permit and repeatable read. Authorization precedes admission; caller cancellation retains the DB owner until it exits.
+      operationId: "adminStatisticsLifetime"
+      description: "Unfiltered REQUEST summary across retained history before the anchor. Independent read; no trend, model rank or performance."
       requestBody:
         required: true
-        content: { application/json: { schema: { $ref: '#/components/schemas/UsageRequest' } } }
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/HomeInput"
       responses:
-        '200': { $ref: '#/components/responses/PageSuccess' }
-        '409': { description: 'Definition conflict 1260 / STATISTICS_DEFINITION_CONFLICT. Refresh context before retry.', content: { application/json: { schema: { $ref: '#/components/schemas/OperationsDefinitionConflict' } } } }
-        '503': { $ref: '#/components/responses/CapacityError' }
-        default: { $ref: '#/components/responses/ManagerError' }
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/HomeEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/current":
+    post:
+      operationId: "adminStatisticsCurrent"
+      description: "Current summary, fixed usage categories, common SUCCESS performance and three charts in one read transaction. COMPONENT has null performance and success rate."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/FactsInput"
+      responses:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/CurrentEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/previous":
+    post:
+      operationId: "adminStatisticsPrevious"
+      description: "Previous summary only. Complete preceding calendar period or adjacent rolling period; CUSTOM returns 400. No graph, rank or performance analysis."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/FactsInput"
+      responses:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/PreviousEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/models":
+    post:
+      operationId: "adminStatisticsModels"
+      description: "Only one selected grouping/rank/page. Provider default, REQUESTS DESC, 50 rows; 20/50/100 rows. Amount order uses saved USD shares and stable IDs; known zero precedes unknown in both directions. Uses current management names."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/ModelsInput"
+      responses:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/ModelsEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/analysis":
+    post:
+      operationId: "adminStatisticsAnalysis"
+      description: "REQUEST only, SUCCESS timing and histogram P95/P99 intervals. Explicit ERROR/CANCELLED filters have no valid performance sample. No rank or charts."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/FactsInput"
+      responses:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/AnalysisEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
+  "/api/admin/statistics/options":
+    post:
+      operationId: "adminStatisticsOptions"
+      description: "Historical identities in current range. Removes only its own filter; all remaining AND conditions apply. Exact id and current management name only. Managers may read historical User/Key options without general User/Key configuration access."
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/OptionsInput"
+      responses:
+        "200":
+          description: "Independent completed block"
+          headers:
+            Cache-Control:
+              schema:
+                type: "string"
+                const: "no-store"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/OptionsEnvelope"
+        "400":
+          description: "Closed input, range, endpoint scope or custom previous error; DST range errors include fields and allowed offsets."
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/ParameterInputError" }
+                  - { $ref: "#/components/schemas/RangeInputError" }
+        "401":
+          description: "Absent or invalid session"
+        "403":
+          description: "Ordinary User or disallowed method"
+        "409":
+          description: "Definition conflict; refresh context"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/DefinitionConflict"
+        "500":
+          description: "Query budget expired or fact-integrity/database failure"
+        "503":
+          description: "Shared admission capacity reached (128 accepted including at most two active)"
 components:
   securitySchemes:
-    managerAccessToken: { type: http, scheme: bearer, bearerFormat: JWT }
-  headers:
-    NoStore: { schema: { type: string, const: no-store } }
-  responses:
-    ContextSuccess: { description: Application timezone, limits and current operations definition, headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }, content: { application/json: { schema: { $ref: '#/components/schemas/ContextEnvelope' } } } }
-    ResolveSuccess: { description: Resolved UTC bounds and display granularity, headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }, content: { application/json: { schema: { $ref: '#/components/schemas/ResolveEnvelope' } } } }
-    PageSuccess: { description: One consistent statistics snapshot, headers: { Cache-Control: { $ref: '#/components/headers/NoStore' } }, content: { application/json: { schema: { $ref: '#/components/schemas/PageEnvelope' } } } }
-    RangeError: { description: Invalid local time or UTC range, content: { application/json: { schema: { $ref: '#/components/schemas/RangeErrorBody' } } } }
-    CapacityError: { description: Two statistics queries are already running, content: { application/json: { schema: { $ref: '#/components/schemas/CapacityErrorBody' } } } }
-    ManagerError: { description: Manager authentication, validation or service error, content: { application/json: { schema: { $ref: '#/components/schemas/ManagerErrorBody' } } } }
+    managerAccessToken:
+      type: "http"
+      scheme: "bearer"
+      bearerFormat: "JWT"
   schemas:
-    Preset: { type: string, enum: [TODAY, YESTERDAY, THIS_WEEK, LAST_SEVEN_DAYS, LAST_THIRTY_DAYS, THIS_MONTH, LAST_MONTH] }
-    Granularity: { type: string, enum: [FIVE_MINUTE, HOUR, DAY, MONTH] }
-    MoneyMetric: { type: string, enum: [VALUATION, COST, WALLET_DEBIT] }
-    Range:
-      type: object
-      additionalProperties: false
-      required: [start_ms, end_ms]
-      properties:
-        start_ms: { type: integer, format: int64, minimum: 0 }
-        end_ms: { type: integer, format: int64, minimum: 0 }
-    ResolveRequest:
+    Decimal:
+      type: "string"
+      pattern: "^[0-9]+$"
+    Identity:
+      type: "string"
+      pattern: "^[1-9][0-9]*$"
+      maxLength: 19
+    IdentityInput:
       oneOf:
-        - type: object
-          additionalProperties: false
-          required: [kind, preset]
-          properties: { kind: { const: PRESET }, preset: { $ref: '#/components/schemas/Preset' } }
-        - type: object
-          additionalProperties: false
-          required: [kind, start_local, end_local]
-          properties:
-            kind: { const: CUSTOM }
-            start_local: { type: string, description: 'YYYY-MM-DDTHH:MM:SS in application timezone' }
-            end_local: { type: string, description: 'YYYY-MM-DDTHH:MM:SS in application timezone' }
-            start_offset_seconds: { type: [integer, 'null'] }
-            end_offset_seconds: { type: [integer, 'null'] }
-    ResolvedRange:
-      type: object
-      additionalProperties: false
-      required: [timezone, snapshot_ms, range, granularity, point_count]
-      properties:
-        timezone: { type: string }
-        snapshot_ms: { type: integer, format: int64 }
-        range: { $ref: '#/components/schemas/Range' }
-        granularity: { $ref: '#/components/schemas/Granularity' }
-        point_count: { type: integer, minimum: 1, maximum: 1000 }
-    Bucket:
-      type: object
-      additionalProperties: false
-      required: [start_ms, end_ms, local_start, utc_offset_seconds, partial_start, partial_end]
-      properties:
-        start_ms: { type: integer, format: int64 }
-        end_ms: { type: integer, format: int64 }
-        local_start: { type: string }
-        utc_offset_seconds: { type: integer }
-        partial_start: { type: boolean }
-        partial_end: { type: boolean }
-    RangeErrorBody:
-      type: object
-      required: [code, message, fields]
-      properties:
-        code: { const: 1001 }
-        message: { const: invalid statistics range }
-        fields:
-          type: array
-          items:
-            type: object
-            required: [field, reason]
-            properties:
-              field: { type: string }
-              reason: { type: string, enum: [INVALID_LOCAL_DATETIME, NONEXISTENT_LOCAL_DATETIME, AMBIGUOUS_LOCAL_DATETIME, INVALID_OFFSET, FUTURE_END, RANGE_TOO_LARGE, INVALID_BOUNDS, INVALID_TIMEZONE] }
-              allowed_offsets_seconds: { type: array, minItems: 2, maxItems: 2, items: { type: integer } }
-    CapacityErrorBody: { type: object, required: [code, message], properties: { code: { const: 1002 }, message: { const: statistics query capacity exceeded } } }
-    ManagerErrorBody: { type: object, required: [code, msg], properties: { code: { type: integer }, msg: { type: string } } }
-    ResolveEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/ResolvedRange' } } }
-    OperationsDefinition:
-      type: object
+        -
+          "$ref": "#/components/schemas/Identity"
+        -
+          type: "integer"
+          format: "int64"
+          minimum: 1
+          maximum: 9223372036854776000
+        -
+          type: "null"
+    Definition:
+      type: "object"
       additionalProperties: false
       required:
-        - statistics_epoch
-        - quality_version
-        - histogram_version
+        - "statistics_epoch"
+        - "quality_version"
+        - "histogram_version"
       properties:
         statistics_epoch:
-          type: integer
-          const: 3
+          const: 4
         quality_version:
-          type: integer
           const: 2
         histogram_version:
-          type: integer
           const: 1
-    OperationsExpectedDefinition:
-      type: object
+    ExpectedDefinition:
+      type: "object"
       additionalProperties: false
-      required: [statistics_epoch, quality_version, histogram_version]
+      required:
+        - "statistics_epoch"
+        - "quality_version"
+        - "histogram_version"
       properties:
-        statistics_epoch: { type: integer, minimum: 0, maximum: 65535 }
-        quality_version: { type: integer, minimum: 0, maximum: 65535 }
-        histogram_version: { type: integer, minimum: 0, maximum: 65535 }
-    OperationsDefinitionConflict:
-      type: object
-      additionalProperties: false
-      required: [code, symbol, msg, definition]
-      properties:
-        code: { const: 1260 }
-        symbol: { const: STATISTICS_DEFINITION_CONFLICT }
-        msg: { type: string }
-        definition: { $ref: '#/components/schemas/OperationsDefinition' }
-    OperationsFilters:
-      type: object
-      additionalProperties: false
-      properties:
-        user_id: { $ref: '#/components/schemas/OperationsIdentityInput' }
-        api_key_id: { $ref: '#/components/schemas/OperationsIdentityInput' }
-        physical_model_id: { $ref: '#/components/schemas/OperationsIdentityInput' }
-        model_id: { $ref: '#/components/schemas/OperationsIdentityInput', description: 'Alias of physical_model_id; specifying both is invalid.' }
-        primary_model_id: { $ref: '#/components/schemas/OperationsIdentityInput' }
-        logical_model_id: { $ref: '#/components/schemas/OperationsIdentityInput' }
-        provider_id: { $ref: '#/components/schemas/OperationsIdentityInput' }
-        channel_api: { type: [string, 'null'], enum: [responses, chat_completions, images_generations, images_edits, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank, null] }
-        protocol: { type: [string, 'null'], enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI, null] }
-        operation: { type: [string, 'null'], enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, null] }
-        status: { type: [string, 'null'], enum: [SUCCESS, ERROR, CANCELLED, null] }
-        response_mode: { type: [string, 'null'], enum: [NOT_FORMED, NON_STREAMING, STREAMING, null] }
-        source: { type: [string, 'null'], enum: [TRAFFIC, FORMAL_DIAGNOSTIC, UNKNOWN, null] }
-        failure_category: { type: [string, 'null'], enum: [IDENTITY, AUTHORIZATION, USER_RATE_LIMIT, USER_CONCURRENCY, USER_QUOTA, BALANCE, REQUEST, CONFIGURATION, TRANSFORM, NETWORK, UPSTREAM_AUTHENTICATION, UPSTREAM_RATE_LIMIT, UPSTREAM_TIMEOUT, UPSTREAM_INCOMPLETE_RESPONSE, UPSTREAM_SERVICE, UPSTREAM_REQUEST, UPSTREAM_UNEXPECTED_STATUS, CANCELLED, PERSISTENCE, CAPACITY, DOWNSTREAM_SEND, SENSITIVE_CONTENT, GATEWAY, UNKNOWN, null] }
-    OperationsIdentityInput:
-      oneOf:
-        - { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19, description: 'Canonical decimal in 1..9223372036854775807; browser clients use strings.' }
-        - { type: integer, format: int64, minimum: 1, maximum: 9223372036854775807 }
-        - { type: 'null' }
-    OperationsPageInput:
-      type: object
-      additionalProperties: false
-      properties:
-        limit: { type: integer, minimum: 1, maximum: 100, default: 50 }
-        offset: { type: integer, minimum: 0, default: 0 }
-    OperationsOptionsRequest:
-      type: object
-      additionalProperties: false
-      description: 'Choose at most one absolute range or calendar preset; neither means TODAY. COMPONENT exposes saved wallet USD owner allocations.'
-      properties:
-        range: { $ref: '#/components/schemas/Range' }
-        preset: { $ref: '#/components/schemas/Preset' }
-        view: { type: string, enum: [REQUEST, COMPONENT], default: REQUEST }
-        grouping: { type: string, enum: [PHYSICAL, LOGICAL], default: PHYSICAL }
-        metric: { $ref: '#/components/schemas/MoneyMetric', default: VALUATION }
-        filters: { $ref: '#/components/schemas/OperationsFilters' }
-        kind: { type: string, enum: [PROVIDER, PHYSICAL, PRIMARY, LOGICAL, USER, API_KEY, MODEL, KEY], default: PROVIDER }
-        page: { $ref: '#/components/schemas/OperationsPageInput' }
-        search: { type: string, maxLength: 128, default: '' }
-        expected_definition: { $ref: '#/components/schemas/OperationsExpectedDefinition' }
-    OperationsOptions:
-      type: object
-      additionalProperties: false
-      required: [schema_version, definition, timezone, range, kind, total, limit, offset, items]
-      properties:
-        schema_version: { const: 1 }
-        definition: { $ref: '#/components/schemas/OperationsDefinition' }
-        timezone: { type: string }
-        range: { $ref: '#/components/schemas/Range' }
-        kind: { type: string, enum: [PROVIDER, PHYSICAL, PRIMARY, LOGICAL, USER, API_KEY] }
-        total: { type: integer, minimum: 0 }
-        limit: { type: integer, minimum: 1, maximum: 100 }
-        offset: { type: integer, minimum: 0 }
-        items:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [id, name]
-            properties:
-              id: { type: string, pattern: '^[1-9][0-9]*$', maxLength: 19 }
-              name: { type: [string, 'null'] }
-    OperationsOptionsEnvelope:
-      type: object
-      additionalProperties: false
-      required: [code, data]
-      properties:
-        code: { type: integer, const: 0 }
-        data: { $ref: '#/components/schemas/OperationsOptions' }
-    HomeRequest:
-      type: object
-      additionalProperties: false
-      required: []
-      properties:
-        metric:
-          type: string
-          enum: [VALUATION, COST]
-          default: VALUATION
-        model_page:
-          "$ref": "#/components/schemas/OperationsHomePageInput"
-        view:
-          type: string
-          enum: [REQUEST, COMPONENT]
-          default: REQUEST
-        grouping:
-          type: string
-          enum: [PHYSICAL, LOGICAL]
-          default: PHYSICAL
-        order:
-          "$ref": "#/components/schemas/OperationsOrder"
-        expected_definition:
-          "$ref": "#/components/schemas/OperationsExpectedDefinition"
-    OperationsHomePageInput:
-      type: object
-      additionalProperties: false
-      properties:
-        limit:
-          type: integer
-          minimum: 1
-          maximum: 100
-          default: 5
-        offset:
-          type: integer
+        statistics_epoch:
+          type: "integer"
           minimum: 0
-          default: 0
-    OperationsOrder:
-      type: string
-      enum: [REQUESTS, OUTPUT_TOKENS, MONEY]
-      default: REQUESTS
-    UsageRequest:
-      type: object
+          maximum: 65535
+        quality_version:
+          type: "integer"
+          minimum: 0
+          maximum: 65535
+        histogram_version:
+          type: "integer"
+          minimum: 0
+          maximum: 65535
+    Preset:
+      type: "string"
+      enum:
+        - "LAST_HOUR"
+        - "LAST_TWENTY_FOUR_HOURS"
+        - "TODAY"
+        - "YESTERDAY"
+        - "LAST_SEVEN_DAYS"
+        - "LAST_THIRTY_DAYS"
+        - "THIS_MONTH"
+        - "LAST_MONTH"
+        - "THIS_YEAR"
+        - "LAST_YEAR"
+        - "LAST_365_DAYS"
+    Granularity:
+      type: "string"
+      enum:
+        - "MINUTE"
+        - "FIVE_MINUTE"
+        - "HOUR"
+        - "DAY"
+        - "MONTH"
+    View:
+      type: "string"
+      enum:
+        - "REQUEST"
+        - "COMPONENT"
+    Grouping:
+      type: "string"
+      enum:
+        - "PROVIDER"
+        - "PHYSICAL"
+        - "LOGICAL"
+    Order:
+      type: "string"
+      enum:
+        - "REQUESTS"
+        - "TOTAL_TOKENS"
+        - "PRICING"
+        - "COST"
+        - "WALLET"
+    Range:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "start_ms"
+        - "end_ms"
+      properties:
+        start_ms:
+          type: "integer"
+          minimum: 0
+        end_ms:
+          type: "integer"
+          minimum: 0
+    TimeSelection:
+      oneOf:
+        -
+          type: "object"
+          additionalProperties: false
+          required:
+            - "kind"
+            - "preset"
+          properties:
+            kind:
+              const: "PRESET"
+            preset:
+              "$ref": "#/components/schemas/Preset"
+        -
+          type: "object"
+          additionalProperties: false
+          required:
+            - "kind"
+            - "start_local"
+            - "end_local"
+          properties:
+            kind:
+              const: "CUSTOM"
+            start_local:
+              type: "string"
+              pattern: "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d$"
+            end_local:
+              type: "string"
+              pattern: "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d$"
+            start_offset_seconds:
+              oneOf:
+                -
+                  type: "integer"
+                -
+                  type: "null"
+            end_offset_seconds:
+              oneOf:
+                -
+                  type: "integer"
+                -
+                  type: "null"
+    TimeInput:
+      type: "object"
       additionalProperties: false
       required: []
       properties:
-        range:
-          $ref: "#/components/schemas/Range"
-        preset:
-          $ref: "#/components/schemas/Preset"
-        metric:
-          $ref: "#/components/schemas/MoneyMetric"
-          default: VALUATION
-        filters:
-          $ref: "#/components/schemas/OperationsFilters"
-        model_page:
-          $ref: "#/components/schemas/OperationsPageInput"
-        view:
-          type: string
-          enum:
-            - REQUEST
-            - COMPONENT
-          default: REQUEST
-        grouping:
-          type: string
-          enum:
-            - PHYSICAL
-            - LOGICAL
-          default: PHYSICAL
-        order:
-          $ref: "#/components/schemas/OperationsOrder"
-        expected_definition:
-          $ref: "#/components/schemas/OperationsExpectedDefinition"
-        include_usage_details:
-          type: boolean
-          default: false
-          description: Select billing usage for owner/modality details. Default totals and ordinary ranks read
-            summary columns only.
-      description: At most one absolute range or calendar preset; neither means TODAY. Send preset to
-        preserve calendar comparison. Both periods share selection, one read owner and 1000 trend points.
-        COMPONENT rejects WALLET_DEBIT.
-    OperationsFiltersOutput:
-      type: object
+        time:
+          "$ref": "#/components/schemas/TimeSelection"
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+    Adjustments:
+      type: "object"
       additionalProperties: false
-      required: [user_id, api_key_id, physical_model_id, primary_model_id, logical_model_id, provider_id, channel_api, protocol, operation, status, response_mode, source, failure_category]
+      required:
+        - "ambiguous_offset_resolved"
+        - "nonexistent_time_shifted"
+        - "end_clamped_to_period"
+        - "length_differs"
+      properties:
+        ambiguous_offset_resolved:
+          type: "boolean"
+        nonexistent_time_shifted:
+          type: "boolean"
+        end_clamped_to_period:
+          type: "boolean"
+        length_differs:
+          type: "boolean"
+    Time:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "selection"
+        - "timezone"
+        - "as_of_ms"
+        - "current"
+        - "previous"
+        - "previous_unavailable"
+        - "granularity"
+        - "adjustments"
+      properties:
+        selection:
+          "$ref": "#/components/schemas/TimeSelection"
+        timezone:
+          type: "string"
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+        current:
+          "$ref": "#/components/schemas/Range"
+        previous:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Range"
+            -
+              type: "null"
+        previous_unavailable:
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "BEFORE_EPOCH"
+                - "EMPTY_CALENDAR_PERIOD"
+            -
+              type: "null"
+        granularity:
+          "$ref": "#/components/schemas/Granularity"
+        adjustments:
+          "$ref": "#/components/schemas/Adjustments"
+    Bucket:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "start_ms"
+        - "end_ms"
+        - "local_start"
+        - "utc_offset_seconds"
+        - "partial_start"
+        - "partial_end"
+      properties:
+        start_ms:
+          type: "integer"
+        end_ms:
+          type: "integer"
+        local_start:
+          type: "string"
+        utc_offset_seconds:
+          type: "integer"
+        partial_start:
+          type: "boolean"
+        partial_end:
+          type: "boolean"
+    ResolvedTime:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "selection"
+        - "timezone"
+        - "as_of_ms"
+        - "current"
+        - "previous"
+        - "previous_unavailable"
+        - "granularity"
+        - "adjustments"
+        - "current_buckets"
+      properties:
+        selection:
+          "$ref": "#/components/schemas/TimeSelection"
+        timezone:
+          type: "string"
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+        current:
+          "$ref": "#/components/schemas/Range"
+        previous:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Range"
+            -
+              type: "null"
+        previous_unavailable:
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "BEFORE_EPOCH"
+                - "EMPTY_CALENDAR_PERIOD"
+            -
+              type: "null"
+        granularity:
+          "$ref": "#/components/schemas/Granularity"
+        adjustments:
+          "$ref": "#/components/schemas/Adjustments"
+        current_buckets:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/Bucket"
+          maxItems: 1000
+    Filters:
+      type: "object"
+      additionalProperties: false
+      required: []
       properties:
         user_id:
-          type: [string, "null"]
-          pattern: "^[1-9][0-9]*$"
-          maxLength: 19
+          "$ref": "#/components/schemas/IdentityInput"
         api_key_id:
-          type: [string, "null"]
-          pattern: "^[1-9][0-9]*$"
-          maxLength: 19
-        physical_model_id:
-          type: [string, "null"]
-          pattern: "^[1-9][0-9]*$"
-          maxLength: 19
-        primary_model_id:
-          type: [string, "null"]
-          pattern: "^[1-9][0-9]*$"
-          maxLength: 19
-        logical_model_id:
-          type: [string, "null"]
-          pattern: "^[1-9][0-9]*$"
-          maxLength: 19
+          "$ref": "#/components/schemas/IdentityInput"
         provider_id:
-          type: [string, "null"]
-          pattern: "^[1-9][0-9]*$"
-          maxLength: 19
+          "$ref": "#/components/schemas/IdentityInput"
+        physical_model_id:
+          "$ref": "#/components/schemas/IdentityInput"
+        primary_model_id:
+          "$ref": "#/components/schemas/IdentityInput"
+        logical_model_id:
+          "$ref": "#/components/schemas/IdentityInput"
         channel_api:
-          type: [string, "null"]
-          enum: [responses, chat_completions, images_generations, images_edits, embeddings, messages, generate_content, count_tokens, openai_chat, openai_embeddings, rerank, null]
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "responses"
+                - "chat_completions"
+                - "images_generations"
+                - "images_edits"
+                - "embeddings"
+                - "messages"
+                - "generate_content"
+                - "count_tokens"
+                - "openai_chat"
+                - "openai_embeddings"
+                - "rerank"
+            -
+              type: "null"
         protocol:
-          type: [string, "null"]
-          enum: [OPENAI, RESPONSES, ANTHROPIC, GEMINI, null]
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "OPENAI"
+                - "RESPONSES"
+                - "ANTHROPIC"
+                - "GEMINI"
+            -
+              type: "null"
         operation:
-          type: [string, "null"]
-          enum: [CONVERSATION, IMAGE_GENERATION, IMAGE_EDIT, EMBEDDING, RERANK, COUNT_TOKENS, null]
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "CONVERSATION"
+                - "IMAGE_GENERATION"
+                - "IMAGE_EDIT"
+                - "EMBEDDING"
+                - "RERANK"
+                - "COUNT_TOKENS"
+            -
+              type: "null"
         status:
-          type: [string, "null"]
-          enum: [SUCCESS, ERROR, CANCELLED, null]
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "SUCCESS"
+                - "ERROR"
+                - "CANCELLED"
+            -
+              type: "null"
         response_mode:
-          type: [string, "null"]
-          enum: [NOT_FORMED, NON_STREAMING, STREAMING, null]
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "NOT_FORMED"
+                - "NON_STREAMING"
+                - "STREAMING"
+            -
+              type: "null"
         source:
-          type: [string, "null"]
-          enum: [TRAFFIC, FORMAL_DIAGNOSTIC, UNKNOWN, null]
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "TRAFFIC"
+                - "FORMAL_DIAGNOSTIC"
+                - "UNKNOWN"
+            -
+              type: "null"
         failure_category:
-          type: [string, "null"]
-          enum: [IDENTITY, AUTHORIZATION, USER_RATE_LIMIT, USER_CONCURRENCY, USER_QUOTA, BALANCE, REQUEST, CONFIGURATION, TRANSFORM, NETWORK, UPSTREAM_AUTHENTICATION, UPSTREAM_RATE_LIMIT, UPSTREAM_TIMEOUT, UPSTREAM_INCOMPLETE_RESPONSE, UPSTREAM_SERVICE, UPSTREAM_REQUEST, UPSTREAM_UNEXPECTED_STATUS, CANCELLED, PERSISTENCE, CAPACITY, DOWNSTREAM_SEND, SENSITIVE_CONTENT, GATEWAY, UNKNOWN, null]
-    KnownQuantity:
-      type: object
+          oneOf:
+            -
+              type: "string"
+              enum:
+                - "IDENTITY"
+                - "AUTHORIZATION"
+                - "USER_RATE_LIMIT"
+                - "USER_CONCURRENCY"
+                - "USER_QUOTA"
+                - "BALANCE"
+                - "REQUEST"
+                - "CONFIGURATION"
+                - "TRANSFORM"
+                - "NETWORK"
+                - "UPSTREAM_AUTHENTICATION"
+                - "UPSTREAM_RATE_LIMIT"
+                - "UPSTREAM_TIMEOUT"
+                - "UPSTREAM_INCOMPLETE_RESPONSE"
+                - "UPSTREAM_SERVICE"
+                - "UPSTREAM_REQUEST"
+                - "UPSTREAM_UNEXPECTED_STATUS"
+                - "CANCELLED"
+                - "PERSISTENCE"
+                - "CAPACITY"
+                - "DOWNSTREAM_SEND"
+                - "SENSITIVE_CONTENT"
+                - "GATEWAY"
+                - "UNKNOWN"
+            -
+              type: "null"
+    FactsInput:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        time:
+          "$ref": "#/components/schemas/TimeSelection"
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+        view:
+          "$ref": "#/components/schemas/View"
+        filters:
+          "$ref": "#/components/schemas/Filters"
+        expected_definition:
+          "$ref": "#/components/schemas/ExpectedDefinition"
+    HomeInput:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+        expected_definition:
+          "$ref": "#/components/schemas/ExpectedDefinition"
+    ModelPage:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        limit:
+          type: "integer"
+          enum:
+            - 20
+            - 50
+            - 100
+          default: 50
+        offset:
+          type: "integer"
+          minimum: 0
+          default: 0
+    OptionPage:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+          default: 50
+        offset:
+          type: "integer"
+          minimum: 0
+          default: 0
+    ModelsInput:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        time:
+          "$ref": "#/components/schemas/TimeSelection"
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+        view:
+          "$ref": "#/components/schemas/View"
+        filters:
+          "$ref": "#/components/schemas/Filters"
+        expected_definition:
+          "$ref": "#/components/schemas/ExpectedDefinition"
+        grouping:
+          type: "string"
+          enum:
+            - "PROVIDER"
+            - "PHYSICAL"
+            - "LOGICAL"
+          default: "PROVIDER"
+        order:
+          type: "string"
+          enum:
+            - "REQUESTS"
+            - "TOTAL_TOKENS"
+            - "PRICING"
+            - "COST"
+            - "WALLET"
+          default: "REQUESTS"
+        direction:
+          type: "string"
+          enum:
+            - "ASC"
+            - "DESC"
+          default: "DESC"
+        page:
+          "$ref": "#/components/schemas/ModelPage"
+    OptionsInput:
+      type: "object"
       additionalProperties: false
       required:
-        - known_sum
-        - known_samples
-        - unknown_samples
+        - "kind"
+      properties:
+        time:
+          "$ref": "#/components/schemas/TimeSelection"
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+        view:
+          "$ref": "#/components/schemas/View"
+        filters:
+          "$ref": "#/components/schemas/Filters"
+        expected_definition:
+          "$ref": "#/components/schemas/ExpectedDefinition"
+        kind:
+          type: "string"
+          enum:
+            - "USER"
+            - "KEY"
+            - "PROVIDER"
+            - "PHYSICAL"
+            - "PRIMARY"
+            - "LOGICAL"
+        search:
+          type: "string"
+          maxLength: 128
+        page:
+          "$ref": "#/components/schemas/OptionPage"
+    Quantity:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "known_sum"
+        - "known_samples"
+        - "unknown_samples"
       properties:
         known_sum:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
+          "$ref": "#/components/schemas/Decimal"
         known_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
+          "$ref": "#/components/schemas/Decimal"
         unknown_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-    TokenTotals:
-      type: object
+          "$ref": "#/components/schemas/Decimal"
+    CacheRatio:
+      type: "object"
       additionalProperties: false
       required:
-        - uncached_input
-        - cache_write_input
-        - cache_read_input
-        - output
-        - input_known_lower_bound
-        - total_known_lower_bound
-        - cache_ratio
+        - "read_tokens"
+        - "total_input_tokens"
+        - "valid_samples"
       properties:
-        uncached_input:
-          $ref: "#/components/schemas/KnownQuantity"
-        cache_write_input:
-          $ref: "#/components/schemas/KnownQuantity"
-        cache_read_input:
-          $ref: "#/components/schemas/KnownQuantity"
+        read_tokens:
+          "$ref": "#/components/schemas/Decimal"
+        total_input_tokens:
+          "$ref": "#/components/schemas/Decimal"
+        valid_samples:
+          "$ref": "#/components/schemas/Decimal"
+    Usage:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "total"
+        - "input"
+        - "output"
+        - "uncached_input"
+        - "cache_read_input"
+        - "cache_write_input"
+        - "input_images"
+        - "output_images"
+        - "cache_ratio"
+      properties:
+        total:
+          "$ref": "#/components/schemas/Quantity"
+        input:
+          "$ref": "#/components/schemas/Quantity"
         output:
-          $ref: "#/components/schemas/KnownQuantity"
-        input_known_lower_bound:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        total_known_lower_bound:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
+          "$ref": "#/components/schemas/Quantity"
+        uncached_input:
+          "$ref": "#/components/schemas/Quantity"
+        cache_read_input:
+          "$ref": "#/components/schemas/Quantity"
+        cache_write_input:
+          "$ref": "#/components/schemas/Quantity"
+        input_images:
+          "$ref": "#/components/schemas/Quantity"
+        output_images:
+          "$ref": "#/components/schemas/Quantity"
         cache_ratio:
-          type: object
-          additionalProperties: false
-          required:
-            - read_tokens
-            - total_input_tokens
-            - valid_samples
-          properties:
-            read_tokens:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-            total_input_tokens:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-            valid_samples:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-    OperationsGapCounts:
-      type: object
+          "$ref": "#/components/schemas/CacheRatio"
+    RequestCounts:
+      type: "object"
       additionalProperties: false
       required:
-        - unpriced
-        - unknown_usage
-        - uncertain_settlement
+        - "total"
+        - "success"
+        - "error"
+        - "cancelled"
       properties:
-        unpriced:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        unknown_usage:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        uncertain_settlement:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-    OperationsMoneyTotals:
-      type: object
+        total:
+          "$ref": "#/components/schemas/Decimal"
+        success:
+          "$ref": "#/components/schemas/Decimal"
+        error:
+          "$ref": "#/components/schemas/Decimal"
+        cancelled:
+          "$ref": "#/components/schemas/Decimal"
+    Ratio:
+      type: "object"
       additionalProperties: false
       required:
-        - source_picos
-        - known_usd_picos
-        - usd_value_picos
-        - known_source_components
-        - known_usd_components
-        - unknown_amount_components
-        - excluded_components
-        - affected_requests
-        - affected_components
-        - request_gaps
-        - component_gaps
-        - complete
-      properties:
-        source_picos:
-          type: object
-          additionalProperties:
-            type: string
-            pattern: ^-?(0|[1-9][0-9]*)$
-            maxLength: 40
-        known_usd_picos:
-          type: string
-          pattern: ^-?(0|[1-9][0-9]*)$
-          maxLength: 40
-        usd_value_picos:
-          oneOf:
-            - type: string
-              pattern: ^-?(0|[1-9][0-9]*)$
-              maxLength: 40
-            - type: "null"
-        known_source_components:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        known_usd_components:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        unknown_amount_components:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        excluded_components:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        affected_requests:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        affected_components:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        request_gaps:
-          $ref: "#/components/schemas/OperationsGapCounts"
-        component_gaps:
-          $ref: "#/components/schemas/OperationsGapCounts"
-        complete:
-          type: boolean
-      description: Exact source-currency and known USD sums. Incomplete selected amounts have null
-        usd_value_picos. Gap counts can overlap; affected_requests is the distinct affected count.
-    OperationsWalletTotals:
-      type: object
-      additionalProperties: false
-      required:
-        - currencies
-        - unknown_requests
-        - excluded_requests
-      properties:
-        currencies:
-          type: object
-          additionalProperties:
-            type: object
-            additionalProperties: false
-            required:
-              - known_debit_picos
-              - known_requests
-              - unknown_requests
-              - partial_requests
-            properties:
-              known_debit_picos:
-                type: string
-                pattern: ^-?(0|[1-9][0-9]*)$
-                maxLength: 40
-              known_requests:
-                type: string
-                pattern: ^(0|[1-9][0-9]*)$
-                maxLength: 39
-              unknown_requests:
-                type: string
-                pattern: ^(0|[1-9][0-9]*)$
-                maxLength: 39
-              partial_requests:
-                type: string
-                pattern: ^(0|[1-9][0-9]*)$
-                maxLength: 39
-        unknown_requests:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        excluded_requests:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-    QualityRatio:
-      type: object
-      additionalProperties: false
-      required: [numerator, denominator]
+        - "numerator"
+        - "denominator"
       properties:
         numerator:
-          type: string
-          pattern: "^(0|[1-9][0-9]*)$"
-          maxLength: 39
+          "$ref": "#/components/schemas/Decimal"
         denominator:
-          type: string
-          pattern: "^(0|[1-9][0-9]*)$"
+          type: "string"
+          pattern: "^[1-9][0-9]*$"
           maxLength: 39
-    QualityQuantile:
-      type: object
+    Amount:
+      type: "object"
       additionalProperties: false
       required:
-        - lower_ms
-        - upper_ms
-        - overflow
-        - sample_count
-        - rank
-        - unstable
+        - "currency"
+        - "amount_picos"
+        - "usd_amount_picos"
       properties:
-        lower_ms:
-          type: integer
-          minimum: 0
-        upper_ms:
-          type:
-            - integer
-            - "null"
-          minimum: 0
-        overflow:
-          type: boolean
-        sample_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        rank:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        unstable:
-          type: boolean
-      description: Approximate histogram bucket bounds, not a sorted exact percentile. Overflow has no
-        upper bound. P95 below 20 or P99 below 100 valid samples is unstable.
-    QualityMetric:
-      type: object
+        currency:
+          type: "string"
+          enum:
+            - "USD"
+            - "CNY"
+        amount_picos:
+          "$ref": "#/components/schemas/Decimal"
+        usd_amount_picos:
+          "$ref": "#/components/schemas/Decimal"
+    Money:
+      type: "object"
       additionalProperties: false
       required:
-        - valid_samples
-        - missing_samples
-        - not_applicable_samples
-        - sum_ms
-        - min_ms
-        - max_ms
-        - mean_ms
-        - p95
-        - p99
+        - "pricing"
+        - "cost"
+        - "wallet"
       properties:
-        valid_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        missing_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        not_applicable_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        sum_ms:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        min_ms:
-          type:
-            - integer
-            - "null"
-          minimum: 0
-        max_ms:
-          type:
-            - integer
-            - "null"
-          minimum: 0
-        mean_ms:
-          oneOf:
-            - $ref: "#/components/schemas/QualityRatio"
-            - type: "null"
-        p95:
-          oneOf:
-            - $ref: "#/components/schemas/QualityQuantile"
-            - type: "null"
-        p99:
-          oneOf:
-            - $ref: "#/components/schemas/QualityQuantile"
-            - type: "null"
-    OperationsQuality:
-      type: object
+        pricing:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/Amount"
+          maxItems: 2
+        cost:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/Amount"
+          maxItems: 2
+        wallet:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/Amount"
+          maxItems: 2
+    Summary:
+      type: "object"
       additionalProperties: false
       required:
-        - scope
-        - definition
-        - total_duration
-        - first_response
-        - ttft
-        - generation_output_rate
-        - invalid_timing_count
-        - upstream_429_count
-        - upstream_availability_failure_count
-        - end_to_end_output_rate
-      properties:
-        scope:
-          const: PARENT_REQUEST
-        definition:
-          $ref: "#/components/schemas/OperationsDefinition"
-        total_duration:
-          $ref: "#/components/schemas/QualityMetric"
-        first_response:
-          $ref: "#/components/schemas/QualityMetric"
-        ttft:
-          $ref: "#/components/schemas/QualityMetric"
-        invalid_timing_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        upstream_429_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        upstream_availability_failure_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        generation_output_rate:
-          $ref: "#/components/schemas/QualityOutputRateV22"
-        end_to_end_output_rate:
-          $ref: "#/components/schemas/QualityOutputRateV22"
-      description: Successful parent requests only. Generation uses sum(N-1)/sum(E-T) for eligible
-        streaming requests; end-to-end uses sum(N)/sum(E-S) for all eligible response modes. Tool
-        execution contributes no separate timing.
-    OperationsQuantityKey:
-      type: object
-      additionalProperties: false
-      required:
-        - measure
-        - direction
-        - modality
-        - cache_kind
-        - purpose
-      properties:
-        measure:
-          type: string
-        direction:
-          type: string
-        modality:
-          type: string
-        purpose:
-          type: string
-        cache_kind:
-          type: string
-    OperationsTotals:
-      type: object
-      additionalProperties: false
-      required:
-        - requests
-        - owner_count
-        - tokens
-        - quantities
-        - valuation
-        - cost
-        - wallet
-        - wallet_usd
-        - quality
-        - usage
+        - "requests"
+        - "success_rate"
+        - "usage"
+        - "money"
       properties:
         requests:
-          type: object
-          additionalProperties: false
-          required:
-            - total
-            - success
-            - error
-            - cancelled
-          properties:
-            total:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-            success:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-            error:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-            cancelled:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-        tokens:
-          $ref: "#/components/schemas/TokenTotals"
-        quantities:
-          type: array
+          "$ref": "#/components/schemas/RequestCounts"
+        success_rate:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Ratio"
+            -
+              type: "null"
+        usage:
+          "$ref": "#/components/schemas/Usage"
+        money:
+          "$ref": "#/components/schemas/Money"
+    Rate:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "output_tokens"
+        - "interval_ms"
+        - "valid_samples"
+        - "missing_samples"
+        - "not_applicable_samples"
+      properties:
+        output_tokens:
+          "$ref": "#/components/schemas/Decimal"
+        interval_ms:
+          "$ref": "#/components/schemas/Decimal"
+        valid_samples:
+          "$ref": "#/components/schemas/Decimal"
+        missing_samples:
+          "$ref": "#/components/schemas/Decimal"
+        not_applicable_samples:
+          "$ref": "#/components/schemas/Decimal"
+    Performance:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "total_duration_mean_ms"
+        - "ttft_mean_ms"
+        - "generation_output_rate"
+        - "end_to_end_output_rate"
+      properties:
+        total_duration_mean_ms:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Ratio"
+            -
+              type: "null"
+        ttft_mean_ms:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Ratio"
+            -
+              type: "null"
+        generation_output_rate:
+          "$ref": "#/components/schemas/Rate"
+        end_to_end_output_rate:
+          "$ref": "#/components/schemas/Rate"
+    Quantile:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "lower_ms"
+        - "upper_ms"
+        - "overflow"
+        - "sample_count"
+        - "rank"
+        - "unstable"
+      properties:
+        lower_ms:
+          "$ref": "#/components/schemas/Decimal"
+        upper_ms:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Decimal"
+            -
+              type: "null"
+        overflow:
+          type: "boolean"
+        sample_count:
+          "$ref": "#/components/schemas/Decimal"
+        rank:
+          "$ref": "#/components/schemas/Decimal"
+        unstable:
+          type: "boolean"
+    Timing:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "valid_samples"
+        - "missing_samples"
+        - "not_applicable_samples"
+        - "sum_ms"
+        - "min_ms"
+        - "max_ms"
+        - "mean_ms"
+        - "p95"
+        - "p99"
+      properties:
+        valid_samples:
+          "$ref": "#/components/schemas/Decimal"
+        missing_samples:
+          "$ref": "#/components/schemas/Decimal"
+        not_applicable_samples:
+          "$ref": "#/components/schemas/Decimal"
+        sum_ms:
+          "$ref": "#/components/schemas/Decimal"
+        min_ms:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Decimal"
+            -
+              type: "null"
+        max_ms:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Decimal"
+            -
+              type: "null"
+        mean_ms:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Ratio"
+            -
+              type: "null"
+        p95:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Quantile"
+            -
+              type: "null"
+        p99:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Quantile"
+            -
+              type: "null"
+    Quality:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "total_duration"
+        - "first_response"
+        - "ttft"
+        - "generation_output_rate"
+        - "end_to_end_output_rate"
+      properties:
+        total_duration:
+          "$ref": "#/components/schemas/Timing"
+        first_response:
+          "$ref": "#/components/schemas/Timing"
+        ttft:
+          "$ref": "#/components/schemas/Timing"
+        generation_output_rate:
+          "$ref": "#/components/schemas/Rate"
+        end_to_end_output_rate:
+          "$ref": "#/components/schemas/Rate"
+    Current:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "definition"
+        - "view"
+        - "query_complete"
+        - "time"
+        - "summary"
+        - "performance"
+        - "trend"
+      properties:
+        definition:
+          "$ref": "#/components/schemas/Definition"
+        view:
+          "$ref": "#/components/schemas/View"
+        query_complete:
+          const: true
+        time:
+          "$ref": "#/components/schemas/Time"
+        summary:
+          "$ref": "#/components/schemas/Summary"
+        performance:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Performance"
+            -
+              type: "null"
+        trend:
+          type: "array"
           items:
-            type: object
+            type: "object"
             additionalProperties: false
             required:
-              - key
-              - quantity
-            properties:
-              key:
-                $ref: "#/components/schemas/OperationsQuantityKey"
-              quantity:
-                $ref: "#/components/schemas/KnownQuantity"
-        valuation:
-          $ref: "#/components/schemas/OperationsMoneyTotals"
-        cost:
-          $ref: "#/components/schemas/OperationsMoneyTotals"
-        wallet:
-          oneOf:
-            - $ref: "#/components/schemas/OperationsWalletTotals"
-            - type: "null"
-        wallet_usd:
-          $ref: "#/components/schemas/OperationsMoneyTotals"
-        quality:
-          $ref: "#/components/schemas/OperationsQuality"
-        owner_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        usage:
-          $ref: "#/components/schemas/RequestUsageTotalsV22"
-      description: REQUEST uses saved whole-request summaries. COMPONENT uses matching primary/tool owners
-        and saved USD allocations; only the primary owns a request count. Wallet totals are null in
-        COMPONENT. Detailed owner quantities are selected explicitly.
-    OperationsPeriod:
-      type: object
-      additionalProperties: false
-      required: [range, query_complete, totals, trend]
-      properties:
-        range:
-          "$ref": "#/components/schemas/Range"
-        query_complete:
-          type: boolean
-          description: Successful query over retained facts; does not claim historical retention or complete monetary evidence.
-        totals:
-          "$ref": "#/components/schemas/OperationsTotals"
-        trend:
-          type: array
-          maxItems: 1000
-          items:
-            type: object
-            additionalProperties: false
-            required: [bucket, totals]
+              - "bucket"
+              - "summary"
             properties:
               bucket:
                 "$ref": "#/components/schemas/Bucket"
-              totals:
-                "$ref": "#/components/schemas/OperationsTotals"
-    OperationsSignedChange:
-      type: object
+              summary:
+                "$ref": "#/components/schemas/Summary"
+          maxItems: 1000
+    Previous:
+      type: "object"
       additionalProperties: false
-      required: [negative, magnitude]
+      required:
+        - "definition"
+        - "view"
+        - "query_complete"
+        - "time"
+        - "summary"
       properties:
-        negative:
-          type: boolean
-        magnitude:
-          type: string
-          pattern: "^(0|[1-9][0-9]*)$"
-          maxLength: 39
-    OperationsChange:
-      type: object
+        definition:
+          "$ref": "#/components/schemas/Definition"
+        view:
+          "$ref": "#/components/schemas/View"
+        query_complete:
+          const: true
+        time:
+          "$ref": "#/components/schemas/Time"
+        summary:
+          "$ref": "#/components/schemas/Summary"
+    Analysis:
+      type: "object"
       additionalProperties: false
-      required: [absolute, relative, unavailable]
+      required:
+        - "definition"
+        - "view"
+        - "query_complete"
+        - "time"
+        - "quality"
       properties:
-        absolute:
+        definition:
+          "$ref": "#/components/schemas/Definition"
+        view:
+          const: "REQUEST"
+        query_complete:
+          const: true
+        time:
+          "$ref": "#/components/schemas/Time"
+        quality:
+          "$ref": "#/components/schemas/Quality"
+    Group:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "kind"
+        - "id"
+      properties:
+        kind:
+          type: "string"
+          enum:
+            - "PROVIDER"
+            - "PHYSICAL"
+            - "LOGICAL"
+            - "PHYSICAL_DIRECT"
+            - "UNKNOWN"
+        id:
           oneOf:
-            - "$ref": "#/components/schemas/OperationsSignedChange"
-            - type: "null"
-        relative:
-          oneOf:
-            - type: object
-              additionalProperties: false
-              required: [change, baseline]
-              properties:
-                change:
-                  "$ref": "#/components/schemas/OperationsSignedChange"
-                baseline:
-                  type: string
-                  pattern: "^(0|[1-9][0-9]*)$"
-                  maxLength: 39
-            - type: "null"
-        unavailable:
-          type: [string, "null"]
-          enum: [INCOMPLETE_COVERAGE, MISSING_METRIC, ZERO_BASELINE, null]
-    OperationsComparison:
-      type: object
+            -
+              "$ref": "#/components/schemas/Identity"
+            -
+              type: "null"
+    ModelRow:
+      type: "object"
       additionalProperties: false
-      required: [comparable, reasons, previous_unavailable, length_differs, adjustments, requests, output_tokens, known_usd_picos]
-      properties:
-        comparable:
-          type: boolean
-        reasons:
-          type: array
-          items:
-            type: string
-            enum: [PREVIOUS_UNAVAILABLE]
-        previous_unavailable:
-          type: [string, "null"]
-          enum: [BEFORE_EPOCH, EMPTY_CALENDAR_PERIOD, null]
-        length_differs:
-          type: boolean
-        adjustments:
-          type: object
-          additionalProperties: false
-          required: [ambiguous_offset_resolved, nonexistent_time_shifted, end_clamped_to_period, length_differs]
-          properties:
-            ambiguous_offset_resolved:
-              type: boolean
-            nonexistent_time_shifted:
-              type: boolean
-            end_clamped_to_period:
-              type: boolean
-            length_differs:
-              type: boolean
-        requests:
-          "$ref": "#/components/schemas/OperationsChange"
-        output_tokens:
-          "$ref": "#/components/schemas/OperationsChange"
-        known_usd_picos:
-          "$ref": "#/components/schemas/OperationsChange"
-    OperationsModelRow:
-      type: object
-      additionalProperties: false
-      required: [group, name, current, previous]
+      required:
+        - "group"
+        - "name"
+        - "provider_name"
+        - "enabled"
+        - "deleted"
+        - "current"
+        - "previous"
       properties:
         group:
-          type: object
-          additionalProperties: false
-          required: [kind, id]
-          properties:
-            kind:
-              type: string
-              enum: [PHYSICAL, LOGICAL, PHYSICAL_DIRECT, UNKNOWN]
-            id:
-              type: [string, "null"]
-              pattern: "^[1-9][0-9]*$"
-              maxLength: 19
+          "$ref": "#/components/schemas/Group"
         name:
-          type: [string, "null"]
+          oneOf:
+            -
+              type: "string"
+            -
+              type: "null"
+        provider_name:
+          oneOf:
+            -
+              type: "string"
+            -
+              type: "null"
+        enabled:
+          oneOf:
+            -
+              type: "boolean"
+            -
+              type: "null"
+        deleted:
+          type: "boolean"
         current:
-          "$ref": "#/components/schemas/OperationsTotals"
+          "$ref": "#/components/schemas/Summary"
         previous:
           oneOf:
-            - "$ref": "#/components/schemas/OperationsTotals"
-            - type: "null"
-    Lifetime:
-      type: object
-      additionalProperties: false
-      required:
-        - request_count
-        - success_count
-        - error_count
-        - cancelled_count
-        - cache_ratio_valid_count
-        - input_sum
-        - known_token_lower_bound
-        - cache_read_input_sum
-        - output_sum
-        - cache_ratio_read_sum
-        - cache_ratio_input_sum
-      properties:
-        request_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        success_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        error_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        cancelled_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        cache_ratio_valid_count:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        cache_read_input_sum:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        output_sum:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        cache_ratio_read_sum:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        cache_ratio_input_sum:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        input_sum:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        known_token_lower_bound:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
+            -
+              "$ref": "#/components/schemas/Summary"
+            -
+              type: "null"
     Page:
-      type: object
+      type: "object"
       additionalProperties: false
       required:
-        - schema_version
-        - definition
-        - timezone
-        - snapshot_ms
-        - view
-        - grouping
-        - metric
-        - filters
-        - granularity
-        - resources
-        - lifetime
-        - current
-        - previous
-        - comparison
-        - models
-        - include_usage_details
+        - "limit"
+        - "offset"
       properties:
-        schema_version:
-          const: 1
-        definition:
-          $ref: "#/components/schemas/OperationsDefinition"
-        timezone:
-          type: string
-        snapshot_ms:
-          type: integer
-          format: int64
+        limit:
+          type: "integer"
+          minimum: 1
+          maximum: 100
+        offset:
+          type: "integer"
           minimum: 0
+    Models:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "definition"
+        - "view"
+        - "query_complete"
+        - "time"
+        - "grouping"
+        - "total"
+        - "page"
+        - "items"
+      properties:
+        definition:
+          "$ref": "#/components/schemas/Definition"
         view:
-          type: string
-          enum:
-            - REQUEST
-            - COMPONENT
+          "$ref": "#/components/schemas/View"
+        query_complete:
+          const: true
+        time:
+          "$ref": "#/components/schemas/Time"
         grouping:
-          type: string
+          "$ref": "#/components/schemas/Grouping"
+        total:
+          "$ref": "#/components/schemas/Decimal"
+        page:
+          "$ref": "#/components/schemas/Page"
+        items:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/ModelRow"
+          maxItems: 100
+    Options:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "definition"
+        - "view"
+        - "query_complete"
+        - "time"
+        - "kind"
+        - "total"
+        - "page"
+        - "items"
+      properties:
+        definition:
+          "$ref": "#/components/schemas/Definition"
+        view:
+          "$ref": "#/components/schemas/View"
+        query_complete:
+          const: true
+        time:
+          "$ref": "#/components/schemas/Time"
+        kind:
+          type: "string"
           enum:
-            - PHYSICAL
-            - LOGICAL
-        metric:
-          $ref: "#/components/schemas/MoneyMetric"
-        filters:
-          $ref: "#/components/schemas/OperationsFiltersOutput"
-        granularity:
-          $ref: "#/components/schemas/Granularity"
+            - "USER"
+            - "KEY"
+            - "PROVIDER"
+            - "PHYSICAL"
+            - "PRIMARY"
+            - "LOGICAL"
+        total:
+          "$ref": "#/components/schemas/Decimal"
+        page:
+          "$ref": "#/components/schemas/Page"
+        items:
+          type: "array"
+          items:
+            type: "object"
+            additionalProperties: false
+            required:
+              - "id"
+              - "name"
+            properties:
+              id:
+                "$ref": "#/components/schemas/Identity"
+              name:
+                oneOf:
+                  -
+                    type: "string"
+                  -
+                    type: "null"
+          maxItems: 100
+    Overview:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "definition"
+        - "query_complete"
+        - "resources"
+      properties:
+        definition:
+          "$ref": "#/components/schemas/Definition"
+        query_complete:
+          const: true
         resources:
-          type: object
+          type: "object"
           additionalProperties: false
           required:
-            - providers
-            - models
-            - users
-            - enabled_users
-            - logical_models
-            - rate_cards
-            - user_groups
+            - "providers"
+            - "models"
+            - "logical_models"
+            - "rate_cards"
+            - "user_groups"
+            - "users"
+            - "enabled_users"
           properties:
             providers:
-              type: integer
-              minimum: 0
+              "$ref": "#/components/schemas/Decimal"
             models:
-              type: integer
-              minimum: 0
-            users:
-              type: integer
-              minimum: 0
-            enabled_users:
-              type: integer
-              minimum: 0
+              "$ref": "#/components/schemas/Decimal"
             logical_models:
-              type: integer
-              minimum: 0
+              "$ref": "#/components/schemas/Decimal"
             rate_cards:
-              type: integer
-              minimum: 0
+              "$ref": "#/components/schemas/Decimal"
             user_groups:
-              type: integer
-              minimum: 0
-        lifetime:
-          $ref: "#/components/schemas/Lifetime"
-        current:
-          $ref: "#/components/schemas/OperationsPeriod"
-        previous:
-          oneOf:
-            - $ref: "#/components/schemas/OperationsPeriod"
-            - type: "null"
-        comparison:
-          $ref: "#/components/schemas/OperationsComparison"
-        models:
-          type: object
-          additionalProperties: false
-          required:
-            - total
-            - limit
-            - offset
-            - order
-            - items
-          properties:
-            total:
-              type: integer
-              minimum: 0
-            limit:
-              type: integer
-              minimum: 1
-              maximum: 100
-            offset:
-              type: integer
-              minimum: 0
-            order:
-              $ref: "#/components/schemas/OperationsOrder"
-            items:
-              type: array
-              maxItems: 100
-              items:
-                $ref: "#/components/schemas/OperationsModelRow"
-        include_usage_details:
-          type: boolean
-      description: One same-connection read-only snapshot for both periods, global heads, trends, database
-        model page, frozen names, quality and retained facts. Heads are never added from model rows.
-        Resource/lifetime counters are separate unfiltered Dashboard context in this transaction. No
-        legacy entry-relative TTFT DTO.
-    Context:
-      type: object
+              "$ref": "#/components/schemas/Decimal"
+            users:
+              "$ref": "#/components/schemas/Decimal"
+            enabled_users:
+              "$ref": "#/components/schemas/Decimal"
+    Home:
+      type: "object"
       additionalProperties: false
-      required: [operations_definition, timezone, server_time_ms, max_range_days, max_points, presets, granularities]
+      required:
+        - "definition"
+        - "view"
+        - "as_of_ms"
+        - "range"
+        - "scope"
+        - "query_complete"
+        - "summary"
       properties:
-        operations_definition:
-          "$ref": "#/components/schemas/OperationsDefinition"
+        definition:
+          "$ref": "#/components/schemas/Definition"
+        view:
+          const: "REQUEST"
+        as_of_ms:
+          type: "integer"
+          minimum: 0
+          multipleOf: 1000
+        range:
+          oneOf:
+            -
+              "$ref": "#/components/schemas/Range"
+            -
+              type: "null"
+        scope:
+          type: "string"
+          enum:
+            - "TODAY"
+            - "RETAINED_HISTORY"
+        query_complete:
+          const: true
+        summary:
+          "$ref": "#/components/schemas/Summary"
+    Context:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "definition"
+        - "timezone"
+        - "server_time_ms"
+        - "max_range_days"
+        - "max_points"
+        - "presets"
+        - "granularities"
+        - "model_page_sizes"
+      properties:
+        definition:
+          "$ref": "#/components/schemas/Definition"
         timezone:
-          type: string
+          type: "string"
         server_time_ms:
-          type: integer
-          format: int64
+          type: "integer"
           minimum: 0
+          multipleOf: 1000
         max_range_days:
-          type: integer
-          minimum: 0
           const: 1827
         max_points:
-          type: integer
-          minimum: 0
           const: 1000
         presets:
-          type: array
+          type: "array"
           items:
             "$ref": "#/components/schemas/Preset"
+          maxItems: 11
         granularities:
-          type: array
+          type: "array"
           items:
             "$ref": "#/components/schemas/Granularity"
-    ContextEnvelope:
+          maxItems: 5
+        model_page_sizes:
+          type: "array"
+          items:
+            type: "integer"
+            enum:
+              - 20
+              - 50
+              - 100
+          minItems: 3
+          maxItems: 3
+    RangeFieldError:
       type: object
       additionalProperties: false
-      required: [code, data]
+      required: [field, reason]
+      properties:
+        field:
+          type: string
+          enum: [start_local, end_local, range, timezone]
+        reason:
+          type: string
+          enum: [INVALID_LOCAL_DATETIME, NONEXISTENT_LOCAL_DATETIME, AMBIGUOUS_LOCAL_DATETIME, INVALID_OFFSET, FUTURE_END, RANGE_TOO_LARGE, INVALID_BOUNDS, INVALID_TIMEZONE]
+        allowed_offsets_seconds:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: integer
+            minimum: -86400
+            maximum: 86400
+    RangeInputError:
+      type: object
+      additionalProperties: false
+      required: [code, message, fields]
+      properties:
+        code: { const: 1001 }
+        message: { type: string }
+        fields:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: { $ref: "#/components/schemas/RangeFieldError" }
+    ParameterInputError:
+      type: object
+      additionalProperties: false
+      required: [code, msg]
+      properties:
+        code: { const: 1001 }
+        msg: { type: string }
+    DefinitionConflict:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "code"
+        - "symbol"
+        - "msg"
+        - "definition"
+      properties:
+        code:
+          const: 1260
+        symbol:
+          const: "STATISTICS_DEFINITION_CONFLICT"
+        msg:
+          type: "string"
+        definition:
+          "$ref": "#/components/schemas/Definition"
+    ContextEnvelope:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "code"
+        - "data"
       properties:
         code:
           const: 0
         data:
           "$ref": "#/components/schemas/Context"
-    PageEnvelope:
-      type: object
+    CurrentEnvelope:
+      type: "object"
       additionalProperties: false
-      required: [code, data]
+      required:
+        - "code"
+        - "data"
       properties:
         code:
           const: 0
         data:
-          "$ref": "#/components/schemas/Page"
-
-    RequestUsageTotalsV22:
-      type: object
+          "$ref": "#/components/schemas/Current"
+    PreviousEnvelope:
+      type: "object"
       additionalProperties: false
       required:
-        - known_token_lower_bound
-        - input_tokens
-        - cache_read_input_tokens
-        - output_tokens
-        - input_images
-        - output_images
-        - cache_ratio
+        - "code"
+        - "data"
       properties:
-        known_token_lower_bound:
-          $ref: "#/components/schemas/KnownQuantity"
-        input_tokens:
-          $ref: "#/components/schemas/KnownQuantity"
-        cache_read_input_tokens:
-          $ref: "#/components/schemas/KnownQuantity"
-        output_tokens:
-          $ref: "#/components/schemas/KnownQuantity"
-        input_images:
-          $ref: "#/components/schemas/KnownQuantity"
-        output_images:
-          $ref: "#/components/schemas/KnownQuantity"
-        cache_ratio:
-          type: object
-          additionalProperties: false
-          required:
-            - read_tokens
-            - total_input_tokens
-            - valid_samples
-          properties:
-            read_tokens:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-            total_input_tokens:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-            valid_samples:
-              type: string
-              pattern: ^(0|[1-9][0-9]*)$
-              maxLength: 39
-
-    QualityOutputRateV22:
-      type: object
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/Previous"
+    AnalysisEnvelope:
+      type: "object"
       additionalProperties: false
       required:
-        - output_tokens
-        - interval_ms
-        - valid_samples
-        - missing_samples
-        - not_applicable_samples
-        - tokens_per_second
+        - "code"
+        - "data"
       properties:
-        output_tokens:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        interval_ms:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        valid_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        missing_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        not_applicable_samples:
-          type: string
-          pattern: ^(0|[1-9][0-9]*)$
-          maxLength: 39
-        tokens_per_second:
-          oneOf:
-            - $ref: "#/components/schemas/QualityRatio"
-            - type: "null"
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/Analysis"
+    ModelsEnvelope:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "code"
+        - "data"
+      properties:
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/Models"
+    OptionsEnvelope:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "code"
+        - "data"
+      properties:
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/Options"
+    OverviewEnvelope:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "code"
+        - "data"
+      properties:
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/Overview"
+    HomeEnvelope:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "code"
+        - "data"
+      properties:
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/Home"
+    ResolveEnvelope:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "code"
+        - "data"
+      properties:
+        code:
+          const: 0
+        data:
+          "$ref": "#/components/schemas/ResolvedTime"

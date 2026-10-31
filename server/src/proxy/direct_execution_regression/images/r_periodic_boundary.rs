@@ -288,26 +288,17 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         (&inflight_id, old_version_id, 30, true, true),
     ] {
         fixture
-            .assert_v23(request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_v24(request_id, "CONVERSATION", "SUCCESS", true)
             .await;
-        let saved = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+        let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
             fixture.database(),
             request_id.to_string(),
         )
         .await
         .unwrap();
-        assert!(saved.billing.tool.is_none());
-        assert_eq!(saved.summary.data.pricing_amount_picos, Some(amount));
-        assert_eq!(
-            saved
-                .pricing_amounts()
-                .unwrap()
-                .0
-                .subtotal_after_picos
-                .unwrap()
-                .get(),
-            amount
-        );
+        assert!(saved.tools.is_empty());
+        assert_eq!(saved.summary.data.primary_amount_picos, amount);
+        assert_eq!(saved.summary.data.primary_amount_picos, amount);
         assert_eq!(
             saved
                 .history

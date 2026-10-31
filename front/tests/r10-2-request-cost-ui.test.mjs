@@ -5,16 +5,16 @@ import { readFile } from "node:fs/promises";
 const ROOT = new URL("../", import.meta.url);
 const read = (path) => readFile(new URL(path, ROOT), "utf8");
 
-test("V22 request projection reads native billing JSON and flat saved request summaries", async () => {
+test("V24 request projection exposes primary facts, multiple tools and request totals", async () => {
   const [types, billing, panel, cost, table, diagnostics, saved] = await Promise.all([
     read("src/services/types/records.ts"), read("src/services/types/recordBilling.ts"), read("src/pages/record/components/RecordUsageCostPanel.vue"), read("src/pages/record/composables/recordUsageCost.ts"), read("src/pages/record/components/RecordTable.vue"), read("src/pages/record/components/RecordDiagnosticsPanel.vue"), read("src/pages/record/components/SavedUsageTable.vue"),
   ]);
   for (const retired of ["ModelKind", "model_kind", "UsageMeter", "UsageAggregate", "usage_fact", "usage_quantities", "image_results", "cost_components", "cost_lines", "credit_settlement"]) assert.doesNotMatch(types, new RegExp(retired));
-  for (const field of ["record_format_version", "billing", "pricing_amount_picos", "cost_amount_picos", "wallet_amount_picos", "wallet_settlement_status"]) assert.match(types, new RegExp(field));
+  for (const field of ["record_format_version", "billing", "primary_amount_picos", "primary_usd_amount_picos", "wallet_amount_picos", "wallet_settlement_status", "tools: RequestToolDetail", "totals:"]) assert.match(types, new RegExp(field));
   assert.match(billing, /unit_amount_picos: string; amount_picos: string/);
   assert.match(cost, /owner\.usage/);
   assert.match(cost, /owner\.images/);
-  assert.match(cost, /row\.price\.amount_picos/);
+  assert.doesNotMatch(cost, /subtotal_after_picos|500_000n/);
   assert.doesNotMatch(cost, /cost_lines|pricing_quantity|parseFloat/);
   assert.match(panel, /requestFinancialPresentation/);
   assert.match(panel, /data-billing-owner/);
@@ -78,10 +78,12 @@ test("Dashboard uses the unified statistics home while provider runtime remains 
   assert.match(dashboard, /DashboardHomeOverview/);
   assert.doesNotMatch(dashboard, /DashboardPeriodOverview/);
   assert.match(home, /DashboardFxRates/);
-  assert.match(home, /data-home-chart-groups/);
-  assert.match(group, /row\.current\.quality\.ttft/);
+  assert.match(home, /data-admin-home-block/);
+  assert.match(group, /props\.current\.trend/);
   assert.doesNotMatch(group,/combination_ttft/);
-  assert.match(statisticsService, /getHomeStatistics/);
+  assert.match(statisticsService, /getStatisticsToday/);
+  assert.match(statisticsService, /getStatisticsLifetime/);
+  assert.doesNotMatch(statisticsService, /getHomeStatistics|getUsageStatistics/);
   assert.match(runtimeTypes, /cancelled_count/);
   assert.match(runtime, /item\.cancelled_count/);
   assert.doesNotMatch(runtimeTypes, /UsageAggregate|runtime_level|channel_api/);

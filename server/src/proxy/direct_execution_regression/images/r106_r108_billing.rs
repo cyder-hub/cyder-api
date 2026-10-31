@@ -52,9 +52,9 @@ async fn assert_rated_settlement(
     measure: &str,
 ) {
     fixture
-        .assert_v23(request_id, operation, "SUCCESS", true)
+        .assert_v24(request_id, operation, "SUCCESS", true)
         .await;
-    let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let detail = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.to_owned(),
     )
@@ -62,23 +62,17 @@ async fn assert_rated_settlement(
     .unwrap();
     let data = &detail.summary.data;
     assert_eq!(
-        data.wallet_settlement_status, "SETTLED",
+        data.primary_wallet_settlement_status, "SETTLED",
         "{operation} detail={detail:?}"
     );
-    assert_eq!(data.pricing_amount_picos, Some(expected_amount_picos));
-    assert_eq!(data.pricing_usd_amount_picos, Some(expected_amount_picos));
-    assert_eq!(data.wallet_amount_picos, expected_amount_picos);
-    assert!(detail.billing.tool.is_none());
-    assert_eq!(data.pricing_status, "RATED");
-    assert_eq!(data.pricing_currency_code.as_deref(), Some("USD"));
+    assert_eq!(data.primary_amount_picos, expected_amount_picos);
+    assert_eq!(data.primary_usd_amount_picos, expected_amount_picos);
+    assert_eq!(data.primary_wallet_amount_picos, expected_amount_picos);
+    assert!(detail.tools.is_empty());
+    assert_eq!(data.primary_pricing_status, "RATED");
+    assert_eq!(data.primary_pricing_currency_code.as_deref(), Some("USD"));
     assert_eq!(
-        detail
-            .pricing_amounts()
-            .unwrap()
-            .0
-            .subtotal_after_picos
-            .unwrap()
-            .get(),
+        detail.summary.data.primary_amount_picos,
         expected_amount_picos
     );
     assert!(
@@ -270,39 +264,31 @@ async fn cliproxyapi_main_and_hosted_image_components_rate_and_debit_once() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v23(&request_id, "CONVERSATION", "SUCCESS", true)
+        .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
         .await;
-    let detail = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_detail(
+    let detail = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
         fixture.database(),
         request_id.clone(),
     )
     .await
     .unwrap();
     assert_eq!(
-        detail.summary.data.wallet_settlement_status, "SETTLED",
+        detail.summary.data.primary_wallet_settlement_status, "SETTLED",
         "{detail:?}"
     );
-    assert_eq!(detail.summary.data.pricing_amount_picos, Some(33));
+    assert_eq!(detail.summary.data.primary_amount_picos, 26);
     assert_eq!(
         detail.summary.record.model_id,
         Some(fixture.physical_model_id)
     );
-    assert_eq!(detail.summary.display.tool_model_id, Some(tool_id));
-    let (primary, tool) = detail.pricing_amounts().unwrap();
-    assert_eq!(primary.subtotal_after_picos.unwrap().get(), 26);
-    assert_eq!(tool.unwrap().subtotal_after_picos.unwrap().get(), 7);
     assert_eq!(
-        detail
-            .billing
-            .tool
-            .as_ref()
-            .unwrap()
-            .wallet_amount_picos
-            .unwrap()
-            .get(),
-        7
+        detail.tools.first().and_then(|t| t.summary.model_id),
+        Some(tool_id)
     );
-    assert_eq!(detail.summary.data.wallet_amount_picos, 33);
+    assert_eq!(detail.summary.data.primary_amount_picos, 26);
+    assert_eq!(detail.tools[0].summary.amount_picos, 7);
+    assert_eq!(detail.tools[0].summary.wallet_amount_picos, 7);
+    assert_eq!(detail.summary.totals.wallet_amount_picos.get(), 33);
     let after = super::user_wallet_for_key(fixture.app_state.database(), fixture.downstream_key_id)
         .await
         .unwrap()

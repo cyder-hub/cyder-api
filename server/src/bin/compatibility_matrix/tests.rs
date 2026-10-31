@@ -26,8 +26,8 @@ mod tests {
         assert!(rendered.contains("| OPENROUTER | `openrouter_json_generation_and_edit` | `native_chat_image_output`"));
         assert!(rendered.contains("| OPENCODE_ZEN | `rejected` | `not_inferred`"));
         assert!(rendered.contains("r104r107-rerank-unknown"));
-        assert!(rendered.contains("current R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, periodic pricing, and database phase 3 executable contract"));
-        assert!(rendered.contains("Evidence `V23`"));
+        assert!(rendered.contains("current R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, periodic pricing, database phase 3, and V24 facts executable contract"));
+        assert!(rendered.contains("Evidence `V24`"));
         assert!(!rendered.contains("Evidence V16"));
         assert!(!rendered.contains("ModelKind"));
     }
@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn unknown_fields_and_retired_ollama_channel_are_parse_errors() {
-        let unknown = CANONICAL_SOURCE.replacen("schema_version: 13", "schema_version: 13\nunknown: true", 1);
+        let unknown = CANONICAL_SOURCE.replacen("schema_version: 14", "schema_version: 14\nunknown: true", 1);
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&unknown).is_err());
         let ollama = CANONICAL_SOURCE.replacen("channel_type: OPENAI", "channel_type: OLLAMA", 1);
         assert!(serde_yaml::from_str::<CompatibilityMatrix>(&ollama).is_err());

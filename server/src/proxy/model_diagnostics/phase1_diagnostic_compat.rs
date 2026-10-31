@@ -130,7 +130,7 @@ async fn native_diagnostic_http_receipt_retains_request_facts_without_runtime_co
     let request = body["data"]["result"]["request_ids"][0].as_str().unwrap();
     let terminal = fixture.committed_terminal(request).await;
     let record = &terminal.input().record;
-    assert_eq!(terminal.input().data.record_format_version, 23);
+    assert_eq!(terminal.input().data.record_format_version, 24);
     assert_eq!(record.api_key_id.get(), claims.consumer_api_key_id);
     assert_eq!(record.provider_id.unwrap().get(), target.provider_id);
     assert_eq!(record.model_id.unwrap().get(), target.model_id);
@@ -255,7 +255,7 @@ async fn phase1_diagnostic_compat_current_http_context_and_signature_stay_bounde
             "temporary/credential field persisted: {field}"
         );
     }
-    let record = cyder_database::query_v2::v22::RequestQueryRepositoryV22::get_request(
+    let record = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_request(
         fixture.database(),
         request.to_owned(),
     )

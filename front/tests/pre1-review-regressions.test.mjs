@@ -1,11 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createLatestRequest } from "../src/composables/latestRequest.ts";
-import { createOperationsHistoryOptionsState } from "../src/composables/operationsHistoryOptionsState.ts";
+import { createRecordHistoryOptions } from "../src/pages/record/composables/recordHistoryOptions.ts";
+import {DEFAULT_RECORD_FILTERS} from "../src/pages/record/composables/useRecordQuery.ts";
+import {ADMIN_STATISTICS_DEFINITION as definition} from "../src/services/types/adminStatistics.ts";
 import { synchronizeMaintenanceRange } from "../src/composables/costMaintenanceRange.ts";
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
-const flush = async () => { await Promise.resolve(); await Promise.resolve(); };
-const scope = end => ({kind:"PROVIDER",range:{start_ms:1,end_ms:end},filters:{},view:"REQUEST",grouping:"PHYSICAL",metric:"COST"});
+const flush = () => new Promise(resolve=>setImmediate(resolve));
+const scope = end => ({...DEFAULT_RECORD_FILTERS,received_at_from:"1000",received_at_to:String(end)});
 
 test("request generations reject old successes, failures and finalizers even if transport ignores abort", async () => {
   const requests = createLatestRequest(); let value, error, loading;
@@ -26,25 +28,24 @@ test("request generations reject old successes, failures and finalizers even if 
   assert.equal(requests.begin().signal.aborted, true);
 });
 
-test("history options retain names and pagination through refresh and moving snapshot ends", async () => {
-  const calls = [];
-  const state = createOperationsHistoryOptionsState(async request => { calls.push(request); return {items:[{id:String(calls.length),name:"retained name"}],offset:request.page.offset,total:100}; }, () => "failed");
-  state.updateScope(scope(10), "TODAY", false); await flush();
-  await state.load(false); assert.equal(calls.length, 2); assert.equal(state.items.value.length, 2);
-  const next = state.next.value;
-  state.updateScope(scope(11), "TODAY", true); state.updateScope(scope(12), "TODAY", false); await flush();
-  assert.equal(calls.length, 2); assert.equal(state.items.value[0].name, "retained name"); assert.equal(state.next.value, next);
-  state.updateScope(scope(20), "OTHER_RANGE", true); assert.deepEqual(state.items.value, []); assert.equal(calls.length, 2);
-  state.updateScope(scope(21), "OTHER_RANGE", false); await flush();
-  assert.equal(calls.length, 3); assert.equal(calls.at(-1).range.end_ms, 21); state.dispose();
+test("User and Key options share context and two slots; more uses the submitted search and cutoff",async()=>{
+  const calls=[],context=deferred();let active=0,maximum=0;
+  const controller=createRecordHistoryOptions({generation:()=>1,blocked:()=>false,context:()=>{active++;maximum=Math.max(maximum,active);return context.promise.finally(()=>active--);},
+    options:(input,signal)=>{const work=deferred();active++;maximum=Math.max(maximum,active);calls.push({input,signal,work});return work.promise.finally(()=>active--);}});
+  controller.scope(scope(10000));controller.open("USER","  saved  ");controller.open("KEY");assert.equal(active,1);
+  context.resolve({definition,timezone:"Asia/Shanghai",server_time_ms:10000});await flush();assert.equal(calls.length,2);assert.equal(maximum,2);
+  calls[0].work.resolve({total:"100",items:[{id:"9007199254740993",name:"retained name"}]});calls[1].work.resolve({total:"1",items:[]});await flush();
+  controller.open("USER","unsubmitted",true);await flush();assert.equal(calls[2].input.search,"saved");assert.equal(calls[2].input.page.offset,1);assert.equal(calls[2].input.as_of_ms,10000);
+  assert.equal(calls[2].input.time.start_offset_seconds,28800);assert.equal(calls[2].input.expected_definition.statistics_epoch,4);
+  calls[2].work.resolve({total:"100",items:[{id:"9007199254740993",name:"retained name"},{id:"2",name:"two"}]});await flush();assert.equal(controller.state.USER.data.items.length,2);
+  controller.pause();controller.resume();await flush();assert.equal(calls.length,3,"completed option pages are not refreshed");controller.clear();
 });
-
-test("history scope replacement and unmount discard late option pages", async () => {
-  const a = deferred(), b = deferred(); let count = 0;
-  const state = createOperationsHistoryOptionsState(() => ++count === 1 ? a.promise : b.promise, () => "failed");
-  state.updateScope(scope(10), "old", false); state.updateScope(scope(20), "new", false);
-  a.resolve({items:[{id:"old",name:"old"}],offset:0,total:1}); await flush(); assert.deepEqual(state.items.value, []); assert.equal(state.loading.value, true);
-  state.dispose(); b.resolve({items:[{id:"new",name:"new"}],offset:0,total:1}); await flush(); assert.deepEqual(state.items.value, []);
+test("history scope replacement and account changes reject uncancellable option pages",async()=>{
+  let generation=1;const calls=[];
+  const controller=createRecordHistoryOptions({generation:()=>generation,blocked:()=>false,context:async()=>({definition,timezone:"UTC",server_time_ms:20000}),options:(input,signal)=>{const work=deferred();calls.push({input,signal,work});return work.promise;}});
+  controller.scope(scope(10000));controller.open("KEY");await flush();controller.scope(scope(20000));controller.open("KEY");await flush();
+  assert.equal(calls[0].signal.aborted,true);calls[0].work.resolve({total:"1",items:[{id:"1",name:"old scope"}]});await flush();assert.equal(controller.state.KEY.data,null);
+  generation++;controller.clear();calls[1].work.resolve({total:"1",items:[{id:"2",name:"old account"}]});await flush();assert.equal(controller.state.KEY.data,null);assert.equal(controller.state.KEY.status,"idle");
 });
 
 test("maintenance follows the statistics range until the operator edits either endpoint", () => {

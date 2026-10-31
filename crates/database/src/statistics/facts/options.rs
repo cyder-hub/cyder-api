@@ -63,14 +63,14 @@ pub(in crate::statistics) fn sql(
         ),
         StatisticsOperationsOptionKind::Logical => observed(
             "r.logical_model_id",
-            "lv.public_name",
-            "JOIN logical_model_version lv ON lv.id=r.logical_model_version_id AND lv.logical_model_id=r.logical_model_id",
+            "l.current_public_name",
+            "JOIN logical_model l ON l.id=r.logical_model_id",
             "",
         ),
         StatisticsOperationsOptionKind::Primary => observed(
             "r.model_id",
-            "mv.public_name",
-            "JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id",
+            "m.current_public_name",
+            "JOIN model m ON m.id=r.model_id",
             "",
         ),
         StatisticsOperationsOptionKind::Physical | StatisticsOperationsOptionKind::Provider => {
@@ -81,8 +81,12 @@ pub(in crate::statistics) fn sql(
                 } else {
                     "r.provider_id"
                 },
-                if physical { "mv.public_name" } else { "p.name" },
-                "JOIN model_version mv ON mv.id=r.model_version_id AND mv.model_id=r.model_id JOIN provider p ON p.id=r.provider_id",
+                if physical {
+                    "m.current_public_name"
+                } else {
+                    "p.name"
+                },
+                "JOIN model m ON m.id=r.model_id JOIN provider p ON p.id=r.provider_id",
                 &format!("AND ({})", source.primary),
             );
             if selection.view == OperationsView::Request {
@@ -92,14 +96,14 @@ pub(in crate::statistics) fn sql(
                     if physical {
                         "tmv.model_id"
                     } else {
-                        "tmv.provider_id"
+                        "COALESCE(tmv.provider_id,r.provider_id)"
                     },
                     if physical {
-                        "tmv.public_name"
+                        "m.current_public_name"
                     } else {
                         "p.name"
                     },
-                    "JOIN provider p ON p.id=tmv.provider_id",
+                    "JOIN request_record_tool t ON t.request_record_id=r.record_id LEFT JOIN model_version tmv ON tmv.id=t.model_version_id LEFT JOIN model m ON m.id=tmv.model_id JOIN provider p ON p.id=COALESCE(tmv.provider_id,r.provider_id)",
                     &format!("AND ({})", source.tool),
                 );
                 format!("{primary} UNION ALL {tool}")

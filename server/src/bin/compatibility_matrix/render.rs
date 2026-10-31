@@ -22,7 +22,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(output, "- Evidence: {}.\n", boundary.evidence.join(", ")).unwrap();
 
     writeln!(output, "## Public routes\n").unwrap();
-    writeln!(output, "The unversioned paths are the recommended gateway entry points. `/v1` and Gemini `/v1beta` are current aliases. Replace the documented `/ai` base with the configured base path. Fixed entries keep the listed wire format; aggregate model directories select OpenAI, Anthropic, or Gemini from the supported request hints. `AGGREGATE_MODELS` is a directory policy, not another wire protocol.\n").unwrap();
+    writeln!(output, "The unversioned paths are the recommended gateway entry points. `/v1` and Gemini `/v1beta` are current aliases. The gateway root is fixed at `/ai`; configured base paths are rejected. Fixed entries keep the listed wire format; aggregate model directories select OpenAI, Anthropic, or Gemini from the supported request hints. `AGGREGATE_MODELS` is a directory policy, not another wire protocol.\n").unwrap();
     for route in &matrix.routes {
         writeln!(output, "### {}\n", route.entry.label()).unwrap();
         writeln!(output, "Prefix `{}`; versions `{}`.\n", route.public_prefix, route.versions.join("`, `")).unwrap();

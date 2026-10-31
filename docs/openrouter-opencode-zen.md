@@ -207,7 +207,7 @@ unknown. Neither utility has a per-model API switch.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one native Evidence V23 graph (with retained V22 reads).
+Each dispatched operation produces at most one native Evidence V24 graph (V22/V23 decoding is confined to step31 conversion and frozen source verification).
 Usage is normalized per channel/API contract by an explicitly named producer
 profile: chat cache reads/writes, reasoning tokens, and text/image tokens keep
 their containment and ownership, wire totals cross-check known components

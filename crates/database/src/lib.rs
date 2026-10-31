@@ -84,7 +84,9 @@ pub mod terminal_v20;
 pub mod terminal_v21;
 #[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v22;
+#[cfg(any(test, feature = "test-support"))]
 pub mod terminal_v23;
+pub mod terminal_v24;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod user;

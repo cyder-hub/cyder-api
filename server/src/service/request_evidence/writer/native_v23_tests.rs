@@ -5,7 +5,7 @@ use crate::service::runtime::credit::{
 use cyder_database::{
     TestDatabase,
     credit_account::v2::WalletRepositoryV2 as Wallets,
-    test_support::phase3_terminal::{input, seed},
+    test_support::v24_terminal::{input, seed},
 };
 use cyder_domain::cost::accounting::AccountingMode;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

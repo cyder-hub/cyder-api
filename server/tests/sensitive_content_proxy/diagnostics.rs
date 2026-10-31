@@ -84,7 +84,7 @@ pub(super) async fn verify(
     assert_eq!(summary.input().policy_revision, Some(*revision));
     assert_eq!(summary.input().replacements, 0);
     let mut connection = diesel::SqliteConnection::establish(db).unwrap();
-    let count = diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.request_id='{}' AND r.user_id={user} AND r.api_key_id={key} AND r.request_source='ADMIN_DIAGNOSTIC' AND d.record_format_version=23", ids[0].as_str().unwrap()))
+    let count = diesel::sql_query(format!("SELECT COUNT(*) AS value FROM request_record r JOIN request_record_data d ON d.request_record_id=r.record_id WHERE r.request_id='{}' AND r.user_id={user} AND r.api_key_id={key} AND r.request_source='ADMIN_DIAGNOSTIC' AND d.record_format_version=24", ids[0].as_str().unwrap()))
         .get_result::<CountRow>(&mut connection).unwrap().value;
     assert_eq!(
         count, 1,

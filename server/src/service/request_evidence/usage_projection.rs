@@ -1,10 +1,21 @@
-//! Projection from transient provider-wire usage into the only persisted Usage V2 graph.
+//! Project wire observations into transient V2 facts for native V24 rating.
+//! Historical normalizers exist only for frozen source tests.
 
 use cyder_transform::wire_usage::{WireFinality, WireUsageObservation};
 
 #[cfg(test)]
 mod v22_tests;
+#[cfg(test)]
+mod v24_tests;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UsageProjectionFormat {
+    Legacy,
+    V22,
+    V24,
+}
+
+#[cfg(test)]
 pub(crate) fn project_request_usage_v2(
     wire_usage: Option<&WireUsageObservation>,
     wire_usage_finality: WireFinality,
@@ -20,13 +31,12 @@ pub(crate) fn project_request_usage_v2(
         native_components,
         succeeded,
         downstream_formed,
-        false,
+        UsageProjectionFormat::Legacy,
     )
 }
 
-/// Format 22 uses only actual tool observations and actual image identities.
-/// Native finalization uses this same normalization and producer contract.
-#[allow(dead_code)]
+/// Frozen V22 source normalization; normal finalization uses V24.
+#[cfg(test)]
 pub(crate) fn project_request_usage_v22(
     wire_usage: Option<&WireUsageObservation>,
     wire_usage_finality: WireFinality,
@@ -47,7 +57,8 @@ pub(crate) fn project_request_usage_v22(
         .map_err(|_| "invalid V22 usage normalization")
 }
 
-/// Transient producer evidence for the native finalizer; never persisted as a V2 graph.
+/// Transient evidence for the frozen V22 source normalizer.
+#[cfg(test)]
 pub(crate) fn project_request_usage_fact_v22(
     wire_usage: Option<&WireUsageObservation>,
     wire_usage_finality: WireFinality,
@@ -63,8 +74,50 @@ pub(crate) fn project_request_usage_fact_v22(
         native_components,
         succeeded,
         downstream_formed,
-        true,
+        UsageProjectionFormat::V22,
     )
+}
+
+/// Native V24 capture accepts actual image owners without the single-tool row limit.
+pub(crate) fn project_request_usage_fact_v24(
+    wire_usage: Option<&WireUsageObservation>,
+    wire_usage_finality: WireFinality,
+    identities: &[cyder_domain::usage::v2::UsageComponentIdentity],
+    native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
+    succeeded: bool,
+    downstream_formed: bool,
+) -> Result<cyder_domain::usage::v2::RequestUsageFact, &'static str> {
+    project_usage(
+        wire_usage,
+        wire_usage_finality,
+        identities,
+        native_components,
+        succeeded,
+        downstream_formed,
+        UsageProjectionFormat::V24,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn project_request_usage_v24(
+    wire_usage: Option<&WireUsageObservation>,
+    wire_usage_finality: WireFinality,
+    identities: &[cyder_domain::usage::v2::UsageComponentIdentity],
+    native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
+    succeeded: bool,
+    downstream_formed: bool,
+) -> Result<cyder_domain::usage::v24::NormalizedRequestUsageV24, &'static str> {
+    let fact = project_usage(
+        wire_usage,
+        wire_usage_finality,
+        identities,
+        native_components,
+        succeeded,
+        downstream_formed,
+        UsageProjectionFormat::V24,
+    )?;
+    cyder_domain::usage::v24::normalize_request_usage_v24(&fact)
+        .map_err(|_| "invalid V24 usage normalization")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -75,7 +128,7 @@ fn project_usage(
     native_components: Vec<cyder_domain::usage::v2::UsageComponentObservation>,
     succeeded: bool,
     downstream_formed: bool,
-    format22: bool,
+    format: UsageProjectionFormat,
 ) -> Result<cyder_domain::usage::v2::RequestUsageFact, &'static str> {
     use cyder_domain::usage::v2::{
         IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
@@ -88,6 +141,7 @@ fn project_usage(
         WireDetail, WireEvidenceSource, WireMeter, WireUsageProfile, WireValue,
     };
     use std::collections::BTreeMap;
+    let format22 = format != UsageProjectionFormat::Legacy;
     let identity = identities
         .first()
         .ok_or("usage projection has no primary component")?
@@ -95,7 +149,7 @@ fn project_usage(
     if format22 {
         use cyder_domain::usage::v2::UsageComponentRole;
         let mut ids = std::collections::BTreeSet::new();
-        if identities.len() > 2
+        if format == UsageProjectionFormat::V22 && identities.len() > 2
             || identity.role != UsageComponentRole::Primary
             || identities
                 .iter()

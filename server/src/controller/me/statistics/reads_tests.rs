@@ -28,7 +28,7 @@ async fn cancelled(
     received_at: i64,
 ) {
     assert_eq!(owner.user_id(), key.user_id);
-    cyder_database::terminal_v23::TerminalStoreV23::persist(
+    cyder_database::terminal_v24::TerminalStoreV24::persist(
         database,
         crate::current_statistics_fixture::cancelled(database, key, received_at),
     )

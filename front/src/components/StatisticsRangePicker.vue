@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { parseDate, today, type DateValue } from "@internationalized/date";
 import { CalendarDays } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
@@ -10,46 +10,49 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectGroup, SelectI
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import HelpHint from "@/components/HelpHint.vue";
-import { absoluteTimeDraft } from "@/composables/statisticsQueryState";
-import type { StatisticsCustomTime, StatisticsTimeSelection } from "@/composables/statisticsQueryState";
-import type { StatisticsPreset, StatisticsRangeFieldError } from "@/services/types/statistics";
+import { statisticsTimestamp } from "@/pages/account-statistics/statisticsPresentation";
+import { ADMIN_STATISTICS_PRESETS } from "@/services/types/adminStatistics";
+import type { AdminCustomTime, AdminTimeSelection, AdminPreset } from "@/services/types/adminStatistics";
+import type { AdminReadIssue } from "@/composables/adminStatisticsRead";
 
 const props = defineProps<{
-  applied: StatisticsTimeSelection;
-  draft: StatisticsCustomTime;
+  applied: AdminTimeSelection;
+  draft: AdminCustomTime;
   timezone: string;
-  fieldErrors?: StatisticsRangeFieldError[];
+  anchor: number;
+  fieldErrors?: AdminReadIssue["fields"];
   disabled?: boolean;
   range?: {start_ms:number;end_ms:number};
   applyCustom: () => Promise<boolean>;
 }>();
 const emit = defineEmits<{
-  preset: [preset: StatisticsPreset];
-  draft: [patch: Partial<Omit<StatisticsCustomTime, "kind">>];
+  preset: [preset: AdminPreset];
+  draft: [patch: Partial<Omit<AdminCustomTime, "kind">>];
 }>();
 const { t, locale } = useI18n();
-const presets: StatisticsPreset[] = [
-  "TODAY", "YESTERDAY", "THIS_WEEK", "LAST_SEVEN_DAYS", "LAST_THIRTY_DAYS",
-  "THIS_MONTH", "LAST_MONTH",
-];
+const presets = ADMIN_STATISTICS_PRESETS;
 
 const customOpen = ref(false);
 const applying = ref(false);
+const rejected = ref(false);
+watch(() => props.disabled, value => { if (value) customOpen.value = false; });
 const selection = computed(() => props.applied.kind === "PRESET" ? props.applied.preset : "CUSTOM");
 function openCustom() {
+  rejected.value = false;
   if (!props.draft.start_local && !props.draft.end_local) {
-    emit("draft", absoluteTimeDraft(props.range ?? {start_ms:Date.now()-86_400_000,end_ms:Date.now()},props.timezone || "UTC"));
+    const range=props.range ?? {start_ms:Math.max(0,props.anchor-3_600_000),end_ms:props.anchor};
+    emit("draft",{start_local:statisticsTimestamp(range.start_ms,props.timezone).replace(" ","T"),end_local:statisticsTimestamp(range.end_ms,props.timezone).replace(" ","T")});
   }
   customOpen.value = true;
 }
 function select(value: unknown) {
   if (value === "CUSTOM") openCustom();
-  else if (presets.includes(value as StatisticsPreset)) emit("preset", value as StatisticsPreset);
+  else if (presets.includes(value as AdminPreset)) emit("preset", value as AdminPreset);
 }
 async function apply() {
   if (applying.value) return;
   applying.value = true;
-  try { if (await props.applyCustom()) customOpen.value = false; }
+  try { if (await props.applyCustom()) customOpen.value = false; else rejected.value = true; }
   finally { applying.value = false; }
 }
 
@@ -97,20 +100,22 @@ function offsetLabel(value: number): string {
     <Select :model-value="selection" :disabled="disabled" @update:model-value="select">
       <SelectTrigger class="w-44" :aria-label="t('statisticsTime.title')" data-statistics-time-select><SelectValue /></SelectTrigger>
       <SelectContent>
-        <SelectGroup><SelectItem v-for="preset in presets" :key="preset" :value="preset">{{ t(`statisticsTime.presets.${preset}`) }}</SelectItem></SelectGroup>
+        <SelectGroup><SelectItem v-for="preset in presets" :key="preset" :value="preset">{{ t(`adminStatistics.presets.${preset}`) }}</SelectItem></SelectGroup>
         <SelectSeparator />
         <SelectGroup><SelectItem value="CUSTOM">{{ t('statisticsTime.custom') }}</SelectItem></SelectGroup>
       </SelectContent>
     </Select>
     <Button v-if="applied.kind !== 'PRESET'" type="button" variant="outline" size="icon" :aria-label="t('statisticsTime.editCustom')" :disabled="disabled" @click="openCustom"><CalendarDays class="size-4" /></Button>
+    <span v-if="applied.kind === 'CUSTOM'" class="min-w-0 break-words text-xs tabular-nums" data-admin-custom-label>{{applied.start_local.replace('T',' ')}} <template v-if="applied.start_offset_seconds != null">{{offsetLabel(applied.start_offset_seconds)}}</template> – {{applied.end_local.replace('T',' ')}} <template v-if="applied.end_offset_seconds != null">{{offsetLabel(applied.end_offset_seconds)}}</template></span>
     <HelpHint :label="t('statisticsTime.title')" :content="timezone" />
     <Dialog v-model:open="customOpen">
       <DialogContent class="flex max-h-[90dvh] flex-col sm:max-w-2xl" data-statistics-custom-range>
         <DialogHeader>
           <DialogTitle>{{ t('statisticsTime.custom') }}</DialogTitle>
-          <DialogDescription class="sr-only">{{ t('statisticsTime.customHelp') }}</DialogDescription>
+          <DialogDescription class="sr-only">{{ t('adminStatistics.customHelp') }}</DialogDescription>
         </DialogHeader>
         <div class="min-h-0 overflow-y-auto">
+          <p v-if="rejected && !fieldErrors?.length" role="alert" class="mb-3 text-xs text-destructive">{{ t('adminStatistics.invalidCustom') }}</p>
           <p v-for="error in fieldErrors?.filter(item => item.field !== 'start_local' && item.field !== 'end_local')" :key="`${error.field}-${error.reason}`" role="alert" class="mb-3 text-xs text-destructive">{{ t(`statisticsTime.errors.${error.reason}`) }}</p>
           <FieldGroup class="grid gap-5 sm:grid-cols-2">
             <Field v-for="field in (['start', 'end'] as const)" :key="field" class="min-w-0" :data-invalid="!!errorFor(`${field}_local`)">

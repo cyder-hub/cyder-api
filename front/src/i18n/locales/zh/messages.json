@@ -1,4 +1,162 @@
 {
+  "adminStatistics": {
+    "presets": {
+      "LAST_HOUR": "最近 1 小时",
+      "LAST_TWENTY_FOUR_HOURS": "最近 24 小时",
+      "TODAY": "今日",
+      "YESTERDAY": "昨日",
+      "LAST_SEVEN_DAYS": "最近 7 天",
+      "LAST_THIRTY_DAYS": "最近 30 天",
+      "THIS_MONTH": "本月",
+      "LAST_MONTH": "上月",
+      "THIS_YEAR": "今年",
+      "LAST_YEAR": "去年",
+      "LAST_365_DAYS": "最近一年"
+    },
+    "customHelp": "按配置时区选择精确到秒的起止时间。自定义范围不比较前期。",
+    "invalidCustom": "请输入有效的起止日期和时间，精确到秒。",
+    "identities": {
+      "PROVIDER": "渠道",
+      "PHYSICAL": "物理模型",
+      "LOGICAL": "逻辑模型",
+      "PRIMARY": "主模型",
+      "USER": "用户",
+      "KEY": "Key"
+    },
+    "all": "全部",
+    "searchOptions": "搜索{name}",
+    "search": "搜索",
+    "noOptions": "没有匹配的历史选项",
+    "moreOptions": "加载更多",
+    "providerModel": "渠道 / 物理模型",
+    "allProvidersModels": "全部渠道和模型",
+    "providerChildren": "查看{name}的模型",
+    "onlyProvider": "选择此渠道",
+    "models": "分组用量",
+    "modelHelp": "分组独立于筛选。金额保留原币，金额排序按保存的标准 USD。比较使用完整前期：有效币种唯一时按原币，否则按保存的标准 USD。名称取当前实体，已删除或停用的实体保留历史结果。",
+    "grouping": "分组",
+    "groupKinds": {
+      "PROVIDER": "渠道",
+      "PHYSICAL": "物理模型",
+      "LOGICAL": "逻辑模型",
+      "PHYSICAL_DIRECT": "物理模型直连",
+      "UNKNOWN": "未知"
+    },
+    "name": "名称",
+    "pageSize": "每页行数",
+    "sort": "排序",
+    "orders": {
+      "REQUESTS": "请求数",
+      "TOTAL_TOKENS": "总 Token",
+      "PRICING": "计价",
+      "COST": "成本",
+      "WALLET": "钱包"
+    },
+    "status": {
+      "deleted": "已删除",
+      "disabled": "已停用"
+    },
+    "modelRange": "第 {from}–{to} 项，共 {total} 项",
+    "noRows": "没有匹配的用量",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "view": "视角",
+    "views": {
+      "REQUEST": "整请求",
+      "COMPONENT": "分项"
+    },
+    "viewHelp": "整请求每个父请求计数一次。分项独立选择模型贡献，主模型请求数为 1，工具为 0。所有筛选按 AND 组合，全部流量包含正式诊断与历史未知来源。",
+    "reset": "重置筛选",
+    "summary": "当前摘要",
+    "comparison": "比较",
+    "comparisonHelp": "当前累计值与完整前期比较。成功率直接相减；金额有效币种唯一时按原币，否则按保存的标准 USD。不按日均归一。",
+    "currentRange": "当前",
+    "previousRange": "前期",
+    "noPrevious": "无前期比较",
+    "calendarAdjusted": "日历或时区边界存在差异。",
+    "noSamples": "无有效样本",
+    "cacheHelp": "完整配对样本中的缓存读取量 / 总输入量，包含失败及取消请求。",
+    "performance": {
+      "title": "性能",
+      "help": "仅使用成功请求，并保留全部已选筛选。平均总耗时、TTFT、生成 TPS 和端到端 TPS 各自使用有效样本。P95/P99 展示保存的直方图区间。",
+      "duration": "平均总耗时",
+      "ttft": "平均 TTFT",
+      "generation": "生成 TPS",
+      "endToEnd": "端到端 TPS",
+      "expand": "更多性能",
+      "collapse": "收起性能",
+      "total_duration": "总耗时",
+      "first_response": "首次响应",
+      "mean": "平均",
+      "unstable": "样本较少，分位区间不稳定。"
+    },
+    "savedUsd": "保存的标准 USD 份额",
+    "uninitialized": "未初始化",
+    "successRate": "成功率",
+    "noRequests": "无请求",
+    "cacheRatio": "缓存比例",
+    "knownQuantity": "已知的保存用量，部分样本未知。",
+    "home": {
+      "overview": "资源",
+      "today": "今日",
+      "lifetime": "保留历史累计",
+      "todayHelp": "全部流量、整请求，从本地午夜到本页固定截止时间。",
+      "lifetimeHelp": "累计覆盖本页截止时间前保留的请求历史，不重建已删除的历史。",
+      "enabledUsers": "启用 {count}",
+      "resources": {
+        "providers": "Provider",
+        "models": "物理模型",
+        "logical_models": "逻辑模型",
+        "rate_cards": "价格卡",
+        "users": "User",
+        "user_groups": "User Group"
+      }
+    },
+    "trends": {
+      "request": "请求",
+      "token": "Token",
+      "money": "计价、成本与钱包"
+    },
+    "money": {
+      "pricing": "计价",
+      "cost": "成本",
+      "wallet": "钱包"
+    },
+    "requests": {
+      "total": "请求总数",
+      "success": "成功",
+      "error": "失败",
+      "cancelled": "取消"
+    },
+    "tokens": {
+      "total": "总 Token",
+      "input": "输入 Token",
+      "output": "输出 Token",
+      "uncached_input": "未缓存输入",
+      "cache_read_input": "缓存读取",
+      "cache_write_input": "缓存写入",
+      "input_images": "输入图片",
+      "output_images": "输出图片"
+    },
+    "unknown": "未知",
+    "bucket": "时间桶",
+    "chartKeyboard": "{title}。使用左右方向键查看时间桶。",
+    "moneyChartHelp": "每条线对应一个金额视角和原币。纵轴使用保存的标准 USD 份额，详情显示同一集合的原币金额。图例显隐仅在本页生效。",
+    "new": "新增",
+    "notComparable": "不可比较",
+    "errors": {
+      "INVALID": "所选参数无效。",
+      "CREDENTIAL": "浏览器会话已失效。",
+      "ACCESS": "当前账户无权读取这些统计。",
+      "BUSY": "查询容量已满，请稍后重试此块。",
+      "TIMEOUT": "查询已超时，请重试此块。",
+      "DEFINITION_CONFLICT": "统计定义已改变，请重新载入应用后再查询。",
+      "UNAVAILABLE": "此块加载失败。"
+    },
+    "retry": "重试",
+    "loadFailed": "加载失败",
+    "dataTable": "图表可访问数据"
+  },
   "priceSimulation": {
     "title": "价格试算",
     "run": "价格试算",

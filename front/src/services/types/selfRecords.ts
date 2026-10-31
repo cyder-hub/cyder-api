@@ -69,7 +69,7 @@ export interface SelfRecordOptions {
 export interface SelfRecordDetail {
   sensitive_content: SensitiveContentSummaryV1 | null;
   summary: SelfRecordSummary;
-  record_format_version: 22 | 23;
+  record_format_version: 24;
   billing: SelfBilling;
 }
 export interface SelfBillingOwner {
@@ -79,13 +79,14 @@ export interface SelfBillingOwner {
 }
 export interface SelfBilling extends SelfBillingOwner {
   request_charge: SavedRequestCharge | null;
-  tool: SelfBillingOwner | null;
+  tools: (SelfBillingOwner & { tool_ordinal: number; tool_kind: string; model_name: string | null })[];
 }
 export interface SelfWalletPricing {
   status: PricingStatus;
   currency: string | null;
   subtotal_before_picos: string | null;
-  subtotal_after_picos: string | null;
+  subtotal_after_picos: string;
+  usd_amount_picos: string;
   adjustment_factor_ppm: number | null;
   issues: SavedPricingIssue[];
   wallet_settlement_status: WalletSettlementStatus;

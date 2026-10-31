@@ -1,4 +1,162 @@
 {
+  "adminStatistics": {
+    "presets": {
+      "LAST_HOUR": "Last hour",
+      "LAST_TWENTY_FOUR_HOURS": "Last 24 hours",
+      "TODAY": "Today",
+      "YESTERDAY": "Yesterday",
+      "LAST_SEVEN_DAYS": "Last 7 days",
+      "LAST_THIRTY_DAYS": "Last 30 days",
+      "THIS_MONTH": "This month",
+      "LAST_MONTH": "Last month",
+      "THIS_YEAR": "This year",
+      "LAST_YEAR": "Last year",
+      "LAST_365_DAYS": "Last 365 days"
+    },
+    "customHelp": "Choose exact start and end times in the configured timezone. Custom ranges have no previous-period comparison.",
+    "invalidCustom": "Enter valid start and end dates and times, including seconds.",
+    "identities": {
+      "PROVIDER": "Provider",
+      "PHYSICAL": "Physical model",
+      "LOGICAL": "Logical model",
+      "PRIMARY": "Primary model",
+      "USER": "User",
+      "KEY": "Key"
+    },
+    "all": "All",
+    "searchOptions": "Search {name}",
+    "search": "Search",
+    "noOptions": "No historical matches",
+    "moreOptions": "Load more",
+    "providerModel": "Provider / physical model",
+    "allProvidersModels": "All providers and models",
+    "providerChildren": "Show models for {name}",
+    "onlyProvider": "Select this provider",
+    "models": "Grouped usage",
+    "modelHelp": "Grouping is independent of filters. Amounts retain original currencies; amount ordering uses saved USD. Comparisons use the complete previous period, in the sole effective original currency or saved USD when currencies differ. Names reflect current entities. Deleted and disabled entities remain in history.",
+    "grouping": "Grouping",
+    "groupKinds": {
+      "PROVIDER": "Provider",
+      "PHYSICAL": "Physical model",
+      "LOGICAL": "Logical model",
+      "PHYSICAL_DIRECT": "Physical model direct",
+      "UNKNOWN": "Unknown"
+    },
+    "name": "Name",
+    "pageSize": "Rows per page",
+    "sort": "Sort",
+    "orders": {
+      "REQUESTS": "Requests",
+      "TOTAL_TOKENS": "Total tokens",
+      "PRICING": "Pricing",
+      "COST": "Cost",
+      "WALLET": "Wallet"
+    },
+    "status": {
+      "deleted": "Deleted",
+      "disabled": "Disabled"
+    },
+    "modelRange": "{from}–{to} of {total}",
+    "noRows": "No matching usage",
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
+    "view": "View",
+    "views": {
+      "REQUEST": "Whole requests",
+      "COMPONENT": "Components"
+    },
+    "viewHelp": "Whole requests count each parent once. Components select independent model contributions: primary models count one request and tools count zero. Filters combine with AND. All traffic includes formal diagnostics and unknown historical sources.",
+    "reset": "Reset filters",
+    "summary": "Current summary",
+    "comparison": "Comparison",
+    "comparisonHelp": "Changes compare current totals with the complete previous period. Success-rate changes subtract percentages. Money uses the sole effective original currency, otherwise saved USD. There is no daily normalization.",
+    "currentRange": "Current",
+    "previousRange": "Previous",
+    "noPrevious": "No previous-period comparison",
+    "calendarAdjusted": "Calendar or timezone boundaries differ.",
+    "noSamples": "No valid samples",
+    "cacheHelp": "Cache read divided by total input from complete paired samples, including failed and cancelled requests.",
+    "performance": {
+      "title": "Performance",
+      "help": "Successful requests only, with all selected filters retained. Mean duration and TTFT, generation output rate and end-to-end output rate use their own valid samples. P95/P99 show the saved histogram interval.",
+      "duration": "Mean total duration",
+      "ttft": "Mean TTFT",
+      "generation": "Generation TPS",
+      "endToEnd": "End-to-end TPS",
+      "expand": "More performance",
+      "collapse": "Less performance",
+      "total_duration": "Total duration",
+      "first_response": "First response",
+      "mean": "Mean",
+      "unstable": "Small sample; percentile interval is unstable."
+    },
+    "savedUsd": "Saved USD share",
+    "uninitialized": "Not initialized",
+    "successRate": "Success rate",
+    "noRequests": "No requests",
+    "cacheRatio": "Cache ratio",
+    "knownQuantity": "Known saved quantity; some samples are unknown.",
+    "home": {
+      "overview": "Resources",
+      "today": "Today",
+      "lifetime": "Retained history",
+      "todayHelp": "All traffic, whole requests, from local midnight to this page's fixed cutoff.",
+      "lifetimeHelp": "Totals cover retained request history before this page's cutoff. Deleted history is not reconstructed.",
+      "enabledUsers": "{count} enabled",
+      "resources": {
+        "providers": "Providers",
+        "models": "Physical models",
+        "logical_models": "Logical models",
+        "rate_cards": "Rate cards",
+        "users": "Users",
+        "user_groups": "User groups"
+      }
+    },
+    "trends": {
+      "request": "Requests",
+      "token": "Tokens",
+      "money": "Pricing, cost and wallet"
+    },
+    "money": {
+      "pricing": "Pricing",
+      "cost": "Cost",
+      "wallet": "Wallet"
+    },
+    "requests": {
+      "total": "Total requests",
+      "success": "Successful",
+      "error": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "tokens": {
+      "total": "Total tokens",
+      "input": "Input tokens",
+      "output": "Output tokens",
+      "uncached_input": "Uncached input",
+      "cache_read_input": "Cache read",
+      "cache_write_input": "Cache write",
+      "input_images": "Input images",
+      "output_images": "Output images"
+    },
+    "unknown": "Unknown",
+    "bucket": "Time bucket",
+    "chartKeyboard": "{title}. Use left and right arrows to inspect time buckets.",
+    "moneyChartHelp": "Each line retains one money view and original currency. The axis uses its saved USD shares; details show the corresponding original amount. Legend changes stay on this page.",
+    "new": "New",
+    "notComparable": "Unavailable",
+    "errors": {
+      "INVALID": "The selected parameters are invalid.",
+      "CREDENTIAL": "The browser session is no longer valid.",
+      "ACCESS": "This account cannot read these statistics.",
+      "BUSY": "The query capacity is full. Retry this block later.",
+      "TIMEOUT": "The query timed out. Retry this block.",
+      "DEFINITION_CONFLICT": "The statistics definition changed. Reload the application before querying again.",
+      "UNAVAILABLE": "This block could not be loaded."
+    },
+    "retry": "Retry",
+    "loadFailed": "Could not load",
+    "dataTable": "Accessible chart data"
+  },
   "priceSimulation": {
     "title": "Price simulation",
     "run": "Simulate price",

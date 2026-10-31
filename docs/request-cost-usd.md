@@ -1,73 +1,89 @@
 # Request valuation, cost, wallet debit and USD
 
-Current writes use native Evidence V23 and Pricing V5 JSON. Retained V22 facts
-remain readable under their original financial meaning and JSON bytes. New
-root/data/tool/Artifact facts, saved usage/pricing explanations, exact summaries,
-sensitive-content adjunct and at most one actual User-wallet debit share one
-atomic, idempotent terminal transaction. No old CostFact/Settlement table is a
-current runtime read model. See [usage accounting](home-usage-accounting.md).
+Native Evidence V24 and Pricing V5 are the current contract. Normal terminal
+writes and reads accept V24 only; V22/V23 decoding belongs to frozen source
+verification and the transactional step-31 conversion. Root/data/tool/Artifact
+facts, saved explanations, the sensitive-content adjunct and at most one actual
+User-wallet debit share one immutable, idempotent terminal transaction.
 
-## Three distinct monetary views
+## Three saved owner amounts
 
-| View | Meaning |
-| --- | --- |
-| VALUATION | Known rated owner contributions in original currencies, regardless of wallet/cost participation. Missing quantities or prices remain Unknown. |
-| COST | Contributions whose frozen mode includes cost; an internal policy measure, not a Provider invoice. |
-| WALLET_DEBIT | Actual User-wallet participation and posting. Positive consumption must match the unique signed COST_DEBIT transaction; known posted zero is independent of complete settlement. |
+Each primary and each actual tool owner saves P in its pricing currency, W in
+the User wallet currency and U in USD. They are independent nonnegative i64
+picos; request/period sums use checked wide integers and decimal strings.
 
-Amounts and rational conversions use checked exact integers; wide values travel
-as decimal strings. Never add different currencies or reconstruct money from
-JavaScript floating point. Tools own shares, not extra primary requests or
-separate guessed debit transactions. One primary plus one hosted-tool share
-must reconcile to the saved request total and actual wallet posting.
+| View | Original amount | Saved USD |
+| --- | --- | --- |
+| Pricing / VALUATION | P | U |
+| COST, when cost included | P | U |
+| COST, when excluded | 0 | 0 |
+| WALLET_DEBIT, when W>0 | W | U |
+| WALLET_DEBIT, when W=0 | 0 | 0 |
 
-The four modes remain independent switches: VALUATION_ONLY off/off,
-WALLET_ONLY on/off, COST_ONLY off/on and WALLET_AND_COST on/on (wallet/cost).
-New scenes default to COST_ONLY without a card. Wallet modes require a usable
-bound card. Missing prices remain Unknown even with adjustment factor zero.
-Current management commands deliberately change modes/cards; historical 28's
-VALUATION_ONLY/no-card reset does not apply again to Source 29 in step 30.
+W=0 never contributes a positive U to wallet totals. A tiny positive W with
+U=0 remains a real debit. No amount is derived by parent-minus-tool, multiplying
+a saved line sum, current FX or reverse adjustment. Explanatory saved line
+amounts can differ from authoritative P/W/U.
 
-Pricing V5 fixes one million Tokens and one Image/Request Count as units. One
-pricing instant freezes committed model/Rate Card/calendar/adjustment versions,
-accounting participation and one effective USD/CNY fact. Every model dispatch
-requires that fact in all four modes. Manual FX initializes it; a refresh
-failure does not erase an existing valid fact. Draft price simulation uses the
-same integer price calculation but creates no request, wallet posting or FX
-conversion. See [calendars/pricing](periodic-pricing.md).
+Accounting flags encode cost participation (1), wallet required (2) and
+positive-W wallet USD inclusion (4). Pricing and usage flags separately retain
+unpriced/unknown/adjustment and quantity knowledge. Zero money does not establish
+complete pricing or settlement. Missing evidence remains explicit.
 
-## Saved conversion and coverage
+One request can have zero, one or many tool rows. Tools contribute their own
+P/W/U and usage without a second request count, independent TPS or debit.
+The one negative COST_DEBIT must equal the sum of W across primary and tools.
+A posted zero needs no fabricated ledger entry and is known independently of
+settlement completeness.
 
-`request_record_data` saves separate pricing/cost/wallet original-currency and
-USD summaries; `request_record_tool` saves tool USD shares and coverage. Saved
-`billing_json` explains component quantities, price/version selection,
-adjustments, conversion and settlement. These are immutable terminal facts,
-not independently replayed USD rows. The three USD views keep their distinct
-participation, exact rounding and known/partial/unavailable coverage.
+## Frozen rating and conversion
 
-A positive unpriced quantity remains incomplete. Known zero usage needs no
-price; missing evidence never becomes a fake zero. Partially known pricing may
-post its real known wallet amount while retaining unknown exposure. A posted
-zero can be known even when pricing or settlement is incomplete. Read integrity
-failures cannot trigger rerating, backfill, ledger repair or another debit.
+The four modes are independent wallet/cost switches: VALUATION_ONLY off/off,
+WALLET_ONLY on/off, COST_ONLY off/on and WALLET_AND_COST on/on. New scenes default
+to COST_ONLY without a card; wallet modes require a usable bound card. Missing
+prices remain Unknown, including with adjustment factor zero.
 
-Management reads preserve all permitted views; the personal projection exposes
-only its current User's actual wallet and permitted historical pricing
-explanation, without internal cost or another User's credentials. Current
-prices, names, FX and Group changes cannot reinterpret saved ownership or
-financial identity. See [request API](openapi/manager-request-record.openapi.yaml)
-and [personal API](openapi/self-account.openapi.yaml).
+Pricing V5 fixes units of one million Tokens and one Image/Request Count.
+Dispatch freezes model, Rate Card, calendar, adjustment and a committed effective
+rational USD/CNY fact. Absence of that fact blocks dispatch in every mode.
+Manual FX initializes it; refresh failure does not erase an existing valid fact.
+
+Each owner adjusts and rounds once, and converts directly into the wallet
+currency with the frozen fact. Compatible tool observations merge already
+rounded P/W/U; incompatible participation or context stays separate. Request
+totals sum those facts without another conversion. Simulation creates no request,
+posting or historical rerating. See [pricing calendars](periodic-pricing.md).
+
+## Read ownership and coverage
+
+Statistics use only ordinary columns and flags, never saved JSON or its length.
+Original currencies stay separate and paired with saved U; no current FX
+completes historical coverage. Record details alone expand saved usage/price/
+image/reference JSON. They display stored amounts even when line sums differ,
+and leave an unstored adjusted-before subtotal unavailable.
+
+Management reads permitted pricing/cost/wallet views. Personal reads expose only
+the current User's actual wallet and allowed historical pricing explanation,
+without internal cost, upstream credentials or another User's records.
+Ownership, missing required ledger links or other integrity failures fail
+closed; reads never repair a ledger, backfill U or charge again.
+See [usage accounting](home-usage-accounting.md),
+[request API](openapi/manager-request-record.openapi.yaml) and
+[personal API](openapi/self-account.openapi.yaml).
 
 ## Upgrade and recovery
 
-Current 30 has43 business tables/389 columns/max30. Step 30 preserves Source 29
-request/financial facts, exact JSON bytes, wallet balances/transactions/receipts,
-enabled plans, sessions and bodies, apart from the explicitly approved
-old diagnostic/audit/notification state. Only prefixes crossing historical 28/29
-perform their separately frozen resets. Current restart never repeats them.
+Current 31 has 43 business tables/401 columns/max30; core columns are 30/28/26/14.
+Step 31 requires an empty Source30 tool table, preserves saved P/W/U meanings
+and checks each request's saved USD participation before committing. It does
+not delete tools, rerate historical requests, alter wallets or add a posting.
+Converted explanation JSON is native V24; byte identity across that conversion
+is not promised. Artifact bodies and retained ledger facts remain unchanged.
 
-Read the [phase-three matched recovery procedure](database-refactor-phase3-upgrade.md).
-The old binary rejects30. Recovering a matching old program/UI/YAML/Secret/DB/
-object set discards all post-snapshot requests, debits, adjustments and other
-facts. PostgreSQL exact catalog recovery requires verified physical backup/WAL;
-a logical dump is not equivalent. No fact merge or lossless downgrade is offered.
+Steps 27–30 retain their frozen historical boundaries. Only prefixes crossing
+28/29 apply their approved resets. Current restart never repeats them.
+The old binary rejects the upgraded schema. Recover the complete matching old
+program/UI/YAML/Secrets/DB/object set; PostgreSQL exact catalog recovery requires
+verified physical backup/WAL, not an equivalent logical dump. Restore discards
+post-snapshot requests, debits, adjustments and other facts. No lossless downgrade
+or automatic fact merge exists. See the [matched recovery guide](database-refactor-phase3-upgrade.md).

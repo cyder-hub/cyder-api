@@ -68,11 +68,12 @@ pub async fn debits(
     )
     .await
     .unwrap();
-    // Explicit summary/ledger reader fixtures; phase3_requests verifies complete V23 documents and terminal atomicity.
+    // Explicit summary/ledger reader fixtures; request_evidence_v24_terminal verifies complete V24 documents and terminal atomicity.
     let mut sql = String::from("BEGIN;");
     for (record, amount) in [(1001, 1), (1002, 0)] {
         let received = at - 86_400_000;
-        sql.push_str(&format!("INSERT INTO request_record(record_id,request_id,user_id,api_key_id,api_key_credential_id,operation,downstream_protocol,status,visibility,upstream_outcome,actual_response_mode,received_at,persisted_at,total_duration_ms,request_source,upstream_request_sent_after_ms) VALUES({record},'00000000-0000-0000-0000-{record:012}',{user},{key},{credential},'CONVERSATION','OPENAI','SUCCESS','body_started','SUCCEEDED','NON_STREAMING',{received},{at},86400000,'STANDARD',0); INSERT INTO request_record_data(request_record_id,record_format_version,wallet_currency_code,wallet_amount_picos,pricing_status,cost_status,wallet_settlement_status,has_pricing_adjustment,primary_pricing_issue_flags,detail_json,billing_json,request_transform_status,response_transform_status,diagnostic_json) VALUES({record},23,'USD',{amount},'UNRATED','UNRATED','SETTLED',FALSE,0,'{{}}','{{}}','UNKNOWN','UNKNOWN',NULL);",user=owner.user_id,key=key.id,credential=key.credential_id));
+        let flags = if amount > 0 { 6 } else { 2 };
+        sql.push_str(&format!("INSERT INTO request_record(record_id,request_id,user_id,api_key_id,api_key_credential_id,operation,downstream_protocol,status,visibility,upstream_outcome,actual_response_mode,received_at,persisted_at,total_duration_ms,request_source,upstream_request_sent_after_ms) VALUES({record},'00000000-0000-0000-0000-{record:012}',{user},{key},{credential},'CONVERSATION','OPENAI','SUCCESS','body_started','SUCCEEDED','NON_STREAMING',{received},{at},86400000,'STANDARD',0); INSERT INTO request_record_data(request_record_id,record_format_version,wallet_currency_code,primary_wallet_amount_picos,primary_pricing_status,primary_cost_status,primary_wallet_settlement_status,accounting_flags,pricing_flags,detail_json,billing_json,request_transform_status,response_transform_status,diagnostic_json) VALUES({record},24,'USD',{amount},'UNRATED','UNRATED','SETTLED',{flags},0,'{{}}','{{}}','UNKNOWN','UNKNOWN',NULL);",user=owner.user_id,key=key.id,credential=key.credential_id));
         if amount != 0 {
             sql.push_str(&format!("INSERT INTO credit_transaction(id,user_id,kind,amount_picos,request_record_id,created_at) VALUES(9001,{user},'COST_DEBIT',-1,{record},{at}); UPDATE credit_account SET available_amount_picos=available_amount_picos-1,consumed_amount_picos=consumed_amount_picos+1,revision=revision+1,updated_at={at} WHERE user_id={user};",user=owner.user_id));
         }

@@ -1492,8 +1492,11 @@ impl RequestEvidenceHandle {
         let dispatched = record.timing.upstream_request_sent_after_ms.is_some();
         let usage_fact = match draft.dispatch_pricing.as_ref().filter(|_| dispatched) {
             Some(pricing) => {
+                #[cfg(not(test))]
+                let project = super::project_request_usage_fact_v24;
+                #[cfg(test)]
                 let project = if native_capture {
-                    super::project_request_usage_fact_v22
+                    super::project_request_usage_fact_v24
                 } else {
                     super::project_request_usage_v2
                 };
@@ -1510,7 +1513,7 @@ impl RequestEvidenceHandle {
             None => cyder_domain::usage::v2::RequestUsageFact::not_applicable(),
         };
         let native = if native_capture {
-            Some(super::terminal_v23::NativeCaptureV23 {
+            Some(super::terminal_v24::NativeCaptureV24 {
                 request_source: if draft.is_diagnostic {
                     cyder_domain::request_evidence::v23::RequestSourceV23::AdminDiagnostic
                 } else {
@@ -1529,7 +1532,7 @@ impl RequestEvidenceHandle {
                     .components()
                     .first()
                     .map(|c| c.producer_profile()),
-                usage: cyder_domain::usage::v22::normalize_request_usage_v22(&usage_fact).map_err(
+                usage: cyder_domain::usage::v24::normalize_request_usage_v24(&usage_fact).map_err(
                     |_| self.invalid_usage_projection(&request_id, "invalid native usage"),
                 )?,
                 ..Default::default()

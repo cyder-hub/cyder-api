@@ -19,7 +19,7 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-pub(super) struct RatedOwner {
+pub(crate) struct RatedOwner {
     pub body: NormalizedUsageV22,
     pub charge: Option<RequestChargeV22>,
     pub amount: Option<i64>,
@@ -122,7 +122,7 @@ pub(super) fn restore_spec(image: &ImageV22, names: &ImageSpecNamespacesV22) -> 
         quality: label(&spec.quality, &names.quality),
     })
 }
-pub(super) fn rate_owner(
+pub(crate) fn rate_owner(
     mut body: NormalizedUsageV22,
     context: &FrozenOwnerPricingV22,
     pricing_at: i64,

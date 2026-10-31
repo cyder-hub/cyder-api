@@ -92,7 +92,7 @@ pub(crate) struct EvidenceWriter {
     shared: Arc<WriterShared>,
     id_generator: Arc<cyder_domain::id::IdGenerator>,
     #[cfg(test)]
-    native_capture: Mutex<Option<mpsc::Sender<super::terminal_v23::NativeTerminalInputV23>>>,
+    native_capture: Mutex<Option<mpsc::Sender<super::terminal_v24::NativeTerminalInputV24>>>,
     #[cfg(test)]
     transform_collection_failure: std::sync::atomic::AtomicBool,
 }
@@ -272,7 +272,7 @@ impl EvidenceWriter {
     pub(crate) fn capture_native_inputs_for_test(
         &self,
         capacity: usize,
-    ) -> mpsc::Receiver<super::terminal_v23::NativeTerminalInputV23> {
+    ) -> mpsc::Receiver<super::terminal_v24::NativeTerminalInputV24> {
         assert!((1..=16).contains(&capacity));
         let (sender, receiver) = mpsc::channel(capacity);
         let mut slot = self.native_capture.lock().expect("native capture lock");
@@ -283,7 +283,7 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) fn capture_native_input_for_test(
         &self,
-        input: &super::terminal_v23::NativeTerminalInputV23,
+        input: &super::terminal_v24::NativeTerminalInputV24,
     ) {
         if let Some(sender) = self
             .native_capture

@@ -1,7 +1,7 @@
 //! Request-format 22 pricing and atomic debit preparation. No I/O, component
 //! entities, terminal hashes, derived persistent subtotals or background repair.
 mod context;
-mod owner;
+pub(crate) mod owner;
 mod terminal;
 mod totals;
 pub use context::*;

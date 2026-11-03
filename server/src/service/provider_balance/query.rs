@@ -1,595 +1,91 @@
-use std::{sync::Arc, time::Duration};
-
-use axum::http::HeaderMap;
-use chrono::Utc;
-use cyder_database::{
-    error::PersistenceError,
-    provider::{
-        ProviderBalanceCredentialTarget, ProviderBalanceQueryRepository, ProviderBalanceQueryTarget,
-    },
-};
-use cyder_domain::{
-    channel::ChannelApiAuth,
-    cost::rate_card::CurrencyCode,
-    provider::balance::{
-        ProviderBalanceAmount, ProviderBalanceParseError, ProviderBalanceStrategy,
-    },
-};
-use futures::future::join_all;
-use reqwest::header::{ACCEPT, HeaderValue};
-use serde::Serialize;
-use tokio::{
-    sync::watch,
-    time::{Instant, timeout_at},
-};
-
+//! Shared bounded transport errors and request lifecycle support.
+use super::{PROVIDER_BALANCE_BODY_LIMIT_BYTES, ProviderBalanceService};
 use crate::{
     config::NonStreamResponseConfig,
     service::{
         app_state::AppState,
         lifecycle::{LifecycleSnapshot, ShutdownPhase},
-        provider_credential::{
-            ProviderCredentialError, apply_channel_api_auth_header,
-            resolve_stored_provider_credential_for_channel_auth,
-        },
-        upstream_response::{
-            UpstreamHttpErrorKind, UpstreamResponseReadError, apply_upstream_accept_encoding,
-            read_complete_response_body,
-        },
+        provider_credential::ProviderCredentialError,
+        upstream_response::{UpstreamHttpErrorKind, UpstreamResponseReadError},
     },
 };
-
-use super::{PROVIDER_BALANCE_BODY_LIMIT_BYTES, ProviderBalanceService};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum ProviderBalanceQueryStatus {
-    Success,
-    Partial,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub(crate) enum ProviderBalanceQueryErrorCode {
-    CredentialUnavailable,
-    ProxyNotConfigured,
-    AuthFailed,
-    Timeout,
-    ConnectError,
-    UpstreamHttpError,
-    ResponseTooLarge,
-    UnsupportedEncoding,
-    InvalidJson,
-    InvalidResponse,
-    UpstreamBusinessError,
-    Cancelled,
-    InternalError,
-    SumOverflow,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ProviderBalanceQueryError {
-    pub(crate) code: ProviderBalanceQueryErrorCode,
-    pub(crate) message: &'static str,
-    pub(crate) http_status: Option<u16>,
-}
-
-impl ProviderBalanceQueryError {
-    const fn new(code: ProviderBalanceQueryErrorCode, message: &'static str) -> Self {
-        Self {
-            code,
-            message,
-            http_status: None,
-        }
-    }
-
-    const fn upstream_status(status: u16) -> Self {
-        Self {
-            code: ProviderBalanceQueryErrorCode::UpstreamHttpError,
-            message: "upstream returned a non-success status",
-            http_status: Some(status),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ProviderBalanceKeyResult {
-    pub(crate) credential_id: i64,
-    pub(crate) description: Option<String>,
-    pub(crate) key_mask: String,
-    pub(crate) balance: Option<String>,
-    pub(crate) attempted_at: i64,
-    pub(crate) completed_at: i64,
-    pub(crate) duration_ms: i64,
-    pub(crate) error: Option<ProviderBalanceQueryError>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ProviderBalanceItemResult {
-    pub(crate) provider_id: i64,
-    pub(crate) provider_revision: i64,
-    pub(crate) currency: CurrencyCode,
-    pub(crate) status: ProviderBalanceQueryStatus,
-    pub(crate) balance: Option<String>,
-    pub(crate) success_count: u32,
-    pub(crate) failure_count: u32,
-    pub(crate) keys: Vec<ProviderBalanceKeyResult>,
-    pub(crate) error: Option<ProviderBalanceQueryError>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct ProviderBalanceBatchResult {
-    pub(crate) started_at: i64,
-    pub(crate) completed_at: i64,
-    pub(crate) items: Vec<ProviderBalanceItemResult>,
-}
+use chrono::Utc;
+pub(crate) use cyder_domain::provider::balance::AllowanceBatchResult as ProviderBalanceBatchResult;
+use cyder_domain::provider::balance::{AllowanceError, AllowanceErrorCode};
+use std::time::Duration;
+use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ProviderBalanceServiceError {
-    #[error("Provider balance target preparation failed")]
+    #[error("Provider allowance target was not found")]
+    ProviderNotFound,
+    #[error("Provider allowance target preparation failed")]
     PreparationFailed,
-    #[error("Provider balance queries are unavailable while the service is shutting down")]
+    #[error("Provider allowance queries are unavailable while shutting down")]
     ShuttingDown,
 }
 
-struct KeyExecutionResult {
-    public: ProviderBalanceKeyResult,
-    amount: Option<ProviderBalanceAmount>,
-}
-
 impl ProviderBalanceService {
-    pub(crate) async fn query_all(
+    pub(super) fn ensure_available(
         &self,
-        app_state: &Arc<AppState>,
-    ) -> Result<ProviderBalanceBatchResult, ProviderBalanceServiceError> {
-        self.ensure_available(app_state)?;
-        let started_at = unix_millis();
-        let mut lifecycle = app_state.subscribe_lifecycle();
-        let targets = tokio::select! {
-            biased;
-            _ = wait_for_lifecycle_stop(&mut lifecycle) => {
-                return Err(ProviderBalanceServiceError::ShuttingDown);
-            }
-            result = ProviderBalanceQueryRepository::list_targets(app_state.database()) => {
-                result.map_err(|_| ProviderBalanceServiceError::PreparationFailed)?
-            }
-        };
-        self.ensure_available(app_state)?;
-
-        let items = join_all(
-            targets
-                .into_iter()
-                .map(|target| self.query_provider(Arc::clone(app_state), target)),
-        )
-        .await;
-        let completed_at = unix_millis().max(started_at);
-        Ok(ProviderBalanceBatchResult {
-            started_at,
-            completed_at,
-            items,
-        })
-    }
-
-    fn ensure_available(&self, app_state: &AppState) -> Result<(), ProviderBalanceServiceError> {
-        if app_state.lifecycle_snapshot().phase != ShutdownPhase::Running {
+        state: &AppState,
+    ) -> Result<(), ProviderBalanceServiceError> {
+        if state.lifecycle_snapshot().phase != ShutdownPhase::Running {
             return Err(ProviderBalanceServiceError::ShuttingDown);
         }
         Ok(())
     }
-
-    async fn query_provider(
-        &self,
-        app_state: Arc<AppState>,
-        target: ProviderBalanceQueryTarget,
-    ) -> ProviderBalanceItemResult {
-        let ProviderBalanceQueryTarget {
-            provider_id,
-            provider_revision,
-            strategy,
-            credentials,
-        } = target;
-        let executions = join_all(credentials.into_iter().map(|credential| {
-            self.query_key(Arc::clone(&app_state), provider_id, strategy, credential)
-        }))
-        .await;
-
-        summarize_provider(
-            provider_id,
-            provider_revision,
-            strategy.currency(),
-            executions,
-        )
-    }
-
-    async fn query_key(
-        &self,
-        app_state: Arc<AppState>,
-        provider_id: i64,
-        strategy: ProviderBalanceStrategy,
-        credential: ProviderBalanceCredentialTarget,
-    ) -> KeyExecutionResult {
-        let mut lifecycle = app_state.subscribe_lifecycle();
-        let permit = tokio::select! {
-            biased;
-            _ = wait_for_lifecycle_stop(&mut lifecycle) => {
-                return cancelled_key(credential);
-            }
-            permit = Arc::clone(&self.semaphore).acquire_owned() => {
-                match permit {
-                    Ok(permit) => permit,
-                    Err(_) => return failed_key(credential, ProviderBalanceQueryError::new(
-                        ProviderBalanceQueryErrorCode::InternalError,
-                        "balance query concurrency control is unavailable",
-                    )),
-                }
-            }
-        };
-
-        if app_state.lifecycle_snapshot().phase != ShutdownPhase::Running {
-            drop(permit);
-            return cancelled_key(credential);
-        }
-
-        let attempted_at = unix_millis();
-        let started = Instant::now();
-        let deadline = started + self.key_timeout;
-        let mut lifecycle = app_state.subscribe_lifecycle();
-        let outcome = tokio::select! {
-            biased;
-            _ = wait_for_lifecycle_stop(&mut lifecycle) => {
-                Err(ProviderBalanceQueryError::new(
-                    ProviderBalanceQueryErrorCode::Cancelled,
-                    "balance query was cancelled",
-                ))
-            }
-            result = timeout_at(
-                deadline,
-                self.execute_key(
-                    &app_state,
-                    provider_id,
-                    strategy,
-                    &credential,
-                    deadline,
-                ),
-            ) => {
-                match result {
-                    Ok(result) => result,
-                    Err(_) => Err(ProviderBalanceQueryError::new(
-                        ProviderBalanceQueryErrorCode::Timeout,
-                        "balance query timed out",
-                    )),
-                }
-            }
-        };
-        drop(permit);
-
-        let completed_at = unix_millis().max(attempted_at);
-        let duration_ms = duration_millis(started.elapsed());
-        match outcome {
-            Ok(amount) => KeyExecutionResult {
-                public: ProviderBalanceKeyResult {
-                    credential_id: credential.credential_id,
-                    description: credential.description,
-                    key_mask: credential.key_mask,
-                    balance: Some(amount.normalized_string()),
-                    attempted_at,
-                    completed_at,
-                    duration_ms,
-                    error: None,
-                },
-                amount: Some(amount),
-            },
-            Err(error) => KeyExecutionResult {
-                public: ProviderBalanceKeyResult {
-                    credential_id: credential.credential_id,
-                    description: credential.description,
-                    key_mask: credential.key_mask,
-                    balance: None,
-                    attempted_at,
-                    completed_at,
-                    duration_ms,
-                    error: Some(error),
-                },
-                amount: None,
-            },
-        }
-    }
-    async fn execute_key(
-        &self,
-        app_state: &Arc<AppState>,
-        provider_id: i64,
-        strategy: ProviderBalanceStrategy,
-        credential: &ProviderBalanceCredentialTarget,
-        deadline: Instant,
-    ) -> Result<ProviderBalanceAmount, ProviderBalanceQueryError> {
-        let stored = ProviderBalanceQueryRepository::load_available_credential(
-            app_state.database(),
-            provider_id,
-            credential.credential_id,
-            strategy,
-        )
-        .await
-        .map_err(map_persistence_error)?
-        .ok_or_else(|| {
-            ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::CredentialUnavailable,
-                "provider credential is no longer available",
-            )
-        })?;
-        let client = app_state
-            .infra()
-            .auxiliary_client(stored.use_proxy)
-            .await
-            .map_err(|_| {
-                ProviderBalanceQueryError::new(
-                    ProviderBalanceQueryErrorCode::ProxyNotConfigured,
-                    "global proxy is not configured",
-                )
-            })?;
-        let credential = resolve_stored_provider_credential_for_channel_auth(
-            &stored.stored,
-            ChannelApiAuth::BearerApiKey,
-            client.as_ref(),
-            app_state.secret_encryption(),
-            &balance_body_limits(),
-            deadline,
-        )
-        .await
-        .map_err(map_credential_error)?;
-
-        let mut headers = HeaderMap::new();
-        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
-        apply_upstream_accept_encoding(&mut headers, false);
-        apply_channel_api_auth_header(&mut headers, ChannelApiAuth::BearerApiKey, &credential)
-            .map_err(map_credential_error)?;
-        let response = self
-            .transport
-            .send(client.as_ref(), strategy, headers)
-            .await
-            .map_err(map_send_error)?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(ProviderBalanceQueryError::upstream_status(status.as_u16()));
-        }
-        let body = timeout_at(
-            deadline,
-            read_complete_response_body(response, &balance_body_limits()),
-        )
-        .await
-        .map_err(|_| {
-            ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::Timeout,
-                "balance response timed out",
-            )
-        })?
-        .map_err(map_body_error)?;
-        let body = std::str::from_utf8(&body.bytes).map_err(|_| {
-            ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::InvalidJson,
-                "balance response is not valid JSON",
-            )
-        })?;
-        if Instant::now() >= deadline {
-            return Err(ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::Timeout,
-                "balance query timed out",
-            ));
-        }
-        let amount = strategy.parse(body).map_err(map_parse_error)?;
-        if Instant::now() >= deadline {
-            return Err(ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::Timeout,
-                "balance query timed out",
-            ));
-        }
-        Ok(amount)
-    }
 }
 
-fn summarize_provider(
-    provider_id: i64,
-    provider_revision: i64,
-    currency: CurrencyCode,
-    executions: Vec<KeyExecutionResult>,
-) -> ProviderBalanceItemResult {
-    let success_count = executions
-        .iter()
-        .filter(|execution| execution.amount.is_some())
-        .count();
-    let failure_count = executions.len().saturating_sub(success_count);
-    let mut total = ProviderBalanceAmount::ZERO;
-    let mut overflow = false;
-    for amount in executions.iter().filter_map(|execution| execution.amount) {
-        match total.checked_add_exact(amount) {
-            Ok(next) => total = next,
-            Err(_) => {
-                overflow = true;
-                break;
-            }
-        }
-    }
-    let (status, balance, error) = if overflow {
-        (
-            ProviderBalanceQueryStatus::Failed,
-            None,
-            Some(ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::SumOverflow,
-                "provider balance sum overflowed",
-            )),
-        )
-    } else if success_count == 0 {
-        (ProviderBalanceQueryStatus::Failed, None, None)
-    } else if failure_count == 0 {
-        (
-            ProviderBalanceQueryStatus::Success,
-            Some(total.normalized_string()),
-            None,
-        )
-    } else {
-        (
-            ProviderBalanceQueryStatus::Partial,
-            Some(total.normalized_string()),
-            None,
-        )
-    };
-    ProviderBalanceItemResult {
-        provider_id,
-        provider_revision,
-        currency,
-        status,
-        balance,
-        success_count: u32::try_from(success_count).unwrap_or(u32::MAX),
-        failure_count: u32::try_from(failure_count).unwrap_or(u32::MAX),
-        keys: executions
-            .into_iter()
-            .map(|execution| execution.public)
-            .collect(),
-        error,
-    }
-}
-
-fn cancelled_key(credential: ProviderBalanceCredentialTarget) -> KeyExecutionResult {
-    failed_key(
-        credential,
-        ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::Cancelled,
-            "balance query was cancelled",
-        ),
-    )
-}
-
-fn failed_key(
-    credential: ProviderBalanceCredentialTarget,
-    error: ProviderBalanceQueryError,
-) -> KeyExecutionResult {
-    let now = unix_millis();
-    KeyExecutionResult {
-        public: ProviderBalanceKeyResult {
-            credential_id: credential.credential_id,
-            description: credential.description,
-            key_mask: credential.key_mask,
-            balance: None,
-            attempted_at: now,
-            completed_at: now,
-            duration_ms: 0,
-            error: Some(error),
-        },
-        amount: None,
-    }
-}
-
-fn map_persistence_error(_error: PersistenceError) -> ProviderBalanceQueryError {
-    ProviderBalanceQueryError::new(
-        ProviderBalanceQueryErrorCode::InternalError,
-        "provider credential state could not be read",
-    )
-}
-
-fn map_credential_error(error: ProviderCredentialError) -> ProviderBalanceQueryError {
-    let (code, message) = match error {
+pub(super) fn map_credential_error(error: ProviderCredentialError) -> AllowanceError {
+    let code = match error {
         ProviderCredentialError::CredentialUnavailable
-        | ProviderCredentialError::NoEnabledCredential => (
-            ProviderBalanceQueryErrorCode::CredentialUnavailable,
-            "provider credential is unavailable",
-        ),
-        ProviderCredentialError::ProxyRequiredButNotConfigured => (
-            ProviderBalanceQueryErrorCode::ProxyNotConfigured,
-            "global proxy is not configured",
-        ),
+        | ProviderCredentialError::NoEnabledCredential => AllowanceErrorCode::CredentialUnavailable,
+        ProviderCredentialError::ProxyRequiredButNotConfigured => {
+            AllowanceErrorCode::ProxyNotConfigured
+        }
         ProviderCredentialError::VertexTokenUnavailable
-        | ProviderCredentialError::InvalidAuthHeader => (
-            ProviderBalanceQueryErrorCode::AuthFailed,
-            "provider authentication could not be prepared",
-        ),
-        ProviderCredentialError::DeadlineExceeded => (
-            ProviderBalanceQueryErrorCode::Timeout,
-            "balance query timed out",
-        ),
+        | ProviderCredentialError::InvalidAuthHeader => AllowanceErrorCode::AuthFailed,
+        ProviderCredentialError::DeadlineExceeded => AllowanceErrorCode::Timeout,
         ProviderCredentialError::RuntimeStateUnavailable
-        | ProviderCredentialError::UnsupportedProtocol => (
-            ProviderBalanceQueryErrorCode::InternalError,
-            "provider authentication failed internally",
-        ),
+        | ProviderCredentialError::UnsupportedProtocol => AllowanceErrorCode::InternalError,
     };
-    ProviderBalanceQueryError::new(code, message)
+    AllowanceError::new(code)
 }
 
-fn map_send_error(error: reqwest::Error) -> ProviderBalanceQueryError {
-    match UpstreamHttpErrorKind::from_reqwest(&error) {
-        UpstreamHttpErrorKind::Timeout => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::Timeout,
-            "balance request timed out",
-        ),
-        UpstreamHttpErrorKind::Connect => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::ConnectError,
-            "upstream connection failed",
-        ),
-        _ => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::InternalError,
-            "balance request failed",
-        ),
-    }
+pub(super) fn map_send_error(error: reqwest::Error) -> AllowanceError {
+    AllowanceError::new(match UpstreamHttpErrorKind::from_reqwest(&error) {
+        UpstreamHttpErrorKind::Timeout => AllowanceErrorCode::Timeout,
+        UpstreamHttpErrorKind::Connect => AllowanceErrorCode::ConnectError,
+        _ => AllowanceErrorCode::InternalError,
+    })
 }
 
-fn map_body_error(error: UpstreamResponseReadError) -> ProviderBalanceQueryError {
-    match error {
-        UpstreamResponseReadError::Timeout { .. } => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::Timeout,
-            "balance response timed out",
-        ),
+pub(super) fn map_body_error(error: UpstreamResponseReadError) -> AllowanceError {
+    AllowanceError::new(match error {
+        UpstreamResponseReadError::Timeout { .. } => AllowanceErrorCode::Timeout,
         UpstreamResponseReadError::InvalidContentEncoding
-        | UpstreamResponseReadError::InvalidGzip => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::UnsupportedEncoding,
-            "balance response encoding is unsupported or invalid",
-        ),
+        | UpstreamResponseReadError::InvalidGzip => AllowanceErrorCode::UnsupportedEncoding,
         UpstreamResponseReadError::RawBodyLimitExceeded { .. }
         | UpstreamResponseReadError::DecodedBodyLimitExceeded { .. } => {
-            ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::ResponseTooLarge,
-                "balance response exceeded the size limit",
-            )
+            AllowanceErrorCode::ResponseTooLarge
         }
         UpstreamResponseReadError::Transport { kind }
             if kind == UpstreamHttpErrorKind::Timeout.as_str() =>
         {
-            ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::Timeout,
-                "balance response timed out",
-            )
+            AllowanceErrorCode::Timeout
         }
         UpstreamResponseReadError::Transport { kind }
             if kind == UpstreamHttpErrorKind::Connect.as_str() =>
         {
-            ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::ConnectError,
-                "upstream connection failed",
-            )
+            AllowanceErrorCode::ConnectError
         }
         UpstreamResponseReadError::InvalidContentLength
-        | UpstreamResponseReadError::Transport { .. } => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::InternalError,
-            "balance response could not be read",
-        ),
-    }
+        | UpstreamResponseReadError::Transport { .. } => AllowanceErrorCode::InternalError,
+    })
 }
 
-fn map_parse_error(error: ProviderBalanceParseError) -> ProviderBalanceQueryError {
-    match error {
-        ProviderBalanceParseError::UpstreamBusinessFailure => ProviderBalanceQueryError::new(
-            ProviderBalanceQueryErrorCode::UpstreamBusinessError,
-            "upstream balance operation failed",
-        ),
-        ProviderBalanceParseError::InvalidResponse | ProviderBalanceParseError::Amount(_) => {
-            ProviderBalanceQueryError::new(
-                ProviderBalanceQueryErrorCode::InvalidResponse,
-                "balance response does not match the fixed contract",
-            )
-        }
-    }
-}
-
-async fn wait_for_lifecycle_stop(lifecycle: &mut watch::Receiver<LifecycleSnapshot>) {
+pub(super) async fn wait_for_lifecycle_stop(lifecycle: &mut watch::Receiver<LifecycleSnapshot>) {
     loop {
         if lifecycle.borrow().phase != ShutdownPhase::Running {
             return;
@@ -600,17 +96,17 @@ async fn wait_for_lifecycle_stop(lifecycle: &mut watch::Receiver<LifecycleSnapsh
     }
 }
 
-const fn balance_body_limits() -> NonStreamResponseConfig {
+pub(super) const fn balance_body_limits() -> NonStreamResponseConfig {
     NonStreamResponseConfig {
         raw_body_limit_bytes: PROVIDER_BALANCE_BODY_LIMIT_BYTES,
         decoded_body_limit_bytes: PROVIDER_BALANCE_BODY_LIMIT_BYTES,
     }
 }
 
-fn unix_millis() -> i64 {
+pub(super) fn unix_millis() -> i64 {
     Utc::now().timestamp_millis().max(0)
 }
 
-fn duration_millis(duration: Duration) -> i64 {
+pub(super) fn duration_millis(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }

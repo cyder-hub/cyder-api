@@ -214,6 +214,19 @@ pub(crate) fn resolve_channel_request_target(
         E::Rerank => append_segments(&mut url, &["rerank"]),
         E::NewApiEmbeddings => append_segments(&mut url, &["v1", "embeddings"]),
         E::NewApiRerank => append_segments(&mut url, &["v1", "rerank"]),
+        E::OpencodeGoChatCompletions => {
+            append_segments(&mut url, &["openai", "v1", "chat", "completions"])
+        }
+        E::OpencodeGoResponses => append_segments(&mut url, &["openai", "v1", "responses"]),
+        E::OpencodeGoMessages => append_segments(&mut url, &["anthropic", "v1", "messages"]),
+        E::OpencodeGoGeminiGenerateContent => {
+            append_segments(&mut url, &["google", "v1beta"])?;
+            append_model_action(&mut url, upstream_model, gemini_action(mode))?;
+            if mode == ChannelRequestMode::Stream {
+                url.query_pairs_mut().append_pair("alt", "sse");
+            }
+            Ok(())
+        }
     }?;
 
     Ok(ChannelRequestTarget {
@@ -239,7 +252,13 @@ pub(crate) fn apply_channel_request_authentication(
     apply_channel_api_auth_header(headers, target.auth, credential)
         .map_err(ChannelAdapterError::InvalidCredential)?;
     headers.remove(ANTHROPIC_VERSION_HEADER);
-    if target.auth == ChannelApiAuth::AnthropicApiKey {
+    if target.auth == ChannelApiAuth::AnthropicApiKey
+        || (matches!(
+            target.identity.channel_type,
+            cyder_domain::channel::ChannelType::OpencodeGo
+                | cyder_domain::channel::ChannelType::CommandCode
+        ) && target.request_contract == ApiRequestContractId::AnthropicMessages)
+    {
         headers.insert(
             ANTHROPIC_VERSION_HEADER,
             ANTHROPIC_VERSION
@@ -310,6 +329,14 @@ mod tests {
                 options: cyder_domain::channel::OpenRouterOptions::default(),
             }),
             ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
+            ChannelType::CommandCode => ChannelConfig::CommandCode(known()),
+            ChannelType::OpencodeGo => {
+                ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
+                    base_url_override: Some("https://gateway.example/root".into()),
+                    use_proxy: true,
+                    ..cyder_domain::channel::OpencodeGoChannelConfig::for_channel()
+                })
+            }
             ChannelType::Xai => ChannelConfig::Xai(known()),
             ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
                 generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
@@ -965,7 +992,89 @@ mod tests {
                     headers
                         .get(ANTHROPIC_VERSION_HEADER)
                         .and_then(|value| value.to_str().ok()),
-                    (api.auth == ChannelApiAuth::AnthropicApiKey).then_some(ANTHROPIC_VERSION),
+                    (api.auth == ChannelApiAuth::AnthropicApiKey
+                        || (matches!(channel, ChannelType::OpencodeGo | ChannelType::CommandCode)
+                            && api.request_contract == ApiRequestContractId::AnthropicMessages))
+                        .then_some(ANTHROPIC_VERSION),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn channel_go_command_seven_targets_keep_paths_bearer_auth_and_stream_actions() {
+        use ChannelApiId as I;
+        use ChannelType as C;
+        let credential = ProviderCredential::for_test(7, "synthetic-go-command");
+        for (channel, api, path) in [
+            (
+                C::OpencodeGo,
+                I::ChatCompletions,
+                "/root/openai/v1/chat/completions",
+            ),
+            (C::OpencodeGo, I::Responses, "/root/openai/v1/responses"),
+            (C::OpencodeGo, I::Messages, "/root/anthropic/v1/messages"),
+            (
+                C::OpencodeGo,
+                I::GenerateContent,
+                "/root/google/v1beta/models/model-1:generateContent",
+            ),
+            (C::CommandCode, I::ChatCompletions, "/root/chat/completions"),
+            (C::CommandCode, I::Responses, "/root/responses"),
+            (C::CommandCode, I::Messages, "/root/messages"),
+        ] {
+            let (default_config, root) = if channel == C::OpencodeGo {
+                (
+                    ChannelConfig::OpencodeGo(
+                        cyder_domain::channel::OpencodeGoChannelConfig::for_channel(),
+                    ),
+                    "https://opencode.ai/inference/go",
+                )
+            } else {
+                (
+                    ChannelConfig::CommandCode(KnownApiRootConfig::for_channel(C::CommandCode)),
+                    "https://api.commandcode.ai/provider/v1",
+                )
+            };
+            let default_target = resolve_channel_request_target(
+                &default_config,
+                id(channel, api),
+                "model-1",
+                ChannelRequestMode::NonStream,
+            )
+            .unwrap();
+            assert_eq!(
+                default_target.url().as_str(),
+                format!("{root}{}", path.strip_prefix("/root").unwrap())
+            );
+            for mode in [ChannelRequestMode::NonStream, ChannelRequestMode::Stream] {
+                let target = resolve_channel_request_target(
+                    &config(channel),
+                    id(channel, api),
+                    "model-1",
+                    mode,
+                )
+                .unwrap();
+                let expected = if api == I::GenerateContent && mode == ChannelRequestMode::Stream {
+                    path.replace(":generateContent", ":streamGenerateContent")
+                } else {
+                    path.into()
+                };
+                assert_eq!(target.url().path(), expected);
+                assert_eq!(
+                    target.url().query(),
+                    (api == I::GenerateContent && mode == ChannelRequestMode::Stream)
+                        .then_some("alt=sse")
+                );
+                assert_eq!(target.auth(), ChannelApiAuth::BearerApiKey);
+                let mut headers = HeaderMap::new();
+                apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
+                assert_eq!(headers["authorization"], "Bearer synthetic-go-command");
+                assert!(!headers.contains_key("x-api-key"));
+                assert!(!headers.contains_key("x-goog-api-key"));
+                assert_eq!(
+                    headers.get(ANTHROPIC_VERSION_HEADER).is_some(),
+                    api == I::Messages
                 );
             }
         }

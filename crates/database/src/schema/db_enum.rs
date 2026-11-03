@@ -358,6 +358,8 @@ db_enum_mapping!(
         OpencodeZen => "OPENCODE_ZEN",
         Xai => "XAI",
         NewApi => "NEW_API",
+        OpencodeGo => "OPENCODE_GO",
+        CommandCode => "COMMAND_CODE",
     ]
 );
 db_enum_mapping!(

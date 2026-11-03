@@ -5,6 +5,7 @@ import { useI18n } from "vue-i18n";
 
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -45,6 +46,9 @@ const usesDeploymentRoot = computed(
 );
 const declaresParameterSupportOption = computed(
   () => definition.value?.options_shape === "OPENROUTER_PARAMETER_SUPPORT",
+);
+const declaresFixedSessionOption = computed(
+  () => definition.value?.options_shape === "OPENCODE_GO_FIXED_SESSION",
 );
 const requiresBaseUrl = computed(
   () =>
@@ -197,6 +201,19 @@ function updateChannelType(value: unknown): void {
       </div>
       <Switch id="channel-use-proxy" v-model="draft.use_proxy" />
     </div>
+
+    <FieldGroup v-if="declaresFixedSessionOption">
+      <Field :data-invalid="validationIssue?.field === 'fixed_session_id' || undefined">
+        <div class="flex items-center gap-1.5">
+          <FieldLabel for="channel-fixed-session">{{ t("providerEditPage.channel.options.fixedSessionId") }}</FieldLabel>
+          <HelpHint :label="$t('common.details')" :content="t('providerEditPage.channel.options.fixedSessionIdHelp')" />
+        </div>
+        <Input id="channel-fixed-session" v-model="draft.options.fixed_session_id" autocomplete="off" :aria-invalid="validationIssue?.field === 'fixed_session_id'" :aria-describedby="validationIssue?.field === 'fixed_session_id' ? 'channel-fixed-session-error' : undefined" />
+        <FieldError v-if="validationIssue?.field === 'fixed_session_id'" id="channel-fixed-session-error">
+          {{ t(`providerEditPage.channel.validation.${validationIssue.code}`) }}
+        </FieldError>
+      </Field>
+    </FieldGroup>
 
     <div
       v-if="declaresParameterSupportOption"

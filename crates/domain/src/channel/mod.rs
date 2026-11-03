@@ -15,4 +15,6 @@ pub use identity::*;
 pub use rules::*;
 
 #[cfg(test)]
+mod go_command_tests;
+#[cfg(test)]
 mod tests;

@@ -26,6 +26,11 @@ export class LatestDiagnosticTargetBindings {
   private readonly byItem = new Map<string, DiagnosticTargetBinding>();
   private readonly latestItemByTarget = new Map<string, string>();
 
+  clear(): void {
+    this.byItem.clear();
+    this.latestItemByTarget.clear();
+  }
+
   supersede(kind: DiagnosticTargetKind, id: number): void {
     const key = targetKey(kind, id);
     const previousItem = this.latestItemByTarget.get(key);

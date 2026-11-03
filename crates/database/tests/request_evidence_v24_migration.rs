@@ -134,7 +134,10 @@ async fn sqlite_source30_tool_history_is_rejected_before_snapshot_and_preserved(
 
 #[tokio::test]
 async fn sqlite_current31_native_tool_history_allows_restart() {
-    let db = TestDatabase::new_sqlite_default("v24-native-tool-restart.db").await;
+    let db = cyder_database::test_support::provider_go_command::source31_sqlite(
+        "v24-native-tool-restart.db",
+    )
+    .await;
     v24_terminal::seed(&db, AccountingMode::WalletAndCost, true).await;
     v24_terminal::seed_tool(&db).await;
     TerminalStoreV24::persist(&db, v24_terminal::input_with_tool(9001))

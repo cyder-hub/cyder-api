@@ -254,7 +254,7 @@ impl ChannelType {
             Self::VertexAi | Self::GeminiCompatible => &[I::GenerateContent],
             Self::OpenaiCompatible | Self::Clinepass => &[I::ChatCompletions],
             Self::ResponsesCompatible => &[I::Responses],
-            Self::Deepseek => &[I::ChatCompletions, I::Responses, I::Messages],
+            Self::Deepseek | Self::CommandCode => &[I::ChatCompletions, I::Responses, I::Messages],
             Self::Cliproxyapi => &[
                 I::ChatCompletions,
                 I::Responses,
@@ -263,7 +263,7 @@ impl ChannelType {
             ],
             Self::Siliconflow => &[I::ChatCompletions, I::Messages],
             Self::Openrouter => &[I::ChatCompletions, I::Responses, I::Messages],
-            Self::OpencodeZen => &[
+            Self::OpencodeZen | Self::OpencodeGo => &[
                 I::ChatCompletions,
                 I::Responses,
                 I::Messages,

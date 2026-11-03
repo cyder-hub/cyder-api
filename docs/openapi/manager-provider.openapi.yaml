@@ -183,7 +183,7 @@ paths:
     parameters: [{ $ref: "#/components/parameters/ProviderId" }]
     post:
       operationId: readProviderModelDirectory
-      summary: Read the fixed directory using one saved enabled credential
+      summary: Read the fixed saved Provider directory with optional public-catalog credentials
       description: >-
         Strict 4 KiB request; accepts no URL or Secret. Global concurrency 2,
         per Provider 1, immediate busy response. Fixed paths, no redirects or
@@ -194,8 +194,11 @@ paths:
         return safe structured reasons without raw bodies. COMPLETE includes an
         empty directory and indicates only that the directory was read fully;
         it proves neither generation support nor account/plan permissions.
-        CLINEPASS uses only its public clinePass recommendations and never
-        decrypts or sends the selected Secret. VERTEX_AI returns INCOMPLETE /
+        Public catalogs accept a missing/null credential_id and never decrypt
+        or send a Secret. Any explicitly supplied credential is still validated.
+        CLINEPASS includes only its clinePass recommendations; COMMAND_CODE
+        reads its public catalog. Other catalogs require a saved enabled Key.
+        VERTEX_AI returns INCOMPLETE /
         UNSUPPORTED; its existing manual configuration remains available.
         Invalid names remain exact and unselectable; missing IDs are counted.
         Matching includes disabled live models of the same Provider, excludes
@@ -271,7 +274,7 @@ paths:
   /api/admin/provider/balances/query:
     post:
       operationId: queryProviderBalances
-      description: Fixed read-only balance strategies for DeepSeek (CNY), OpenRouter (USD; Management Key required), and SiliconFlow (CNY). Current Provider network proxy choice applies. No custom URL, auth, expression, or currency inputs. At most 16 concurrent Keys, a 5-second deadline per Key after admission, and a 64-KiB raw/decoded response limit. Failures never publish a zero balance.
+      description: Read-only heterogeneous allowance facts for DeepSeek, OpenRouter, Cline, New API, OpenCode Go and Command Code. OpenRouter independently queries current Key budget and account credits with the same saved credential; account balance is exact total_credits minus total_usage. Each endpoint has its own permission/error result, with successful facts retained when the other fails; no Management-Key configuration or static Key-type gate is added. Unknown ownership stays separate. No editable URL/auth/expression inputs. One shared 16-flow admission limit, a 5-second deadline for each complete flow after admission, and 64-KiB raw/decoded body limits. All and directed queries use the same current configuration and credential checks; queries never write request or financial facts.
       requestBody:
         required: true
         content:
@@ -279,8 +282,24 @@ paths:
             schema:
               type: object
               additionalProperties: false
+              properties:
+                provider_id: { type: [integer, 'null'], minimum: 1, maximum: 9223372036854775807 }
       responses:
-        "200": { $ref: "#/components/responses/DataObject" }
+        "200":
+          description: HttpResult with allowance batch. Directed disabled/unsupported/no-credential targets return one FAILED item with empty keys; absent or deleted targets return 404.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data]
+                properties:
+                  code: { type: integer }
+                  data: { $ref: "#/components/schemas/ProviderAllowanceBatch" }
+        "400": { description: Invalid or unknown request fields }
+        "401": { description: No current authenticated browser session }
+        "403": { description: ProviderManagement permission or same-origin check rejected }
+        "404": { description: Directed Provider is absent or deleted }
+        "503": { description: Process has begun shutdown }
   /api/admin/provider/{id}:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -309,8 +328,11 @@ paths:
       - $ref: "#/components/parameters/ProviderId"
     get:
       operationId: getProviderDetail
+      description: Read the current Provider, models, masked credential summaries, saved Patch rules and six-strategy balance_query_available. No credential reveal or Patch explain is performed. The browser reads /app/admin/provider/{id} with fixed base/allowance/models/credentials/request-patch sections; formal diagnostics remain separately authorized and metered.
       responses:
         "200": { $ref: "#/components/responses/DataObject" }
+        "403": { description: Current identity lacks ProviderManagement }
+        "404": { description: Provider is absent or deleted }
   /api/admin/provider/{id}/channel-switch/preview:
     parameters:
       - $ref: "#/components/parameters/ProviderId"
@@ -338,10 +360,13 @@ paths:
                 properties:
                   data:
                     type: object
-                    required: [generation_policy_switch, proposed_config, patches]
+                    required: [generation_policy_switch, proposed_config, patches, cleared_fields]
                     properties:
                       generation_policy_switch: { $ref: "#/components/schemas/ChannelSwitchGenerationPolicyImpact" }
                       proposed_config: { $ref: "#/components/schemas/ChannelConfig" }
+                      cleared_fields:
+                        type: array
+                        items: { type: string, enum: [BASE_URL, PROJECT, LOCATION, FIXED_SESSION_ID] }
                       patches:
                         type: array
                         items: { $ref: "#/components/schemas/ChannelSwitchPatchImpact" }
@@ -542,6 +567,109 @@ components:
     ModelRouteId: { name: model_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
     VariantId: { name: variant_id, in: path, required: true, schema: { type: integer, format: int64, minimum: 1 } }
   schemas:
+    AllowanceStatus:
+      type: string
+      enum: [SUCCESS, PARTIAL, FAILED]
+    AllowanceAmount:
+      type: string
+      pattern: '^-?[0-9]+(\.[0-9]{1,28})?$'
+      description: Exact normalized decimal; consumers must not parse money or points as binary floating point.
+    AllowanceError:
+      type: [object, 'null']
+      required: [code, message, http_status]
+      properties:
+        code:
+          type: string
+          enum: [CREDENTIAL_UNAVAILABLE, PROXY_NOT_CONFIGURED, AUTH_FAILED, QUERY_PERMISSION_DENIED, RATE_LIMITED, CONTEXT_CHANGED, PROVIDER_DISABLED, NO_ENABLED_CREDENTIALS, UNSUPPORTED_CHANNEL, TIMEOUT, CONNECT_ERROR, UPSTREAM_HTTP_ERROR, RESPONSE_TOO_LARGE, UNSUPPORTED_ENCODING, INVALID_JSON, INVALID_RESPONSE, UPSTREAM_BUSINESS_ERROR, CANCELLED, INTERNAL_ERROR, SUM_OVERFLOW]
+        message: { type: string, description: Code-owned safe diagnostic. UI maps code to its own closed messages. }
+        http_status: { type: [integer, 'null'] }
+    AllowanceMetric:
+      type: object
+      required: [metric_id, scope, state, kind, data, error]
+      properties:
+        metric_id: { type: string }
+        scope: { type: string, enum: [ACCOUNT, KEY, SUBSCRIPTION] }
+        state: { type: string, enum: [AVAILABLE, UNLIMITED, NOT_SUBSCRIBED, UNKNOWN, FAILED] }
+        error: { $ref: "#/components/schemas/AllowanceError" }
+      oneOf:
+        - properties:
+            kind: { const: MONEY }
+            data:
+              type: [object, 'null']
+              required: [currency, remaining, categories]
+              properties:
+                currency: { type: string, pattern: '^[A-Z]{3}$' }
+                remaining: { $ref: "#/components/schemas/AllowanceAmount" }
+                categories:
+                  type: array
+                  items:
+                    type: object
+                    required: [category_id, amount]
+                    properties:
+                      category_id: { type: string }
+                      amount: { $ref: "#/components/schemas/AllowanceAmount" }
+        - properties:
+            kind: { const: POINTS }
+            data:
+              type: [object, 'null']
+              required: [unit_code, pool_code, remaining]
+              properties:
+                unit_code: { type: string, enum: [CLINE_CREDITS, NEW_API_QUOTA, COMMAND_CREDITS] }
+                pool_code: { type: string }
+                remaining: { $ref: "#/components/schemas/AllowanceAmount" }
+        - properties:
+            kind: { const: WINDOW }
+            data:
+              type: [object, 'null']
+              required: [window_code, remaining_percent, resets_at, reset_state, upstream_limited]
+              properties:
+                window_code: { type: string }
+                remaining_percent: { $ref: "#/components/schemas/AllowanceAmount" }
+                resets_at: { type: [integer, 'null'], description: UTC Unix milliseconds }
+                reset_state: { type: string, enum: [KNOWN, NOT_PROVIDED, INVALID] }
+                upstream_limited: { type: [boolean, 'null'] }
+    ProviderAllowanceKey:
+      type: object
+      required: [credential_id, description, key_mask, attempted_at, completed_at, duration_ms, status, metrics, error]
+      properties:
+        credential_id: { type: integer }
+        description: { type: [string, 'null'] }
+        key_mask: { type: string }
+        attempted_at: { type: integer }
+        completed_at: { type: integer }
+        duration_ms: { type: integer }
+        status: { $ref: "#/components/schemas/AllowanceStatus" }
+        metrics: { type: array, items: { $ref: "#/components/schemas/AllowanceMetric" } }
+        error: { $ref: "#/components/schemas/AllowanceError" }
+    ProviderAllowanceItem:
+      type: object
+      required: [provider_id, provider_revision, status, success_count, partial_count, failure_count, keys, groups, error]
+      properties:
+        provider_id: { type: integer }
+        provider_revision: { type: integer }
+        status: { $ref: "#/components/schemas/AllowanceStatus" }
+        success_count: { type: integer }
+        partial_count: { type: integer }
+        failure_count: { type: integer }
+        keys: { type: array, items: { $ref: "#/components/schemas/ProviderAllowanceKey" } }
+        groups:
+          type: array
+          items:
+            type: object
+            required: [group_id, credential_ids, aggregation, metric]
+            properties:
+              group_id: { type: string }
+              credential_ids: { type: array, items: { type: integer } }
+              aggregation: { type: string, enum: [SINGLE, DEDUPLICATED, SUMMED] }
+              metric: { $ref: "#/components/schemas/AllowanceMetric" }
+        error: { $ref: "#/components/schemas/AllowanceError" }
+    ProviderAllowanceBatch:
+      type: object
+      required: [started_at, completed_at, items]
+      properties:
+        started_at: { type: integer }
+        completed_at: { type: integer }
+        items: { type: array, items: { $ref: "#/components/schemas/ProviderAllowanceItem" } }
     AccountingMode:
       type: string
       enum:
@@ -740,7 +868,7 @@ components:
             $ref: "#/components/schemas/ModelBatchResult"
     ChannelType:
       type: string
-      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, OPENROUTER, OPENCODE_ZEN, XAI, NEW_API]
+      enum: [OPENAI, ANTHROPIC, GEMINI, VERTEX_AI, OPENAI_COMPATIBLE, RESPONSES_COMPATIBLE, ANTHROPIC_COMPATIBLE, GEMINI_COMPATIBLE, DEEPSEEK, CLINEPASS, CLIPROXYAPI, SILICONFLOW, OPENROUTER, OPENCODE_ZEN, XAI, NEW_API, OPENCODE_GO, COMMAND_CODE]
     ApiRequestContractId:
       type: string
       enum: [CHAT_COMPLETIONS, RESPONSES, IMAGES_GENERATIONS, IMAGES_EDITS, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, GEMINI_COUNT_TOKENS, OPENAI_EMBEDDINGS, COMPATIBLE_RERANK, SILICONFLOW_IMAGES, OPENROUTER_IMAGES, XAI_IMAGES_GENERATIONS, XAI_IMAGES_EDITS]
@@ -760,8 +888,8 @@ components:
       enum: [chat_completions, responses, images_generations, images_edits, messages, generate_content, openai_chat, embeddings, openai_embeddings, rerank, count_tokens]
     ChannelOptionsShape:
       type: string
-      description: Code-owned typed option set for the channel. `NONE` means the channel has no typed options and must not carry an `options` object; `OPENROUTER_PARAMETER_SUPPORT` is the OpenRouter-only `enforce_parameter_support` control.
-      enum: [NONE, OPENROUTER_PARAMETER_SUPPORT]
+      description: Code-owned typed option set for the channel. `NONE` means the channel has no typed options and must not carry an `options` object; `OPENROUTER_PARAMETER_SUPPORT` owns OpenRouter's `enforce_parameter_support`; `OPENCODE_GO_FIXED_SESSION` owns Go's optional `fixed_session_id`.
+      enum: [NONE, OPENROUTER_PARAMETER_SUPPORT, OPENCODE_GO_FIXED_SESSION]
     ChannelApiDefinition:
       type: object
       additionalProperties: false
@@ -824,9 +952,8 @@ components:
     ModelDiscoveryRequest:
       type: object
       additionalProperties: false
-      required: [credential_id]
       properties:
-        credential_id: { type: integer, minimum: 1 }
+        credential_id: { type: [integer, "null"], minimum: 1, description: Optional for public catalogs; otherwise an enabled saved credential is required. }
     ModelDiscoveryResponse:
       type: object
       additionalProperties: false
@@ -834,7 +961,7 @@ components:
       properties:
         provider_id: { type: integer }
         provider_revision: { type: integer, minimum: 0 }
-        credential_id: { type: integer }
+        credential_id: { type: [integer, "null"] }
         channel_type: { $ref: "#/components/schemas/ChannelType" }
         public_catalog: { type: boolean }
         completeness: { type: string, enum: [COMPLETE, INCOMPLETE] }
@@ -878,7 +1005,7 @@ components:
           required: [supported, public_catalog]
           properties:
             supported: { type: boolean, description: Fixed directory contract. False only for VERTEX_AI; manual configuration and execution remain available. }
-            public_catalog: { type: boolean, description: True only for CLINEPASS. Its public recommendation directory receives no credential secret and does not prove plan access. }
+            public_catalog: { type: boolean, description: True for CLINEPASS and COMMAND_CODE. Public catalogs need no credential secret and do not prove model or plan access. }
         apis:
           type: array
           items: { $ref: "#/components/schemas/ChannelApiDefinition" }
@@ -930,6 +1057,23 @@ components:
         base_url_override: { type: [string, "null"], format: uri }
         use_proxy: { type: boolean }
         options: { $ref: "#/components/schemas/OpenRouterOptions" }
+    OpencodeGoOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        fixed_session_id:
+          type: [string, "null"]
+          maxLength: 256
+          description: Optional Go generation session header. Missing, null and empty normalize to unconfigured. Nonempty values require 1–256 UTF-8 bytes, a valid HTTP HeaderValue, no control characters or surrounding whitespace. Directory and allowance requests never use it.
+    OpencodeGoChannelConfig:
+      type: object
+      additionalProperties: false
+      required: [use_proxy, generation_api_policy]
+      properties:
+        generation_api_policy: { $ref: "#/components/schemas/GenerationApiPolicy" }
+        base_url_override: { type: [string, "null"], format: uri }
+        use_proxy: { type: boolean }
+        options: { $ref: "#/components/schemas/OpencodeGoOptions" }
     VertexDeploymentConfig:
       type: object
       additionalProperties: false
@@ -973,7 +1117,7 @@ components:
           additionalProperties: false
           required: [channel_type, config]
           properties:
-            channel_type: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, SILICONFLOW, XAI] }
+            channel_type: { type: string, enum: [OPENAI, ANTHROPIC, GEMINI, DEEPSEEK, CLINEPASS, SILICONFLOW, XAI, COMMAND_CODE] }
             config: { $ref: "#/components/schemas/KnownApiRootConfig" }
         - type: object
           additionalProperties: false
@@ -1005,6 +1149,12 @@ components:
           properties:
             channel_type: { type: string, const: OPENCODE_ZEN }
             config: { $ref: "#/components/schemas/KnownApiRootConfig" }
+        - type: object
+          additionalProperties: false
+          required: [channel_type, config]
+          properties:
+            channel_type: { type: string, const: OPENCODE_GO }
+            config: { $ref: "#/components/schemas/OpencodeGoChannelConfig" }
       discriminator:
         propertyName: channel_type
     ProviderCreate:

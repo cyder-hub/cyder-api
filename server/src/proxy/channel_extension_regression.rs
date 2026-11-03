@@ -15,6 +15,8 @@ use serde_json::{Value, json};
 
 use super::direct_execution_regression::images::{ImageRouterFixture, MockUpstream, consume};
 
+mod go_command;
+
 const CHAT_JSON: &[u8] = br#"{
   "id":"chatcmpl-matrix","object":"chat.completion","created":1,
   "model":"upstream-image-model",
@@ -94,7 +96,10 @@ data: {"candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model",
 
 "#;
 
-fn upstream_response(api_id: ChannelApiId, stream: bool) -> (&'static str, &'static [u8]) {
+pub(super) fn upstream_response(
+    api_id: ChannelApiId,
+    stream: bool,
+) -> (&'static str, &'static [u8]) {
     match (api_id, stream) {
         (ChannelApiId::ChatCompletions, false) => ("application/json", CHAT_JSON),
         (ChannelApiId::ChatCompletions, true) => ("text/event-stream", CHAT_SSE),
@@ -106,6 +111,69 @@ fn upstream_response(api_id: ChannelApiId, stream: bool) -> (&'static str, &'sta
         (ChannelApiId::GenerateContent, true) => ("text/event-stream", GEMINI_SSE),
         _ => unreachable!("conversation matrix only contains generation APIs"),
     }
+}
+
+pub(super) fn go_command_upstream_response(
+    api_id: ChannelApiId,
+    stream: bool,
+) -> (&'static str, Bytes) {
+    fn complete_usage(value: &mut Value, api: ChannelApiId) {
+        let usage = if api == ChannelApiId::GenerateContent {
+            value.get_mut("usageMetadata")
+        } else if value.get("type").and_then(Value::as_str) == Some("message_start") {
+            value.get_mut("message").and_then(|m| m.get_mut("usage"))
+        } else if value.get("type").and_then(Value::as_str) == Some("response.completed") {
+            value.get_mut("response").and_then(|r| r.get_mut("usage"))
+        } else {
+            value.get_mut("usage")
+        };
+        if let Some(usage) = usage {
+            match api {
+                ChannelApiId::ChatCompletions => {
+                    usage["prompt_tokens_details"] = json!({"cached_tokens":0});
+                    usage["completion_tokens_details"] = json!({"reasoning_tokens":0});
+                }
+                ChannelApiId::Responses => {
+                    usage["input_tokens_details"] = json!({"cached_tokens":0});
+                    usage["output_tokens_details"] = json!({"reasoning_tokens":0});
+                }
+                ChannelApiId::Messages => {
+                    usage["cache_read_input_tokens"] = json!(0);
+                    usage["cache_creation_input_tokens"] = json!(0);
+                }
+                ChannelApiId::GenerateContent => {
+                    usage["cachedContentTokenCount"] = json!(0);
+                    usage["thoughtsTokenCount"] = json!(0);
+                    usage["toolUsePromptTokenCount"] = json!(0);
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+    // Synthetic plain text explicitly reports zero cache/reasoning/tool usage.
+    let (kind, body) = upstream_response(api_id, stream);
+    if !stream {
+        let mut value: Value = serde_json::from_slice(body).unwrap();
+        complete_usage(&mut value, api_id);
+        return (kind, Bytes::from(serde_json::to_vec(&value).unwrap()));
+    }
+    let text = std::str::from_utf8(body)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            if let Some(data) = line.strip_prefix("data: ")
+                && let Ok(mut value) = serde_json::from_str::<Value>(data)
+            {
+                complete_usage(&mut value, api_id);
+                format!("data: {value}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n\n";
+    (kind, Bytes::from(text))
 }
 
 fn expected_upstream_path(api_id: ChannelApiId, stream: bool) -> &'static str {

@@ -1,4 +1,4 @@
-//! Product Current entry and historical boundary separation, on real schemas.
+//! Frozen Current31 entry and historical boundary separation, on real schemas.
 use super::preparation;
 use cyder_database::{
     TestDatabase, current_rows,
@@ -116,6 +116,16 @@ fn fresh_pg() -> (String, PgConnection) {
     TestDatabase::reset_dedicated_postgres17_schema(&url, pg::DATABASE, "postgres");
     let c = PgConnection::establish(&url).unwrap();
     (url, c)
+}
+// Current32 product startup is covered by provider_go_command_migration.
+fn frozen31_startup(url: &str, _timeout: Duration) -> Result<(), String> {
+    if url.starts_with("postgres") {
+        let mut c = PgConnection::establish(url).map_err(|e| e.to_string())?;
+        v24::current_postgres(&mut c, AT, v24::FailurePoint::None)
+    } else {
+        let mut c = SqliteConnection::establish(url).map_err(|e| e.to_string())?;
+        v24::current_sqlite(&mut c, AT, v24::FailurePoint::None)
+    }
 }
 fn assert_sqlite31(c: &mut SqliteConnection) {
     let versions = sqlite_text(
@@ -264,11 +274,14 @@ fn current31_diesel_schemas_match_all_manifest_columns_types_and_primary_keys() 
 
 #[tokio::test]
 async fn current31_sqlite_default_fixture_and_real_empty_startup_use31_while_source16_is_pinned() {
-    let db = TestDatabase::new_sqlite_default("current31-default.sqlite").await;
+    let db = cyder_database::test_support::provider_go_command::source31_sqlite(
+        "current31-default.sqlite",
+    )
+    .await;
     let mut c = SqliteConnection::establish(db.database_url()).unwrap();
     assert_sqlite31(&mut c);
     let before = sqlite_snapshot(&mut c);
-    drop(StartupDatabaseConnection::establish(db.database_url(), Duration::from_secs(5)).unwrap());
+    drop(frozen31_startup(db.database_url(), Duration::from_secs(5)).unwrap());
     assert_eq!(sqlite_snapshot(&mut c), before);
     db.runtime().close_and_drain().await;
     let old = TestDatabase::new_sqlite_source16_default("frozen16-default.sqlite").await;
@@ -294,10 +307,10 @@ fn current31_sqlite_all_fourteen_supported_prefixes_reach31_and_restart_without_
             ),
             [steps.to_string()]
         );
-        drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+        drop(frozen31_startup(&url, Duration::from_secs(5)).unwrap());
         assert_sqlite31(&mut c);
         let before = sqlite_snapshot(&mut c);
-        drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+        drop(frozen31_startup(&url, Duration::from_secs(5)).unwrap());
         assert_eq!(sqlite_snapshot(&mut c), before, "prefix{steps}");
     }
 }
@@ -372,7 +385,7 @@ async fn current31_sqlite_nonempty_owner_equals_explicit31_and_typed_wallet_read
     );
     c.batch_execute("UPDATE credit_account SET available_amount_picos=71 WHERE user_id=156124233170944; UPDATE system_setting SET value_json='false' WHERE setting_key='fx.automatic_enabled'").unwrap();
     let after = sqlite_snapshot(&mut c);
-    drop(StartupDatabaseConnection::establish(db.database_url(), Duration::from_secs(5)).unwrap());
+    drop(frozen31_startup(db.database_url(), Duration::from_secs(5)).unwrap());
     assert_eq!(sqlite_snapshot(&mut c), after);
     expected.runtime().close_and_drain().await;
     db.runtime().close_and_drain().await;
@@ -413,7 +426,7 @@ fn current31_sqlite_invalid_markers_caller_state_and_drift_are_rejected_atomical
         .unwrap();
     let before = sqlite_snapshot(&mut c);
     assert!(
-        StartupDatabaseConnection::establish(&url, Duration::from_secs(5))
+        frozen31_startup(&url, Duration::from_secs(5))
             .err()
             .unwrap()
             .to_string()
@@ -479,7 +492,7 @@ fn current31_sqlite_frozen28_startup_adapter_preserves_its_boundary_and_refuses_
     let before = sqlite_snapshot(&mut c);
     drop(start().unwrap());
     assert_eq!(sqlite_snapshot(&mut c), before);
-    drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+    drop(frozen31_startup(&url, Duration::from_secs(5)).unwrap());
     assert_sqlite31(&mut c);
     let before = sqlite_snapshot(&mut c);
     assert!(start().is_err());
@@ -519,7 +532,7 @@ fn postgres17_current31_frozen28_startup_adapter_preserves_its_boundary_and_refu
     let before = pg_snapshot(&mut c);
     drop(start().unwrap());
     assert_eq!(pg_snapshot(&mut c), before);
-    drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+    drop(frozen31_startup(&url, Duration::from_secs(5)).unwrap());
     assert_pg31(&mut c);
     let before = pg_snapshot(&mut c);
     assert!(start().is_err());
@@ -534,10 +547,10 @@ fn postgres17_current31_real_empty_startup_all_prefixes_and_read_only_restart() 
         if steps != 0 {
             prep::historical_postgres(&mut c, steps).unwrap();
         }
-        drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+        drop(frozen31_startup(&url, Duration::from_secs(5)).unwrap());
         assert_pg31(&mut c);
         let before = pg_snapshot(&mut c);
-        drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+        drop(frozen31_startup(&url, Duration::from_secs(5)).unwrap());
         assert_eq!(pg_snapshot(&mut c), before, "prefix{steps}");
     }
 }
@@ -627,7 +640,7 @@ fn postgres17_current31_rejects_invalid_markers_caller_state_and_catalog_drift()
     c.batch_execute("DELETE FROM __diesel_schema_migrations WHERE version='20260918090000'")
         .unwrap();
     let before = pg_snapshot(&mut c);
-    assert!(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).is_err());
+    assert!(frozen31_startup(&url, Duration::from_secs(5)).is_err());
     assert_eq!(pg_snapshot(&mut c), before);
     c.batch_execute("INSERT INTO __diesel_schema_migrations(version) VALUES('20260918090000'),('99999999999999')").unwrap();
     let before = pg_snapshot(&mut c);

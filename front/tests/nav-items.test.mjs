@@ -80,6 +80,7 @@ test("router defaults to Account while administration keeps workflow metadata", 
     routerSource,
     /name:\s*RouteName.ProviderEdit[\s\S]*parentNavKey:\s*"provider"/,
   );
+  assert.match(routerSource, /name:\s*RouteName.ProviderDetail[\s\S]*?parentNavKey:\s*"provider"/);
   assert.match(routerSource, /name:\s*RouteName.ModelEdit[\s\S]*redirect:[\s\S]*name:\s*RouteName.Model[\s\S]*edit:/);
   assert.match(routerSource, /name:\s*RouteName.RateCard[\s\S]*navGroup:\s*"governance"/);
   assert.match(routerSource, /name:\s*RouteName.RateCardNew[\s\S]*parentNavKey:\s*"rateCard"/);

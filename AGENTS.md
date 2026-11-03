@@ -44,7 +44,7 @@ The codebase already has:
 - admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
 - six personal console pages: Home, Records, Statistics, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
 - whole-request personal statistics directly from retained facts, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 31-step paired SQLite/PostgreSQL migration chain: frozen steps 27/28/29/30 retain their historical 85/766, 73/667, 55/489 and 43/389 boundaries; step 31 transactionally converts no-tool Source30 facts to native V24, reaching 43 business tables/401 columns (maximum 30)
+- a 32-step paired SQLite/PostgreSQL migration chain: frozen steps 27/28/29/30 retain their historical 85/766, 73/667, 55/489 and 43/389 boundaries; step 31 transactionally converts no-tool Source30 facts to native V24, reaching 43 business tables/401 columns (maximum 30); step 32 preserves all native V24 data while extending the Provider TEXT checks for OpenCode Go and Command Code
 - native immutable Evidence V24 writes/reads in request_record/request_record_data/request_record_tool/request_artifact (30/28/26/14 columns), zero/one/many actual tools, saved independent owner P/W/U and participation/usage/pricing flags, independent transform status and safe events, atomic User-wallet debit and no-JSON statistics; V22/V23 decoding is confined to frozen verification and step-31 conversion
 - Pricing V5 JSON Rate Cards with fixed units of one million Tokens and one Image/Request, USD/CNY, schema-1 calendars, immutable model-owned adjustments, one shared rational USD/CNY fact history and User-owned wallet/plan governance
 - provider runtime aggregation and dashboard operational signals
@@ -81,7 +81,7 @@ recreate the retired request bundle contract.
 When deciding what to build next, bias toward those areas.
 
 Current upgrade and matched program/UI/config/Secret/DB/Artifact recovery are documented in
-[`docs/database-refactor-phase3-upgrade.md`](docs/database-refactor-phase3-upgrade.md). Step 30 preserves Source 29 wallets, enabled plans, sessions, request/financial JSON and bodies; it resets only the diagnostic consumer selection and removes the approved old audit/diagnostic/notification state. New diagnostics keep plans/results in memory and require admin Key reselection. Step 31 preserves Source30 wallets, plans, sessions, diagnostic selection, ledger and Artifact bodies, requires an empty Source30 tool table, and rejects incompatible saved USD atomically. It converts old JSON to native V24 without rerating or adding a debit; do not delete tool history to bypass the precondition. Normal readers/writers accept V24 only. The historical [phase-two guide](docs/database-refactor-phase2-upgrade.md) retains step 29 semantics.
+[`docs/database-refactor-phase3-upgrade.md`](docs/database-refactor-phase3-upgrade.md). Step 30 preserves Source 29 wallets, enabled plans, sessions, request/financial JSON and bodies; it resets only the diagnostic consumer selection and removes the approved old audit/diagnostic/notification state. New diagnostics keep plans/results in memory and require admin Key reselection. Step 31 preserves Source30 wallets, plans, sessions, diagnostic selection, ledger and Artifact bodies, requires an empty Source30 tool table, and rejects incompatible saved USD atomically. It converts old JSON to native V24 without rerating or adding a debit; do not delete tool history to bypass the precondition. Step 32 only extends Provider channel/Config V2 constraints; native V24 tool history is preserved and does not repeat the Source30 empty-tool precondition. Normal readers/writers accept V24 only. The historical [phase-two guide](docs/database-refactor-phase2-upgrade.md) retains step 29 semantics.
 Step 29 revokes all old browser sessions, zeros User wallets and disables retained
 plans while preserving Source 28 model modes/card bindings, calendars and adjustments.
 Only upgrades crossing historical step 28 apply its `VALUATION_ONLY`/no-card reset;
@@ -92,8 +92,14 @@ initialize it through the FX management flow. Current wallet caches use User-own
 PostgreSQL exact catalog recovery requires the verified physical backup/WAL path;
 logical dumps are not an equivalent restore for this boundary. Historical step 28
 behavior remains in [the phase-one guide](docs/database-refactor-phase1-upgrade.md).
-Provider balance queries use fixed DeepSeek/OpenRouter/SiliconFlow strategies;
-no editable balance configuration.
+Provider allowance queries use six code-owned strategies: DeepSeek, OpenRouter account
+balance plus separate Key budget using the same saved credential and actual endpoint permissions,
+Cline wallet/Pass, New API native quota, OpenCode Go windows and Command
+Code native credits/windows. Money, points and subscription windows retain their
+units and ownership; unknown owners are never blindly summed. SiliconFlow's retired
+balance endpoint is not queried; no editable allowance configuration. See [allowance and detail contracts](docs/provider-balance-and-usage.md) and
+[OpenCode Go / Command Code](docs/opencode-go-command-code.md). Current channel
+selection uses Rules V7; Rules V6 and old 16-channel bincode fixtures remain frozen.
 
 ## Tech Stack
 

@@ -12,7 +12,7 @@ use cyder_domain::{
         GenerationApiPolicy,
     },
     enums::ProviderApiKeyMode,
-    provider::balance::ProviderBalanceStrategy,
+    provider::balance::AllowanceStrategy,
 };
 const NOW: i64 = 1_700_000_000_000;
 
@@ -92,9 +92,9 @@ async fn selection_and_revalidation(db: TestDatabase) {
         )
         .await
         .unwrap();
-        if let Some(strategy) = ProviderBalanceStrategy::for_channel(channel) {
+        if AllowanceStrategy::for_channel(channel).is_some() {
             supported.push(id);
-            credentials.push((id, key_id, strategy));
+            credentials.push((id, key_id, channel));
         }
     }
     supported.sort_unstable();
@@ -109,16 +109,15 @@ async fn selection_and_revalidation(db: TestDatabase) {
         targets.iter().map(|t| t.provider_id).collect::<Vec<_>>(),
         available
     );
-    assert_eq!(targets.len(), 3);
+    assert_eq!(targets.len(), 6);
     let (id, key, strategy) = credentials[0];
-    let before =
-        ProviderBalanceQueryRepository::load_available_credential(&runtime, id, key, strategy)
-            .await
-            .unwrap()
-            .unwrap();
+    let before = ProviderBalanceQueryRepository::load_current_credential(&runtime, id, key)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!before.use_proxy);
     assert_eq!(before.stored.key_mask, "kept****mask");
-    let replacement = config(strategy.channel(), true);
+    let replacement = config(strategy, true);
     cyder_database::provider::ProviderVersionedRepository::update_provider(
         &runtime,
         id,
@@ -133,7 +132,7 @@ async fn selection_and_revalidation(db: TestDatabase) {
             name: format!("Synthetic {id}"),
             is_enabled: true,
             credential_selection_mode: ProviderApiKeyMode::Queue,
-            channel_type: strategy.channel(),
+            channel_type: strategy,
             config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: replacement,
         },
@@ -141,7 +140,7 @@ async fn selection_and_revalidation(db: TestDatabase) {
     .await
     .unwrap();
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(&runtime, id, key, strategy)
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, id, key)
             .await
             .unwrap()
             .unwrap()
@@ -153,7 +152,7 @@ async fn selection_and_revalidation(db: TestDatabase) {
     .await
     .unwrap();
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(&runtime, id, key, strategy)
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, id, key)
             .await
             .unwrap()
             .is_none()
@@ -173,43 +172,33 @@ async fn selection_and_revalidation(db: TestDatabase) {
         .await
         .unwrap();
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(&runtime, id, key, strategy)
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, id, key)
             .await
             .unwrap()
             .is_none()
     );
-    let (other, other_key, other_strategy) = credentials[1];
+    let (other, other_key, _) = credentials[1];
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(
-            &runtime,
-            other,
-            key,
-            other_strategy
-        )
-        .await
-        .unwrap()
-        .is_none()
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, other, key)
+            .await
+            .unwrap()
+            .is_none()
     );
     ProviderRepository::delete_with_dependents(&runtime, other)
         .await
         .unwrap();
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(
-            &runtime,
-            other,
-            other_key,
-            other_strategy
-        )
-        .await
-        .unwrap()
-        .is_none()
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, other, other_key)
+            .await
+            .unwrap()
+            .is_none()
     );
     runtime.close_and_drain().await;
 }
 #[tokio::test]
 async fn sqlite_phase1_balance_strategy_selection() {
     selection_and_revalidation(
-        TestDatabase::new_sqlite_phase1_for_test("phase1-balance.sqlite", NOW).await,
+        TestDatabase::new_sqlite_default("current32-balance-selection.sqlite").await,
     )
     .await;
 }
@@ -217,7 +206,11 @@ async fn sqlite_phase1_balance_strategy_selection() {
 #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase1_test"]
 async fn postgres17_phase1_balance_strategy_selection() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-    let db = TestDatabase::new_postgres_phase1_for_test(&url, NOW).await;
+    // Keep the dedicated PG17 reset guard, then exercise the live repository at Current32.
+    let source = TestDatabase::new_postgres_phase1_for_test(&url, NOW).await;
+    source.runtime().close_and_drain().await;
+    drop(source);
+    let db = TestDatabase::new_postgres(&url).await;
     assert_eq!(db.backend(), DatabaseBackendKind::Postgres);
     selection_and_revalidation(db).await;
 }

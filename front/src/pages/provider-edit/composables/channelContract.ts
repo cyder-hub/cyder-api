@@ -8,6 +8,7 @@ import type {
 
 export interface ChannelOptionsDraft {
   enforce_parameter_support: boolean;
+  fixed_session_id?: string;
 }
 
 export interface ChannelConfigDraft {
@@ -30,6 +31,7 @@ export type ChannelConfigValidationCode =
   | "LOCATION_REQUIRED"
   | "LOCATION_INVALID"
   | "OPTIONS_INVALID"
+  | "FIXED_SESSION_ID_INVALID"
   | "DEFAULT_API_INVALID"
   | "DEFAULT_API_DISABLED"
   | "DISABLED_API_INVALID"
@@ -41,6 +43,7 @@ export interface ChannelConfigValidationIssue {
     | "project"
     | "location"
     | "options"
+    | "fixed_session_id"
     | "default_api"
     | "disabled_apis";
   code: ChannelConfigValidationCode;
@@ -55,12 +58,15 @@ function explicitBaseUrl(config: ChannelConfig | null | undefined): string {
   return "";
 }
 
-export function initialChannelOptions(): ChannelOptionsDraft {
-  return { enforce_parameter_support: true };
+export function initialChannelOptions(definition?: ChannelDefinition): ChannelOptionsDraft {
+  return definition?.options_shape === "OPENCODE_GO_FIXED_SESSION"
+    ? { enforce_parameter_support: true, fixed_session_id: "" }
+    : { enforce_parameter_support: true };
 }
 
 export function cloneChannelOptions(options: ChannelOptionsDraft): ChannelOptionsDraft {
-  return { enforce_parameter_support: options.enforce_parameter_support };
+  return { enforce_parameter_support: options.enforce_parameter_support,
+    ...(options.fixed_session_id === undefined ? {} : { fixed_session_id: options.fixed_session_id }) };
 }
 
 function savedChannelOptions(
@@ -69,13 +75,16 @@ function savedChannelOptions(
 ): ChannelOptionsDraft {
   const normalized =
     config?.channel_type === definition.channel_type ? config : null;
+  if (normalized?.channel_type === "OPENCODE_GO") {
+    return { ...initialChannelOptions(definition), fixed_session_id: normalized.config.options?.fixed_session_id ?? "" };
+  }
   const options =
-    normalized && "options" in normalized.config
+    normalized?.channel_type === "OPENROUTER"
       ? normalized.config.options
       : null;
   return options
     ? { enforce_parameter_support: options.enforce_parameter_support }
-    : initialChannelOptions();
+    : initialChannelOptions(definition);
 }
 
 export function cloneChannelConfigDraft(
@@ -117,6 +126,7 @@ export function switchChannelConfigDraft(
   definition: ChannelDefinition,
   sourceDefinition?: ChannelDefinition,
 ): ChannelConfigDraft {
+  if (current.channel_type === definition.channel_type) return cloneChannelConfigDraft(current);
   const sourceRootShape = sourceDefinition?.config_shape;
   const targetRootShape = definition.config_shape;
   const preservesBaseUrl =
@@ -134,7 +144,7 @@ export function switchChannelConfigDraft(
       definition.config_shape === "VERTEX_DEPLOYMENT" ? current.location : "",
     use_proxy: current.use_proxy,
     generation_api_policy: mapGenerationApiPolicy(current.generation_api_policy, sourceDefinition, definition),
-    options: initialChannelOptions(),
+    options: initialChannelOptions(definition),
   };
 }
 
@@ -190,9 +200,13 @@ export function buildChannelConfig(
       channel_type: draft.channel_type as "OPENROUTER",
       config: {
         ...knownRootConfig,
-        options: cloneChannelOptions(draft.options),
+        options: { enforce_parameter_support: draft.options.enforce_parameter_support },
       },
     };
+  }
+  if (definition.options_shape === "OPENCODE_GO_FIXED_SESSION") {
+    return { channel_type: "OPENCODE_GO", config: { ...knownRootConfig,
+      options: { fixed_session_id: draft.options.fixed_session_id?.trim() ? draft.options.fixed_session_id : null } } };
   }
   return {
     channel_type: draft.channel_type as
@@ -203,6 +217,7 @@ export function buildChannelConfig(
       | "CLINEPASS"
       | "SILICONFLOW"
       | "OPENCODE_ZEN"
+      | "COMMAND_CODE"
       | "XAI",
     config: knownRootConfig,
   };
@@ -262,6 +277,13 @@ export function validateChannelConfigDraft(
     typeof draft.options?.enforce_parameter_support !== "boolean"
   ) {
     return { field: "options", code: "OPTIONS_INVALID" };
+  }
+  if (definition.options_shape === "OPENCODE_GO_FIXED_SESSION") {
+    const value = draft.options?.fixed_session_id;
+    if (value != null && (typeof value !== "string" || (value.trim() !== "" &&
+        (value !== value.trim() || /[\x00-\x1f\x7f-\x9f]/.test(value) || new TextEncoder().encode(value).length > 256)))) {
+      return { field: "fixed_session_id", code: "FIXED_SESSION_ID_INVALID" };
+    }
   }
   if (definition.config_shape === "VERTEX_DEPLOYMENT") {
     if (!draft.project.trim()) return { field: "project", code: "PROJECT_REQUIRED" };

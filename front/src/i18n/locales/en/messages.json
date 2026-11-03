@@ -570,15 +570,15 @@
     "subtitle": "Default start page for new integrations.",
     "deleteSuccess": "Provider '{name}' deleted.",
     "balance": {
-      "query": "Query balances",
-      "querying": "Querying balances...",
-      "lastUpdated": "Balance snapshot updated {time}",
-      "loadFailed": "The balance query failed. The previous snapshot is still shown.",
-      "openDetails": "Open balance details for {provider}. Status: {status}",
-      "detailsTitle": "Balance details · {provider}",
-      "detailsDescription": "This temporary snapshot is kept only in the current browser session and is not persisted.",
+      "query": "Query allowances",
+      "querying": "Querying allowances...",
+      "lastUpdated": "Allowance snapshot updated {time}",
+      "loadFailed": "The allowance query failed. The previous snapshot is still shown.",
+      "openDetails": "Open allowance details for {provider}. Status: {status}",
+      "detailsTitle": "Allowance details · {provider}",
+      "detailsDescription": "Balances and remaining allowances.",
       "statusLabel": "Status",
-      "amount": "Balance",
+      "amount": "Allowance",
       "noAmount": "No balance available",
       "results": "Credential results",
       "resultCounts": "{success} succeeded · {failure} failed",
@@ -604,11 +604,74 @@
         "RESPONSE_TOO_LARGE": "The upstream response exceeded the safe size limit.",
         "UNSUPPORTED_ENCODING": "The upstream response encoding is unsupported.",
         "INVALID_JSON": "The upstream response was not valid JSON.",
-        "INVALID_RESPONSE": "The balance response does not match the fixed provider contract.",
-        "UPSTREAM_BUSINESS_ERROR": "The upstream balance operation failed.",
-        "CANCELLED": "The balance query was cancelled.",
-        "INTERNAL_ERROR": "The balance query could not be completed.",
-        "SUM_OVERFLOW": "Successful balances could not be combined within the supported range."
+        "INVALID_RESPONSE": "The allowance response does not match the fixed provider contract.",
+        "UPSTREAM_BUSINESS_ERROR": "The upstream allowance operation failed.",
+        "CANCELLED": "The allowance query was cancelled.",
+        "INTERNAL_ERROR": "The allowance query could not be completed.",
+        "SUM_OVERFLOW": "Successful balances could not be combined within the supported range.",
+        "QUERY_PERMISSION_DENIED": "Query permission denied",
+        "RATE_LIMITED": "Upstream rate limit reached",
+        "CONTEXT_CHANGED": "Configuration changed; query again",
+        "PROVIDER_DISABLED": "Provider disabled",
+        "NO_ENABLED_CREDENTIALS": "No enabled credentials",
+        "UNSUPPORTED_CHANNEL": "Channel does not support allowance queries"
+      },
+      "unknown": "Unknown",
+      "unqueried": "Not queried",
+      "unsupported": "Unsupported",
+      "stale": "Previous snapshot · query again to refresh",
+      "groupCount": "{count} allowance groups",
+      "groupKeys": "Keys: {ids}",
+      "snapshotAt": "Snapshot: {time}",
+      "attemptAt": "Latest attempt: {time}",
+      "counts": "{success} succeeded · {partial} partial · {failure} failed",
+      "keyBudget": "Key budget remaining",
+      "accountBalance": "Account balance",
+      "points": "Native points",
+      "window": "Window remaining",
+      "resetUnknown": "Reset time not provided",
+      "resetInvalid": "Invalid reset time",
+      "resetPassed": "Reset time passed · previous ratio retained",
+      "resetsAt": "Resets: {time}",
+      "upstreamLimited": "Upstream reports a limit reached",
+      "queryFailed": "Allowance query failed; previous snapshots are retained.",
+      "states": {
+        "UNLIMITED": "Unlimited",
+        "NOT_SUBSCRIBED": "Not subscribed",
+        "UNKNOWN": "Unknown",
+        "FAILED": "Query failed"
+      },
+      "windows": {
+        "five_hour": "5-hour remaining",
+        "weekly": "Weekly remaining",
+        "monthly": "Monthly remaining"
+      },
+      "units": {
+        "CLINE_CREDITS": "Cline credits",
+        "NEW_API_QUOTA": "New API quota",
+        "COMMAND_CREDITS": "Command credits"
+      },
+      "pools": {
+        "personal": "Personal credits",
+        "key": "Key quota",
+        "account": "Account quota",
+        "monthly": "Monthly credits",
+        "purchased": "Purchased credits",
+        "free": "Free credits"
+      },
+      "scopes": {
+        "ACCOUNT": "Account",
+        "KEY": "Key",
+        "SUBSCRIPTION": "Subscription"
+      },
+      "categories": {
+        "granted": "Granted",
+        "topped_up": "Topped up"
+      },
+      "aggregation": {
+        "SINGLE": "Independent observation",
+        "DEDUPLICATED": "Shared allowance · counted once",
+        "SUMMED": "Proven independent wallets · summed"
       }
     },
     "summary": {
@@ -630,7 +693,7 @@
       "models": "Models",
       "apiKeys": "API Keys",
       "channel": "Channel",
-      "balance": "Balance",
+      "balance": "Allowance",
       "status": "Status"
     },
     "confirmDelete": "Are you sure you want to delete the provider '{name}'?",
@@ -4206,7 +4269,8 @@
         "CONFIRMED": "Confirmed",
         "UNCONFIRMED": "Unconfirmed",
         "UNKNOWN": "Unknown"
-      }
+      },
+      "interrupted": "Diagnostic interrupted."
     },
     "title": "New Provider",
     "titleEdit": "Edit Provider",
@@ -4346,7 +4410,8 @@
       "fields": {
         "BASE_URL": "API root",
         "PROJECT": "project",
-        "LOCATION": "location"
+        "LOCATION": "location",
+        "FIXED_SESSION_ID": "Fixed session ID"
       },
       "credentials": {
         "API_KEY": "API key",
@@ -4367,6 +4432,8 @@
         "SILICONFLOW": "SiliconFlow",
         "OPENROUTER": "OpenRouter",
         "OPENCODE_ZEN": "OpenCode Zen",
+        "OPENCODE_GO": "OpenCode Go",
+        "COMMAND_CODE": "Command Code",
         "XAI": "xAI",
         "NEW_API": "New API"
       },
@@ -4396,7 +4463,8 @@
         "DEFAULT_API_DISABLED": "The default API must be enabled.",
         "DISABLED_API_INVALID": "Disabled APIs must be unique generation APIs declared by this channel.",
         "ALL_APIS_DISABLED": "Enable at least one generation API.",
-        "OPTIONS_INVALID": "The parameter support policy must be an explicit boolean."
+        "OPTIONS_INVALID": "The parameter support policy must be an explicit boolean.",
+        "FIXED_SESSION_ID_INVALID": "Enter a valid session ID of up to 256 UTF-8 bytes, without control characters or surrounding whitespace."
       },
       "generationPolicy": "Generation APIs",
       "defaultApi": "Default generation API",
@@ -4406,7 +4474,9 @@
       "enableApi": "Enable API",
       "options": {
         "enforceParameterSupport": "Enforce parameter support",
-        "enforceParameterSupportHelp": "Route only to OpenRouter providers that support every parameter in the request."
+        "enforceParameterSupportHelp": "Route only to OpenRouter providers that support every parameter in the request.",
+        "fixedSessionId": "Fixed session ID",
+        "fixedSessionIdHelp": "All generation calls share this value. Leave blank to use client or Request Patch headers. Up to 256 UTF-8 bytes."
       }
     },
     "quickStart": {
@@ -5443,10 +5513,10 @@
   "modelDiscovery": {
     "open": "Read and add models",
     "title": "Read upstream models",
-    "savedOnly": "Uses the saved Provider configuration and enabled credential. Unsaved form changes do not affect this read.",
+    "savedOnly": "Uses saved Provider settings. Private catalogs require an enabled saved credential; unsaved changes are excluded.",
     "loadFailed": "Could not load the saved directory context",
     "unsupported": "This channel does not provide directory discovery. Use manual model configuration.",
-    "publicCatalog": "This is the public ClinePass recommendation directory, using only clinePass entries. The selected credential identifies the read context; its Secret is neither decrypted nor sent. Recommendations do not prove plan access.",
+    "publicCatalog": "Reads the public model catalog without a credential. Model listings do not prove model or plan access.",
     "credential": "Directory credential",
     "chooseCredential": "Select an enabled saved credential",
     "read": "Read directory",
@@ -5532,7 +5602,8 @@
     },
     "search": "Search",
     "statusColumn": "Status",
-    "upstreamStatus": "Upstream HTTP status: {status}"
+    "upstreamStatus": "Upstream HTTP status: {status}",
+    "publicCatalogLabel": "Public catalog"
   },
   "modelBatch": {
     "open": "Batch edit",
@@ -6517,5 +6588,45 @@
       "output_count": "Output count",
       "observed_bytes": "Observed bytes"
     }
+  },
+  "providerDetail": {
+    "backToDetail": "Back to details",
+    "title": "Provider details",
+    "base": "Configuration",
+    "allowance": "Allowance",
+    "models": "Models ({count})",
+    "credentials": "Credentials ({count})",
+    "patches": "Request Patch ({count})",
+    "loading": "Loading provider…",
+    "notFound": "Provider not found or deleted.",
+    "forbidden": "You cannot view this provider.",
+    "failed": "Provider could not be loaded.",
+    "retry": "Retry read",
+    "name": "Name",
+    "businessKey": "Provider key",
+    "businessKeyHelp": "Stable business identifier for this Provider.",
+    "channel": "Channel type",
+    "status": "Status",
+    "credentialSelection": "Credential selection",
+    "queue": "Queue",
+    "random": "Random",
+    "proxy": "Network proxy",
+    "project": "Project",
+    "location": "Location",
+    "address": "Effective base URL",
+    "addressOverride": "Saved address override",
+    "defaultAddress": "Channel default",
+    "defaultApi": "Default generation API",
+    "disabledApis": "Disabled generation APIs",
+    "none": "None",
+    "fixedSession": "Fixed session ID",
+    "unset": "Not configured",
+    "keyDetails": "Details",
+    "noCredentials": "No saved credentials.",
+    "noPatches": "No request patch rules.",
+    "providerScope": "Provider scope",
+    "modelScope": "Model #{id}",
+    "directoryExposure": "Expose suffix in model directory",
+    "createdAt": "Created: {time}"
   }
 }

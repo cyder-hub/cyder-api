@@ -1,104 +1,31 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import {
-  CircleCheck,
-  CircleX,
-  Loader2,
-  TriangleAlert,
-} from "lucide-vue-next";
-
+import { CircleCheck, CircleX, Loader2, TriangleAlert } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import { useAppI18n } from "@/i18n";
-import type {
-  ProviderBalanceItemResult,
-  ProviderSummaryItem,
-} from "@/services/types";
-
-const props = defineProps<{
-  provider: ProviderSummaryItem;
-  result?: ProviderBalanceItemResult;
-  loading: boolean;
-}>();
-
-defineEmits<{
-  details: [provider: ProviderSummaryItem];
-}>();
-
-const { t } = useAppI18n();
-
-const statusLabel = computed(() =>
-  props.result
-    ? t(`providerPage.balance.status.${props.result.status}`)
-    : "",
-);
-
-const amountLabel = computed(() => {
-  if (!props.result || props.result.balance === null) return "";
-  return `${props.result.balance} ${props.result.currency}`;
-});
-
-const buttonLabel = computed(() =>
-  t("providerPage.balance.openDetails", {
-    provider: props.provider.name,
-    status: statusLabel.value,
-  }),
-);
+import { useI18n } from "vue-i18n";
+import type { ProviderBalanceItemResult, ProviderSummaryItem } from "@/services/types";
+import { useProviderBalanceStore } from "@/store/providerBalanceStore";
+import { allowanceAvailabilityKey, allowanceStatusKey, supportsAllowanceQuery } from "../composables/providerAllowancePresentation";
+import ProviderAllowanceMetrics from "./ProviderAllowanceMetrics.vue";
+const props = defineProps<{ provider: ProviderSummaryItem; result?: ProviderBalanceItemResult; loading: boolean }>();
+defineEmits<{ details: [provider: ProviderSummaryItem] }>();
+const { t } = useI18n();
+const store = useProviderBalanceStore();
+const item = computed(() => store.resultFor(props.provider.id) ?? props.result);
+const attempt = computed(() => store.attemptsByProviderId[props.provider.id]);
+const statusLabel = computed(() => item.value ? t(allowanceStatusKey(item.value.status)) : t(allowanceAvailabilityKey(props.provider)));
+const buttonLabel = computed(() => t('providerPage.balance.openDetails', { provider: props.provider.name, status: statusLabel.value }));
 </script>
-
 <template>
-  <div v-if="provider.balance_query_available && result" class="flex min-w-0 items-center">
-    <TooltipProvider :delay-duration="180">
-      <Tooltip>
-        <TooltipTrigger as-child>
-          <Button
-            variant="ghost"
-            size="sm"
-            class="h-auto min-h-9 max-w-full justify-start px-2 font-mono text-xs"
-            :aria-label="buttonLabel"
-            @click="$emit('details', provider)"
-          >
-            <CircleCheck
-              v-if="result.status === 'SUCCESS'"
-              class="size-4 text-emerald-600"
-              aria-hidden="true"
-            />
-            <TriangleAlert
-              v-else-if="result.status === 'PARTIAL'"
-              class="size-4 text-amber-600"
-              aria-hidden="true"
-            />
-            <CircleX v-else class="size-4 text-red-600" aria-hidden="true" />
-            <span
-              class="truncate"
-              :class="result.status === 'FAILED' && 'font-sans text-red-700'"
-            >
-              {{ amountLabel || statusLabel }}
-            </span>
-            <Loader2
-              v-if="loading"
-              class="size-3.5 animate-spin text-muted-foreground"
-              aria-hidden="true"
-            />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          <p>{{ statusLabel }}</p>
-          <p class="text-xs opacity-80">
-            {{
-              t("providerPage.balance.resultCounts", {
-                success: result.success_count,
-                failure: result.failure_count,
-              })
-            }}
-          </p>
-        </TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  </div>
+  <span v-if="!supportsAllowanceQuery(provider)" class="px-2 text-xs text-muted-foreground">/</span>
+  <Button v-else variant="ghost" size="sm" class="h-auto min-h-9 min-w-0 max-w-full flex-1 shrink justify-start whitespace-normal px-2 text-xs sm:h-auto" :aria-label="buttonLabel" @click="$emit('details', provider)">
+    <Loader2 v-if="store.isLoading(provider.id) || loading" class="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
+    <CircleCheck v-else-if="item?.status === 'SUCCESS' && !attempt?.stale" class="size-4 shrink-0 text-emerald-600" aria-hidden="true" />
+    <TriangleAlert v-else-if="item?.status === 'PARTIAL' || attempt?.stale" class="size-4 shrink-0 text-amber-600" aria-hidden="true" />
+    <CircleX v-else-if="item" class="size-4 shrink-0 text-red-600" aria-hidden="true" />
+    <span class="min-w-0 flex-1 text-left">
+      <ProviderAllowanceMetrics v-if="item?.groups.length" :metrics="item.groups.map(group => group.metric)" compact />
+      <span v-else>{{ statusLabel }}</span>
+    </span>
+  </Button>
 </template>

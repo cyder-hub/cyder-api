@@ -39,6 +39,7 @@ defineProps<{
 }>();
 
 defineEmits<{
+  view: [provider: ProviderSummaryItem];
   edit: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
   balanceDetails: [provider: ProviderSummaryItem];
@@ -56,6 +57,7 @@ const { t } = useI18n();
       :title="provider.name"
       :description="provider.provider_key"
     >
+      <template #title><Button variant="link" class="h-auto max-w-full truncate p-0 text-left font-semibold" @click="$emit('view', provider)">{{ provider.name }}</Button></template>
       <template #header>
         <div class="flex items-center gap-1.5">
           <Badge :class="providerStateClass(provider)">{{ providerStateLabel(provider) }}</Badge>
@@ -71,7 +73,7 @@ const { t } = useI18n();
         </Badge>
       </div>
 
-      <div v-if="provider.balance_query_available" class="flex items-center justify-between gap-3 border-t pt-3">
+      <div class="flex items-center justify-between gap-3 border-t pt-3">
         <span class="text-xs text-muted-foreground">{{ t("providerPage.table.balance") }}</span>
         <ProviderBalanceCell
           :provider="provider"
@@ -82,6 +84,7 @@ const { t } = useI18n();
       </div>
 
       <template #actions>
+        <Button variant="ghost" size="sm" @click="$emit('view', provider)">{{ t("common.view") }}</Button>
         <Button variant="ghost" size="sm" @click="$emit('records', provider)">{{ t("providerPage.viewRecords") }}</Button>
         <DropdownMenu>
           <DropdownMenuTrigger as-child>

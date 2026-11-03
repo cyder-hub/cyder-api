@@ -47,7 +47,7 @@ fn reasoning_request(source: DownstreamProtocol, effort: &str, stream: bool) -> 
 #[test]
 fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_clipping() {
     let all_targets = targets();
-    assert_eq!(all_targets.len(), 27);
+    assert_eq!(all_targets.len(), REQUEST_RULE_GENERATION_APIS);
     let mut cells = 0;
     for target in all_targets {
         let wire = target
@@ -176,7 +176,7 @@ fn all_generation_apis_preserve_supported_reasoning_and_refuse_explicit_effort_c
             cells += 1;
         }
     }
-    assert_eq!(cells, 400);
+    assert_eq!(cells, (REQUEST_RULE_GENERATION_APIS - 2) * 16); // SiliconFlow's two APIs use its dedicated matrix.
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn all_generation_apis_keep_gateway_usage_and_stateless_obligations_after_patch(
         }
         cells += 1;
     }
-    assert_eq!(cells, 162);
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 6);
 }
 
 #[test]
@@ -634,5 +634,5 @@ fn all_generation_apis_preserve_media_bytes_and_refuse_unmapped_media_or_remote_
             }
         }
     }
-    assert_eq!(cells, 756);
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 28);
 }

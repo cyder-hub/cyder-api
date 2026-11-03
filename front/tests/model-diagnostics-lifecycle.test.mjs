@@ -6,6 +6,7 @@ import { parse, compileScript } from "@vue/compiler-sfc";
 import ts from "typescript";
 import * as vue from "vue";
 import { DiagnosticRunner } from "../src/pages/provider-edit/composables/diagnosticRunner.ts";
+import * as accountScope from "../src/services/accountScope.ts";
 import * as targetBindings from "../src/pages/provider-edit/composables/diagnosticTargetBindings.ts";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -373,7 +374,7 @@ test("an execution connection failure invalidates other pending prepares before 
 
 async function providerPageFixture() {
   const notices = [], events = new Map(), unmounts = [], runs = [], previews = [];
-  let leave, allowLeave = true, cancellations = 0;
+  let leave, update, allowLeave = true, cancellations = 0;
   const controller = {
     itemStates: new Map(), isRunning: vue.ref(false),
     cancelAll: () => { cancellations += 1; },
@@ -388,14 +389,16 @@ async function providerPageFixture() {
     "vue-router": {
       useRoute: () => ({ query: {} }), useRouter: () => ({}),
       onBeforeRouteLeave: callback => { leave = callback; },
+      onBeforeRouteUpdate: callback => { update = callback; },
     },
     "./composables/useProviderEdit": { useProviderEdit: () => ({
       isLoading: vue.ref(false), errorMsg: vue.ref(null), pageTitle: vue.ref("Provider"),
       editingData: vue.ref({ id: 2, channel_type: "OPENAI", models: [model], provider_credentials: [] }),
     }) },
-    "./composables/useModelDiagnostics": { useModelDiagnostics: () => controller },
-    "./composables/diagnosticTargetBindings": targetBindings,
+    "./useModelDiagnostics": { useModelDiagnostics: () => controller },
+    "./diagnosticTargetBindings": targetBindings,
     "@/store/channelDefinitionStore": { useChannelDefinitionStore: () => ({ byType: new Map() }) },
+    "@/services/accountScope": accountScope,
     "@/services/modelDiagnostics": { planModelDiagnostics: (provider, selected, signal) => {
       const control = deferred(); previews.push({ signal, control }); return control.promise;
     } },
@@ -403,14 +406,16 @@ async function providerPageFixture() {
       confirm: async () => allowLeave,
       toastController: { success: value => notices.push(value), warn: value => notices.push(value), error: value => notices.push(value) },
     },
-    "./composables/diagnosticViewModel": { quickDiagnosticNeedsDialog: () => true },
+    "./diagnosticViewModel": { quickDiagnosticNeedsDialog: () => true },
   };
-  const module = await load("pages/provider-edit/ProviderEditPage.vue", modules, true, {
+  const module = await load("pages/provider-edit/composables/useProviderDiagnostics.ts", modules, false, {
     window: { addEventListener: (name, callback) => events.set(name, callback), removeEventListener: name => events.delete(name) },
   });
   const scope = vue.effectScope();
-  const view = scope.run(() => module.default.setup({}, { expose() {}, emit() {} }));
-  return { view, controller, runs, previews, notices, leave: () => leave(), allow: value => { allowLeave = value; },
+  const provider = vue.ref({ id: 2, channel_type: "OPENAI", models: [model], provider_credentials: [] });
+  const settled = [];
+  const view = scope.run(() => module.useProviderDiagnostics(provider, {onSettled: id => settled.push(id)}));
+  return { view, provider, settled, events, controller, runs, previews, notices, update: (to, from) => update(to, from), leave: () => leave(), allow: value => { allowLeave = value; },
     cancellations: () => cancellations, unmount: () => { for (const callback of unmounts) callback(); scope.stop(); } };
 }
 
@@ -435,4 +440,35 @@ test("accepting route leave stops the run immediately; declining keeps it active
   f.allow(true); assert.equal(await f.leave(), true);
   assert.equal(f.cancellations(), 1);
   f.unmount();
+});
+
+test("shared provider preview is aborted on target change and never fills the new Provider",async()=>{
+ const f=await providerPageFixture();f.view.quickDialogOpen.value=true;await flush();const request=f.previews[0];
+ f.provider.value={...f.provider.value,id:99};assert.equal(request.signal.aborted,true);request.control.resolve(plan());await flush();
+ assert.equal(f.view.quickPreview.value,null);assert.equal(f.view.quickDialogOpen.value,false);assert.deepEqual(plain(f.view.modelDiagnosticStates),{});assert.equal(f.runs.length,0);f.unmount();
+});
+test("shared provider late PREPARE and completion cannot bind or notify after switching owner",async()=>{
+ const f=await providerPageFixture();f.view.quickPreview.value=plan();const running=f.view.startQuickDiagnostic();await flush();
+ f.provider.value={...f.provider.value,id:99};assert.throws(()=>f.runs[0].options.onPrepared(plan()),{name:"AbortError"});f.runs[0].control.resolve({summary:summary("17")});await running;
+ assert.deepEqual(plain(f.view.modelDiagnosticStates),{});assert.deepEqual(f.notices,[]);f.unmount();
+});
+test("shared provider account cutover and pagehide cancel previews and clear row state",async()=>{
+ for(const action of [()=>accountScope.acceptAccountSubject({user_id:99,username:"next",nickname:"",role:"user",is_enabled:true}), f=>f.events.get("pagehide")()]){
+ accountScope.acceptAccountSubject({user_id:1,username:"manager",nickname:"",role:"manager",is_enabled:true});const f=await providerPageFixture();f.view.modelDiagnosticStates[1]={status:"success"};f.view.quickDialogOpen.value=true;await flush();
+ const preview=f.previews[0];action(f);assert.equal(preview.signal.aborted,true);assert.deepEqual(plain(f.view.modelDiagnosticStates),{});preview.control.resolve(plan());await flush();assert.equal(f.view.quickPreview.value,null);assert.equal(f.runs.length,0);f.unmount();accountScope.clearAccountSubject();
+ }
+});
+test("shared provider route-id updates preserve the existing confirmation and cancellation contract",async()=>{
+ const f=await providerPageFixture();f.controller.isRunning.value=true;f.allow(false);assert.equal(await f.update({params:{id:"3"}},{params:{id:"2"}}),false);assert.equal(f.cancellations(),0);
+ f.allow(true);assert.equal(await f.update({params:{id:"3"}},{params:{id:"2"}}),true);assert.equal(f.cancellations(),1);f.unmount();
+});
+test("completion marks only the captured Provider stale without performing another request",async()=>{
+ const f=await providerPageFixture();f.controller.isRunning.value=true;f.controller.isRunning.value=false;assert.deepEqual(f.settled,[2]);assert.equal(f.previews.length,0);assert.equal(f.runs.length,0);
+ f.controller.isRunning.value=true;f.provider.value={...f.provider.value,id:99};f.controller.isRunning.value=false;assert.deepEqual(f.settled,[2,2]);assert.equal(f.previews.length,0);f.unmount();
+});
+
+test("cancelled pending Provider preparation releases queued row guards without losing completed facts",async()=>{
+ const f=await providerPageFixture();f.view.quickPreview.value=plan();const run=f.view.startQuickDiagnostic();await flush();assert.equal(f.view.modelDiagnosticsBusy.value,true);
+ f.runs[0].control.reject(new DOMException("planning cancelled","AbortError"));await run;
+ assert.equal(f.view.modelDiagnosticStates[1].status,"error");assert.equal(f.view.modelDiagnosticsBusy.value,false);assert.equal(f.view.modelDiagnosticStates[1].result,undefined);assert.deepEqual(f.notices,[]);f.unmount();
 });

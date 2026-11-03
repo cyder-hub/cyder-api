@@ -61,7 +61,7 @@ test("diagnostic money formatting preserves pico precision beyond Number safety"
 test("advanced dialog keeps config/results, formal links, cancellation and close guards in one responsive dialog", async () => {
   const [dialog, page, facts] = await Promise.all([
     readFile(new URL("src/pages/provider-edit/components/ProviderDiagnosticDialog.vue", ROOT), "utf8"),
-    readFile(new URL("src/pages/provider-edit/ProviderEditPage.vue", ROOT), "utf8"),
+    readFile(new URL("src/pages/provider-edit/composables/useProviderDiagnostics.ts", ROOT), "utf8"),
     readFile(new URL("src/pages/provider-edit/components/DiagnosticResultFacts.vue", ROOT), "utf8"),
   ]);
   assert.match(dialog, /sm:max-w-4xl/);
@@ -81,7 +81,8 @@ test("advanced dialog keeps config/results, formal links, cancellation and close
   assert.match(facts, /facts\.requestStatuses/);
   assert.match(facts, /data-diagnostic-assertion/);
   assert.match(facts, /data-diagnostic-billing/);
-  assert.match(page, /onBeforeRouteLeave[\s\S]*diagnostics\.isRunning\.value/);
+  assert.match(page, /const confirmLeave[\s\S]*diagnostics\.isRunning\.value/);
+  assert.match(page, /onBeforeRouteLeave\(confirmLeave\)/);
   assert.doesNotMatch(page, /diagnostics\.dispose\(\)/);
 });
 

@@ -1,8 +1,8 @@
-//! Current31 owns one transaction across every supported historical prefix.
+//! Current32 owns one transaction across every supported historical prefix.
 use super::{
     MigrationBootstrapResult, MigrationState, database_refactor_phase1 as phase1,
     database_refactor_phase2 as phase2, database_refactor_phase3 as phase3,
-    request_evidence_v24 as v24, require_supported_origin,
+    provider_go_command as provider32, request_evidence_v24 as v24, require_supported_origin,
 };
 use cyder_domain::{credit::AccountCurrency, id::IdGenerator};
 use cyder_tools::log::info;
@@ -36,12 +36,30 @@ pub(super) fn sqlite(
     generator: &IdGenerator,
     currency: AccountCurrency,
 ) -> MigrationBootstrapResult {
-    sqlite_v24_at(
+    sqlite_provider32_at(
         conn,
         generator,
         currency,
         chrono::Utc::now().timestamp_millis(),
-        v24::FailurePoint::None,
+        provider32::FailurePoint::None,
+    )
+}
+pub(crate) fn sqlite_provider32_at(
+    conn: &mut SqliteConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    now: i64,
+    fault: provider32::FailurePoint,
+) -> MigrationBootstrapResult {
+    sqlite_with_faults(
+        conn,
+        generator,
+        currency,
+        now,
+        phase2::FailurePoint::None,
+        phase3::FailurePoint::None,
+        Some(v24::FailurePoint::None),
+        Some(fault),
     )
 }
 pub(crate) fn sqlite_v24_at(
@@ -59,6 +77,7 @@ pub(crate) fn sqlite_v24_at(
         phase2::FailurePoint::None,
         phase3::FailurePoint::None,
         Some(fault),
+        None,
     )
 }
 pub(crate) fn sqlite_at(
@@ -75,6 +94,7 @@ pub(crate) fn sqlite_at(
         now,
         phase2::FailurePoint::None,
         fault,
+        None,
         None,
     )
 }
@@ -94,6 +114,7 @@ pub(crate) fn sqlite_with_phase2_fault(
         fault,
         phase3::FailurePoint::None,
         Some(v24::FailurePoint::None),
+        None,
     )
 }
 fn sqlite_with_faults(
@@ -104,6 +125,7 @@ fn sqlite_with_faults(
     phase2_fault: phase2::FailurePoint,
     fault: phase3::FailurePoint,
     target24: Option<v24::FailurePoint>,
+    target32: Option<provider32::FailurePoint>,
 ) -> MigrationBootstrapResult {
     if diesel::connection::AnsiTransactionManager::transaction_manager_status_mut(conn)
         .transaction_depth()?
@@ -146,6 +168,16 @@ fn sqlite_with_faults(
         conn.immediate_transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|conn| {
             let state = super::sqlite_migration_state(conn)?;
             require_supported_origin(state)?;
+            if state == MigrationState::Current32 {
+                let fault = target32.ok_or("frozen historical probe cannot read target32")?;
+                let report = provider32::sqlite::apply_in_transaction(conn, fault)?;
+                return Ok((
+                    phase3::MigrationReport { applied: false },
+                    None,
+                    None,
+                    Some(report),
+                ));
+            }
             if state == MigrationState::Current31 {
                 let fault = target24.ok_or("frozen Current30 probe cannot read target31")?;
                 let report = v24::sqlite::apply_in_transaction(conn, fault)?;
@@ -153,6 +185,9 @@ fn sqlite_with_faults(
                     phase3::MigrationReport { applied: false },
                     None,
                     Some(report),
+                    target32
+                        .map(|fault| provider32::sqlite::apply_in_transaction(conn, fault))
+                        .transpose()?,
                 ));
             }
             let mut historical = None;
@@ -176,7 +211,10 @@ fn sqlite_with_faults(
             let converted = target24
                 .map(|fault| v24::sqlite::apply_in_transaction(conn, fault))
                 .transpose()?;
-            Ok((report, historical, converted))
+            let expanded = target32
+                .map(|fault| provider32::sqlite::apply_in_transaction(conn, fault))
+                .transpose()?;
+            Ok((report, historical, converted, expanded))
         })
     })();
     if result.is_err() {
@@ -187,7 +225,7 @@ fn sqlite_with_faults(
     let restored = conn.batch_execute(&format!(
         "PRAGMA legacy_alter_table={alter}; PRAGMA foreign_keys={fk}; PRAGMA temp_store={temp}"
     ));
-    let (report, historical, converted) = match (result, restored) {
+    let (report, historical, converted, expanded) = match (result, restored) {
         (Err(error), Ok(())) => return Err(error),
         (Err(error), Err(_)) => {
             return Err(format!("{error}; Current30 connection restore failed").into());
@@ -197,6 +235,7 @@ fn sqlite_with_faults(
     };
     log_committed("SQLite", report, historical);
     log_v24("SQLite", converted);
+    log_provider32("SQLite", expanded);
     Ok(())
 }
 pub(super) fn postgres(
@@ -204,12 +243,30 @@ pub(super) fn postgres(
     generator: &IdGenerator,
     currency: AccountCurrency,
 ) -> MigrationBootstrapResult {
-    postgres_v24_at(
+    postgres_provider32_at(
         conn,
         generator,
         currency,
         chrono::Utc::now().timestamp_millis(),
-        v24::FailurePoint::None,
+        provider32::FailurePoint::None,
+    )
+}
+pub(crate) fn postgres_provider32_at(
+    conn: &mut PgConnection,
+    generator: &IdGenerator,
+    currency: AccountCurrency,
+    now: i64,
+    fault: provider32::FailurePoint,
+) -> MigrationBootstrapResult {
+    postgres_with_faults(
+        conn,
+        generator,
+        currency,
+        now,
+        phase2::FailurePoint::None,
+        phase3::FailurePoint::None,
+        Some(v24::FailurePoint::None),
+        Some(fault),
     )
 }
 pub(crate) fn postgres_v24_at(
@@ -227,6 +284,7 @@ pub(crate) fn postgres_v24_at(
         phase2::FailurePoint::None,
         phase3::FailurePoint::None,
         Some(fault),
+        None,
     )
 }
 pub(crate) fn postgres_at(
@@ -243,6 +301,7 @@ pub(crate) fn postgres_at(
         now,
         phase2::FailurePoint::None,
         fault,
+        None,
         None,
     )
 }
@@ -262,6 +321,7 @@ pub(crate) fn postgres_with_phase2_fault(
         fault,
         phase3::FailurePoint::None,
         Some(v24::FailurePoint::None),
+        None,
     )
 }
 fn postgres_with_faults(
@@ -272,6 +332,7 @@ fn postgres_with_faults(
     phase2_fault: phase2::FailurePoint,
     fault: phase3::FailurePoint,
     target24: Option<v24::FailurePoint>,
+    target32: Option<provider32::FailurePoint>,
 ) -> MigrationBootstrapResult {
     if diesel::connection::AnsiTransactionManager::transaction_manager_status_mut(conn)
         .transaction_depth()?
@@ -296,13 +357,23 @@ fn postgres_with_faults(
     {
         return Err("Current30 requires normal constraint enforcement".into());
     }
-    let (report, historical, converted) = conn
+    let (report, historical, converted, expanded) = conn
         .transaction::<_, Box<dyn std::error::Error + Send + Sync>, _>(|conn| {
             conn.batch_execute(
                 "SET LOCAL lock_timeout='10s'; SELECT pg_advisory_xact_lock(731702201,30)",
             )?;
             let state = super::postgres_migration_state(conn)?;
             require_supported_origin(state)?;
+            if state == MigrationState::Current32 {
+                let fault = target32.ok_or("frozen historical probe cannot read target32")?;
+                let report = provider32::postgres::apply_in_transaction(conn, fault)?;
+                return Ok((
+                    phase3::MigrationReport { applied: false },
+                    None,
+                    None,
+                    Some(report),
+                ));
+            }
             if state == MigrationState::Current31 {
                 let fault = target24.ok_or("frozen Current30 probe cannot read target31")?;
                 let report = v24::postgres::apply_in_transaction(conn, fault)?;
@@ -310,6 +381,9 @@ fn postgres_with_faults(
                     phase3::MigrationReport { applied: false },
                     None,
                     Some(report),
+                    target32
+                        .map(|fault| provider32::postgres::apply_in_transaction(conn, fault))
+                        .transpose()?,
                 ));
             }
             let mut historical = None;
@@ -334,10 +408,14 @@ fn postgres_with_faults(
             let converted = target24
                 .map(|fault| v24::postgres::apply_in_transaction(conn, fault))
                 .transpose()?;
-            Ok((report, historical, converted))
+            let expanded = target32
+                .map(|fault| provider32::postgres::apply_in_transaction(conn, fault))
+                .transpose()?;
+            Ok((report, historical, converted, expanded))
         })?;
     log_committed("PostgreSQL", report, historical);
     log_v24("PostgreSQL", converted);
+    log_provider32("PostgreSQL", expanded);
     Ok(())
 }
 // Current30 keeps the historical prefix and both rebuilds in one transaction.
@@ -418,6 +496,16 @@ fn log_v24(backend: &str, report: Option<v24::MigrationReport>) {
             backend,
             v24::VERSION,
             report.converted_requests
+        );
+    }
+}
+
+fn log_provider32(backend: &str, report: Option<provider32::MigrationReport>) {
+    if report.is_some_and(|r| r.applied) {
+        info!(
+            "Current32 {} migration committed: version={}",
+            backend,
+            provider32::VERSION
         );
     }
 }

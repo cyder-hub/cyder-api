@@ -1,11 +1,14 @@
 //! Fixed Provider balance strategies and exact decimal response parsing.
+mod adapters;
+mod allowance;
 mod amount;
 #[cfg(any(test, feature = "test-support"))]
 mod expression;
 #[cfg(any(test, feature = "test-support"))]
 mod historical;
-mod strategy;
 
+pub use adapters::*;
+pub use allowance::*;
 pub use amount::{ProviderBalanceAmount, ProviderBalanceAmountError};
 #[cfg(any(test, feature = "test-support"))]
 pub use expression::{
@@ -15,6 +18,5 @@ pub use expression::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use historical::*;
-pub use strategy::{ProviderBalanceParseError, ProviderBalanceStrategy};
 #[cfg(test)]
 mod tests;

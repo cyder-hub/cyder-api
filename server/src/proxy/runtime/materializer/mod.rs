@@ -390,6 +390,18 @@ pub(in crate::proxy) async fn prepare_generation_request_observed(
         },
         observer,
     )?;
+    if let cyder_domain::channel::ChannelConfig::OpencodeGo(config) =
+        &target.provider.channel_config
+        && let Some(session) = &config.options.fixed_session_id
+    {
+        cyder_domain::channel::validate_opencode_go_fixed_session_id(session).map_err(|_| {
+            patch_validation_error("options.fixed_session_id", "invalid fixed session ID")
+        })?;
+        let value = HeaderValue::from_str(session).map_err(|_| {
+            patch_validation_error("options.fixed_session_id", "invalid fixed session ID")
+        })?;
+        headers.insert("x-opencode-session", value);
+    }
     if matches!(
         target.provider.channel_type,
         cyder_domain::channel::ChannelType::Xai | cyder_domain::channel::ChannelType::NewApi

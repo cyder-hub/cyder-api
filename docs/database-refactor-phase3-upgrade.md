@@ -1,6 +1,7 @@
-# Current 31 upgrade and matched recovery
+# Current 32 upgrade and matched recovery
 
-This guide covers Source30 → Current31 and the frozen Source29 →30 effects
+This guide covers Source31 → Current32, Source30 →31 conversion and the frozen
+Source29 →30 effects
 crossed by earlier prefixes. Only isolated SQLite/PostgreSQL17 and local product
 browser rehearsals were performed. This is not deployment authorization or a
 record of migrating a development/business database. Historical
@@ -9,13 +10,24 @@ record of migrating a development/business database. Historical
 
 ## Current contract and source preconditions
 
-The paired chain has 31 registrations, 43 business tables and 401 columns,
+The paired chain has 32 registrations, 43 business tables and 401 columns,
 maximum 30 per table; the Diesel migration table is excluded. Core
 `request_record`/`request_record_data`/`request_record_tool`/`request_artifact`
-columns are 30/28/26/14. The appended migration is
+columns are 30/28/26/14. Step 31 is
 `2026-10-30-120000_request_evidence_v24`, registration `20261030120000`.
-Normal startup supports empty databases, exact contiguous 16–30 prefixes and
-Current31 validation. Unknown/discontinuous markers or catalog drift fail closed.
+The appended step 32 is `2026-11-02-120000_provider_go_command`, registration
+`20261102120000`. Normal startup supports empty databases, exact contiguous
+16–31 prefixes and Current32 validation. Unknown/discontinuous markers or catalog
+drift fail closed.
+
+Step 32 extends only the Provider channel/Config V2 TEXT checks for OpenCode Go
+and Command Code. SQLite rebuilds `provider_version` in the startup transaction,
+preserving every column value, index, foreign key and both immutable triggers;
+PostgreSQL replaces only the two checks and preserves table OID. Native V24
+parents/tools, wallets, plans, sessions, Secrets, audit results, financial rows
+and Artifact bodies remain unchanged. No reset, rerating, extra debit or owner
+is added. Current32 restart validates its own exact catalog. Frozen steps 27–31
+keep their original SQL/catalog/manifest and behavior.
 
 Step 31 requires Source30's `request_record_tool` to be empty. Any existing tool
 row rejects the upgrade before conversion. Do not remove or rewrite tool history
@@ -37,9 +49,10 @@ receipts, enabled plans, sessions, Secrets and object bodies are not changed by
 step 31. It adds no debit, diagnostic selection reset, table or supervised owner.
 Root/data/tools/Artifact and at most one real debit remain atomic and idempotent;
 new calls can save multiple actual tools. Normal writes/reads accept V24 only.
-Current31 restart validates without converting or repeating resets.
+The frozen Current31 boundary validates without converting or repeating resets;
+normal startup then appends step 32. A native Source31 tool table may be nonempty.
 
-The whole pending chain shares one transaction. If a Source29 →30 →31 startup
+The whole pending chain shares one transaction. If a Source29 →30 →31 →32 startup
 fails, step 30's intermediate cleanup/initialization is rolled back too. Never
 edit markers, delete unapproved rows or install compatibility tables to resume.
 
@@ -87,11 +100,13 @@ wallet, plan, session or accounting resets. Source29/30 upgrades do not repeat t
    not equivalent to exact PostgreSQL catalog recovery. Cyder provides no
    cross-system point-in-time backup utility.
 4. Rehearse a private clone with outbound access restricted to local fixtures.
-   Confirm Source30 has no tool rows. Run the read-only `check config`: it does
+   When crossing step 31, confirm Source30 has no tool rows; do not apply that
+   precondition to native Source31 →32. Run the read-only `check config`: it does
    not migrate, initialize runtime, connect to external services or validate
    reachability/credentials. Only ordinary `serve` performs startup migration.
-5. Start the matching proposed program/UI/config. Verify readiness,31 markers,
-   43/401/max30, core30/28/26/14, constraints and ten supervised owners. Check
+5. Start the matching proposed program/UI/config. Verify readiness,32 markers,
+   43/401/max30, core30/28/26/14, constraints and ten supervised owners. For
+   Source31 →32 compare all saved business values; when crossing31 check
    approved P/W/U conversion per request, entity/version ownership and unchanged
    financial/body hashes. Check personal/management records, all three money
    views, statistics and retired API absence. Reselect diagnostics only when
@@ -113,7 +128,7 @@ at an operator database.
 
 ## Recovery after commit
 
-Old programs reject Current31. Do not open it with an old image, edit migration
+Old programs reject Current32. Do not open it with an old image, edit migration
 markers, run down SQL or restore selected retired tables. Stop the new process
 and preserve its post-switch database/WAL, objects and configuration separately.
 
@@ -131,6 +146,12 @@ and prefer forward repair when those facts must survive.
 
 ## Reproducible isolated verification
 
+The `provider_go_command_migration` target verifies Source31 →32 and every supported
+startup prefix, exact 43/401 values, four rollback boundaries, restart/drift,
+constraints and unchanged native V24 tools. Its explicit PostgreSQL17 cases use
+only the guarded loopback database `cyder_provider_go_command_test`, user postgres.
+Both engines were executed; this is separate from ignored cases in default Cargo output.
+
 V24 targets use isolated SQLite by default and guarded dedicated loopback
 PostgreSQL17 cases explicitly. The exact database names differ per target:
 `cyder_request_evidence_v24_test`, `cyder_request_evidence_v24_terminal_test`,
@@ -141,6 +162,9 @@ selection, and run dedicated/cold-DDL suites sequentially. This variable is
 not a product configuration override.
 
 ```bash
+cargo test --locked -p cyder-database --features test-support --test provider_go_command_migration
+# Dedicated cyder_provider_go_command_test URL only, after listing selections:
+cargo test --locked -p cyder-database --features test-support --test provider_go_command_migration postgres17_ -- --ignored --test-threads=1
 cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_migration
 cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_terminal
 cargo test --locked -p cyder-database --features test-support --test request_evidence_v24_records

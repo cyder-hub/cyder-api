@@ -72,16 +72,37 @@ fn current_postgres_fingerprints(c: &mut PgConnection) -> BTreeMap<String, Strin
 }
 
 #[tokio::test]
-async fn sqlite_current31_nonempty_source29_retains_frozen30_then_restarts_without_changes() {
-    let db = source29::nonempty_sqlite("current31-source29.sqlite").await;
+async fn sqlite_source29_tool_history_survives30_and_blocks31_and_current32_atomically() {
+    let db = source29::nonempty_sqlite("source29-tools-preserved.sqlite").await;
     let mut c = SqliteConnection::establish(db.database_url()).unwrap();
     phase3::current_sqlite(&mut c, NOW, phase3::FailurePoint::None).unwrap();
     super::sqlite::assert_preserved(&mut c);
-    v24::migrate_sqlite(&mut c, NOW, v24::FailurePoint::None).unwrap();
-    v24::validate_sqlite(&mut c).unwrap();
+    assert_eq!(
+        rows(
+            &mut c,
+            "SELECT CAST(count(*) AS TEXT) AS value FROM request_record_tool"
+        ),
+        ["1"]
+    );
     let before = snapshot(&mut c);
-    drop(StartupDatabaseConnection::establish(db.database_url(), Duration::from_secs(5)).unwrap());
+    let error = v24::migrate_sqlite(&mut c, NOW, v24::FailurePoint::None).unwrap_err();
+    assert_eq!(error.code, v24::MigrationCode::SourceBoundary);
+    assert!(
+        error
+            .to_string()
+            .contains("requires empty Source30 request_record_tool")
+    );
     assert_eq!(snapshot(&mut c), before);
+    let error = StartupDatabaseConnection::establish(db.database_url(), Duration::from_secs(5))
+        .err()
+        .expect("normal Current32 startup must reject historical tools too");
+    assert!(
+        error
+            .to_string()
+            .contains("requires empty Source30 request_record_tool")
+    );
+    assert_eq!(snapshot(&mut c), before);
+    phase3::validate_target_sqlite(&mut c).unwrap();
     db.runtime().close_and_drain().await;
 }
 
@@ -165,7 +186,7 @@ async fn sqlite_current30_nonempty_failure_keeps_all55_source_tables_and_rejects
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback PostgreSQL17 phase3 database"]
-async fn postgres_current31_nonempty29_retains_frozen30_then_restarts_without_changes() {
+async fn postgres_source29_tool_history_survives30_and_blocks31_and_current32_atomically() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated phase3 PG17 URL");
     use source29::postgres as pg;
     pg::validate_url(&url).unwrap();
@@ -173,14 +194,35 @@ async fn postgres_current31_nonempty29_retains_frozen30_then_restarts_without_ch
     let mut c = PgConnection::establish(&url).unwrap();
     phase3::current_postgres(&mut c, NOW, phase3::FailurePoint::None).unwrap();
     super::postgres::assert_preserved(&mut c);
-    v24::migrate_postgres(&mut c, NOW, v24::FailurePoint::None).unwrap();
-    v24::validate_postgres(&mut c).unwrap();
+    assert_eq!(
+        pg::rows(
+            &mut c,
+            "SELECT count(*)::text AS value FROM request_record_tool"
+        ),
+        [serde_json::json!(1)]
+    );
     let before = pg::catalog(&mut c);
     let facts = current_postgres_fingerprints(&mut c);
-    drop(StartupDatabaseConnection::establish(&url, Duration::from_secs(5)).unwrap());
+    let error = v24::migrate_postgres(&mut c, NOW, v24::FailurePoint::None).unwrap_err();
+    assert_eq!(error.code, v24::MigrationCode::SourceBoundary);
+    assert!(
+        error
+            .to_string()
+            .contains("requires empty Source30 request_record_tool")
+    );
     assert_eq!(pg::catalog(&mut c), before);
     assert_eq!(current_postgres_fingerprints(&mut c), facts);
-    v24::validate_postgres(&mut c).unwrap();
+    let error = StartupDatabaseConnection::establish(&url, Duration::from_secs(5))
+        .err()
+        .expect("normal Current32 startup must reject historical tools too");
+    assert!(
+        error
+            .to_string()
+            .contains("requires empty Source30 request_record_tool")
+    );
+    assert_eq!(pg::catalog(&mut c), before);
+    assert_eq!(current_postgres_fingerprints(&mut c), facts);
+    phase3::validate_target_postgres(&mut c).unwrap();
     db.runtime().close_and_drain().await;
 }
 

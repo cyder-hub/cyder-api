@@ -184,14 +184,15 @@ pub fn diagnostic_context(
         .find(|c| c.role == cyder_domain::usage::v2::UsageComponentRole::Primary)
         .unwrap();
     let channel = graph.channel.as_ref().unwrap();
-    let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+    // This Source21 diagnostic fixture retains its original Rules6 identity.
+    let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
         provider_id: primary.provider_id,
         provider_version_id: channel.provider_version_id,
         model_id: primary.model_id,
         model_version_id: primary.model_version_id,
         api: execution.actual_api,
         request_contract: execution.request_contract,
-        rules_version: CHANNEL_RULES_VERSION,
+        rules_version: ChannelRulesVersion(6),
     })
     .unwrap();
     let selection = DiagnosticApiSelectionProof::capture(
@@ -205,11 +206,15 @@ pub fn diagnostic_context(
         true,
         true,
         true,
-        FrozenGenerationApiPolicy::capture(
-            primary.provider_id,
-            channel.provider_version_id,
-            execution.actual_api.channel_type,
-            GenerationApiPolicy::initial(execution.actual_api.channel_type),
+        FrozenGenerationApiPolicy::try_from(
+            cyder_domain::request_evidence::FrozenGenerationApiPolicyInput {
+                schema_version: 1,
+                provider_id: primary.provider_id,
+                provider_version_id: channel.provider_version_id,
+                channel_type: execution.actual_api.channel_type,
+                rules_version: ChannelRulesVersion(6),
+                policy: GenerationApiPolicy::initial(execution.actual_api.channel_type),
+            },
         )
         .unwrap(),
     )

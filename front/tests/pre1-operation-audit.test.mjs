@@ -13,7 +13,7 @@ const t = (key, values = {}) => { let text = key.split(".").reduce((node, part) 
 const subject = (role = "admin", id = 1) => ({ user_id: id, username: "user_named_admin", nickname: "", role, is_enabled: true });
 const setup = (role = "admin", id = 1) => { clearAccountSubject(); acceptAccountSubject(subject(role, id)); };
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
-const association = (kind = "PROVIDER", id = "42", overrides = {}) => ({ target: { kind, id }, reference: { kind: "ROOT" }, name: "Current name", available: true, href: `/app/admin/provider/edit/${id}`, ...overrides });
+const association = (kind = "PROVIDER", id = "42", overrides = {}) => ({ target: { kind, id }, reference: { kind: "ROOT" }, name: "Current name", available: true, href: `/app/admin/provider/${id}`, ...overrides });
 const choices = { actors: [{ user_id: "1", username: "Current operator" }], actors_truncated: false, targets: [], targets_truncated: false, kinds: ["PROVIDER_CREATE"], results: ["SUCCESS"] };
 const record = (id = "1") => ({ id: String(id), occurred_at: 100, actor_user_id: "1", actor_username: "Current operator", operation_kind: "PROVIDER_CREATE", result: "SUCCESS", target_kind: "PROVIDER", target_id: "42", target: association(), batch_counts: null, post_commit_failure_count: 0 });
 const detailPage = (id = "1") => ({ record: { ...record(id), detail_json: { schema_version: 1, content: { kind: "APPLIED", changes: { fields: [{ field: "NAME", change: { before: "before", after: "after" } }] } } } }, associations: [] });
@@ -179,9 +179,19 @@ test("resource links require current permission, resolved availability and an ex
   const user = association("USER", "2", { href: "/app/admin/user/2" });
   assert.equal(operationTargetLocation(user, subject("manager", 2)), null);
   assert.equal(operationTargetLocation(user, subject()), "/admin/user/2");
-  assert.equal(operationTargetLocation(association(), subject("manager")), "/admin/provider/edit/42");
+  assert.equal(operationTargetLocation(association(), subject("manager")), "/admin/provider/42");
   for (const identity of [subject("user"), { ...subject(), is_enabled: false }, null]) assert.equal(operationTargetLocation(association(), identity), null);
-  for (const href of ["https://attacker.invalid/", "/app/admin/user/2", "/app/admin/provider/edit/43", "/app/admin/provider/edit/42?secret=x"]) assert.equal(operationTargetLocation(association("PROVIDER", "42", { href }), subject()), null);
+  for (const href of ["https://attacker.invalid/", "/app/admin/user/2", "//attacker.invalid/app/admin/provider/42", "javascript:alert(1)", "/app/admin/provider/43", "/app/admin/provider/42?secret=x", "/app/admin/provider/42#credentials", "/app/admin/provider/edit/42"]) assert.equal(operationTargetLocation(association("PROVIDER", "42", { href }), subject()), null);
+  for (const [kind, anchor] of [["PROVIDER_CREDENTIAL", "credentials"], ["REQUEST_PATCH", "request-patch"]]) {
+    for (const role of ["admin", "manager"]) {
+      assert.equal(operationTargetLocation(association(kind, "42", { href: `/app/admin/provider/7#${anchor}` }), subject(role)), `/admin/provider/7#${anchor}`);
+      for (const href of [`https://evil.invalid/app/admin/provider/7#${anchor}`, `//evil.invalid/app/admin/provider/7#${anchor}`, "javascript:alert(1)", `/app/admin/provider/0#${anchor}`, `/app/admin/provider/01#${anchor}`, `/app/admin/provider/9223372036854775808#${anchor}`, `/app/admin/provider/7?x=1#${anchor}`, `/app/admin/provider/7#${anchor}-evil`, "/app/admin/provider/7#models", "/app/admin/provider/7", "/app/admin/provider/edit/7", `/app/admin/provider/7#${anchor}\n`]) {
+        assert.equal(operationTargetLocation(association(kind, "42", { href }), subject(role)), null, href);
+      }
+      assert.equal(operationTargetLocation(association(kind, "42", { href: `/app/admin/provider/7#${anchor}`, available: false }), subject(role)), null);
+    }
+    assert.equal(operationTargetLocation(association(kind, "42", { href: `/app/admin/provider/7#${anchor}` }), subject("user")), null);
+  }
   assert.equal(operationTargetLocation(association("PROVIDER", "42", { available: false }), subject()), null);
   assert.equal(operationTargetLocation(association("PROVIDER", "42", { reference: { kind: "VERSION", version_kind: { kind: "PROVIDER" }, id: "11" } }), subject()), null);
   assert.equal(operationTargetLocation(association("USER_KEY", "50", { href: "/app/admin/user/7" }), subject("manager")), null);

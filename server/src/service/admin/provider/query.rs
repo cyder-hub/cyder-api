@@ -20,6 +20,7 @@ pub struct ProviderModelAdminDetail {
 }
 
 pub struct ProviderAdminDetail {
+    pub balance_query_available: bool,
     pub provider: ProviderAggregate,
     pub models: Vec<ProviderModelAdminDetail>,
     pub provider_credentials: Vec<ProviderCredentialSummary>,
@@ -104,6 +105,12 @@ impl ProviderAdminService {
             });
         }
         Ok(ProviderAdminDetail {
+            balance_query_available: detail.provider.is_enabled
+                && cyder_domain::provider::balance::AllowanceStrategy::for_channel(
+                    detail.provider.channel_type,
+                )
+                .is_some()
+                && detail.credentials.iter().any(|key| key.is_enabled),
             request_patch_variants: detail
                 .request_patch_variants
                 .into_iter()

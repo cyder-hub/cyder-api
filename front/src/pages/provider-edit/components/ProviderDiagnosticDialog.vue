@@ -114,7 +114,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { planModelDiagnostics } from "@/services/modelDiagnostics";
 import { confirm } from "@/services/uiFeedback";
 import type { ChannelApiDefinition, ChannelApiId, ChannelCredentialForm, ModelDiagnosticPlan } from "@/services/types";
-import type { LocalEditableModelItem, LocalProviderCredentialItem } from "../types";
+import type { ProviderDiagnosticModel, ProviderDiagnosticCredential } from "../composables/providerDiagnosticTargets";
 import DiagnosticResultFacts from "./DiagnosticResultFacts.vue";
 import { availableDiagnosticCases, formatDiagnosticPicos } from "../composables/diagnosticViewModel";
 import { diagnosticPlanItemId, type ModelDiagnosticsController } from "../composables/useModelDiagnostics";
@@ -122,12 +122,12 @@ import { diagnosticPlanItemId, type ModelDiagnosticsController } from "../compos
 const props = defineProps<{
   open: boolean;
   providerId: number;
-  model: LocalEditableModelItem;
+  model: ProviderDiagnosticModel;
   apis: ChannelApiDefinition[];
   disabledApis: ChannelApiId[];
   credentialForm: ChannelCredentialForm;
-  credentials: LocalProviderCredentialItem[];
-  models: LocalEditableModelItem[];
+  credentials: readonly ProviderDiagnosticCredential[];
+  models: readonly ProviderDiagnosticModel[];
   controller: ModelDiagnosticsController;
 }>();
 const emit = defineEmits<{ "update:open": [value: boolean] }>();

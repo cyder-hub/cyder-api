@@ -1,7 +1,12 @@
-import type { ChannelCredentialForm, ProviderCredentialSummary, ModelDiscoveryEntry, ModelDiscoveryResponse, ImportModelResult } from "@/services/types";
+import type { ChannelDefinition, ChannelCredentialForm, ProviderCredentialSummary, ModelDiscoveryEntry, ModelDiscoveryResponse, ImportModelResult } from "@/services/types";
 import { buildEnabledApiKeyOptions } from "./providerCheckViewModel.ts";
 
 export const MAX_DISCOVERY_SELECTION = 100;
+
+export function canReadModelDirectory(definition: Pick<ChannelDefinition, "model_discovery"> | null | undefined, options: { value: string }[], credential: string | null): boolean {
+  return !!definition?.model_discovery.supported && (definition.model_discovery.public_catalog || options.some(option => option.value === credential));
+}
+
 
 export function discoveryCredentialOptions(keys: ProviderCredentialSummary[], form: ChannelCredentialForm) {
   const mapped = keys.map(key => ({ ...key, checkStatus: "unchecked" as const }));

@@ -37,11 +37,12 @@ export function getChannelDefinitions(signal?: AbortSignal): Promise<ChannelDefi
 
 
 export function queryProviderBalances(
+  providerId: number | null = null,
   signal?: AbortSignal,
 ): Promise<ProviderBalanceBatchResult> {
   return request.post(
     "/api/admin/provider/balances/query",
-    {},
+    providerId === null ? {} : { provider_id: providerId },
     signal ? { signal } : undefined,
   );
 }
@@ -74,7 +75,7 @@ export function getProviderDetail(
   return request.get(`/api/admin/provider/${id}/detail`, signal ? { signal } : undefined);
 }
 
-export function readProviderModelDirectory(id: number | string, credentialId: number, signal?: AbortSignal): Promise<ModelDiscoveryResponse> {
+export function readProviderModelDirectory(id: number | string, credentialId: number | null, signal?: AbortSignal): Promise<ModelDiscoveryResponse> {
   return request.post(`/api/admin/provider/${id}/model-discovery`, { credential_id: credentialId }, signal ? { signal } : undefined);
 }
 

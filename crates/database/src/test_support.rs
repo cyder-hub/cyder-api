@@ -9,6 +9,7 @@ pub mod phase2_terminal_read;
 pub mod phase3_preparation;
 pub mod phase3_terminal;
 pub mod phase3_terminal_read;
+pub mod provider_go_command;
 pub mod source28;
 pub mod source29;
 pub mod source30;

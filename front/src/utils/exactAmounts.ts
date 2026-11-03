@@ -57,10 +57,20 @@ export function formatAggregatePicoAmount(amountPicos: string | null | undefined
 }
 
 export function formatAggregateDecimalAmount(value: string | null | undefined, currency?: string | null): string | null {
-  if (value == null || !/^-?\d+(?:\.\d{1,12})?$/.test(value)) return null;
+  if (value == null || !/^-?\d+(?:\.\d{1,28})?$/.test(value)) return null;
   const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
-  const picos = (BigInt(whole!) * PICOS_PER_UNIT + BigInt(fraction.padEnd(12, "0"))) * (value.startsWith("-") ? -1n : 1n);
-  return formatAggregatePicoAmount(String(picos), currency);
+  const thousandths = BigInt(whole!) * 1000n + BigInt(fraction.padEnd(3, "0").slice(0, 3)) + (fraction.length > 3 && fraction[3]! >= "5" ? 1n : 0n);
+  const amount = `${value.startsWith("-") && thousandths > 0n ? "-" : ""}${thousandths / 1000n}.${String(thousandths % 1000n).padStart(3, "0")}`;
+  return currency ? `${currency} ${amount}` : amount;
+}
+
+/** Native point units retain every significant digit, including sub-pico fractions. */
+export function formatExactDecimalAmount(value: string | null | undefined): string | null {
+  if (value == null || !/^-?\d+(?:\.\d{1,28})?$/.test(value)) return null;
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const digits = fraction.replace(/0+$/, "");
+  const integer = BigInt(whole!).toString();
+  return `${value.startsWith("-") && (integer !== "0" || digits) ? "-" : ""}${integer}${digits ? `.${digits}` : ""}`;
 }
 
 export function formatSeconds(milliseconds: string | number | null | undefined, samples: string | number = 1): string | null {

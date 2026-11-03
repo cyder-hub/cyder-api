@@ -1,6 +1,8 @@
 use super::*;
 use cyder_domain::channel::{CompatibleApiRootConfig, KnownApiRootConfig};
 
+mod balance;
+mod detail;
 mod r104_r107;
 mod r105_r109;
 
@@ -86,7 +88,10 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
         );
         assert_eq!(
             definition["model_discovery"]["public_catalog"],
-            definition["channel_type"] == "CLINEPASS"
+            matches!(
+                definition["channel_type"].as_str(),
+                Some("CLINEPASS" | "COMMAND_CODE")
+            )
         );
         assert_eq!(
             definition["config_structure_version"],
@@ -126,7 +131,19 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
             .count(),
         ChannelType::ALL.len() - 1
     );
-    assert_eq!(definitions.len(), 16, "R10.5/R10.9 add xAI and New API");
+    assert_eq!(
+        option_shapes
+            .iter()
+            .filter(|(_, shape)| shape == "OPENCODE_GO_FIXED_SESSION")
+            .map(|(channel, _)| channel.as_str())
+            .collect::<Vec<_>>(),
+        ["OPENCODE_GO"]
+    );
+    assert_eq!(
+        definitions.len(),
+        18,
+        "Go and Command append two channel definitions"
+    );
 }
 
 #[test]
@@ -272,7 +289,11 @@ fn manager_provider_openapi_matches_channel_routes_and_strict_fields() {
             .iter()
             .map(|value| value.as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["NONE", "OPENROUTER_PARAMETER_SUPPORT"]
+        vec![
+            "NONE",
+            "OPENROUTER_PARAMETER_SUPPORT",
+            "OPENCODE_GO_FIXED_SESSION"
+        ]
     );
     assert_eq!(
         document["components"]["schemas"]["ChannelDefinition"]["properties"]["options_shape"]["$ref"]

@@ -7,11 +7,14 @@ use super::{
 };
 use thiserror::Error;
 
+mod v6;
+
 pub const HISTORICAL_CHANNEL_RULES_V1: ChannelRulesVersion = ChannelRulesVersion(1);
 pub const HISTORICAL_CHANNEL_RULES_V2: ChannelRulesVersion = ChannelRulesVersion(2);
 pub const HISTORICAL_CHANNEL_RULES_V3: ChannelRulesVersion = ChannelRulesVersion(3);
 pub const HISTORICAL_CHANNEL_RULES_V4: ChannelRulesVersion = ChannelRulesVersion(4);
 pub const HISTORICAL_CHANNEL_RULES_V5: ChannelRulesVersion = ChannelRulesVersion(5);
+pub const HISTORICAL_CHANNEL_RULES_V6: ChannelRulesVersion = ChannelRulesVersion(6);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelRulesApi {
@@ -74,6 +77,9 @@ pub fn channel_rules_definition(
     channel: ChannelType,
     rules: ChannelRulesVersion,
 ) -> Result<ChannelRulesDefinition, ChannelRulesRegistryError> {
+    if rules == HISTORICAL_CHANNEL_RULES_V6 {
+        return v6::definition(channel);
+    }
     if rules == HISTORICAL_CHANNEL_RULES_V1 {
         use ApiRequestContractId as C;
         use ChannelApiId as I;
@@ -148,7 +154,9 @@ pub fn channel_rules_definition(
             | ChannelType::Openrouter
             | ChannelType::OpencodeZen
             | ChannelType::Xai
-            | ChannelType::NewApi => {
+            | ChannelType::NewApi
+            | ChannelType::OpencodeGo
+            | ChannelType::CommandCode => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -256,7 +264,9 @@ pub fn channel_rules_definition(
             | ChannelType::Openrouter
             | ChannelType::OpencodeZen
             | ChannelType::Xai
-            | ChannelType::NewApi => {
+            | ChannelType::NewApi
+            | ChannelType::OpencodeGo
+            | ChannelType::CommandCode => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -368,7 +378,9 @@ pub fn channel_rules_definition(
             | ChannelType::Openrouter
             | ChannelType::OpencodeZen
             | ChannelType::Xai
-            | ChannelType::NewApi => {
+            | ChannelType::NewApi
+            | ChannelType::OpencodeGo
+            | ChannelType::CommandCode => {
                 return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
             }
         };
@@ -566,7 +578,9 @@ pub fn channel_rules_definition(
                 ChannelType::Openrouter
                 | ChannelType::OpencodeZen
                 | ChannelType::Xai
-                | ChannelType::NewApi => {
+                | ChannelType::NewApi
+                | ChannelType::OpencodeGo
+                | ChannelType::CommandCode => {
                     return Err(ChannelRulesRegistryError::UnsupportedRulesVersion);
                 }
             };

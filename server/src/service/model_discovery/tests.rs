@@ -35,8 +35,8 @@ fn target(channel: ChannelType) -> DirectoryTarget {
 }
 
 #[test]
-fn all_sixteen_channels_have_fixed_paths_auth_and_capability_projection() {
-    assert_eq!(ChannelType::ALL.len(), 16);
+fn all_eighteen_channels_have_fixed_paths_auth_and_capability_projection() {
+    assert_eq!(ChannelType::ALL.len(), 18);
     let credential = ProviderCredential::for_test(7, "directory-secret");
     for channel in ChannelType::ALL {
         let definition = channel.definition();
@@ -46,7 +46,7 @@ fn all_sixteen_channels_have_fixed_paths_auth_and_capability_projection() {
         );
         assert_eq!(
             definition.model_discovery.public_catalog,
-            channel == ChannelType::Clinepass
+            matches!(channel, ChannelType::Clinepass | ChannelType::CommandCode)
         );
         let result = DirectoryTarget::resolve(&config(channel));
         if channel == ChannelType::VertexAi {
@@ -57,6 +57,7 @@ fn all_sixteen_channels_have_fixed_paths_auth_and_capability_projection() {
         assert!(target.use_proxy());
         let suffix = match channel {
             ChannelType::Cliproxyapi | ChannelType::NewApi => "/deploy/v1/models",
+            ChannelType::OpencodeGo => "/deploy/api/v9/v1/models",
             ChannelType::Clinepass => "/deploy/api/v9/ai/cline/recommended-models",
             ChannelType::OpenaiCompatible
             | ChannelType::ResponsesCompatible
@@ -80,7 +81,7 @@ fn all_sixteen_channels_have_fixed_paths_auth_and_capability_projection() {
             .authenticate(&mut headers, Some(&credential))
             .unwrap();
         match channel {
-            ChannelType::Clinepass => {
+            ChannelType::Clinepass | ChannelType::CommandCode => {
                 assert!(target.public_catalog());
                 assert!(headers.is_empty());
                 target.authenticate(&mut headers, None).unwrap();

@@ -44,7 +44,7 @@ const STREAMING_CASES = new Set([
 
 export function availableDiagnosticCases(
   api: ChannelApiDefinition,
-  capabilities: ModelCapability[],
+  capabilities: readonly ModelCapability[],
 ): DiagnosticCaseOption[] {
   return DIAGNOSTIC_CASE_OPTIONS.filter((item) =>
     capabilities.includes(item.capability)
@@ -52,7 +52,7 @@ export function availableDiagnosticCases(
     && (!STREAMING_CASES.has(item.id) || api.supports_streaming));
 }
 
-export function defaultDiagnosticCases(capabilities: ModelCapability[]): string[] {
+export function defaultDiagnosticCases(capabilities: readonly ModelCapability[]): string[] {
   return DIAGNOSTIC_CASE_OPTIONS
     .filter((item) => item.defaultSelected && capabilities.includes(item.capability))
     .map((item) => item.id);

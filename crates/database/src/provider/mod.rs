@@ -17,17 +17,19 @@ use cyder_domain::provider::{
     ProviderSummaryItem, ProviderVersion, ProviderVersionDraft,
 };
 
+mod allowance;
 mod versioned_repository;
+
+pub use allowance::{
+    AllowanceCredentialTarget, AllowanceQueryRepository, AllowanceQueryScope, AllowanceQueryTarget,
+};
 
 pub use credential_repository::{
     NewProviderCredential, ProviderCredentialRepository, ProviderCredentialRepositoryError,
     UpdateProviderCredentialMetadata,
 };
 
-pub use balance::{
-    AvailableProviderBalanceCredential, ProviderBalanceCredentialTarget,
-    ProviderBalanceQueryRepository, ProviderBalanceQueryTarget,
-};
+pub use balance::{AvailableProviderBalanceCredential, ProviderBalanceQueryRepository};
 
 pub use versioned_repository::{
     ProviderVersionedRepository, ProviderVersionedRepositoryError, VersionedWriteOutcome,
@@ -513,9 +515,9 @@ impl ProviderRepository {
                         )
                         .await
                         .map_err(|error| match error {
-                            diesel::result::Error::NotFound => PersistenceError::ParamInvalid(
-                                Some(format!("Provider with id {target_id_value} not found")),
-                            ),
+                            diesel::result::Error::NotFound => PersistenceError::NotFound(Some(
+                                format!("Provider with id {target_id_value} not found"),
+                            )),
                             other => PersistenceError::from(other),
                         })?;
                         ProviderDb::from_db(row).map(|provider| ProviderAggregate { provider })

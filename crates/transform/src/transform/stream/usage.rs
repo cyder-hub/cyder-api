@@ -80,6 +80,10 @@ impl WireUsageStreamReducer {
             reducer.anthropic = AnthropicUsageReducer::opencode_zen_messages();
         } else if profile == WireUsageProfile::NewApiMessagesConversation {
             reducer.anthropic = AnthropicUsageReducer::newapi_messages();
+        } else if profile == WireUsageProfile::OpencodeGoMessagesConversation {
+            reducer.anthropic = AnthropicUsageReducer::opencode_go_messages();
+        } else if profile == WireUsageProfile::CommandCodeMessagesConversation {
+            reducer.anthropic = AnthropicUsageReducer::command_code_messages();
         }
         Ok(reducer)
     }
@@ -94,7 +98,14 @@ impl WireUsageStreamReducer {
                 profile @ (WireUsageProfile::DeepseekChatConversation
                 | WireUsageProfile::DeepseekResponsesConversation
                 | WireUsageProfile::DeepseekMessagesConversation
-                | WireUsageProfile::ClinepassChatConversation),
+                | WireUsageProfile::ClinepassChatConversation
+                | WireUsageProfile::OpencodeGoChatConversation
+                | WireUsageProfile::OpencodeGoResponsesConversation
+                | WireUsageProfile::OpencodeGoMessagesConversation
+                | WireUsageProfile::OpencodeGoGeminiConversation
+                | WireUsageProfile::CommandCodeChatConversation
+                | WireUsageProfile::CommandCodeResponsesConversation
+                | WireUsageProfile::CommandCodeMessagesConversation),
             ) => crate::transform::channel_usage::observe_declared_usage(profile, value, required),
             Some(
                 profile @ (WireUsageProfile::CliproxyapiChatConversation
@@ -161,6 +172,13 @@ impl WireUsageStreamReducer {
                     | WireUsageProfile::DeepseekResponsesConversation
                     | WireUsageProfile::DeepseekMessagesConversation
                     | WireUsageProfile::ClinepassChatConversation
+                    | WireUsageProfile::OpencodeGoChatConversation
+                    | WireUsageProfile::OpencodeGoResponsesConversation
+                    | WireUsageProfile::OpencodeGoMessagesConversation
+                    | WireUsageProfile::OpencodeGoGeminiConversation
+                    | WireUsageProfile::CommandCodeChatConversation
+                    | WireUsageProfile::CommandCodeResponsesConversation
+                    | WireUsageProfile::CommandCodeMessagesConversation
                     | WireUsageProfile::CliproxyapiChatConversation
                     | WireUsageProfile::CliproxyapiResponsesConversation
                     | WireUsageProfile::CliproxyapiMessagesConversation
@@ -192,6 +210,13 @@ impl WireUsageStreamReducer {
                     | WireUsageProfile::DeepseekResponsesConversation
                     | WireUsageProfile::DeepseekMessagesConversation
                     | WireUsageProfile::ClinepassChatConversation
+                    | WireUsageProfile::OpencodeGoChatConversation
+                    | WireUsageProfile::OpencodeGoResponsesConversation
+                    | WireUsageProfile::OpencodeGoMessagesConversation
+                    | WireUsageProfile::OpencodeGoGeminiConversation
+                    | WireUsageProfile::CommandCodeChatConversation
+                    | WireUsageProfile::CommandCodeResponsesConversation
+                    | WireUsageProfile::CommandCodeMessagesConversation
                     | WireUsageProfile::CliproxyapiChatConversation
                     | WireUsageProfile::CliproxyapiResponsesConversation
                     | WireUsageProfile::CliproxyapiGeminiConversation

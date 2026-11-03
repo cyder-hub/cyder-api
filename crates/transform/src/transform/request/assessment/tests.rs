@@ -7,6 +7,8 @@ use serde_json::json;
 mod advanced;
 mod newapi;
 mod xai;
+// Baseline matrix: 27 APIs; Go adds four and Command adds three ordinary-wire APIs.
+const REQUEST_RULE_GENERATION_APIS: usize = 27 + 4 + 3;
 /// Cross-channel request matrices cover only the channels whose request rules
 /// exist in the current transform. This is the single place that admits a
 /// declared R10.4/R10.7 channel, so a channel cannot silently join the matrices
@@ -391,7 +393,7 @@ fn all_generation_apis_assess_each_downstream_without_guessing_channel_identity(
             }
         }
     }
-    assert_eq!(apis, 27);
+    assert_eq!(apis, REQUEST_RULE_GENERATION_APIS);
 }
 
 #[test]
@@ -548,7 +550,7 @@ fn all_generation_apis_preserve_portable_tools_and_refuse_unmapped_critical_cons
             }
         }
     }
-    assert_eq!(cells, 486);
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 18);
 }
 
 #[test]
@@ -717,7 +719,7 @@ fn all_generation_apis_check_strict_schema_constraints_and_business_property_bou
             }
         }
     }
-    assert_eq!(cells, 432);
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 16);
 }
 
 #[test]
@@ -871,7 +873,7 @@ fn all_generation_apis_preserve_bundled_schema_refs_or_refuse_unmapped_reference
             }
         }
     }
-    assert_eq!(cells, 864);
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 32);
 }
 
 #[test]
@@ -1019,7 +1021,7 @@ fn all_generation_apis_preserve_real_tool_media_or_refuse_text_only_history() {
             }
         }
     }
-    assert_eq!(cells, 324);
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 12);
 }
 
 #[test]
@@ -1187,7 +1189,7 @@ fn all_generation_apis_check_schema_dialects_without_reinterpreting_ordinary_voc
             }
         }
     }
-    assert_eq!(cells, 2376);
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 88);
 }
 
 #[test]

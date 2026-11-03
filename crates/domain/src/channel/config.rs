@@ -35,7 +35,7 @@ pub struct DeploymentRootConfig {
     pub generation_api_policy: GenerationApiPolicy,
 }
 
-/// The only channel that currently owns a typed option set. `options` and the
+/// OpenRouter's typed option set. `options` and the
 /// flag inside it are normalized to `true` when absent; an explicit `false` is
 /// preserved; null, a wrong type, an unknown sibling option and this option
 /// carried by a different channel are all refused.
@@ -86,6 +86,63 @@ impl OpenrouterChannelConfig {
             use_proxy: false,
             generation_api_policy: GenerationApiPolicy::initial(ChannelType::Openrouter),
             options: OpenRouterOptions::default(),
+        }
+    }
+}
+
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OpencodeGoOptions {
+    #[serde(default, deserialize_with = "deserialize_fixed_session_id")]
+    pub fixed_session_id: Option<String>,
+}
+
+pub fn validate_opencode_go_fixed_session_id(value: &str) -> Result<(), ChannelConfigError> {
+    if value.is_empty()
+        || value.len() > 256
+        || value.trim() != value
+        || value.chars().any(char::is_control)
+        || http::HeaderValue::from_str(value).is_err()
+    {
+        return Err(ChannelConfigError::InvalidFixedSessionId);
+    }
+    Ok(())
+}
+
+fn deserialize_fixed_session_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let value = Option::<String>::deserialize(deserializer)?;
+    match value {
+        None => Ok(None),
+        Some(value) if value.is_empty() => Ok(None),
+        Some(value) => {
+            validate_opencode_go_fixed_session_id(&value).map_err(D::Error::custom)?;
+            Ok(Some(value))
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode)]
+#[serde(deny_unknown_fields)]
+pub struct OpencodeGoChannelConfig {
+    pub base_url_override: Option<String>,
+    pub use_proxy: bool,
+    pub generation_api_policy: GenerationApiPolicy,
+    #[serde(default)]
+    pub options: OpencodeGoOptions,
+}
+
+impl OpencodeGoChannelConfig {
+    pub fn for_channel() -> Self {
+        Self {
+            base_url_override: None,
+            use_proxy: false,
+            generation_api_policy: GenerationApiPolicy::initial(ChannelType::OpencodeGo),
+            options: OpencodeGoOptions::default(),
         }
     }
 }
@@ -142,6 +199,8 @@ pub enum ChannelConfig {
     OpencodeZen(KnownApiRootConfig),
     Xai(KnownApiRootConfig),
     NewApi(DeploymentRootConfig),
+    OpencodeGo(OpencodeGoChannelConfig),
+    CommandCode(KnownApiRootConfig),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -162,6 +221,10 @@ pub enum ChannelConfigError {
     InvalidDeploymentRoot,
     #[error("Vertex requires valid project and location deployment fields")]
     InvalidVertexDeployment,
+    #[error(
+        "fixed session ID must be a valid 1–256 byte HTTP header value without control characters or surrounding whitespace"
+    )]
+    InvalidFixedSessionId,
     #[error(transparent)]
     InvalidGenerationApiPolicy(#[from] GenerationApiPolicyError),
 }
@@ -172,6 +235,7 @@ pub enum ClearedChannelField {
     BaseUrl,
     Project,
     Location,
+    FixedSessionId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,9 +306,11 @@ impl ChannelConfig {
             | Self::Deepseek(c)
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
+            | Self::CommandCode(c)
             | Self::OpencodeZen(c) => &c.generation_api_policy,
             Self::Xai(c) => &c.generation_api_policy,
             Self::Openrouter(c) => &c.generation_api_policy,
+            Self::OpencodeGo(c) => &c.generation_api_policy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -262,9 +328,11 @@ impl ChannelConfig {
             | Self::Deepseek(c)
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
+            | Self::CommandCode(c)
             | Self::OpencodeZen(c) => c.generation_api_policy = policy,
             Self::Xai(c) => c.generation_api_policy = policy,
             Self::Openrouter(c) => c.generation_api_policy = policy,
+            Self::OpencodeGo(c) => c.generation_api_policy = policy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -295,6 +363,8 @@ impl ChannelConfig {
             Self::OpencodeZen(_) => ChannelType::OpencodeZen,
             Self::Xai(_) => ChannelType::Xai,
             Self::NewApi(_) => ChannelType::NewApi,
+            Self::OpencodeGo(_) => ChannelType::OpencodeGo,
+            Self::CommandCode(_) => ChannelType::CommandCode,
             Self::VertexAi(_) => ChannelType::VertexAi,
             Self::OpenaiCompatible(_) => ChannelType::OpenaiCompatible,
             Self::ResponsesCompatible(_) => ChannelType::ResponsesCompatible,
@@ -311,9 +381,11 @@ impl ChannelConfig {
             | Self::Deepseek(c)
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
+            | Self::CommandCode(c)
             | Self::OpencodeZen(c) => c.use_proxy,
             Self::Xai(c) => c.use_proxy,
             Self::Openrouter(c) => c.use_proxy,
+            Self::OpencodeGo(c) => c.use_proxy,
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -331,9 +403,11 @@ impl ChannelConfig {
             | Self::Deepseek(c)
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
+            | Self::CommandCode(c)
             | Self::OpencodeZen(c) => c.base_url_override.as_deref(),
             Self::Xai(c) => c.base_url_override.as_deref(),
             Self::Openrouter(c) => c.base_url_override.as_deref(),
+            Self::OpencodeGo(c) => c.base_url_override.as_deref(),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -348,6 +422,11 @@ impl ChannelConfig {
             .validate_for(self.channel_type())?;
         if let Self::Openrouter(config) = self {
             config.options.validate(self.channel_type())?;
+        }
+        if let Self::OpencodeGo(config) = self
+            && let Some(value) = &config.options.fixed_session_id
+        {
+            validate_opencode_go_fixed_session_id(value)?;
         }
         self.validate_connection()
     }
@@ -374,7 +453,13 @@ impl ChannelConfig {
     ) -> Result<(), ChannelConfigError> {
         if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION)
             || (structure_version == 1
-                && matches!(channel_type, ChannelType::Xai | ChannelType::NewApi))
+                && matches!(
+                    channel_type,
+                    ChannelType::Xai
+                        | ChannelType::NewApi
+                        | ChannelType::OpencodeGo
+                        | ChannelType::CommandCode
+                ))
         {
             return Err(ChannelConfigError::UnsupportedVersion);
         }
@@ -399,7 +484,13 @@ impl ChannelConfig {
     ) -> Result<Self, ChannelConfigError> {
         if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION)
             || (structure_version == 1
-                && matches!(channel_type, ChannelType::Xai | ChannelType::NewApi))
+                && matches!(
+                    channel_type,
+                    ChannelType::Xai
+                        | ChannelType::NewApi
+                        | ChannelType::OpencodeGo
+                        | ChannelType::CommandCode
+                ))
         {
             return Err(ChannelConfigError::UnsupportedVersion);
         }
@@ -481,6 +572,8 @@ impl ChannelConfig {
             }
             ChannelType::Xai => Self::Xai(parse(json)?),
             ChannelType::NewApi => Self::NewApi(parse(json)?),
+            ChannelType::OpencodeGo => Self::OpencodeGo(parse(json)?),
+            ChannelType::CommandCode => Self::CommandCode(parse(json)?),
             ChannelType::VertexAi => Self::VertexAi(if structure_version == 1 {
                 let c: VertexV1 = parse(json)?;
                 VertexChannelConfig {
@@ -510,9 +603,11 @@ impl ChannelConfig {
             | Self::Deepseek(c)
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
+            | Self::CommandCode(c)
             | Self::OpencodeZen(c) => serde_json::to_string(c),
             Self::Xai(c) => serde_json::to_string(c),
             Self::Openrouter(c) => serde_json::to_string(c),
+            Self::OpencodeGo(c) => serde_json::to_string(c),
             Self::OpenaiCompatible(c)
             | Self::ResponsesCompatible(c)
             | Self::AnthropicCompatible(c)
@@ -569,6 +664,9 @@ impl ChannelConfig {
             });
         }
         let mut cleared_fields = Vec::new();
+        if matches!(self, Self::OpencodeGo(config) if config.options.fixed_session_id.is_some()) {
+            cleared_fields.push(ClearedChannelField::FixedSessionId);
+        }
         let use_proxy = self.use_proxy();
         let crosses_deployment_root = matches!(self, Self::Cliproxyapi(_) | Self::NewApi(_))
             != matches!(target, ChannelType::Cliproxyapi | ChannelType::NewApi);
@@ -624,6 +722,13 @@ impl ChannelConfig {
                 ChannelType::Openrouter => Self::Openrouter(openrouter()),
                 ChannelType::OpencodeZen => Self::OpencodeZen(known()),
                 ChannelType::Xai => Self::Xai(known()),
+                ChannelType::CommandCode => Self::CommandCode(known()),
+                ChannelType::OpencodeGo => Self::OpencodeGo(OpencodeGoChannelConfig {
+                    base_url_override: root.clone(),
+                    use_proxy,
+                    generation_api_policy: generation_policy_switch.policy.clone(),
+                    options: OpencodeGoOptions::default(),
+                }),
                 ChannelType::Cliproxyapi | ChannelType::NewApi => {
                     let deployment = root
                         .clone()
@@ -686,6 +791,9 @@ impl ChannelConfig {
         }
         proposed.replace_generation_api_policy(generation_policy_switch.policy.clone());
         let mut cleared_fields = Vec::new();
+        if matches!(self, Self::OpencodeGo(config) if config.options.fixed_session_id.is_some()) {
+            cleared_fields.push(ClearedChannelField::FixedSessionId);
+        }
         let crosses_deployment_root = matches!(self, Self::Cliproxyapi(_) | Self::NewApi(_))
             != matches!(proposed, Self::Cliproxyapi(_) | Self::NewApi(_));
         if self.explicit_base_url().is_some()

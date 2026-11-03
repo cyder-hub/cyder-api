@@ -67,6 +67,7 @@ impl From<ProviderModelAdminDetail> for ProviderModelDetailResponse {
 
 #[derive(Serialize)]
 struct ProviderDetailResponse {
+    balance_query_available: bool,
     provider: ProviderAggregate,
     models: Vec<ProviderModelDetailResponse>,
     provider_credentials: Vec<ProviderCredentialSummary>,
@@ -76,6 +77,7 @@ struct ProviderDetailResponse {
 impl From<ProviderAdminDetail> for ProviderDetailResponse {
     fn from(detail: ProviderAdminDetail) -> Self {
         Self {
+            balance_query_available: detail.balance_query_available,
             provider: detail.provider,
             models: detail.models.into_iter().map(Into::into).collect(),
             provider_credentials: detail.provider_credentials,

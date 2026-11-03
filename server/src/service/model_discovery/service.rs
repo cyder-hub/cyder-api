@@ -91,7 +91,7 @@ fn context_error(error: ProviderAdminError) -> DiscoveryError {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ModelDiscoveryRequest {
-    pub credential_id: i64,
+    pub credential_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -107,7 +107,7 @@ pub(crate) struct ModelDiscoveryEntry {
 pub(crate) struct ModelDiscoveryResponse {
     pub provider_id: i64,
     pub provider_revision: i64,
-    pub credential_id: i64,
+    pub credential_id: Option<i64>,
     pub channel_type: ChannelType,
     pub public_catalog: bool,
     pub completeness: DirectoryCompleteness,
@@ -258,7 +258,7 @@ pub(crate) async fn discover(
     provider_id: i64,
     request: ModelDiscoveryRequest,
 ) -> Result<ModelDiscoveryResponse, DiscoveryError> {
-    if request.credential_id <= 0 {
+    if request.credential_id.is_some_and(|id| id <= 0) {
         return Err(DiscoveryError::InvalidCredential);
     }
     let _permit = state
@@ -270,30 +270,37 @@ pub(crate) async fn discover(
         .await
         .map_err(|_| DiscoveryError::Unavailable)?
         .map_err(context_error)?;
-    let summary = timeout_at(
-        deadline,
-        state
-            .admin()
-            .provider
-            .get_provider_credential(provider_id, request.credential_id),
-    )
-    .await
-    .map_err(|_| DiscoveryError::Unavailable)?
-    .map_err(context_error)?;
-    if !summary.is_enabled
-        || summary.credential_form != provider.channel_type.definition().credential_form
-    {
-        return Err(DiscoveryError::InvalidCredential);
-    }
     let public_catalog = provider
         .channel_type
         .definition()
         .model_discovery
         .public_catalog;
+    let summary = if let Some(credential_id) = request.credential_id {
+        let summary = timeout_at(
+            deadline,
+            state
+                .admin()
+                .provider
+                .get_provider_credential(provider_id, credential_id),
+        )
+        .await
+        .map_err(|_| DiscoveryError::Unavailable)?
+        .map_err(context_error)?;
+        if !summary.is_enabled
+            || summary.credential_form != provider.channel_type.definition().credential_form
+        {
+            return Err(DiscoveryError::InvalidCredential);
+        }
+        Some(summary)
+    } else if public_catalog {
+        None
+    } else {
+        return Err(DiscoveryError::InvalidCredential);
+    };
     let mut result = ModelDiscoveryResponse {
         provider_id,
         provider_revision: provider.revision,
-        credential_id: summary.id,
+        credential_id: summary.as_ref().map(|summary| summary.id),
         channel_type: provider.channel_type,
         public_catalog,
         completeness: DirectoryCompleteness::Incomplete,
@@ -323,11 +330,11 @@ pub(crate) async fn discover(
     .await
     .map_err(|_| DiscoveryError::Unavailable)?
     .map_err(|_| DiscoveryError::Unavailable)?;
-    // Public recommendations still require a saved eligible selection context,
-    // but must never materialize encrypted secret bytes.
+    // A public catalog needs only the saved Provider context and never decrypts a Key.
     let credential = if target.public_catalog() {
         None
     } else {
+        let summary = summary.as_ref().ok_or(DiscoveryError::InvalidCredential)?;
         let secret = timeout_at(
             deadline,
             state

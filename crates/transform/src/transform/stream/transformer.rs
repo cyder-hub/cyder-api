@@ -1438,6 +1438,8 @@ impl StreamTransformer {
                     crate::wire_usage::WireUsageProfile::CliproxyapiResponsesConversation
                         | crate::wire_usage::WireUsageProfile::XaiResponsesConversation
                         | crate::wire_usage::WireUsageProfile::NewApiResponsesConversation
+                        | crate::wire_usage::WireUsageProfile::OpencodeGoResponsesConversation
+                        | crate::wire_usage::WireUsageProfile::CommandCodeResponsesConversation
                 )
             ) && let Some(terminal) = responses_image_event(&event.data)
             {

@@ -555,6 +555,72 @@ async fn association_contract(db: TestDatabase) {
                 .is_none()
         );
     }
+    // Current destinations are a read projection; saved audit JSON never changes.
+    cyder_database::request_patch::RequestPatchVariantRepository::create_with_id(
+        &db.runtime(),
+        700,
+        &cyder_domain::request_patch::RequestPatchVariantInput {
+            provider_id: 1,
+            request_contract: cyder_domain::channel::ApiRequestContractId::ChatCompletions,
+            model_id: Some(10),
+            suffix: Some("audit-fixed".into()),
+            enabled: false,
+            expose_in_models: false,
+            rules: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let mut saved_links = Vec::new();
+    for (record_id, kind, target, href) in [
+        (
+            3040,
+            OperationKind::ProviderUpdate,
+            1,
+            "/app/admin/provider/1",
+        ),
+        (
+            3041,
+            OperationKind::ProviderCredentialUpdate,
+            3,
+            "/app/admin/provider/1#credentials",
+        ),
+        (
+            3042,
+            OperationKind::RequestPatchReplace,
+            700,
+            "/app/admin/provider/1#request-patch",
+        ),
+    ] {
+        let record = ctx(record_id, kind, Some(target))
+            .finish(SingleOutcome::Failed(FailureReason::Conflict))
+            .unwrap()
+            .unwrap();
+        let saved = record.input().detail_json.clone();
+        Records::insert(&db, record).await.unwrap();
+        for role in [UserRole::Admin, UserRole::Manager] {
+            let detail = Read::detail(&db, scope(role), id(record_id))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(detail.record.header.target.available);
+            assert_eq!(detail.record.header.target.href.as_deref(), Some(href));
+            assert_eq!(detail.record.detail_json, saved);
+        }
+        saved_links.push((record_id, saved));
+    }
+    db.execute_batch("UPDATE provider_credential SET deleted_at=3,is_enabled=FALSE,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL,revision=revision+1,updated_at=3 WHERE id=3; UPDATE request_patch_variant SET deleted_at=3,revision=revision+1,updated_at=3 WHERE id=700; UPDATE provider SET deleted_at=3,revision=revision+1,updated_at=3 WHERE id=1").await.unwrap();
+    for (record_id, saved) in saved_links {
+        for role in [UserRole::Admin, UserRole::Manager] {
+            let detail = Read::detail(&db, scope(role), id(record_id))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!detail.record.header.target.available);
+            assert!(detail.record.header.target.href.is_none());
+            assert_eq!(detail.record.detail_json, saved);
+        }
+    }
     db.runtime().close_and_drain().await;
 }
 async fn invalid_format_contract(db: TestDatabase) {

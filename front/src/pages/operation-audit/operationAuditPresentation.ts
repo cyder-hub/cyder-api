@@ -81,11 +81,12 @@ export function operationTargetLocation(value: OperationAssociation, subject: Ac
   if (!value.available || !value.href || !["ROOT", "RELATED"].includes(value.reference.kind) || !mayPerformUserOperation(subject, "OPERATION_AUDIT_READ") || !mayPerformUserOperation(subject, targetPermission[value.target.kind])) return null;
   const id = value.target.id; if (id !== null && !isAuditEntityId(id)) return null;
   const own = (path: string) => id !== null && value.href === `/app/admin/${path}`;
-  const owner = (path: string) => { const match = value.href!.match(new RegExp(`^/app/admin/${path}/([1-9][0-9]*)$`)); return match !== null && isAuditEntityId(match[1]); };
+  const owner = (path: string, anchor = "") => { const match = value.href!.match(new RegExp(`^/app/admin/${path}/([1-9][0-9]*)${anchor}$`)); return match !== null && match[0] === value.href && isAuditEntityId(match[1]); };
   let valid = false;
   switch (value.target.kind) {
-    case "PROVIDER": valid = own(`provider/edit/${id}`); break;
-    case "PROVIDER_CREDENTIAL": case "REQUEST_PATCH": valid = owner("provider/edit"); break;
+    case "PROVIDER": valid = own(`provider/${id}`); break;
+    case "PROVIDER_CREDENTIAL": valid = owner("provider", "#credentials"); break;
+    case "REQUEST_PATCH": valid = owner("provider", "#request-patch"); break;
     case "PHYSICAL_MODEL": valid = own(`model/edit/${id}`); break;
     case "LOGICAL_MODEL": valid = own(`logical-model?edit=${id}`); break;
     case "RATE_CARD": valid = own(`rate-card/edit/${id}`); break;

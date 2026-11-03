@@ -8,50 +8,58 @@ import type { ApiRequestContractId } from "./requestPatch";
 
 export type ProviderBalanceQueryStatus = "SUCCESS" | "PARTIAL" | "FAILED";
 export type ProviderBalanceQueryErrorCode =
-  | "CREDENTIAL_UNAVAILABLE"
-  | "PROXY_NOT_CONFIGURED"
-  | "AUTH_FAILED"
-  | "TIMEOUT"
-  | "CONNECT_ERROR"
-  | "UPSTREAM_HTTP_ERROR"
-  | "RESPONSE_TOO_LARGE"
-  | "UNSUPPORTED_ENCODING"
-  | "INVALID_JSON"
-  | "INVALID_RESPONSE"
-  | "UPSTREAM_BUSINESS_ERROR"
-  | "CANCELLED"
-  | "INTERNAL_ERROR"
-  | "SUM_OVERFLOW";
-
+  | "CREDENTIAL_UNAVAILABLE" | "PROXY_NOT_CONFIGURED" | "AUTH_FAILED"
+  | "QUERY_PERMISSION_DENIED" | "RATE_LIMITED" | "CONTEXT_CHANGED"
+  | "PROVIDER_DISABLED" | "NO_ENABLED_CREDENTIALS" | "UNSUPPORTED_CHANNEL"
+  | "TIMEOUT" | "CONNECT_ERROR" | "UPSTREAM_HTTP_ERROR" | "RESPONSE_TOO_LARGE"
+  | "UNSUPPORTED_ENCODING" | "INVALID_JSON" | "INVALID_RESPONSE"
+  | "UPSTREAM_BUSINESS_ERROR" | "CANCELLED" | "INTERNAL_ERROR" | "SUM_OVERFLOW";
 export interface ProviderBalanceQueryError {
   code: ProviderBalanceQueryErrorCode;
   message: string;
   http_status: number | null;
 }
-
+export type AllowanceScope = "ACCOUNT" | "KEY" | "SUBSCRIPTION";
+export type AllowanceState = "AVAILABLE" | "UNLIMITED" | "NOT_SUBSCRIBED" | "UNKNOWN" | "FAILED";
+interface AllowanceMetricBase {
+  metric_id: string;
+  scope: AllowanceScope;
+  state: AllowanceState;
+  error: ProviderBalanceQueryError | null;
+}
+export type AllowanceMetric = AllowanceMetricBase & (
+  | { kind: "MONEY"; data: { currency: string; remaining: string; categories: Array<{category_id: string; amount: string}> } | null }
+  | { kind: "POINTS"; data: { unit_code: "CLINE_CREDITS" | "NEW_API_QUOTA" | "COMMAND_CREDITS"; pool_code: string; remaining: string } | null }
+  | { kind: "WINDOW"; data: { window_code: string; remaining_percent: string; resets_at: number | null; reset_state: "KNOWN" | "NOT_PROVIDED" | "INVALID"; upstream_limited: boolean | null } | null }
+);
+export interface AllowanceDisplayGroup {
+  group_id: string;
+  credential_ids: number[];
+  aggregation: "SINGLE" | "DEDUPLICATED" | "SUMMED";
+  metric: AllowanceMetric;
+}
 export interface ProviderBalanceKeyResult {
   credential_id: number;
   description: string | null;
   key_mask: string;
-  balance: string | null;
   attempted_at: number;
   completed_at: number;
   duration_ms: number;
+  status: ProviderBalanceQueryStatus;
+  metrics: AllowanceMetric[];
   error: ProviderBalanceQueryError | null;
 }
-
 export interface ProviderBalanceItemResult {
   provider_id: number;
   provider_revision: number;
-  currency: string;
   status: ProviderBalanceQueryStatus;
-  balance: string | null;
   success_count: number;
+  partial_count: number;
   failure_count: number;
   keys: ProviderBalanceKeyResult[];
+  groups: AllowanceDisplayGroup[];
   error: ProviderBalanceQueryError | null;
 }
-
 export interface ProviderBalanceBatchResult {
   started_at: number;
   completed_at: number;
@@ -74,11 +82,14 @@ export type ChannelType =
   | "OPENROUTER"
   | "OPENCODE_ZEN"
   | "XAI"
-  | "NEW_API";
+  | "NEW_API"
+  | "OPENCODE_GO"
+  | "COMMAND_CODE";
 
 export type ChannelOptionsShape =
   | "NONE"
-  | "OPENROUTER_PARAMETER_SUPPORT";
+  | "OPENROUTER_PARAMETER_SUPPORT"
+  | "OPENCODE_GO_FIXED_SESSION";
 
 export type ChannelConfigShape =
   | "KNOWN_API_ROOT"
@@ -172,6 +183,10 @@ export interface VertexChannelConfig {
   use_proxy: boolean;
 }
 
+export interface OpencodeGoChannelConfig extends KnownApiRootConfig {
+  options?: { fixed_session_id: string | null };
+}
+
 export type ChannelConfig =
   | { channel_type: "DEEPSEEK"; config: KnownApiRootConfig }
   | { channel_type: "CLINEPASS"; config: KnownApiRootConfig }
@@ -181,6 +196,8 @@ export type ChannelConfig =
   | { channel_type: "OPENROUTER"; config: OpenRouterChannelConfig }
   | { channel_type: "CLIPROXYAPI"; config: DeploymentRootConfig }
   | { channel_type: "NEW_API"; config: DeploymentRootConfig }
+  | { channel_type: "OPENCODE_GO"; config: OpencodeGoChannelConfig }
+  | { channel_type: "COMMAND_CODE"; config: KnownApiRootConfig }
   | { channel_type: "OPENAI"; config: KnownApiRootConfig }
   | { channel_type: "ANTHROPIC"; config: KnownApiRootConfig }
   | { channel_type: "GEMINI"; config: KnownApiRootConfig }
@@ -234,6 +251,7 @@ export interface ProviderCredentialReveal extends ProviderCredentialSummary {
 export type ProviderModelDetail = ModelDetailResponse;
 
 export interface ProviderListItem {
+  balance_query_available: boolean;
   provider: ProviderBase;
   models: ProviderModelDetail[];
   provider_credentials: ProviderCredentialSummary[];
@@ -253,7 +271,7 @@ export interface ModelDiscoveryEntry {
 export interface ModelDiscoveryResponse {
   provider_id: number;
   provider_revision: number;
-  credential_id: number;
+  credential_id: number | null;
   channel_type: ChannelType;
   public_catalog: boolean;
   completeness: "COMPLETE" | "INCOMPLETE";
@@ -318,7 +336,7 @@ export interface ChannelSwitchPreview {
   current_channel_type: ChannelType;
   target_channel_type: ChannelType;
   proposed_config: ChannelConfig;
-  cleared_fields: Array<"BASE_URL" | "PROJECT" | "LOCATION">;
+  cleared_fields: Array<"BASE_URL" | "PROJECT" | "LOCATION" | "FIXED_SESSION_ID">;
   expected_credential_form: ChannelCredentialForm;
   incompatible_credential_ids: number[];
   models: ChannelSwitchModelImpact[];

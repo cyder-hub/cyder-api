@@ -39,6 +39,7 @@ defineProps<{
 }>();
 
 defineEmits<{
+  view: [provider: ProviderSummaryItem];
   edit: [provider: ProviderSummaryItem];
   records: [provider: ProviderSummaryItem];
   balanceDetails: [provider: ProviderSummaryItem];
@@ -64,7 +65,7 @@ const { t } = useAppI18n();
       </TableHeader>
       <TableBody>
         <TableRow v-for="provider in providers" :key="provider.id">
-          <TableCell class="font-medium">{{ provider.name }}</TableCell>
+          <TableCell class="font-medium"><Button variant="link" class="h-auto max-w-full whitespace-normal break-words p-0 text-left" @click="$emit('view', provider)">{{ provider.name }}</Button></TableCell>
           <TableCell class="font-mono text-xs text-muted-foreground">
             {{ provider.provider_key }}
           </TableCell>
@@ -96,6 +97,7 @@ const { t } = useAppI18n();
           </TableCell>
           <TableCell>
             <div class="flex items-center justify-end gap-1">
+              <Button variant="ghost" size="sm" @click="$emit('view', provider)">{{ t("common.view") }}</Button>
               <Button variant="ghost" size="sm" @click="$emit('records', provider)">
                 {{ t("providerPage.viewRecords") }}
               </Button>

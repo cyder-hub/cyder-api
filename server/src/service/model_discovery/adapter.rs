@@ -88,11 +88,12 @@ impl DirectoryTarget {
                 None,
                 &["ai", "cline", "recommended-models"],
             ),
-            C::Cliproxyapi | C::NewApi => (
+            C::Cliproxyapi | C::NewApi | C::OpencodeGo => (
                 DirectoryFormat::Openai,
                 Some(ChannelApiAuth::BearerApiKey),
                 &["v1", "models"],
             ),
+            C::CommandCode => (DirectoryFormat::Openai, None, &["models"]),
             C::Openai
             | C::OpenaiCompatible
             | C::ResponsesCompatible

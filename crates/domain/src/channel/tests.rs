@@ -1,9 +1,45 @@
 use super::*;
+
+#[test]
+fn go_fixed_session_switch_preview_clears_only_on_leaving_the_type() {
+    let mut go = OpencodeGoChannelConfig::for_channel();
+    go.options.fixed_session_id = Some("fixed-a".into());
+    let current = ChannelConfig::OpencodeGo(go);
+    assert!(
+        current
+            .plan_type_switch(ChannelType::OpencodeGo, None)
+            .unwrap()
+            .cleared_fields
+            .is_empty()
+    );
+    let switched = current
+        .plan_type_switch(ChannelType::CommandCode, None)
+        .unwrap();
+    assert_eq!(
+        switched.cleared_fields,
+        vec![ClearedChannelField::FixedSessionId]
+    );
+    assert_eq!(
+        current
+            .plan_type_switch_to(switched.config.clone())
+            .unwrap()
+            .cleared_fields,
+        vec![ClearedChannelField::FixedSessionId]
+    );
+    let back = switched
+        .config
+        .plan_type_switch(ChannelType::OpencodeGo, None)
+        .unwrap();
+    let ChannelConfig::OpencodeGo(back) = back.config else {
+        panic!("Go config")
+    };
+    assert_eq!(back.options.fixed_session_id, None);
+}
 use crate::enums::{RequestOperation, UpstreamProtocol};
 
 #[test]
 fn model_directory_capability_is_code_owned_and_separate_from_generation() {
-    assert_eq!(ChannelType::ALL.len(), 16);
+    assert_eq!(ChannelType::ALL.len(), 18);
     for channel in ChannelType::ALL {
         let definition = channel.definition();
         assert_eq!(
@@ -12,7 +48,7 @@ fn model_directory_capability_is_code_owned_and_separate_from_generation() {
         );
         assert_eq!(
             definition.model_discovery.public_catalog,
-            channel == ChannelType::Clinepass
+            matches!(channel, ChannelType::Clinepass | ChannelType::CommandCode)
         );
         assert!(!definition.apis.is_empty());
     }
@@ -171,7 +207,9 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
             "\"OPENROUTER\"",
             "\"OPENCODE_ZEN\"",
             "\"XAI\"",
-            "\"NEW_API\""
+            "\"NEW_API\"",
+            "\"OPENCODE_GO\"",
+            "\"COMMAND_CODE\""
         ]
     );
     let expected = [
@@ -191,8 +229,10 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
         ChannelApiId::ChatCompletions,
         ChannelApiId::Responses,
         ChannelApiId::ChatCompletions,
+        ChannelApiId::ChatCompletions,
+        ChannelApiId::ChatCompletions,
     ];
-    assert_eq!(ChannelType::ALL.len(), 16);
+    assert_eq!(ChannelType::ALL.len(), 18);
     assert_eq!(expected.len(), ChannelType::ALL.len());
     for (channel, default) in ChannelType::ALL.into_iter().zip(expected) {
         let definition = channel.definition();
@@ -1500,6 +1540,8 @@ fn r104_r107_new_channels_declare_exact_apis_auth_endpoints_and_priorities() {
     for channel in C::ALL {
         let expected = if channel == C::Openrouter {
             ChannelOptionsShape::OpenrouterParameterSupport
+        } else if channel == C::OpencodeGo {
+            ChannelOptionsShape::OpencodeGoFixedSession
         } else {
             ChannelOptionsShape::None
         };
@@ -1780,6 +1822,10 @@ fn default_config_json(channel: ChannelType) -> String {
         ChannelType::Siliconflow => ChannelConfig::Siliconflow(known()),
         ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
         ChannelType::Xai => ChannelConfig::Xai(known()),
+        ChannelType::CommandCode => ChannelConfig::CommandCode(known()),
+        ChannelType::OpencodeGo => {
+            ChannelConfig::OpencodeGo(OpencodeGoChannelConfig::for_channel())
+        }
         ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
             base_url: "https://gateway.example/new-api".to_string(),
             use_proxy: false,
@@ -1977,7 +2023,7 @@ fn r105_r109_channels_have_exact_operation_stream_and_patch_contracts() {
     use ChannelType as C;
     use RequestOperation as O;
     let xai = C::Xai.definition();
-    assert_eq!(xai.rules_version, ChannelRulesVersion(6));
+    assert_eq!(xai.rules_version, ChannelRulesVersion(7));
     assert_eq!(xai.default_base_url, Some("https://api.x.ai/v1"));
     assert_eq!(xai.config_shape, ChannelConfigShape::KnownApiRoot);
     assert_eq!(xai.options_shape, ChannelOptionsShape::None);

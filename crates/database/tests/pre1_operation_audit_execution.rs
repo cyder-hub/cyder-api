@@ -123,7 +123,7 @@ async fn recovery_contract(db: &TestDatabase) {
     assert!(!money_before.is_empty());
     for _ in 0..2 {
         start(db).unwrap();
-        assert_eq!(previous::markers(db).len(), 31);
+        assert_eq!(previous::markers(db).len(), 32);
         assert_eq!(previous::rows(db, logs_sql), logs_before);
         assert_eq!(previous::rows(db, source_sql), source_before);
         assert_eq!(previous::rows(db, money_sql), money_before);

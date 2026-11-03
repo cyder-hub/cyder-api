@@ -181,10 +181,10 @@ fn sigint_after_structured_startup_stops_accept_and_exits_zero() {
 }
 
 #[test]
-fn current30_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
+fn current32_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
     let root = tempfile::tempdir().unwrap();
     let port = reserve_port();
-    let paths = prepare_process_paths(root.path(), "current30-probes");
+    let paths = prepare_process_paths(root.path(), "current32-probes");
     write_process_config(
         &paths.config,
         process_config(port, &paths.database, &paths.artifact_root, 0, 1, 30),
@@ -237,7 +237,7 @@ fn current30_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
     )
     .get_result::<Row>(&mut c)
     .unwrap();
-    assert_eq!(marker.value, "[31,\"20261030120000\"]");
+    assert_eq!(marker.value, "[32,\"20261102120000\"]");
     let tables=diesel::sql_query("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'").get_result::<Row>(&mut c).unwrap();
     assert_eq!(tables.value, "43");
 }

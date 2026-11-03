@@ -185,6 +185,8 @@ fn project_usage(
         | WireUsageProfile::CliproxyapiChatConversation
         | WireUsageProfile::SiliconflowChatConversation
         | WireUsageProfile::OpencodeZenChatConversation
+        | WireUsageProfile::OpencodeGoChatConversation
+        | WireUsageProfile::CommandCodeChatConversation
         | WireUsageProfile::XaiChatConversation => UsageProducerProfileV2::OpenAiConversation,
         WireUsageProfile::ResponsesConversation
         | WireUsageProfile::DeepseekResponsesConversation
@@ -192,7 +194,9 @@ fn project_usage(
         | WireUsageProfile::OpenrouterResponsesConversation
         | WireUsageProfile::OpencodeZenResponsesConversation
         | WireUsageProfile::XaiResponsesConversation
-        | WireUsageProfile::NewApiResponsesConversation => {
+        | WireUsageProfile::NewApiResponsesConversation
+        | WireUsageProfile::OpencodeGoResponsesConversation
+        | WireUsageProfile::CommandCodeResponsesConversation => {
             UsageProducerProfileV2::ResponsesConversation
         }
         WireUsageProfile::AnthropicConversation
@@ -201,13 +205,18 @@ fn project_usage(
         | WireUsageProfile::SiliconflowMessagesConversation
         | WireUsageProfile::OpenrouterMessagesConversation
         | WireUsageProfile::OpencodeZenMessagesConversation
-        | WireUsageProfile::NewApiMessagesConversation => {
+        | WireUsageProfile::NewApiMessagesConversation
+        | WireUsageProfile::OpencodeGoMessagesConversation
+        | WireUsageProfile::CommandCodeMessagesConversation => {
             UsageProducerProfileV2::AnthropicConversation
         }
         WireUsageProfile::GeminiConversation
         | WireUsageProfile::CliproxyapiGeminiConversation
         | WireUsageProfile::OpencodeZenGeminiConversation
-        | WireUsageProfile::NewApiGeminiConversation => UsageProducerProfileV2::GeminiConversation,
+        | WireUsageProfile::NewApiGeminiConversation
+        | WireUsageProfile::OpencodeGoGeminiConversation => {
+            UsageProducerProfileV2::GeminiConversation
+        }
         WireUsageProfile::OpenAiImages
         | WireUsageProfile::SiliconflowImages
         | WireUsageProfile::XaiImages

@@ -35,7 +35,7 @@ test("every registered management destination has a fixed permission; unknown ro
   const source = await readFile(new URL("../src/router/index.ts", import.meta.url), "utf8");
   const section = source.slice(source.indexOf('path: "/admin"'), source.indexOf('path: "/login"'));
   const names = new Set([...section.matchAll(/name: RouteName\.(\w+)/g)].map((m) => RouteName[m[1]]));
-  assert.equal(names.size, 25);
+  assert.equal(names.size, 26);
   assert.deepEqual([...names].sort(), Object.keys(managementPageOperations).sort());
   for (const name of names) {
     assert.equal(mayEnterManagementRoute(subject("admin"), true, name), true);

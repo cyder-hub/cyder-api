@@ -171,7 +171,10 @@ async fn sqlite_nonempty_29_to30_preserves_every_unapproved_fact_and_json_byte()
 
 #[tokio::test]
 async fn sqlite_empty_source_reaches30_while_current31_and_frozen29_stay_independent() {
-    let current = TestDatabase::new_sqlite_default("current31-independent.sqlite").await;
+    let current = cyder_database::test_support::provider_go_command::source31_sqlite(
+        "current31-independent.sqlite",
+    )
+    .await;
     cyder_database::test_support::v24_migration::validate_sqlite(&mut connect(&current)).unwrap();
     current.runtime().close_and_drain().await;
     let db = source29::empty_sqlite("phase3-empty.sqlite").await;

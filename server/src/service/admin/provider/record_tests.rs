@@ -362,7 +362,8 @@ async fn explicit_provider_reveal_records_only_verified_actor_target_and_release
     );
     let rows = records(&url);
     assert_eq!(rows[1]["result"], "FAILED");
-    assert_eq!(rows[1]["detail"]["content"]["reason"], "BUSINESS_REJECTED");
+    // Missing Provider now carries the same typed NotFound used by detail HTTP 404.
+    assert_eq!(rows[1]["detail"]["content"]["reason"], "NOT_FOUND");
     assert!(
         service
             .reveal_provider_credential_audited(&permitted, provider.id, key.id + 1)

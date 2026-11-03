@@ -11,6 +11,7 @@ import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
 import { Button } from "@/components/ui/button";
 import ProviderCards from "./components/ProviderCards.vue";
+import { allowanceAvailabilityKey, supportsAllowanceQuery } from "./composables/providerAllowancePresentation";
 import ProviderBalanceDetails from "./components/ProviderBalanceDetails.vue";
 import ProviderTable from "./components/ProviderTable.vue";
 import { useProviderList } from "./composables/useProviderList";
@@ -45,6 +46,10 @@ const {
   loadData,
 } = useProviderList();
 
+const openProviderDetail = (provider: ProviderSummaryItem) => {
+  void router.push({ name: RouteName.ProviderDetail, params: { id: provider.id } });
+};
+
 const openProviderEdit = (provider: ProviderSummaryItem) => {
   void router.push({ name: RouteName.ProviderEdit, params: { id: provider.id } });
 };
@@ -67,6 +72,7 @@ const formattedBalanceCompletedAt = computed(() =>
 );
 
 const openBalanceDetails = (provider: ProviderSummaryItem) => {
+  if (!supportsAllowanceQuery(provider)) return;
   balanceDetailsProviderId.value = provider.id;
   balanceDetailsOpen.value = true;
 };
@@ -86,6 +92,7 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
   deletingProviderId.value = provider.id;
   try {
     await deleteProvider(provider.id);
+    balanceStore.invalidateProvider(provider.id);
     await loadData();
     toastController.success(t("providerPage.deleteSuccess", { name: provider.name }));
   } catch (error) {
@@ -175,6 +182,7 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
         :balances="balances"
         :balance-loading="balanceLoading"
         :deleting-provider-id="deletingProviderId"
+        @view="openProviderDetail"
         @edit="openProviderEdit"
         @records="openProviderRecords"
         @balance-details="openBalanceDetails"
@@ -192,6 +200,7 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
         :balances="balances"
         :balance-loading="balanceLoading"
         :deleting-provider-id="deletingProviderId"
+        @view="openProviderDetail"
         @edit="openProviderEdit"
         @records="openProviderRecords"
         @balance-details="openBalanceDetails"
@@ -203,6 +212,8 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
       <ProviderBalanceDetails
         v-model:open="balanceDetailsOpen"
         :provider-name="selectedBalanceProvider?.name ?? ''"
+        :provider-id="balanceDetailsProviderId"
+        :availability-key="selectedBalanceProvider ? allowanceAvailabilityKey(selectedBalanceProvider) : undefined"
         :item="selectedBalanceItem"
       />
     </template>

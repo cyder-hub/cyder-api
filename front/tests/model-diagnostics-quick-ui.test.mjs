@@ -55,7 +55,7 @@ test("model library keeps quick and advanced diagnostics on the list page", asyn
 
 test("quick and bulk diagnostics use preview then prepare with page-scoped selections", async () => {
   const [page, runner, dialog] = await Promise.all([
-    source("src/pages/provider-edit/ProviderEditPage.vue"),
+    source("src/pages/provider-edit/composables/useProviderDiagnostics.ts"),
     source("src/pages/provider-edit/composables/useModelDiagnostics.ts"),
     source("src/pages/provider-edit/components/ProviderQuickDiagnosticDialog.vue"),
   ]);
@@ -86,7 +86,7 @@ test("quick and bulk diagnostics use preview then prepare with page-scoped selec
 
 test("bulk completion emits one summary and formal diagnostics do not reuse the legacy check route", async () => {
   const [page, service] = await Promise.all([
-    source("src/pages/provider-edit/ProviderEditPage.vue"),
+    source("src/pages/provider-edit/composables/useProviderDiagnostics.ts"),
     source("src/services/modelDiagnostics.ts"),
   ]);
   assert.equal((page.match(/batchSummary/g) ?? []).length, 1);
@@ -119,4 +119,21 @@ test("hosted-tool rows use the selected tool target and newer groups supersede o
   assert.equal(bindings.current("quick-old:item"), undefined);
   assert.equal(bindings.current("bulk:item"), undefined);
   assert.equal(bindings.current("quick-new:item")?.credential, "new");
+});
+
+test("the edit page uses the shared saved-target orchestrator and retains its dialogs",async()=>{
+ const page=await source("src/pages/provider-edit/ProviderEditPage.vue");
+ assert.match(page,/useProviderDiagnostics\(editingData/);
+ assert.match(page,/<ProviderQuickDiagnosticDialog/);assert.match(page,/<ProviderDiagnosticDialog/);
+ assert.doesNotMatch(page,/new DiagnosticRunner|prepareAndStart\(|planModelDiagnostics\(/);
+ const targets=await source("src/pages/provider-edit/composables/providerDiagnosticTargets.ts");assert.doesNotMatch(targets,/EditingProviderData|v-model|api_key:/);
+});
+
+test("detail diagnostics share the orchestrator and full saved targets rather than the 50-row slice",async()=>{
+ const detail=await source("src/pages/provider-detail/ProviderDetailPage.vue");
+ assert.match(detail,/useProviderDiagnostics\(targets, \{ onSettled: balances.markStale \}/);
+ for(const action of ['openModelQuick','openCredentialQuick','openAllModels','openAllCredentials','openAdvanced'])assert.match(detail,new RegExp(action));
+ assert.match(detail,/:models="detail.models"/);assert.match(detail,/:credentials="detail.provider_credentials"/);
+ assert.match(detail,/<ProviderDiagnosticDialog/);assert.match(detail,/<ProviderQuickDiagnosticDialog/);
+ assert.doesNotMatch(detail,/new DiagnosticRunner|prepareAndStart\(|planModelDiagnostics\(|queryBalances.*onSettled/);
 });

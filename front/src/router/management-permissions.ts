@@ -37,6 +37,7 @@ export const managementPageOperations: Readonly<Partial<Record<RouteName, UserOp
   [RouteName.Provider]: "PROVIDER_MANAGEMENT",
   [RouteName.ProviderNew]: "PROVIDER_MANAGEMENT",
   [RouteName.ProviderEdit]: "PROVIDER_MANAGEMENT",
+  [RouteName.ProviderDetail]: "PROVIDER_MANAGEMENT",
   [RouteName.Model]: "MODEL_MANAGEMENT",
   [RouteName.ModelEdit]: "MODEL_MANAGEMENT",
   [RouteName.LogicalModel]: "MODEL_MANAGEMENT",

@@ -1,5 +1,5 @@
-schema_version: 14
-release: R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, periodic pricing, database phase 3, and V24 facts
+schema_version: 15
+release: R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, periodic pricing, database phase 3, and V24 facts, OpenCode Go, and Command Code
 
 product_boundary:
   administrator_model: single_administrator_gateway
@@ -10,7 +10,7 @@ product_boundary:
   settlement_schema: wallet_settlement_status + credit_transaction
   artifact_schema: request_artifact
   old_business_schema: rejected
-  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel, r105r109-xai-conversation, r105r109-newapi-conversation, r105r109-provider-switch, r105r109-upgrade-auth, r105r109-diagnostics, r105r109-browser-channel, periodic-pricing-shared-route, phase2-v22-format, phase2-v22-rating, phase2-v5-pricing, phase2-browser-current, phase3-v23-format, phase3-v23-terminal, phase3-browser-current, v24-format, v24-rating, v24-migration]
+  evidence: [r102-workspace-gate, r102-postgres-schema, r102-postgres-metered-image, r102-postgres-migration, r102-minio-object-store, r102-minio-artifact, r102-browser-tables, r102-browser-management, r10608-router-matrix, r10608-postgres-router, r10608-redis-catalog, r10608-migration-auth, r104r107-provider-lifecycle, r104r107-openrouter-policy, r104r107-zen-entry, r104r107-migration-auth, r104r107-migration-router, r104r107-portable-boundary, r104r107-browser-channel, r105r109-xai-conversation, r105r109-newapi-conversation, r105r109-provider-switch, r105r109-upgrade-auth, r105r109-diagnostics, r105r109-browser-channel, periodic-pricing-shared-route, phase2-v22-format, phase2-v22-rating, phase2-v5-pricing, phase2-browser-current, phase3-v23-format, phase3-v23-terminal, phase3-browser-current, v24-format, v24-rating, v24-migration, go-command-router, go-command-session, go-command-errors, go-command-billing, go-command-content, go-command-migration, go-command-diagnostics, go-command-directory]
 
 downstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
 upstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -107,6 +107,18 @@ channels:
       - { api_id: embeddings, operations: [EMBEDDING], upstream_protocol: OPENAI, supports_streaming: false, default_conversation: false }
       - { api_id: rerank, operations: [RERANK], upstream_protocol: OPENAI, supports_streaming: false, default_conversation: false }
 
+  - channel_type: OPENCODE_GO
+    apis:
+      - { api_id: chat_completions, operations: [CONVERSATION], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: true }
+      - { api_id: responses, operations: [CONVERSATION], upstream_protocol: RESPONSES, supports_streaming: true, default_conversation: false }
+      - { api_id: messages, operations: [CONVERSATION], upstream_protocol: ANTHROPIC, supports_streaming: true, default_conversation: false }
+      - { api_id: generate_content, operations: [CONVERSATION], upstream_protocol: GEMINI, supports_streaming: true, default_conversation: false }
+  - channel_type: COMMAND_CODE
+    apis:
+      - { api_id: chat_completions, operations: [CONVERSATION], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: true }
+      - { api_id: responses, operations: [CONVERSATION], upstream_protocol: RESPONSES, supports_streaming: true, default_conversation: false }
+      - { api_id: messages, operations: [CONVERSATION], upstream_protocol: ANTHROPIC, supports_streaming: true, default_conversation: false }
+
 routes:
   - entry: OPENAI
     public_prefix: /ai/openai
@@ -163,22 +175,22 @@ routes:
       - { path: "/models/{id}", method: GET, operation: LOCAL_MODEL_DETAIL, policy: GEMINI }
 
 generation_cells:
-  - { downstream: OPENAI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: OPENAI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: OPENAI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: OPENAI, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: RESPONSES, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: RESPONSES, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: RESPONSES, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: RESPONSES, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: ANTHROPIC, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: ANTHROPIC, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: ANTHROPIC, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: ANTHROPIC, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: GEMINI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: GEMINI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: GEMINI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
-  - { downstream: GEMINI, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix] }
+  - { downstream: OPENAI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: OPENAI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: OPENAI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: OPENAI, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: RESPONSES, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: RESPONSES, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: RESPONSES, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: RESPONSES, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: ANTHROPIC, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: ANTHROPIC, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: ANTHROPIC, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: ANTHROPIC, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: GEMINI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: GEMINI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: GEMINI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
+  - { downstream: GEMINI, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [r102-transform-quality-gate, r102-core-contracts, r10608-router-matrix, go-command-router] }
 
 image_generation:
   public_routes: [/ai/openai/images/generations, /ai/openai/v1/images/generations, /ai/images/generations, /ai/v1/images/generations, /ai/openai/images/edits, /ai/openai/v1/images/edits, /ai/images/edits, /ai/v1/images/edits]
@@ -201,7 +213,9 @@ image_generation:
     - { channel_type: OPENCODE_ZEN, independent_images: rejected, conversation_image_output: not_inferred, streaming: not_applicable, evidence: [r104r107-zen-image-refusal, r104r107-usage-ownership] }
     - { channel_type: XAI, independent_images: xai_json_generation_and_edit, conversation_image_output: responses_image_tool_local_binding, streaming: conversation_events_only, evidence: [r105r109-xai-images, r105r109-xai-tool] }
     - { channel_type: NEW_API, independent_images: native_generation_and_edit, conversation_image_output: chat_gemini_native_and_responses_image_tool, streaming: images_and_conversation_events, evidence: [r105r109-newapi-images, r105r109-newapi-conversation-images] }
-  evidence: [r102-native-generation, r102-native-edit, r102-native-aliases, r102-logical-image-acl, r102-independent-image-reject, r102-gemini-bridge, r102-gemini-stream-reject, r102-vertex-bridge, r102-gemini-compatible-bridge, r10608-cli-images, r10608-cli-conversation-images, r10608-siliconflow-images, r104r107-openrouter-images, r104r107-openrouter-image-formats, r104r107-image-stream, r104r107-buffered-json-stream, r104r107-conversation-images, r104r107-usage-ownership, r104r107-zen-image-refusal, r105r109-xai-images, r105r109-xai-tool, r105r109-newapi-images, r105r109-newapi-conversation-images, r102-image-boundaries, r102-image-capacity, r102-artifact-degraded, r102-minio-object-store, r102-minio-artifact]
+    - { channel_type: OPENCODE_GO, independent_images: rejected, conversation_image_output: not_inferred, streaming: not_applicable, evidence: [go-command-operations] }
+    - { channel_type: COMMAND_CODE, independent_images: rejected, conversation_image_output: not_inferred, streaming: not_applicable, evidence: [go-command-operations] }
+  evidence: [r102-native-generation, r102-native-edit, r102-native-aliases, r102-logical-image-acl, r102-independent-image-reject, r102-gemini-bridge, r102-gemini-stream-reject, r102-vertex-bridge, r102-gemini-compatible-bridge, r10608-cli-images, r10608-cli-conversation-images, r10608-siliconflow-images, r104r107-openrouter-images, r104r107-openrouter-image-formats, r104r107-image-stream, r104r107-buffered-json-stream, r104r107-conversation-images, r104r107-usage-ownership, r104r107-zen-image-refusal, r105r109-xai-images, r105r109-xai-tool, r105r109-newapi-images, r105r109-newapi-conversation-images, r102-image-boundaries, r102-image-capacity, r102-artifact-degraded, r102-minio-object-store, r102-minio-artifact, go-command-operations]
 
 utilities:
   - name: models
@@ -235,9 +249,18 @@ usage:
   storage: request_record_data.billing_json + request_record_tool.billing_json
   semantic_dimensions: [component_identity, quantity_key, quantity_value, accounting_role, image_result, issue]
   unknown_policy: explicit_unknown_never_zero_fill
-  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat, r105r109-billing, periodic-pricing-v18-domain, phase2-v22-format, phase2-v22-rating, phase2-v5-pricing, phase3-v23-format, phase3-v23-terminal, v24-format, v24-rating]
+  evidence: [r102-usage-v2-domain, r102-rating-v4-domain, r102-evidence-v17-domain, r102-postgres-metered-image, r102-postgres-migration, r10608-billing, r104r107-billing, r104r107-usage-ownership, r104r107-platform-cost, r104r107-svg-flat, r105r109-billing, periodic-pricing-v18-domain, phase2-v22-format, phase2-v22-rating, phase2-v5-pricing, phase3-v23-format, phase3-v23-terminal, v24-format, v24-rating, go-command-billing]
 
 evidence:
+  - { id: go-command-router, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_all_56_text_cells_pin_the_actual_entry_and_keep_native_v24_usage", summary: "Seven selected entries × four downstream protocols × two modes dispatch once with native V24 identity and exact usage." }
+  - { id: go-command-session, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_fixed_session_overrides_patch_set_remove_and_duplicates_only_for_configured_go", summary: "Configured Go overrides client and Patch headers across Keys; unconfigured Go, Zen and Command retain ordinary behavior." }
+  - { id: go-command-errors, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_http_and_200_error_envelopes_keep_one_dispatch_and_failed_v24", summary: "All seven entries preserve HTTP and application failures without another dispatch." }
+  - { id: go-command-billing, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_usage_is_rated_once_and_remote_money_metadata_never_debits_the_wallet", summary: "Seven entries in both modes persist ordinary usage and exactly one local wallet debit; remote cost, credits and allowance fields are metadata." }
+  - { id: go-command-content, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_native_tools_reasoning_and_image_input_keep_existing_wire_semantics", summary: "Native tools, reasoning and image inputs reuse the existing wire semantics; no new conversion family." }
+  - { id: go-command-migration, kind: test, reference: "provider_go_command_migration::sqlite_m02_m06_native31_full_preservation_constraints_and_rollback", summary: "The exact 32-step boundary retains all native V24 business values and rolls back four fault stages." }
+  - { id: go-command-diagnostics, kind: test, reference: "proxy::model_diagnostics::execution::tests::go_command_formal_diagnostics_share_the_fixed_session_and_native_v24_materializer", summary: "Formal diagnostics use the same generation materializer, fixed Go session, seven entries and V24 persistence." }
+  - { id: go-command-directory, kind: test, reference: "service::model_discovery::service::tests::go_command_saved_directory_uses_exact_auth_without_fixed_session_or_endpoint_metadata", summary: "Go directory uses Bearer; Command uses anonymous GET; fixed sessions and supplier endpoint metadata are absent." }
+  - { id: go-command-operations, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_undeclared_images_and_utilities_remain_zero_dispatch_refusals", summary: "Independent images and unregistered utilities remain zero-dispatch refusals for both channels." }
   - { id: v24-format, kind: test, reference: "request_evidence::v24::tests::exact_ordinary_layout_keeps_root_entities_and_owner_only_columns", summary: "Pins native V24 root/data/tool30/28/26, retained entity IDs, flags and owner-only ordinary amounts." }
   - { id: v24-rating, kind: test, reference: "cost::rating::v24::tests::zero_wallet_does_not_include_positive_usd_and_same_currency_tiny_debit_survives_zero_usd", summary: "Checks independent saved P/W/U: zero wallet excludes positive U, and positive W with zero U remains a real debit." }
   - { id: v24-migration, kind: test, reference: "request_evidence_v24_migration::postgres17_current31_fresh_source30_equivalence_and_outer_chain_rollback", summary: "Actual PostgreSQL17 Current31 catalog, no-tool Source30 conversion, restart and outer-chain rollback; frozen steps27-30 remain unchanged." }

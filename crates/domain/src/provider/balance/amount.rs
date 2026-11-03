@@ -1,6 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use rust_decimal::Decimal;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -178,6 +179,18 @@ impl ProviderBalanceAmount {
 impl fmt::Display for ProviderBalanceAmount {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.normalized_string())
+    }
+}
+
+impl Serialize for ProviderBalanceAmount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.normalized_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for ProviderBalanceAmount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::parse_exact(&String::deserialize(deserializer)?).map_err(de::Error::custom)
     }
 }
 

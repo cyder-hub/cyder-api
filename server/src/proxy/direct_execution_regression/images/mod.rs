@@ -70,6 +70,7 @@ use crate::{
 };
 
 mod accounting;
+mod go_command;
 mod logical_access;
 mod model_import;
 #[path = "../periodic_pricing.rs"]
@@ -453,6 +454,42 @@ impl ImageRouterFixture {
         (response, request_id)
     }
 
+    pub(in crate::proxy) async fn update_channel_config(
+        &self,
+        mutate: impl FnOnce(&mut ChannelConfig),
+    ) -> i64 {
+        use crate::service::admin::provider::ProviderUpdateInput;
+        let provider = self
+            .app_state()
+            .admin()
+            .provider
+            .get_provider(self.provider_id())
+            .await
+            .unwrap();
+        let mut config = provider.channel_config.clone();
+        mutate(&mut config);
+        let updated = self
+            .app_state()
+            .admin()
+            .provider
+            .update_provider(
+                provider.id,
+                ProviderUpdateInput {
+                    expected_revision: provider.revision,
+                    name: provider.name.clone(),
+                    is_enabled: provider.is_enabled,
+                    credential_selection_mode: provider.credential_selection_mode.clone(),
+                    channel_type: provider.channel_type,
+                    channel_config: config,
+                },
+            )
+            .await
+            .unwrap();
+        self.app_state().catalog().clear_cache().await;
+        self.app_state().catalog().reload().await;
+        updated.current_version_id
+    }
+
     pub(in crate::proxy) fn app_state(&self) -> &Arc<AppState> {
         &self.app_state
     }
@@ -766,6 +803,8 @@ impl ImageRouterFixture {
                 ChannelConfig::Siliconflow(config) => config.generation_api_policy = policy,
                 ChannelConfig::Openrouter(config) => config.generation_api_policy = policy,
                 ChannelConfig::OpencodeZen(config) => config.generation_api_policy = policy,
+                ChannelConfig::OpencodeGo(config) => config.generation_api_policy = policy,
+                ChannelConfig::CommandCode(config) => config.generation_api_policy = policy,
                 ChannelConfig::Xai(config) => config.generation_api_policy = policy,
                 ChannelConfig::NewApi(config) => config.generation_api_policy = policy,
                 ChannelConfig::OpenaiCompatible(config)
@@ -1660,6 +1699,17 @@ pub(in crate::proxy) fn channel_config(channel: ChannelType, base_url: &str) -> 
         ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
             generation_api_policy: GenerationApiPolicy::initial(channel),
             base_url: base_url.to_owned(),
+            use_proxy: false,
+        }),
+        ChannelType::OpencodeGo => {
+            ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
+                base_url_override: Some(base_url.to_owned()),
+                ..cyder_domain::channel::OpencodeGoChannelConfig::for_channel()
+            })
+        }
+        ChannelType::CommandCode => ChannelConfig::CommandCode(KnownApiRootConfig {
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+            base_url_override: Some(format!("{base_url}/provider/v1")),
             use_proxy: false,
         }),
     }

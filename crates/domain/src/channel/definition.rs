@@ -36,6 +36,8 @@ pub enum ChannelType {
     OpencodeZen,
     Xai,
     NewApi,
+    OpencodeGo,
+    CommandCode,
 }
 
 impl ChannelType {
@@ -57,6 +59,8 @@ impl ChannelType {
             Self::OpencodeZen => "OPENCODE_ZEN",
             Self::Xai => "XAI",
             Self::NewApi => "NEW_API",
+            Self::OpencodeGo => "OPENCODE_GO",
+            Self::CommandCode => "COMMAND_CODE",
         }
     }
 }
@@ -168,7 +172,7 @@ pub struct ChannelRulesVersion(pub u32);
 
 /// R10.5/R10.9 add two direct channels. Historical V1--V5 evidence is
 /// interpreted by its own frozen registry and never by these live defaults.
-pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(6);
+pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(7);
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
@@ -278,6 +282,10 @@ pub enum ChannelEndpoint {
     NewApiImagesEdits,
     NewApiEmbeddings,
     NewApiRerank,
+    OpencodeGoChatCompletions,
+    OpencodeGoResponses,
+    OpencodeGoMessages,
+    OpencodeGoGeminiGenerateContent,
 }
 
 /// Response, streaming and usage projection recipes reuse the existing codecs;
@@ -305,6 +313,7 @@ pub enum ChannelResponseAdapter {
 pub enum ChannelOptionsShape {
     None,
     OpenrouterParameterSupport,
+    OpencodeGoFixedSession,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -618,11 +627,12 @@ impl ChannelType {
     pub const fn options_shape(self) -> ChannelOptionsShape {
         match self {
             Self::Openrouter => ChannelOptionsShape::OpenrouterParameterSupport,
+            Self::OpencodeGo => ChannelOptionsShape::OpencodeGoFixedSession,
             _ => ChannelOptionsShape::None,
         }
     }
 
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Openai,
         Self::Anthropic,
         Self::Gemini,
@@ -639,6 +649,8 @@ impl ChannelType {
         Self::OpencodeZen,
         Self::Xai,
         Self::NewApi,
+        Self::OpencodeGo,
+        Self::CommandCode,
     ];
 
     pub const fn definition(self) -> ChannelDefinition {
@@ -1098,6 +1110,84 @@ impl ChannelType {
                     ]
                 },
             ),
+            Self::OpencodeGo => (
+                Some("https://opencode.ai/inference/go"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::OpencodeGoChatCompletions,
+                            P::OpenaiCompatible,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::OpencodeGoResponses,
+                            P::ResponsesCompatible,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::BearerApiKey,
+                            E::OpencodeGoMessages,
+                            P::AnthropicCompatible,
+                        ),
+                        api_with_options(
+                            I::GenerateContent,
+                            C::GeminiGenerateContent,
+                            &[RequestOperation::Conversation],
+                            true,
+                            false,
+                            A::BearerApiKey,
+                            E::OpencodeGoGeminiGenerateContent,
+                            P::GeminiCompatible,
+                        ),
+                    ]
+                },
+            ),
+            Self::CommandCode => (
+                Some("https://api.commandcode.ai/provider/v1"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::ChatCompletions,
+                            P::OpenaiCompatible,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::Responses,
+                            P::ResponsesCompatible,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::BearerApiKey,
+                            E::Messages,
+                            P::AnthropicCompatible,
+                        ),
+                    ]
+                },
+            ),
             Self::Anthropic => (
                 Some("https://api.anthropic.com/v1"),
                 true,
@@ -1301,7 +1391,7 @@ impl ChannelType {
             allows_base_url_override,
             model_discovery: ModelDiscoveryCapability {
                 supported: !matches!(self, ChannelType::VertexAi),
-                public_catalog: matches!(self, ChannelType::Clinepass),
+                public_catalog: matches!(self, ChannelType::Clinepass | ChannelType::CommandCode),
             },
             apis,
             generation_api_priority: self.generation_api_priority(),

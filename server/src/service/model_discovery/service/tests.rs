@@ -134,7 +134,7 @@ pub(crate) async fn fixture(
     channel: ChannelType,
     root: &str,
 ) -> (TestDatabase, Arc<AppState>, i64, i64) {
-    let db = TestDatabase::new_sqlite_phase1_for_test(name, 1_700_000_000_000).await;
+    let db = TestDatabase::new_sqlite_default(name).await;
     let state = create_test_app_state(db.clone()).await;
     let known = KnownApiRootConfig {
         base_url_override: Some(root.to_owned()),
@@ -146,6 +146,17 @@ pub(crate) async fn fixture(
         ChannelType::Anthropic => ChannelConfig::Anthropic(known),
         ChannelType::Gemini => ChannelConfig::Gemini(known),
         ChannelType::Clinepass => ChannelConfig::Clinepass(known),
+        ChannelType::CommandCode => ChannelConfig::CommandCode(known),
+        ChannelType::OpencodeGo => {
+            ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
+                base_url_override: known.base_url_override,
+                use_proxy: known.use_proxy,
+                generation_api_policy: known.generation_api_policy,
+                options: cyder_domain::channel::OpencodeGoOptions {
+                    fixed_session_id: Some("generation-only-session".into()),
+                },
+            })
+        }
         _ => panic!("fixture channel must be explicitly supported"),
     };
     let provider_id = state.database().id_generator().generate_id();
@@ -179,6 +190,112 @@ pub(crate) async fn fixture(
         .await
         .unwrap();
     (db, state, provider.id, credential.id)
+}
+
+#[tokio::test]
+async fn go_command_public_directory_without_credential_and_authenticated_directory_requires_one() {
+    for channel in [ChannelType::CommandCode, ChannelType::OpencodeGo] {
+        let mock = mock(vec![MockPage::json(
+            json!({"data":[{"id":"opaque/public-id","supported_endpoints":["messages"]}]}),
+        )])
+        .await;
+        let (db, state, provider, credential) =
+            fixture("go-command-no-directory-key.sqlite", channel, &mock.root).await;
+        state
+            .admin()
+            .provider
+            .delete_provider_credential(provider, credential, 1)
+            .await
+            .unwrap();
+        let result = discover(
+            &state,
+            provider,
+            ModelDiscoveryRequest {
+                credential_id: None,
+            },
+        )
+        .await;
+        if channel == ChannelType::CommandCode {
+            let result = result.unwrap();
+            assert_eq!(result.credential_id, None);
+            assert!(result.public_catalog);
+            assert_eq!(result.models[0].id, "opaque/public-id");
+            assert!(
+                !serde_json::to_string(&result)
+                    .unwrap()
+                    .contains("supported_endpoints")
+            );
+            let requests = mock.context.requests.lock().unwrap();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].0, "/deployment/v1/models");
+            assert!(!requests[0].1.contains_key("authorization"));
+            assert!(!requests[0].1.contains_key("x-opencode-session"));
+        } else {
+            assert!(matches!(result, Err(DiscoveryError::InvalidCredential)));
+            assert!(mock.context.requests.lock().unwrap().is_empty());
+        }
+        assert!(
+            discover(
+                &state,
+                provider,
+                ModelDiscoveryRequest {
+                    credential_id: Some(credential)
+                }
+            )
+            .await
+            .is_err()
+        );
+        state.evidence_writer().close_and_drain().await;
+        db.runtime().close_and_drain().await;
+    }
+}
+
+#[tokio::test]
+async fn go_command_saved_directory_uses_exact_auth_without_fixed_session_or_endpoint_metadata() {
+    for channel in [ChannelType::OpencodeGo, ChannelType::CommandCode] {
+        let mock=mock(vec![MockPage::json(json!({"data":[{"id":"opaque/model-name","supported_endpoints":["messages"],"cost":999,"credits":123}]}))]).await;
+        let (db, state, provider, credential) =
+            fixture("go-command-directory.db", channel, &mock.root).await;
+        let result = discover(
+            &state,
+            provider,
+            ModelDiscoveryRequest {
+                credential_id: Some(credential),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.completeness, DirectoryCompleteness::Complete);
+        assert_eq!(result.models.len(), 1);
+        assert_eq!(result.models[0].id, "opaque/model-name");
+        assert_eq!(result.public_catalog, channel == ChannelType::CommandCode);
+        assert!(
+            !serde_json::to_string(&result)
+                .unwrap()
+                .contains("supported_endpoints")
+        );
+        let requests = mock.context.requests.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].0,
+            if channel == ChannelType::OpencodeGo {
+                "/deployment/v1/v1/models"
+            } else {
+                "/deployment/v1/models"
+            }
+        );
+        assert_eq!(
+            requests[0]
+                .1
+                .get("authorization")
+                .map(|v| v.to_str().unwrap()),
+            (channel == ChannelType::OpencodeGo).then_some("Bearer synthetic-directory-secret")
+        );
+        assert!(!requests[0].1.contains_key("x-opencode-session"));
+        assert!(!requests[0].1.contains_key("x-api-key"));
+        assert!(!requests[0].1.contains_key("x-goog-api-key"));
+        db.runtime().close_and_drain().await;
+    }
 }
 
 // Discovery reads saved configuration; full management creation/profile publication is tested separately.
@@ -414,7 +531,7 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
         &state,
         provider,
         ModelDiscoveryRequest {
-            credential_id: credential,
+            credential_id: Some(credential),
         },
     )
     .await
@@ -671,7 +788,7 @@ async fn cancellation_releases_provider_and_global_permits_and_closes_inflight_i
             &task_state,
             provider,
             ModelDiscoveryRequest {
-                credential_id: credential,
+                credential_id: Some(credential),
             },
         )
         .await
@@ -722,7 +839,8 @@ async fn cancellation_releases_provider_and_global_permits_and_closes_inflight_i
 }
 
 #[tokio::test]
-async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_sends_secret() {
+async fn public_cline_directory_validates_supplied_saved_selection_without_decrypting_or_sending_secret()
+ {
     let mock = mock(vec![MockPage::json(
         json!({"clinePass":[{"id":"cline-pass/org/one"}],"free":[{"id":"wrong"}]}),
     )])
@@ -738,7 +856,7 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
         &state,
         provider,
         ModelDiscoveryRequest {
-            credential_id: credential,
+            credential_id: Some(credential),
         },
     )
     .await
@@ -781,7 +899,7 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
             &state,
             other.id,
             ModelDiscoveryRequest {
-                credential_id: credential
+                credential_id: Some(credential)
             }
         )
         .await,
@@ -806,7 +924,7 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
             &state,
             provider,
             ModelDiscoveryRequest {
-                credential_id: credential
+                credential_id: Some(credential)
             }
         )
         .await,
@@ -817,7 +935,7 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
             &state,
             provider,
             ModelDiscoveryRequest {
-                credential_id: credential + 1
+                credential_id: Some(credential + 1)
             }
         )
         .await,
@@ -871,7 +989,7 @@ async fn public_cline_directory_requires_saved_selection_but_never_decrypts_or_s
             &state,
             provider,
             ModelDiscoveryRequest {
-                credential_id: credential
+                credential_id: Some(credential)
             }
         )
         .await,
@@ -898,7 +1016,7 @@ async fn provider_revision_changes_during_http_make_the_result_incomplete() {
             &captured,
             provider,
             ModelDiscoveryRequest {
-                credential_id: credential,
+                credential_id: Some(credential),
             },
         )
         .await
@@ -967,7 +1085,7 @@ async fn saved_service_timeout_returns_incomplete_instead_of_losing_read_context
             &local,
             provider,
             ModelDiscoveryRequest {
-                credential_id: credential,
+                credential_id: Some(credential),
             },
         ),
     )
@@ -976,7 +1094,7 @@ async fn saved_service_timeout_returns_incomplete_instead_of_losing_read_context
     .unwrap();
     assert_eq!(result.completeness, DirectoryCompleteness::Incomplete);
     assert_eq!(result.reason, Some(DirectoryFailure::Timeout));
-    assert_eq!(result.credential_id, credential);
+    assert_eq!(result.credential_id, Some(credential));
     assert_eq!(mock.context.calls.load(Ordering::SeqCst), 1);
     assert!(
         local
@@ -1007,7 +1125,7 @@ async fn response_projection_has_its_own_budget_and_never_calls_truncated_succes
         &state,
         provider,
         ModelDiscoveryRequest {
-            credential_id: credential,
+            credential_id: Some(credential),
         },
     )
     .await

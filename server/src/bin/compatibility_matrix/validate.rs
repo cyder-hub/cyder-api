@@ -74,6 +74,15 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "v24-format".into(),
             "v24-rating".into(),
             "v24-migration".into(),
+            "go-command-router".into(),
+            "go-command-session".into(),
+            "go-command-errors".into(),
+            "go-command-billing".into(),
+            "go-command-content".into(),
+            "go-command-migration".into(),
+            "go-command-diagnostics".into(),
+            "go-command-directory".into(),
+
         ],
     };
     (boundary == &expected)
@@ -221,6 +230,7 @@ fn validate_generation_cells(cells: &[GenerationCell]) -> Result<(), String> {
                     "r102-transform-quality-gate".to_string(),
                     "r102-core-contracts".to_string(),
                     "r10608-router-matrix".to_string(),
+                    "go-command-router".to_string(),
                 ]
         {
             return Err("generation cells must be unique, verified, and use current evidence".into());
@@ -301,6 +311,8 @@ fn expected_image_channels() -> Vec<ImageChannelContract> {
         cell(C::OpencodeZen, "rejected", "not_inferred", "not_applicable", &["r104r107-zen-image-refusal", "r104r107-usage-ownership"]),
         cell(C::Xai, "xai_json_generation_and_edit", "responses_image_tool_local_binding", "conversation_events_only", &["r105r109-xai-images", "r105r109-xai-tool"]),
         cell(C::NewApi, "native_generation_and_edit", "chat_gemini_native_and_responses_image_tool", "images_and_conversation_events", &["r105r109-newapi-images", "r105r109-newapi-conversation-images"]),
+        cell(C::OpencodeGo, "rejected", "not_inferred", "not_applicable", &["go-command-operations"]),
+        cell(C::CommandCode, "rejected", "not_inferred", "not_applicable", &["go-command-operations"]),
     ]
 }
 
@@ -366,6 +378,7 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
                 "phase3-v23-terminal".to_string(),
                 "v24-format".to_string(),
                 "v24-rating".to_string(),
+                "go-command-billing".to_string(),
             ]
     {
         return Err("usage contract must pin Usage V2 keys, Evidence V24, saved primary/tool billing JSON, and explicit unknowns".into());

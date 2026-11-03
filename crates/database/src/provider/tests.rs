@@ -1,7 +1,6 @@
 use super::*;
 use crate::StoredSecretEnvelope;
 use cyder_domain::channel::{ChannelApiId, KnownApiRootConfig};
-use cyder_domain::provider::balance::ProviderBalanceStrategy;
 use serde_json::Value;
 
 fn stored_secret_fixture(seed: u8) -> StoredSecretEnvelope {
@@ -625,8 +624,9 @@ async fn balance_fixed_strategy_survives_root_cas_without_creating_provider_hist
         ProviderBalanceQueryRepository::list_targets(&runtime)
             .await
             .unwrap()[0]
-            .strategy,
-        ProviderBalanceStrategy::Deepseek
+            .channel_config
+            .channel_type(),
+        ChannelType::Deepseek
     );
     assert_eq!(provider_version_count(&database, 101).await, 1);
     runtime.close_and_drain().await;
@@ -665,15 +665,10 @@ async fn channel_type_changes_switch_current_fixed_balance_eligibility() {
             .is_empty()
     );
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(
-            &runtime,
-            101,
-            102,
-            ProviderBalanceStrategy::Deepseek
-        )
-        .await
-        .unwrap()
-        .is_none()
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, 101, 102)
+            .await
+            .unwrap()
+            .is_none()
     );
     assert_eq!(
         ProviderVersionedRepository::list_versions(&runtime, 101)
@@ -719,29 +714,19 @@ async fn balance_target_snapshot_filters_lifecycle_and_revalidates_credentials()
             .is_empty()
     );
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(
-            &runtime,
-            101,
-            102,
-            ProviderBalanceStrategy::Deepseek
-        )
-        .await
-        .unwrap()
-        .is_none()
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, 101, 102)
+            .await
+            .unwrap()
+            .is_none()
     );
     ProviderCredentialRepository::delete(&runtime, 101, 102, 2)
         .await
         .unwrap();
     assert!(
-        ProviderBalanceQueryRepository::load_available_credential(
-            &runtime,
-            101,
-            102,
-            ProviderBalanceStrategy::Deepseek
-        )
-        .await
-        .unwrap()
-        .is_none()
+        ProviderBalanceQueryRepository::load_current_credential(&runtime, 101, 102)
+            .await
+            .unwrap()
+            .is_none()
     );
     assert_eq!(
         ProviderCredentialRepository::get_historical(&runtime, 101, 102)
@@ -782,5 +767,23 @@ async fn retired_balance_config_cannot_enter_current_provider_storage() {
             .len(),
         1
     );
+    runtime.close_and_drain().await;
+}
+
+#[tokio::test]
+async fn missing_and_deleted_provider_reads_keep_typed_not_found() {
+    let database = fixed_balance_fixture().await;
+    let runtime = database.runtime();
+    assert!(matches!(
+        ProviderRepository::get_detail_by_id(&runtime, 999).await,
+        Err(PersistenceError::NotFound(_))
+    ));
+    ProviderRepository::delete_with_dependents(&runtime, 101)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ProviderRepository::get_detail_by_id(&runtime, 101).await,
+        Err(PersistenceError::NotFound(_))
+    ));
     runtime.close_and_drain().await;
 }

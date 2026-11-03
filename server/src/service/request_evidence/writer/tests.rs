@@ -20,7 +20,7 @@ use cyder_database::{
 };
 use cyder_domain::{
     channel::{
-        ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
+        ApiRequestContractId, ChannelApiId, ChannelApiIdentity, ChannelRulesVersion, ChannelType,
         FrozenChannelApiIdentity, FrozenChannelApiIdentityInput, GenerationApiPolicy,
     },
     cost::{
@@ -543,6 +543,7 @@ fn metered_v18_input(
     input
 }
 
+// Historical V17 diagnostics stay within Source16’s frozen Rules6 CHECK.
 fn diagnostic_terminal_input(
     request_id: &str,
     record_id: i64,
@@ -550,7 +551,7 @@ fn diagnostic_terminal_input(
 ) -> TerminalRequestInputV17 {
     let mut input = terminal_input(request_id, record_id);
     input.channel.as_mut().unwrap().selection_reason = "ADMIN_DIAGNOSTIC".into();
-    input.channel.as_mut().unwrap().rules_version = i64::from(CHANNEL_RULES_VERSION.0);
+    input.channel.as_mut().unwrap().rules_version = 6;
     input.diagnostic_context = Some(prepared_diagnostic_context(request_id, case_id));
     input
 }
@@ -563,14 +564,14 @@ fn prepared_diagnostic_context(
         channel_type: ChannelType::Openai,
         api_id: ChannelApiId::ChatCompletions,
     };
-    let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+    let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
         provider_id: 1,
         provider_version_id: 2,
         model_id: 10,
         model_version_id: 11,
         api,
         request_contract: ApiRequestContractId::ChatCompletions,
-        rules_version: CHANNEL_RULES_VERSION,
+        rules_version: ChannelRulesVersion(6),
     })
     .unwrap();
     let selection = DiagnosticApiSelectionProof::capture(
@@ -584,11 +585,15 @@ fn prepared_diagnostic_context(
         true,
         true,
         true,
-        FrozenGenerationApiPolicy::capture(
-            1,
-            2,
-            ChannelType::Openai,
-            GenerationApiPolicy::initial(ChannelType::Openai),
+        FrozenGenerationApiPolicy::try_from(
+            cyder_domain::request_evidence::FrozenGenerationApiPolicyInput {
+                schema_version: 1,
+                provider_id: 1,
+                provider_version_id: 2,
+                channel_type: ChannelType::Openai,
+                rules_version: ChannelRulesVersion(6),
+                policy: GenerationApiPolicy::initial(ChannelType::Openai),
+            },
         )
         .unwrap(),
     )

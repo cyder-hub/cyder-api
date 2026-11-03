@@ -571,6 +571,13 @@ fn channel_cumulative_usage_snapshots_replace_increasing_values() {
         WireUsageProfile::OpencodeZenResponsesConversation,
         WireUsageProfile::OpencodeZenMessagesConversation,
         WireUsageProfile::OpencodeZenGeminiConversation,
+        WireUsageProfile::OpencodeGoChatConversation,
+        WireUsageProfile::OpencodeGoResponsesConversation,
+        WireUsageProfile::OpencodeGoMessagesConversation,
+        WireUsageProfile::OpencodeGoGeminiConversation,
+        WireUsageProfile::CommandCodeChatConversation,
+        WireUsageProfile::CommandCodeResponsesConversation,
+        WireUsageProfile::CommandCodeMessagesConversation,
     ] {
         let mut current = WireUsageObservation::dispatched(profile);
         current
@@ -597,6 +604,37 @@ fn channel_cumulative_usage_snapshots_replace_increasing_values() {
             "{profile:?}"
         );
         assert!(current.issues().is_empty(), "{profile:?}");
+
+        merge_usage_observation(&mut current, &observed).unwrap();
+        assert_eq!(
+            current.meters().get(WireMeter::TokenOutput).quantity(),
+            Some(5)
+        );
+        assert!(current.issues().is_empty(), "{profile:?}");
+
+        let mut regressed = WireUsageObservation::dispatched(profile);
+        regressed
+            .observe_meter(
+                WireMeter::TokenOutput,
+                4,
+                WireEvidenceSource::ProviderReported,
+            )
+            .unwrap();
+        merge_usage_observation(&mut current, &regressed).unwrap();
+        merge_usage_observation(&mut current, &observed).unwrap();
+        assert_eq!(
+            current.meters().get(WireMeter::TokenOutput),
+            WireValue::Unavailable
+        );
+        assert!(
+            current.issues().iter().any(|issue| {
+                issue.reason == WireIssueReason::SnapshotRegression
+                    && issue
+                        .affected_fields
+                        .contains(WireField::Meter(WireMeter::TokenOutput))
+            }),
+            "{profile:?}"
+        );
     }
 }
 

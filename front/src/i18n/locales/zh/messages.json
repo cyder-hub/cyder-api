@@ -570,15 +570,15 @@
     "subtitle": "新集成的默认起步页。",
     "deleteSuccess": "渠道“{name}”已删除。",
     "balance": {
-      "query": "查询余额",
-      "querying": "正在查询余额…",
-      "lastUpdated": "余额快照更新于 {time}",
-      "loadFailed": "余额查询失败，当前仍显示上一次快照。",
-      "openDetails": "查看 {provider} 的余额明细，状态：{status}",
-      "detailsTitle": "余额明细 · {provider}",
-      "detailsDescription": "此临时快照仅保留在当前浏览器会话中，不会持久化。",
+      "query": "查询余额与用量",
+      "querying": "正在查询余额与用量…",
+      "lastUpdated": "余额与用量快照更新于 {time}",
+      "loadFailed": "余额与用量查询失败，当前仍显示上一次快照。",
+      "openDetails": "查看 {provider} 的余额与用量明细，状态：{status}",
+      "detailsTitle": "余额与用量明细 · {provider}",
+      "detailsDescription": "当前余额、点数和周期剩余。",
       "statusLabel": "状态",
-      "amount": "余额",
+      "amount": "余额与用量",
       "noAmount": "没有可用余额",
       "results": "凭证结果",
       "resultCounts": "{success} 个成功 · {failure} 个失败",
@@ -598,17 +598,80 @@
         "CREDENTIAL_UNAVAILABLE": "该凭证已不可用。",
         "PROXY_NOT_CONFIGURED": "配置的代理不可用。",
         "AUTH_FAILED": "上游拒绝了该凭证。",
-        "TIMEOUT": "上游余额查询超时。",
+        "TIMEOUT": "上游余额与用量查询超时。",
         "CONNECT_ERROR": "无法连接上游。",
         "UPSTREAM_HTTP_ERROR": "上游返回了失败响应。",
         "RESPONSE_TOO_LARGE": "上游响应超过安全大小限制。",
         "UNSUPPORTED_ENCODING": "不支持上游响应的编码格式。",
         "INVALID_JSON": "上游响应不是有效 JSON。",
-        "INVALID_RESPONSE": "余额响应不符合固定供应商合同。",
-        "UPSTREAM_BUSINESS_ERROR": "上游余额查询返回业务失败。",
-        "CANCELLED": "余额查询已取消。",
-        "INTERNAL_ERROR": "无法完成余额查询。",
-        "SUM_OVERFLOW": "成功结果的合计超出支持范围。"
+        "INVALID_RESPONSE": "余额与用量响应不符合固定供应商合同。",
+        "UPSTREAM_BUSINESS_ERROR": "上游余额与用量查询返回业务失败。",
+        "CANCELLED": "余额与用量查询已取消。",
+        "INTERNAL_ERROR": "无法完成余额与用量查询。",
+        "SUM_OVERFLOW": "成功结果的合计超出支持范围。",
+        "QUERY_PERMISSION_DENIED": "额度查询权限不足",
+        "RATE_LIMITED": "上游请求限流",
+        "CONTEXT_CHANGED": "配置已变更，请重新查询",
+        "PROVIDER_DISABLED": "渠道已禁用",
+        "NO_ENABLED_CREDENTIALS": "没有启用的凭证",
+        "UNSUPPORTED_CHANNEL": "该渠道不支持额度查询"
+      },
+      "unknown": "未知",
+      "unqueried": "未查询",
+      "unsupported": "不支持额度查询",
+      "stale": "旧快照 · 手动查询以更新",
+      "groupCount": "{count} 组额度",
+      "groupKeys": "凭证：{ids}",
+      "snapshotAt": "快照时间：{time}",
+      "attemptAt": "最近尝试：{time}",
+      "counts": "成功 {success} · 部分成功 {partial} · 失败 {failure}",
+      "keyBudget": "Key 预算剩余",
+      "accountBalance": "账户余额",
+      "points": "原生点数",
+      "window": "周期剩余",
+      "resetUnknown": "未提供重置时间",
+      "resetInvalid": "重置时间非法",
+      "resetPassed": "已过重置时间 · 保留旧比例",
+      "resetsAt": "重置时间：{time}",
+      "upstreamLimited": "上游标记已触限",
+      "queryFailed": "额度查询失败，已保留旧快照。",
+      "states": {
+        "UNLIMITED": "无上限",
+        "NOT_SUBSCRIBED": "未订阅",
+        "UNKNOWN": "未知",
+        "FAILED": "查询失败"
+      },
+      "windows": {
+        "five_hour": "5 小时剩余",
+        "weekly": "周剩余",
+        "monthly": "月剩余"
+      },
+      "units": {
+        "CLINE_CREDITS": "Cline 点数",
+        "NEW_API_QUOTA": "New API 额度点",
+        "COMMAND_CREDITS": "Command 点数"
+      },
+      "pools": {
+        "personal": "个人点数",
+        "key": "Key 额度点",
+        "account": "账户额度点",
+        "monthly": "月度点数",
+        "purchased": "购买点数",
+        "free": "赠送点数"
+      },
+      "scopes": {
+        "ACCOUNT": "账户",
+        "KEY": "Key",
+        "SUBSCRIPTION": "订阅"
+      },
+      "categories": {
+        "granted": "赠送",
+        "topped_up": "充值"
+      },
+      "aggregation": {
+        "SINGLE": "独立观察",
+        "DEDUPLICATED": "共享额度 · 仅计一次",
+        "SUMMED": "已证明独立钱包 · 合计"
       }
     },
     "summary": {
@@ -630,7 +693,7 @@
       "models": "模型",
       "apiKeys": "API密钥",
       "channel": "渠道类型",
-      "balance": "余额",
+      "balance": "余额与用量",
       "status": "状态"
     },
     "confirmDelete": "您确定要删除渠道\"{name}\"吗？",
@@ -4206,7 +4269,8 @@
         "CONFIRMED": "已确认",
         "UNCONFIRMED": "未确认",
         "UNKNOWN": "未知"
-      }
+      },
+      "interrupted": "诊断已中止。"
     },
     "title": "新建提供商",
     "titleEdit": "编辑渠道",
@@ -4346,7 +4410,8 @@
       "fields": {
         "BASE_URL": "API 根地址",
         "PROJECT": "项目",
-        "LOCATION": "区域"
+        "LOCATION": "区域",
+        "FIXED_SESSION_ID": "固定会话 ID"
       },
       "credentials": {
         "API_KEY": "API Key",
@@ -4367,6 +4432,8 @@
         "SILICONFLOW": "硅基流动",
         "OPENROUTER": "OpenRouter",
         "OPENCODE_ZEN": "OpenCode Zen",
+        "OPENCODE_GO": "OpenCode Go",
+        "COMMAND_CODE": "Command Code",
         "XAI": "xAI",
         "NEW_API": "New API"
       },
@@ -4396,7 +4463,8 @@
         "DEFAULT_API_DISABLED": "默认 API 必须启用。",
         "DISABLED_API_INVALID": "禁用项必须是本渠道声明的对话 API，且不能重复。",
         "ALL_APIS_DISABLED": "至少启用一个对话 API。",
-        "OPTIONS_INVALID": "强制参数策略必须是明确的布尔值。"
+        "OPTIONS_INVALID": "强制参数策略必须是明确的布尔值。",
+        "FIXED_SESSION_ID_INVALID": "请输入最多 256 个 UTF-8 字节的有效会话 ID，不能含控制字符或首尾空白。"
       },
       "generationPolicy": "对话 API 策略",
       "defaultApi": "默认对话 API",
@@ -4406,7 +4474,9 @@
       "enableApi": "启用 API",
       "options": {
         "enforceParameterSupport": "强制参数支持",
-        "enforceParameterSupportHelp": "只把请求路由到支持其中全部参数的 OpenRouter 提供方。"
+        "enforceParameterSupportHelp": "只把请求路由到支持其中全部参数的 OpenRouter 提供方。",
+        "fixedSessionId": "固定会话 ID",
+        "fixedSessionIdHelp": "所有生成调用共用此值；留空沿用客户端或 Request Patch 请求头。最多 256 个 UTF-8 字节。"
       }
     },
     "quickStart": {
@@ -5443,10 +5513,10 @@
   "modelDiscovery": {
     "open": "读取并添加模型",
     "title": "读取上游模型",
-    "savedOnly": "使用已保存的 Provider 配置和启用凭据；未保存的表单修改不参与读取。",
+    "savedOnly": "使用已保存的渠道配置；非公开目录要求启用的保存凭据，未保存修改不参与读取。",
     "loadFailed": "无法加载已保存的读取上下文",
     "unsupported": "此渠道不提供目录读取。请使用现有手工添加和配置。",
-    "publicCatalog": "这是 ClinePass 公开推荐目录，只使用 clinePass 名单。所选凭据仅保留读取上下文，不解密或发送 Secret；名单不证明套餐权限。",
+    "publicCatalog": "直接读取公开模型目录，不需要凭据。名单不代表模型或套餐访问权限。",
     "credential": "读取凭据",
     "chooseCredential": "选择一条启用的保存凭据",
     "read": "读取名单",
@@ -5532,7 +5602,8 @@
     },
     "search": "搜索",
     "statusColumn": "状态",
-    "upstreamStatus": "上游 HTTP 状态：{status}"
+    "upstreamStatus": "上游 HTTP 状态：{status}",
+    "publicCatalogLabel": "公开目录"
   },
   "modelBatch": {
     "open": "批量修改",
@@ -6517,5 +6588,45 @@
       "output_count": "输出数量",
       "observed_bytes": "已观察字节数"
     }
+  },
+  "providerDetail": {
+    "backToDetail": "返回详情",
+    "title": "渠道详情",
+    "base": "基础配置",
+    "allowance": "额度",
+    "models": "模型（{count}）",
+    "credentials": "凭证（{count}）",
+    "patches": "请求补丁（{count}）",
+    "loading": "正在读取渠道…",
+    "notFound": "渠道不存在或已删除。",
+    "forbidden": "没有查看此渠道的权限。",
+    "failed": "渠道读取失败。",
+    "retry": "重试读取",
+    "name": "名称",
+    "businessKey": "渠道业务标识",
+    "businessKeyHelp": "此渠道的固定业务标识。",
+    "channel": "渠道类型",
+    "status": "状态",
+    "credentialSelection": "凭证选择",
+    "queue": "顺序队列",
+    "random": "随机",
+    "proxy": "网络代理",
+    "project": "项目",
+    "location": "区域",
+    "address": "有效根地址",
+    "addressOverride": "已保存的地址覆盖",
+    "defaultAddress": "使用渠道默认地址",
+    "defaultApi": "默认生成 API",
+    "disabledApis": "已禁用的生成 API",
+    "none": "无",
+    "fixedSession": "固定会话 ID",
+    "unset": "未配置",
+    "keyDetails": "查看明细",
+    "noCredentials": "没有已保存凭证。",
+    "noPatches": "没有请求补丁规则。",
+    "providerScope": "渠道范围",
+    "modelScope": "模型 #{id}",
+    "directoryExposure": "在模型目录展示后缀",
+    "createdAt": "创建时间：{time}"
   }
 }

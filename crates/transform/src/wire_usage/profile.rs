@@ -83,10 +83,17 @@ pub enum WireUsageProfile {
     NewApiEmbedding,
     NewApiRerank,
     NewApiImages,
+    OpencodeGoChatConversation,
+    OpencodeGoResponsesConversation,
+    OpencodeGoMessagesConversation,
+    OpencodeGoGeminiConversation,
+    CommandCodeChatConversation,
+    CommandCodeResponsesConversation,
+    CommandCodeMessagesConversation,
 }
 
 impl WireUsageProfile {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 45] = [
         Self::OpenAiConversation,
         Self::OpenAiImages,
         Self::OpenAiEmbedding,
@@ -125,6 +132,13 @@ impl WireUsageProfile {
         Self::NewApiEmbedding,
         Self::NewApiRerank,
         Self::NewApiImages,
+        Self::OpencodeGoChatConversation,
+        Self::OpencodeGoResponsesConversation,
+        Self::OpencodeGoMessagesConversation,
+        Self::OpencodeGoGeminiConversation,
+        Self::CommandCodeChatConversation,
+        Self::CommandCodeResponsesConversation,
+        Self::CommandCodeMessagesConversation,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -167,6 +181,13 @@ impl WireUsageProfile {
             Self::NewApiEmbedding => "NEW_API_EMBEDDING",
             Self::NewApiRerank => "NEW_API_RERANK",
             Self::NewApiImages => "NEW_API_IMAGES",
+            Self::OpencodeGoChatConversation => "OPENCODE_GO_CHAT_CONVERSATION",
+            Self::OpencodeGoResponsesConversation => "OPENCODE_GO_RESPONSES_CONVERSATION",
+            Self::OpencodeGoMessagesConversation => "OPENCODE_GO_MESSAGES_CONVERSATION",
+            Self::OpencodeGoGeminiConversation => "OPENCODE_GO_GEMINI_CONVERSATION",
+            Self::CommandCodeChatConversation => "COMMAND_CODE_CHAT_CONVERSATION",
+            Self::CommandCodeResponsesConversation => "COMMAND_CODE_RESPONSES_CONVERSATION",
+            Self::CommandCodeMessagesConversation => "COMMAND_CODE_MESSAGES_CONVERSATION",
         }
     }
 
@@ -180,6 +201,37 @@ impl WireUsageProfile {
                 })?;
         if channel_api.channel_type == ChannelType::Clinepass {
             return Ok(Self::ClinepassChatConversation);
+        }
+        if matches!(
+            channel_api.channel_type,
+            ChannelType::OpencodeGo | ChannelType::CommandCode
+        ) {
+            return match (channel_api.channel_type, channel_api.api_id) {
+                (ChannelType::OpencodeGo, ChannelApiId::ChatCompletions) => {
+                    Ok(Self::OpencodeGoChatConversation)
+                }
+                (ChannelType::OpencodeGo, ChannelApiId::Responses) => {
+                    Ok(Self::OpencodeGoResponsesConversation)
+                }
+                (ChannelType::OpencodeGo, ChannelApiId::Messages) => {
+                    Ok(Self::OpencodeGoMessagesConversation)
+                }
+                (ChannelType::OpencodeGo, ChannelApiId::GenerateContent) => {
+                    Ok(Self::OpencodeGoGeminiConversation)
+                }
+                (ChannelType::CommandCode, ChannelApiId::ChatCompletions) => {
+                    Ok(Self::CommandCodeChatConversation)
+                }
+                (ChannelType::CommandCode, ChannelApiId::Responses) => {
+                    Ok(Self::CommandCodeResponsesConversation)
+                }
+                (ChannelType::CommandCode, ChannelApiId::Messages) => {
+                    Ok(Self::CommandCodeMessagesConversation)
+                }
+                _ => Err(WireProfileError::UnsupportedChannelApi {
+                    channel_api: *channel_api,
+                }),
+            };
         }
         if channel_api.channel_type == ChannelType::Xai {
             return match channel_api.api_id {
@@ -319,6 +371,16 @@ impl WireUsageProfile {
 
     pub const fn protocol(self) -> UpstreamProtocol {
         match self {
+            Self::OpencodeGoChatConversation | Self::CommandCodeChatConversation => {
+                UpstreamProtocol::Openai
+            }
+            Self::OpencodeGoResponsesConversation | Self::CommandCodeResponsesConversation => {
+                UpstreamProtocol::Responses
+            }
+            Self::OpencodeGoMessagesConversation | Self::CommandCodeMessagesConversation => {
+                UpstreamProtocol::Anthropic
+            }
+            Self::OpencodeGoGeminiConversation => UpstreamProtocol::Gemini,
             Self::OpenAiConversation
             | Self::OpenAiImages
             | Self::OpenAiEmbedding
@@ -363,6 +425,13 @@ impl WireUsageProfile {
 
     pub const fn operation(self) -> WireUsageOperation {
         match self {
+            Self::OpencodeGoChatConversation
+            | Self::CommandCodeChatConversation
+            | Self::OpencodeGoResponsesConversation
+            | Self::CommandCodeResponsesConversation
+            | Self::OpencodeGoMessagesConversation
+            | Self::CommandCodeMessagesConversation
+            | Self::OpencodeGoGeminiConversation => WireUsageOperation::Conversation,
             Self::OpenAiConversation
             | Self::ResponsesConversation
             | Self::AnthropicConversation
@@ -411,6 +480,23 @@ impl WireUsageProfile {
     }
 
     pub const fn is_meter_applicable(self, meter: WireMeter) -> bool {
+        // New API identities use ordinary wire semantics, with no Zen-specific fields.
+        let ordinary = match self {
+            Self::OpencodeGoChatConversation | Self::CommandCodeChatConversation => {
+                Some(Self::OpenAiConversation)
+            }
+            Self::OpencodeGoResponsesConversation | Self::CommandCodeResponsesConversation => {
+                Some(Self::ResponsesConversation)
+            }
+            Self::OpencodeGoMessagesConversation | Self::CommandCodeMessagesConversation => {
+                Some(Self::AnthropicConversation)
+            }
+            Self::OpencodeGoGeminiConversation => Some(Self::GeminiConversation),
+            _ => None,
+        };
+        if let Some(ordinary) = ordinary {
+            return ordinary.is_meter_applicable(meter);
+        }
         match meter {
             WireMeter::RequestCount | WireMeter::ImageInputCount => true,
             WireMeter::TokenUncachedInput => {
@@ -520,6 +606,22 @@ impl WireUsageProfile {
     }
 
     pub const fn is_detail_applicable(self, detail: WireDetail) -> bool {
+        let ordinary = match self {
+            Self::OpencodeGoChatConversation | Self::CommandCodeChatConversation => {
+                Some(Self::OpenAiConversation)
+            }
+            Self::OpencodeGoResponsesConversation | Self::CommandCodeResponsesConversation => {
+                Some(Self::ResponsesConversation)
+            }
+            Self::OpencodeGoMessagesConversation | Self::CommandCodeMessagesConversation => {
+                Some(Self::AnthropicConversation)
+            }
+            Self::OpencodeGoGeminiConversation => Some(Self::GeminiConversation),
+            _ => None,
+        };
+        if let Some(ordinary) = ordinary {
+            return ordinary.is_detail_applicable(detail);
+        }
         match detail {
             WireDetail::ReasoningOutputTokens => matches!(
                 self,

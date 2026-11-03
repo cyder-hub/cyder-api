@@ -31,7 +31,7 @@ const props = withDefaults(
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0">
         <h3 class="truncate text-sm font-semibold text-gray-900">
-          {{ props.title }}
+          <slot name="title">{{ props.title }}</slot>
         </h3>
         <p
           v-if="props.description"

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { canAcceptDiscovery, discoveryCredentialOptions, discoveryRows, failedImportSelection, mergeImportResults, reconcileDiscoveryModels, selectDiscoveryPage, selectableDiscoveryEntry, settledImportIds, toggleDiscoverySelection } from "../src/pages/provider-edit/composables/modelDiscoveryState.ts";
+import { canReadModelDirectory, canAcceptDiscovery, discoveryCredentialOptions, discoveryRows, failedImportSelection, mergeImportResults, reconcileDiscoveryModels, selectDiscoveryPage, selectableDiscoveryEntry, settledImportIds, toggleDiscoverySelection } from "../src/pages/provider-edit/composables/modelDiscoveryState.ts";
 
 const entry=(id,patch={})=>({id,issue:null,existing_model_id:null,existing_model_revision:null,public_name_conflict:false,...patch});
 const result=(models,patch={})=>({provider_id:1,provider_revision:2,credential_id:3,channel_type:"OPENAI",public_catalog:false,completeness:"COMPLETE",reason:null,upstream_status:null,pages_read:1,duplicates:0,missing_ids:0,models,...patch});
@@ -83,4 +83,15 @@ test("dialog uses saved context primitives cancellation explicit defaults and sa
   assert.match(list,/ProviderModelDiscoveryDialog/);assert.match(list,/model_discovery\.supported/);assert.match(list,/editingData\.value\.models = detail\.models/);
   assert.match(service,/credential_id: credentialId/);assert.match(service,/expected_provider_revision: revision, upstream_ids: upstreamIds/);
   assert.doesNotMatch(service,/discovery_token|fetch\(/);
+});
+
+
+test("public Command catalogs work without a Key while Go uses a valid enabled saved selection",()=>{
+ const publicDefinition={model_discovery:{supported:true,public_catalog:true}};
+ const go={model_discovery:{supported:true,public_catalog:false}};
+ assert.equal(canReadModelDirectory(publicDefinition,[],null),true);
+ assert.equal(canReadModelDirectory(go,[],null),false);
+ assert.equal(canReadModelDirectory(go,[{value:"7"}],"7"),true);
+ assert.equal(canReadModelDirectory(go,[{value:"7"}],"8"),false);
+ assert.equal(canReadModelDirectory({model_discovery:{supported:false,public_catalog:true}},[],null),false);
 });

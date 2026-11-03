@@ -19,18 +19,29 @@ const SEC_FETCH_SITE: &str = "sec-fetch-site";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ProviderBalancesQueryPayload {}
+pub(super) struct ProviderBalancesQueryPayload {
+    provider_id: Option<i64>,
+}
 
 pub(super) async fn query(
     State(app_state): State<Arc<AppState>>,
     headers: HeaderMap,
     payload: Result<Json<ProviderBalancesQueryPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderBalanceBatchResult>, ManagerApiError> {
-    let _ = super::provider_json_payload(payload)?;
+    let Json(payload) = super::provider_json_payload(payload)?;
+    if payload.provider_id.is_some_and(|id| id <= 0) {
+        return Err(ManagerApiError::ParamInvalid(Some(
+            "provider_id must be positive".into(),
+        )));
+    }
+    let scope = payload
+        .provider_id
+        .map(cyder_database::provider::AllowanceQueryScope::Provider)
+        .unwrap_or(cyder_database::provider::AllowanceQueryScope::All);
     validate_browser_origin(&app_state, &headers)?;
     let result = app_state
         .provider_balance()
-        .query_all(&app_state)
+        .query_allowances(&app_state, scope)
         .await
         .map_err(map_service_error)?;
     Ok(HttpResult::new(result))
@@ -63,6 +74,7 @@ fn validate_browser_origin(
 
 fn map_service_error(error: ProviderBalanceServiceError) -> ManagerApiError {
     match error {
+        ProviderBalanceServiceError::ProviderNotFound => ManagerApiError::NotFound(None),
         ProviderBalanceServiceError::PreparationFailed => ManagerApiError::DatabaseFatal(None),
         ProviderBalanceServiceError::ShuttingDown => ManagerApiError::ProviderBalanceUnavailable,
     }

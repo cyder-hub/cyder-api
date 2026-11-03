@@ -424,11 +424,11 @@ fn root_href(
     }
     let id = target.id.map(EntityId::get);
     let path = match target.kind {
-        TargetKind::Provider => format!("provider/edit/{}", id?),
-        TargetKind::ProviderCredential => format!("provider/edit/{}", owner?),
+        TargetKind::Provider => format!("provider/{}", id?),
+        TargetKind::ProviderCredential => format!("provider/{}#credentials", owner?),
         TargetKind::PhysicalModel => format!("model/edit/{}", id?),
         TargetKind::LogicalModel => format!("logical-model?edit={}", id?),
-        TargetKind::RequestPatch => format!("provider/edit/{}", owner?),
+        TargetKind::RequestPatch => format!("provider/{}#request-patch", owner?),
         TargetKind::RateCard => format!("rate-card/edit/{}", id?),
         TargetKind::PricingSchedule => format!("pricing-schedule/{}/edit", id?),
         TargetKind::PricingAdjustment => "pricing-adjustment".into(),

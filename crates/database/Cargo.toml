@@ -384,3 +384,8 @@ required-features = ["test-support"]
 name = "phase3_requests"
 path = "tests/phase3_requests.rs"
 required-features = ["test-support"]
+
+[[test]]
+name = "provider_go_command_migration"
+path = "tests/provider_go_command_migration.rs"
+required-features = ["test-support"]

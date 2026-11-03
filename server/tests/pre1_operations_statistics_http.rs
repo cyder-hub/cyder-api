@@ -395,7 +395,7 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
             .filter(|(_, action)| action.as_str() != Some("remove"))
             .map(|(table, _)| table.clone())
             .collect::<std::collections::BTreeSet<_>>(),
-        "the production router uses the complete Current31 inventory"
+        "the production router preserves the complete 43-table inventory"
     );
     let original: serde_json::Value = serde_json::from_str(include_str!(
         "../../task/evidence/database-facts-only/baseline/source-inventory.json"

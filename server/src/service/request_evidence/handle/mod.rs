@@ -1806,6 +1806,13 @@ fn merge_usage_observation(
             | WireUsageProfile::OpencodeZenResponsesConversation
             | WireUsageProfile::OpencodeZenMessagesConversation
             | WireUsageProfile::OpencodeZenGeminiConversation
+            | WireUsageProfile::OpencodeGoChatConversation
+            | WireUsageProfile::OpencodeGoResponsesConversation
+            | WireUsageProfile::OpencodeGoMessagesConversation
+            | WireUsageProfile::OpencodeGoGeminiConversation
+            | WireUsageProfile::CommandCodeChatConversation
+            | WireUsageProfile::CommandCodeResponsesConversation
+            | WireUsageProfile::CommandCodeMessagesConversation
     );
     if current.profile() != observed.profile() {
         return Err(WireUsageError::ProducerProfileMismatch {

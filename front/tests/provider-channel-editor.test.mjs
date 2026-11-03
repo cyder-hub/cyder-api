@@ -43,6 +43,8 @@ const channelTypes = [
   "OPENCODE_ZEN",
   "XAI",
   "NEW_API",
+  "OPENCODE_GO",
+  "COMMAND_CODE",
 ];
 
 function definition(channelType) {
@@ -59,9 +61,9 @@ function definition(channelType) {
       ? ["chat_completions", "messages", "images_generations", "embeddings", "rerank"]
       : channelType === "OPENROUTER"
         ? ["chat_completions", "responses", "messages", "images_generations", "embeddings", "rerank"]
-        : channelType === "OPENCODE_ZEN"
+        : channelType === "OPENCODE_ZEN" || channelType === "OPENCODE_GO"
           ? ["chat_completions", "responses", "messages", "generate_content"]
-      : channelType === "DEEPSEEK" ? ["chat_completions", "responses", "messages"]
+      : channelType === "DEEPSEEK" || channelType === "COMMAND_CODE" ? ["chat_completions", "responses", "messages"]
         : channelType === "CLINEPASS" || channelType === "OPENAI_COMPATIBLE" ? ["chat_completions"]
           : channelType.startsWith("ANTHROPIC") ? ["messages"]
             : channelType.startsWith("GEMINI") || vertex ? ["generate_content"]
@@ -83,8 +85,8 @@ function definition(channelType) {
   return {
     config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 6,
-    options_shape: channelType === "OPENROUTER" ? "OPENROUTER_PARAMETER_SUPPORT" : "NONE",
+    rules_version: 7,
+    options_shape: channelType === "OPENROUTER" ? "OPENROUTER_PARAMETER_SUPPORT" : channelType === "OPENCODE_GO" ? "OPENCODE_GO_FIXED_SESSION" : "NONE",
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
       ? "VERTEX_DEPLOYMENT"
@@ -101,6 +103,10 @@ function definition(channelType) {
           ? "https://openrouter.ai/api/v1"
           : channelType === "OPENCODE_ZEN"
             ? "https://opencode.ai/zen/v1"
+            : channelType === "OPENCODE_GO"
+              ? "https://opencode.ai/inference/go"
+              : channelType === "COMMAND_CODE"
+                ? "https://api.commandcode.ai/provider/v1"
             : `https://${channelType.toLowerCase()}.example/v1`,
     allows_base_url_override: !vertex,
     apis: apiIds.map((id, index) => ({
@@ -137,7 +143,7 @@ function validDraft(item) {
   return draft;
 }
 
-test("all sixteen server definitions build their exact typed save payload", () => {
+test("all eighteen server definitions build their exact typed save payload", () => {
   assert.deepEqual(definitions.map((item) => item.channel_type), channelTypes);
   for (const item of definitions) {
     const draft = validDraft(item);
@@ -457,7 +463,7 @@ test("Manager Provider OpenAPI and frontend DTOs publish the same current channe
   assert.match(openapi, /enum: \[CLIPROXYAPI, NEW_API\][\s\S]*DeploymentRootConfig/);
   // The console renders typed channel controls from this response, so the
   // OpenAPI must publish the option shape contract it reads.
-  assert.match(openapi, /ChannelOptionsShape:[\s\S]*enum: \[NONE, OPENROUTER_PARAMETER_SUPPORT\]/);
+  assert.match(openapi, /ChannelOptionsShape:[\s\S]*enum: \[NONE, OPENROUTER_PARAMETER_SUPPORT, OPENCODE_GO_FIXED_SESSION\]/);
   assert.match(openapi, /ChannelDefinition:[\s\S]*options_shape: \{ \$ref: "#\/components\/schemas\/ChannelOptionsShape" \}/);
 });
 
@@ -516,4 +522,29 @@ test("hydrated drafts and payloads never mutate the saved policy; checks use ins
   assert.deepEqual(draft.generation_api_policy.disabled_apis, []);
   assert.deepEqual(saved.config.generation_api_policy.disabled_apis, ["responses"]);
   assert.deepEqual(createChannelConfigDraft(item, saved).generation_api_policy, saved.config.generation_api_policy);
+});
+
+
+test("Go fixed-session payloads normalize blank values and validate UTF-8 header limits", async () => {
+  const go=definition("OPENCODE_GO"), command=definition("COMMAND_CODE");
+  assert.equal(go.default_base_url,"https://opencode.ai/inference/go");
+  assert.equal(command.default_base_url,"https://api.commandcode.ai/provider/v1");
+  const draft=createChannelConfigDraft(go);
+  for(const value of ["","   "]) {draft.options.fixed_session_id=value;assert.equal(validateChannelConfigDraft(draft,go),null);assert.equal(buildChannelConfig(draft,go).config.options.fixed_session_id,null);}
+  for(const value of ["fixed-a","x".repeat(256),"会".repeat(85)]) {draft.options.fixed_session_id=value;assert.equal(validateChannelConfigDraft(draft,go),null);assert.equal(buildChannelConfig(draft,go).config.options.fixed_session_id,value);}
+  for(const value of [" leading","trailing ","fixed\nvalue","fixed\u0000value","fixed\u0085value","x".repeat(257),"会".repeat(86)]) {draft.options.fixed_session_id=value;assert.deepEqual(validateChannelConfigDraft(draft,go),{field:"fixed_session_id",code:"FIXED_SESSION_ID_INVALID"});}
+  draft.options.fixed_session_id="fixed-a";
+  const editing=createEmptyEditingProviderData(go);editing.id=7;editing.revision=1;
+  const form=createProviderBootstrapFormState(go,editing);form.options.fixed_session_id="fixed-a";
+  const payload=buildProviderUpdatePayload(editing,form,go);
+  assert.deepEqual(payload.channel_config.config.options,{fixed_session_id:"fixed-a"});
+  assert.equal(Object.hasOwn(payload,"credential"),false);
+  assert.equal(Object.hasOwn(payload,"org_id"),false);
+  const [fields,en,zh]=await Promise.all([readFile(new URL("src/pages/provider-edit/components/ProviderChannelConfigFields.vue",ROOT),"utf8"),readFile(new URL("src/i18n/locales/en/messages.json",ROOT),"utf8").then(JSON.parse),readFile(new URL("src/i18n/locales/zh/messages.json",ROOT),"utf8").then(JSON.parse)]);
+  assert.match(fields,/options_shape === "OPENCODE_GO_FIXED_SESSION"/);
+  assert.match(fields,/<FieldGroup v-if="declaresFixedSessionOption"/);
+  assert.match(fields,/v-model="draft.options.fixed_session_id"/);
+  assert.match(fields,/channel-fixed-session-error/);
+  assert.doesNotMatch(fields,/<textarea|<input\b/);
+  for(const locale of [en,zh]) {assert.ok(locale.providerEditPage.channel.options.fixedSessionId);assert.ok(locale.providerEditPage.channel.options.fixedSessionIdHelp);assert.ok(locale.providerEditPage.channel.validation.FIXED_SESSION_ID_INVALID);assert.ok(locale.providerEditPage.channel.fields.FIXED_SESSION_ID);}
 });

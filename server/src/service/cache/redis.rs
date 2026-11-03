@@ -272,6 +272,7 @@ mod tests {
         assert!(CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(old)).is_err());
 
         let wire = CacheValue(entry).to_redis_args().remove(0);
+        assert!(wire.starts_with(b"cyder-cache-v2\0"));
         let decoded =
             CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(wire.clone())).unwrap();
         assert!(matches!(&*decoded.0, CacheEntry::Positive(values) if values[0] == "current"));

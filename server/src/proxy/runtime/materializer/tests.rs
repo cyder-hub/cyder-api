@@ -12,6 +12,79 @@ fn forwarded_headers_drop_credentials_and_transport_ownership() {
     assert_eq!(output.get("x-operator").unwrap(), "kept");
 }
 
+#[tokio::test]
+async fn go_command_final_materializer_rejects_invalid_cached_session_values() {
+    use crate::service::{
+        cache::types::CacheProviderKey,
+        channel_planner::{ChannelPlanningInput, plan_channel_api},
+    };
+    use cyder_domain::channel::{
+        ChannelConfig, ChannelCredentialForm, ChannelType, OpencodeGoChannelConfig,
+    };
+    let mut provider = cliproxyapi_provider();
+    provider.channel_type = ChannelType::OpencodeGo;
+    provider.channel_config = ChannelConfig::OpencodeGo(OpencodeGoChannelConfig::for_channel());
+    let model = cliproxyapi_model();
+    let body = cliproxyapi_body(DownstreamProtocol::Openai, false);
+    let credentials = [CacheProviderKey {
+        id: 730,
+        provider_id: provider.id,
+        credential_form: ChannelCredentialForm::ApiKey,
+        key_mask: "masked".into(),
+        revision: 1,
+        description: None,
+        is_enabled: true,
+        created_at: 1,
+        updated_at: 1,
+        secret_ciphertext: vec![1],
+        secret_nonce: vec![2],
+        secret_format_version: 1,
+        secret_key_fingerprint: "f".repeat(64),
+    }];
+    let context = cyder_transform::TransformContext::new(std::sync::Arc::new(
+        cyder_domain::id::IdGenerator::new(0),
+    ));
+    for invalid in [
+        "".to_owned(),
+        " leading".to_owned(),
+        "trailing ".to_owned(),
+        "bad\nvalue".to_owned(),
+        "a".repeat(257),
+    ] {
+        let plan = plan_channel_api(ChannelPlanningInput {
+            provider: &provider,
+            model: &model,
+            credentials: &credentials,
+            request_patch_variants: &[],
+            requested_patch_suffix: None,
+            downstream_protocol: DownstreamProtocol::Openai,
+            operation: RequestOperation::Conversation,
+            request_body: Some(&body),
+            upstream_model: "upstream-model",
+            is_stream: false,
+            transform_context: &context,
+        })
+        .unwrap();
+        let mut target = ExecutionTarget::for_materializer_test(
+            provider.clone(),
+            model.clone(),
+            DownstreamProtocol::Openai,
+            plan,
+        );
+        let ChannelConfig::OpencodeGo(config) =
+            &mut std::sync::Arc::make_mut(&mut target.provider).channel_config
+        else {
+            unreachable!()
+        };
+        config.options.fixed_session_id = Some(invalid);
+        let error = match materialize_generation_request(&target, false, &HeaderMap::new()).await {
+            Ok(_) => panic!("invalid cached session must fail before dispatch"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ProxyErrorCode::ProviderConfigurationError);
+    }
+}
+
 fn cliproxyapi_provider() -> crate::service::cache::types::CacheProvider {
     use cyder_domain::channel::{
         CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, DeploymentRootConfig,

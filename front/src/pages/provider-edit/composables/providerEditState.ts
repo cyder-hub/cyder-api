@@ -152,8 +152,11 @@ export function activateProviderChannelDraft(
   baselineDraft?: ChannelConfigDraft,
 ): ChannelConfigDraft {
   if (current.channel_type !== definition.channel_type) {
-    session.drafts.set(current.channel_type, cloneChannelConfigDraft(current));
+    const previous = cloneChannelConfigDraft(current);
+    if (previous.channel_type === "OPENCODE_GO") previous.options.fixed_session_id = "";
+    session.drafts.set(current.channel_type, previous);
   }
+  if (current.channel_type === definition.channel_type) return cloneChannelConfigDraft(current);
   const remembered = session.drafts.get(definition.channel_type);
   if (remembered) return cloneChannelConfigDraft(remembered);
   if (baselineDraft?.channel_type === definition.channel_type) {

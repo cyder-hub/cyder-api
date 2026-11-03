@@ -170,7 +170,7 @@ async fn existing_22_inner(db: &TestDatabase, current: bool) {
 async fn current(db: &TestDatabase) {
     existing_22_inner(db, true).await;
     start(db).unwrap();
-    assert_eq!(previous::markers(db).len(), 31);
+    assert_eq!(previous::markers(db).len(), 32);
 }
 
 fn scalar(db: &TestDatabase, sql: &str) -> i64 {
@@ -492,7 +492,7 @@ async fn sqlite_empty_startup_preserves_request_graph_and_independent_records() 
         .unwrap(),
     );
     let db = TestDatabase::from_existing_sqlite(dir, url, 5, DatabaseIoConfig::default()).await;
-    assert_eq!(previous::markers(&db).len(), 31);
+    assert_eq!(previous::markers(&db).len(), 32);
     // Empty tables conceal dangling schema references from foreign_key_check.
     // Verify the fresh production chain points at every actual final table.
     assert_eq!(
@@ -558,7 +558,7 @@ async fn postgres17_empty_startup_has_no_fabricated_audit() {
         .unwrap(),
     );
     let db = TestDatabase::from_existing_postgres(&url).await;
-    assert_eq!(previous::markers(&db).len(), 31);
+    assert_eq!(previous::markers(&db).len(), 32);
     assert_eq!(
         scalar(
             &db,

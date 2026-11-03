@@ -638,6 +638,24 @@ mod tests {
                 .unwrap();
         assert_eq!(decoded, provider);
         assert_eq!(consumed, encoded.len());
+        for config in [
+            ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
+                options: cyder_domain::channel::OpencodeGoOptions {
+                    fixed_session_id: Some("stable-session".into()),
+                },
+                ..cyder_domain::channel::OpencodeGoChannelConfig::for_channel()
+            }),
+            ChannelConfig::CommandCode(KnownApiRootConfig::for_channel(ChannelType::CommandCode)),
+        ] {
+            let mut current = provider.clone();
+            current.channel_type = config.channel_type();
+            current.channel_config = config;
+            let bytes = bincode::encode_to_vec(&current, bincode::config::standard()).unwrap();
+            let (decoded, read): (CacheProvider, usize) =
+                bincode::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+            assert_eq!(decoded, current);
+            assert_eq!(read, bytes.len());
+        }
     }
 
     #[test]

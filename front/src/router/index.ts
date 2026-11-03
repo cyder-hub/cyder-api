@@ -268,6 +268,18 @@ const router = createRouter({
           },
         },
         {
+          path: "provider/:id",
+          name: RouteName.ProviderDetail,
+          component: () => import("@/pages/provider-detail/ProviderDetailPage.vue"),
+          meta: {
+            titleKey: "providerDetail.title",
+            navKey: "providerDetail",
+            parentNavKey: "provider",
+            navGroup: "resources",
+            operatorPriority: "detail",
+          },
+        },
+        {
           path: "provider/edit/:id",
           name: RouteName.ProviderEdit,
           component: () => import("@/pages/provider-edit/ProviderEditPage.vue"),

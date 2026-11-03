@@ -64,7 +64,7 @@ fn check_message_shapes(source: DownstreamProtocol, field: &str, invalid: &[Valu
             }
         }
     }
-    assert_eq!(cells, 54 * invalid.len());
+    assert_eq!(cells, REQUEST_RULE_GENERATION_APIS * 2 * invalid.len());
 }
 
 #[test]
@@ -173,5 +173,5 @@ fn native_gemini_file_reference_allows_omitted_mime_type() {
         }
     }
 
-    assert_eq!(cells, 10);
+    assert_eq!(cells, (5 + 1) * 2); // Five baseline Gemini APIs plus Go's Gemini API.
 }

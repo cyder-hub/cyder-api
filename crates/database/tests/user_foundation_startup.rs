@@ -159,7 +159,7 @@ fn sqlite_production_startup_bootstraps_empty_database() {
         .get_result::<CountRow>(&mut connection)
         .unwrap()
         .value;
-    assert_eq!(markers, 31);
+    assert_eq!(markers, 32);
     assert_eq!(users, 0);
 }
 
@@ -208,7 +208,7 @@ async fn sqlite_production_startup_rejects_old_migration_prefix() {
     .to_string();
     assert!(
         error.contains(
-            "16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, 29-, 30-, or 31-step registration"
+            "16-, 17-, 18-, 19-, 20-, 21-, 22-, 23-, 24-, 25-, 26-, 27-, 28-, 29-, 30-, 31-, or 32-step registration"
         ),
         "{error}"
     );

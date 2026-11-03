@@ -279,7 +279,7 @@ mod tests {
         TransformFailureOrigin, TransformPhase, TransformReasonCode, TransformSemanticUnit,
     };
     use reqwest::StatusCode;
-    use tokio::net::TcpListener;
+    use tokio::net::TcpSocket;
     use {
         crate::proxy::request_context::RequestId, cyder_domain::enums::DownstreamProtocol,
         cyder_transform::transform_failure,
@@ -295,11 +295,15 @@ mod tests {
 
     #[tokio::test]
     async fn reqwest_error_classification_never_copies_url_or_query() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+        // Reserve a non-listening loopback port; parallel listeners cannot take it.
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = socket.local_addr().unwrap();
         let marker = "query-secret-marker";
-        let reqwest_error = reqwest::Client::new()
+        let reqwest_error = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
             .get(format!("http://{address}/private?api_key={marker}"))
             .send()
             .await

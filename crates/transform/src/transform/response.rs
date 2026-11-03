@@ -376,7 +376,11 @@ fn transform_result_with_usage_profile(
     let observes_platform_error = channel_api.is_some_and(|identity| {
         matches!(
             identity.channel_type,
-            ChannelType::Deepseek | ChannelType::Openrouter | ChannelType::OpencodeZen
+            ChannelType::Deepseek
+                | ChannelType::Openrouter
+                | ChannelType::OpencodeZen
+                | ChannelType::OpencodeGo
+                | ChannelType::CommandCode
         )
     });
     let has_platform_error = data.get("error").is_some_and(|error| !error.is_null())

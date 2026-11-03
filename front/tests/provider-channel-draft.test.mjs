@@ -6,6 +6,7 @@ import {
   buildChannelConfig,
   createChannelConfigDraft,
   validateChannelConfigDraft,
+  switchChannelConfigDraft,
 } from "../src/pages/provider-edit/composables/channelContract.ts";
 import {
   activateProviderChannelDraft,
@@ -25,6 +26,8 @@ import {
 const ROOT = new URL("../", import.meta.url);
 
 const CHANNEL_APIS = {
+  OPENCODE_GO: [["chat_completions","CHAT_COMPLETIONS"],["responses","RESPONSES"],["messages","ANTHROPIC_MESSAGES"],["generate_content","GEMINI_GENERATE_CONTENT"]],
+  COMMAND_CODE: [["chat_completions","CHAT_COMPLETIONS"],["responses","RESPONSES"],["messages","ANTHROPIC_MESSAGES"]],
   OPENROUTER: [
     ["chat_completions", "CHAT_COMPLETIONS"],
     ["responses", "RESPONSES"],
@@ -61,7 +64,7 @@ function definition(channelType) {
   return {
     config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 6,
+    rules_version: 7,
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
       ? "VERTEX_DEPLOYMENT"
@@ -69,7 +72,7 @@ function definition(channelType) {
         ? "DEPLOYMENT_ROOT"
         : "KNOWN_API_ROOT",
     options_shape:
-      channelType === "OPENROUTER" ? "OPENROUTER_PARAMETER_SUPPORT" : "NONE",
+      channelType === "OPENROUTER" ? "OPENROUTER_PARAMETER_SUPPORT" : channelType === "OPENCODE_GO" ? "OPENCODE_GO_FIXED_SESSION" : "NONE",
     default_base_url: vertex
       ? null
       : channelType === "OPENROUTER"
@@ -666,4 +669,24 @@ test("provider edit form wires the draft session lifecycle to its own transition
     "a revision conflict must never re-submit automatically",
   );
   assert.match(types, /options_shape: ChannelOptionsShape;/);
+});
+
+
+test("Go fixed-session drafts preserve saved values and clear only that field across channel switches", () => {
+  const go=definition("OPENCODE_GO"), command=definition("COMMAND_CODE");
+  const saved={channel_type:"OPENCODE_GO",config:{base_url_override:null,use_proxy:true,generation_api_policy:{default_api:"chat_completions",disabled_apis:[]},options:{fixed_session_id:"fixed-a"}}};
+  const draft=createChannelConfigDraft(go,saved);
+  assert.equal(draft.options.fixed_session_id,"fixed-a");
+  assert.equal(buildChannelConfig(draft,go).config.options.fixed_session_id,"fixed-a");
+  const session=createProviderChannelDraftSession();
+  const changed=activateProviderChannelDraft(session,command,draft,go,draft);
+  assert.equal(Object.hasOwn(changed.options,"fixed_session_id"),false);
+  assert.equal(Object.hasOwn(buildChannelConfig(changed,command).config,"options"),false);
+  const back=activateProviderChannelDraft(session,go,changed,command,draft);
+  assert.equal(back.options.fixed_session_id,"");
+  back.options.fixed_session_id="fixed-b";
+  assert.equal(activateProviderChannelDraft(session,go,back,go,draft).options.fixed_session_id,"fixed-b");
+  assert.equal(switchChannelConfigDraft(back,go,go).options.fixed_session_id,"fixed-b");
+  assert.equal(saved.config.options.fixed_session_id,"fixed-a");
+  assert.equal(buildChannelConfig(createChannelConfigDraft(openrouter),openrouter).config.options.fixed_session_id,undefined);
 });

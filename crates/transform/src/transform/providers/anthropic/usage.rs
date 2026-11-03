@@ -204,6 +204,18 @@ pub(crate) struct AnthropicUsageReducer {
 }
 
 impl AnthropicUsageReducer {
+    pub(crate) fn opencode_go_messages() -> Self {
+        Self {
+            profile: Some(WireUsageProfile::OpencodeGoMessagesConversation),
+            ..Self::default()
+        }
+    }
+    pub(crate) fn command_code_messages() -> Self {
+        Self {
+            profile: Some(WireUsageProfile::CommandCodeMessagesConversation),
+            ..Self::default()
+        }
+    }
     pub(crate) fn deepseek_messages() -> Self {
         Self {
             profile: Some(WireUsageProfile::DeepseekMessagesConversation),
@@ -250,6 +262,8 @@ impl AnthropicUsageReducer {
                     | WireUsageProfile::OpenrouterMessagesConversation
                     | WireUsageProfile::OpencodeZenMessagesConversation
                     | WireUsageProfile::NewApiMessagesConversation
+                    | WireUsageProfile::OpencodeGoMessagesConversation
+                    | WireUsageProfile::CommandCodeMessagesConversation
             )
         ) {
             let conflicts = crate::transform::channel_usage::duplicate_fields(

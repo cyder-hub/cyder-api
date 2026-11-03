@@ -31,3 +31,9 @@ Pure result contracts live in `crates/domain/src/operation_audit/records`; indep
 Run `cargo test --locked -p cyder-database --test phase3_operation_records` and explicit ignored `postgres` cases against the dedicated loopback PostgreSQL17 `cyder_database_refactor_phase3_test` database. The retained `pre1_operation_audit` read regression uses `cyder_database_refactor_phase2_test`. Production routing is covered by `phase3_operation_read_http` and `pre1_operation_audit_http`; wrong grants are tested before any storage access. Run `node front/tests/browser/pre1-operations-smoke.mjs --section audit` against a built product and frontend for the actual admin/manager/User, cursor/item pagination, fault/retry, desktop/mobile and account-switch checks. An ignored or zero-selected case is not a pass. Million-scale verification is `SKIPPED_NOT_REQUIRED`.
 
 Step30 clears the historical audit graph rather than translating its phases. Source29 request/financial facts and other state remain preserved; see the [phase-three matched upgrade/recovery guide](database-refactor-phase3-upgrade.md).
+
+Current Provider resource links read `/app/admin/provider/{id}`. Credential and
+Request Patch links use the live owner with `#credentials` and `#request-patch`
+respectively. These are current read projections; saved result JSON is unchanged.
+The browser admits only the fixed paths/anchors and current permissions; unavailable
+associations do not become links. The original explicit edit route remains available.

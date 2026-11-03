@@ -422,6 +422,11 @@ impl AppState {
         &self.services.sensitive_content
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_provider_balance_for_test(&mut self, service: Arc<ProviderBalanceService>) {
+        self.services.provider_balance = service;
+    }
+
     pub(crate) fn provider_balance(&self) -> &Arc<ProviderBalanceService> {
         &self.services.provider_balance
     }

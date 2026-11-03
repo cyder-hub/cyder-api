@@ -93,6 +93,92 @@ async fn configure_diagnostic_target(fixture: &ImageRouterFixture) -> Diagnostic
 }
 
 #[tokio::test]
+async fn go_command_formal_diagnostics_share_the_fixed_session_and_native_v24_materializer() {
+    use cyder_domain::channel::ChannelConfig;
+    for (channel, api) in [
+        (ChannelType::OpencodeGo, ChannelApiId::ChatCompletions),
+        (ChannelType::OpencodeGo, ChannelApiId::Responses),
+        (ChannelType::OpencodeGo, ChannelApiId::Messages),
+        (ChannelType::OpencodeGo, ChannelApiId::GenerateContent),
+        (ChannelType::CommandCode, ChannelApiId::ChatCompletions),
+        (ChannelType::CommandCode, ChannelApiId::Responses),
+        (ChannelType::CommandCode, ChannelApiId::Messages),
+    ] {
+        for stream in [false, true] {
+            let (content_type, body) =
+                crate::proxy::channel_extension_regression::go_command_upstream_response(
+                    api, stream,
+                );
+            let body = String::from_utf8(body.to_vec()).unwrap().replace(
+                "\"ok\"",
+                if stream {
+                    "\"STREAM_OK\""
+                } else {
+                    "\"DIAGNOSTIC_OK\""
+                },
+            );
+            let upstream =
+                MockUpstream::spawn_raw(content_type, axum::body::Bytes::from(body)).await;
+            let fixture = ImageRouterFixture::new_for_conversation_api(
+                "go-command-diagnostics.db",
+                channel,
+                api,
+                &upstream.base_url,
+            )
+            .await;
+            if channel == ChannelType::OpencodeGo {
+                fixture
+                    .update_channel_config(|c| {
+                        let ChannelConfig::OpencodeGo(c) = c else {
+                            unreachable!()
+                        };
+                        c.options.fixed_session_id = Some("diagnostic-fixed".into());
+                    })
+                    .await;
+            }
+            let target = configure_diagnostic_target(&fixture).await;
+            let case = if stream {
+                DiagnosticCaseId::ConversationTextStreaming
+            } else {
+                DiagnosticCaseId::ConversationTextNonStreaming
+            };
+            let credential = prepare_disconnect_case(&fixture, target, api, case).await;
+            let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+                Arc::clone(fixture.app_state()),
+                credential,
+                DiagnosticRequestCancellation::new(),
+            )
+            .await;
+            assert_eq!(
+                result.status,
+                cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded,
+                "{channel:?}/{api:?}/{stream}: {result:?}"
+            );
+            assert_eq!(result.request_ids.len(), 1);
+            assert!(result.billing_confirmed);
+            let terminal = fixture.committed_terminal(&result.request_ids[0]).await;
+            assert_eq!(terminal.input().record.api_id, Some(api));
+            assert_eq!(
+                serde_json::to_value(terminal.input().record.request_source).unwrap(),
+                "ADMIN_DIAGNOSTIC"
+            );
+            assert_eq!(terminal.input().data.record_format_version, 24);
+            let requests = upstream.requests().await;
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                requests[0]
+                    .headers
+                    .get("x-opencode-session")
+                    .map(|s| s.to_str().unwrap()),
+                (channel == ChannelType::OpencodeGo).then_some("diagnostic-fixed")
+            );
+            upstream.stop().await;
+            fixture.close().await;
+        }
+    }
+}
+
+#[tokio::test]
 async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exact() {
     let upstream = MockUpstream::spawn(json!({
         "id":"resp-plan","object":"response","created_at":1,"status":"completed",

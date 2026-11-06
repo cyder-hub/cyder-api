@@ -42,7 +42,7 @@ try {
   const first = await rows();
   const selected = app.ok(await app.api("GET", "/api/admin/request-records?request_transform_status=LOSSY&response_transform_status=NOT_EXECUTED&page=1&page_size=2", undefined, access), "mixed status list");
   assert.equal(selected.total, 3); assert.deepEqual(first, selected.items.map(row => row.request_id));
-  assert.equal(await page.eval("[...document.querySelectorAll('tr[data-record-id]')].every(row=>row.querySelector('[data-request-transform-status=LOSSY]')&&row.querySelector('[data-response-transform-status=NOT_EXECUTED]'))"), true);
+  assert.deepEqual(await page.eval("[...document.querySelectorAll('thead th')].map(node=>node.textContent.trim())"), [messages.recordPage.table.model, messages.recordPage.table.operation, messages.recordPage.table.user, messages.recordPage.table.outcome, messages.recordPage.table.usage, messages.recordPage.table.duration, messages.recordV22.metrics.VALUATION, messages.recordPage.table.time, messages.common.actions]);
   const begin = page.requests.length;
   await page.click('[data-table-pagination] [data-slot="pagination-next"]');
   await page.wait("document.querySelectorAll('tr[data-record-id]').length===1", "second filtered page");
@@ -53,7 +53,7 @@ try {
   await page.click('[data-table-pagination] [data-slot="pagination-previous"]'); await page.wait("document.querySelectorAll('tr[data-record-id]').length===2", "cached previous page");
   assert.deepEqual(await rows(), first);
   await page.navigate(mixed); await page.wait("document.querySelectorAll('tr[data-record-id]').length===2", "reload preserves both filters");
-  report.checks.push("real two-state SQL filter, two desktop columns, numbered pagination with snapshot, URL reload and cached previous page");
+  report.checks.push("real two-state SQL filter, compact desktop columns, numbered pagination with snapshot, URL reload and cached previous page");
 
   const show = async name => {
     const row = sample(name); await page.navigate(path(row));

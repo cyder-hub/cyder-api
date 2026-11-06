@@ -250,6 +250,7 @@ const router = createRouter({
           component: () => import("@/pages/record/RecordPage.vue"),
           meta: {
             titleKey: "recordPage.title",
+            fixedContent: true,
             navKey: "record",
             navGroup: "traffic",
             operatorPriority: "primary",

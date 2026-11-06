@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { ChevronDown } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,13 +60,13 @@ const chooseModel = (modelId: string) =>
 </script>
 
 <template>
-  <label class="flex min-w-0 flex-col gap-1">
-    <span class="text-xs font-medium text-muted-foreground">{{ title }}</span>
+  <Field class="min-w-0 gap-1">
+    <FieldLabel class="text-xs font-normal text-muted-foreground">{{ title }}</FieldLabel>
     <DropdownMenu>
       <DropdownMenuTrigger as-child>
-        <Button variant="outline" class="h-9 w-full justify-between truncate px-3 font-normal">
+        <Button variant="outline" class="w-full justify-between truncate px-3 font-normal" :aria-label="title">
           <span class="truncate">{{ label }}</span>
-          <span class="text-xs text-muted-foreground">⌄</span>
+          <ChevronDown class="text-muted-foreground opacity-50" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent class="max-h-80 w-72 max-w-[calc(100vw-1rem)] overflow-y-auto" align="start" :body-lock="false">
@@ -94,5 +96,5 @@ const chooseModel = (modelId: string) =>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-  </label>
+  </Field>
 </template>

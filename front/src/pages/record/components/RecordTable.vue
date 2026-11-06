@@ -1,5 +1,5 @@
 <template>
-  <section class="flex min-h-[20rem] flex-1 flex-col overflow-hidden border border-border bg-background">
+  <section ref="tableElement" class="flex min-h-0 flex-1 flex-col overflow-hidden border border-border bg-background" @scroll.capture="rememberScroll">
     <div v-if="loading" class="flex flex-1 items-center justify-center px-4 py-16">
       <Loader2 class="mr-2 size-5 animate-spin text-muted-foreground" />
       <span class="text-sm text-muted-foreground">{{ t("recordPage.loading") }}</span>
@@ -15,17 +15,17 @@
     </div>
 
     <template v-else>
-      <div class="divide-y divide-border md:hidden">
+      <div class="min-h-0 flex-1 divide-y divide-border overflow-y-auto overscroll-contain md:hidden" data-record-list-scroll>
         <div
           v-for="record in records"
           :key="record.request_id"
           :data-record-id="record.request_id"
           role="button"
           tabindex="0"
-          class="w-full space-y-3 p-4 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          class="flex w-full flex-col gap-3 p-4 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
           @click="$emit('open', record.request_id)"
-          @keydown.enter="$emit('open', record.request_id)"
-          @keydown.space.prevent="$emit('open', record.request_id)"
+          @keydown.enter.self="$emit('open', record.request_id)"
+          @keydown.space.self.prevent="$emit('open', record.request_id)"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
@@ -37,23 +37,25 @@
             <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
           </div>
           <dl class="grid grid-cols-2 gap-3 text-xs">
-            <template v-if="modelIdentity(record).hasDetails">
-              <CompactValue v-if="identityText(record, 'logicalModelName')" :label="t('recordPage.table.logicalModel')" :value="identityText(record, 'logicalModelName')" mono />
-              <CompactValue v-if="identityText(record, 'physicalModelName')" :label="t('recordPage.table.physicalModel')" :value="identityText(record, 'physicalModelName')" mono />
-              <CompactValue v-if="identityText(record, 'upstreamModelName')" :label="t('recordPage.table.upstreamModel')" :value="identityText(record, 'upstreamModelName')" mono />
-            </template>
             <CompactValue :label="t('recordPage.table.operation')" :value="enumLabel(record.operation)" />
-            <CompactValue :label="t('recordV23.request')" :value="transformStatus(record.request_transform_status)" :data-request-transform-status="record.request_transform_status" />
-            <CompactValue :label="t('recordV23.response')" :value="transformStatus(record.response_transform_status)" :data-response-transform-status="record.response_transform_status" />
             <CompactValue :label="t('recordPage.table.user')" :value="record.user_name" />
-            <CompactValue :label="t('recordPage.detail.fields.apiKey')" :value="`${record.api_key_name} · ${record.api_key_mask}`" mono />
-            <CompactValue v-if="record.provider_name" :label="t('recordPage.detail.fields.provider')" :value="record.provider_name" />
-            <CompactValue :label="t('recordV22.upstreamReportedModel')" :value="record.upstream_reported_model ?? '—'" />
-            <CompactValue v-if="usageSummary(record)" :label="t('recordPage.table.usage')" :value="usageSummary(record)" :detail="usageSummary(record, true)" mono />
+            <div class="col-span-2 min-w-0">
+              <dt class="text-muted-foreground">{{ t('recordPage.table.usage') }}</dt>
+              <dd class="mt-1 flex items-center gap-3 overflow-x-auto whitespace-nowrap">
+                <span v-for="item in usageItems(record)" :key="item.key" class="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-foreground">
+                  <component :is="item.icon" class="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span class="sr-only">{{ item.label }}</span><span aria-hidden="true">{{ item.value }}</span>
+                </span>
+              </dd>
+            </div>
             <CompactValue :label="t('recordPage.table.duration')" :value="timingSummary(record)" mono />
-            <CompactValue :label="t(`recordV22.metrics.${moneyMetric}`)" :value="cost(record)" mono />
+            <div class="min-w-0">
+              <dt class="text-muted-foreground">{{ t(`recordV22.metrics.${moneyMetric}`) }}</dt>
+              <dd class="mt-1 font-mono"><p v-for="amount in costAmounts(record)" :key="amount">{{ amount }}</p><span v-if="!costAmounts(record).length">/</span></dd>
+            </div>
             <CompactValue :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
           </dl>
+          <Button variant="ghost" size="sm" class="self-end" @click.stop="$emit('open', record.request_id)">{{ t('recordPage.table.view') }}</Button>
         </div>
       </div>
 
@@ -61,13 +63,10 @@
         <Table scroll>
           <TableHeader sticky>
             <TableRow class="bg-muted/50 hover:bg-muted/50">
-              <TableHead>{{ t("recordPage.table.model") }}</TableHead>
+              <TableHead class="w-px">{{ t("recordPage.table.model") }}</TableHead>
               <TableHead>{{ t("recordPage.table.operation") }}</TableHead>
               <TableHead>{{ t("recordPage.table.user") }}</TableHead>
               <TableHead>{{ t("recordPage.table.outcome") }}</TableHead>
-              <TableHead>{{ t("recordV23.request") }}</TableHead>
-              <TableHead>{{ t("recordV23.response") }}</TableHead>
-              <TableHead>{{ t("recordV22.upstreamReportedModel") }}</TableHead>
               <TableHead>{{ t("recordPage.table.usage") }}</TableHead>
               <TableHead>{{ t("recordPage.table.duration") }}</TableHead>
               <TableHead>{{ t(`recordV22.metrics.${moneyMetric}`) }}</TableHead>
@@ -79,35 +78,35 @@
             <TableRow
               v-for="record in records"
               :key="record.request_id"
-          :data-record-id="record.request_id"
+              :data-record-id="record.request_id"
               class="cursor-pointer"
               tabindex="0"
               @click="$emit('open', record.request_id)"
-              @keydown.enter="$emit('open', record.request_id)"
-              @keydown.space.prevent="$emit('open', record.request_id)"
+              @keydown.enter.self="$emit('open', record.request_id)"
+              @keydown.space.self.prevent="$emit('open', record.request_id)"
             >
-              <TableCell>
-                <div class="flex items-center gap-1">
-                  <p class="min-w-0 max-w-64 truncate text-sm font-medium">{{ record.requested_model_name }}</p>
+              <TableCell class="w-px max-w-72">
+                <div class="flex w-max max-w-68 items-center gap-1">
+                  <p class="min-w-0 truncate text-sm font-medium">{{ record.requested_model_name }}</p>
                   <RecordDiagnosticHint v-if="record.request_source === 'ADMIN_DIAGNOSTIC'" :record="record" />
                   <RecordModelIdentityHint :record="record" />
                 </div>
-                <p v-if="record.provider_name" class="mt-1 text-xs text-muted-foreground">{{ record.provider_name }}</p>
               </TableCell>
               <TableCell class="text-xs">{{ enumLabel(record.operation) }}</TableCell>
-              <TableCell class="max-w-52 text-sm"><p class="truncate">{{ record.user_name }}</p><p class="mt-1 truncate text-xs text-muted-foreground">{{ record.api_key_name }}</p><p class="mt-1 break-all font-mono text-xs text-muted-foreground">{{ record.api_key_mask }}</p></TableCell>
+              <TableCell class="max-w-40 text-sm"><p class="truncate">{{ record.user_name }}</p></TableCell>
               <TableCell>
                 <Badge :variant="getStatusBadgeVariant(record.status)">{{ enumLabel(record.status) }}</Badge>
-                <p v-if="record.error_code" class="mt-1 text-xs text-destructive">{{ enumLabel(record.error_code) }}</p>
               </TableCell>
-              <TableCell :data-request-transform-status="record.request_transform_status"><Badge variant="outline">{{ transformStatus(record.request_transform_status) }}</Badge></TableCell>
-              <TableCell :data-response-transform-status="record.response_transform_status"><Badge variant="outline">{{ transformStatus(record.response_transform_status) }}</Badge></TableCell>
-              <TableCell class="max-w-44 break-words text-xs">{{ record.upstream_reported_model ?? "—" }}</TableCell>
               <TableCell class="text-xs">
-                <p v-if="usageSummary(record)" class="whitespace-nowrap font-mono text-foreground"><HelpHint text :label="t('recordPage.table.usage')" :content="usageSummary(record, true)" class="h-auto w-auto justify-start p-0 text-inherit hover:bg-transparent"><template #icon>{{ usageSummary(record) }}</template></HelpHint></p>
+                <div class="flex items-center gap-3 whitespace-nowrap" data-record-usage>
+                  <span v-for="item in usageItems(record)" :key="item.key" class="inline-flex shrink-0 items-center gap-1 font-mono text-xs text-foreground">
+                    <component :is="item.icon" class="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span class="sr-only">{{ item.label }}</span><span aria-hidden="true">{{ item.value }}</span>
+                  </span>
+                </div>
               </TableCell>
               <TableCell class="whitespace-nowrap font-mono text-xs">{{ timingSummary(record) }}</TableCell>
-              <TableCell class="whitespace-nowrap font-mono text-xs">{{ cost(record) }}</TableCell>
+              <TableCell class="whitespace-nowrap font-mono text-xs" data-record-money><p v-for="amount in costAmounts(record)" :key="amount">{{ amount }}</p><span v-if="!costAmounts(record).length">/</span></TableCell>
               <TableCell class="whitespace-nowrap text-xs text-muted-foreground">{{ formatDate(record.received_at) }}</TableCell>
               <TableCell class="text-right">
                 <Button variant="ghost" size="sm" @click.stop="$emit('open', record.request_id)">{{ t("recordPage.table.view") }}</Button>
@@ -153,9 +152,9 @@
 </template>
 
 <script setup lang="ts">
-import { defineComponent, h } from "vue";
+import { defineComponent, h, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { CircleAlert, Loader2 } from "lucide-vue-next";
+import { ArrowDownToLine, ArrowUpFromLine, CircleAlert, DatabaseZap, ImageDown, ImageUp, Loader2, Sigma } from "lucide-vue-next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -172,14 +171,12 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { RequestRecordListItem, RequestMoneyMetric } from "@/services/types";
 import { formatDate, formatMilliseconds, getStatusBadgeVariant } from "../composables/recordFormat";
 import { requestMoney } from "../composables/costPresentation";
-import { buildRecordModelIdentity } from "../composables/recordModelIdentity";
 import {
   calculateRecordCacheRate,
-  buildRecordTimingMetrics,
+  calculateRecordTokensPerSecond,
   buildRecordUsageMetrics,
 } from "../composables/recordListPresentation";
-import HelpHint from "@/components/HelpHint.vue";
-import { formatIntegerString, formatTps } from "@/utils/exactAmounts";
+import { formatIntegerString, formatPicoAmountString, formatTps } from "@/utils/exactAmounts";
 import RecordModelIdentityHint from "./RecordModelIdentityHint.vue";
 import RecordDiagnosticHint from "./RecordDiagnosticHint.vue";
 
@@ -193,7 +190,16 @@ const props = withDefaults(defineProps<{
   total: number;
   moneyMetric?: RequestMoneyMetric;
 }>(), { moneyMetric: "VALUATION" });
-defineEmits<{ open: [requestId: string]; page: [page: number]; retry: [] }>();
+const emit = defineEmits<{ open: [requestId: string]; page: [page: number]; retry: []; scroll: [top: number] }>();
+const tableElement = ref<HTMLElement | null>(null);
+const scrollElement = () => Array.from(tableElement.value?.querySelectorAll<HTMLElement>("[data-record-list-scroll], [data-scroll-owner='table']") ?? []).find(element => element.clientHeight > 0);
+const rememberScroll = (event: Event) => {
+  if (event.target === scrollElement()) emit("scroll", (event.target as HTMLElement).scrollTop);
+};
+defineExpose({
+  scrollTo: (top: number) => scrollElement()?.scrollTo({ top }),
+  scrollTop: () => scrollElement()?.scrollTop ?? 0,
+});
 
 const { t, te, locale } = useI18n();
 const enumLabel = (value: string | null) => {
@@ -201,44 +207,30 @@ const enumLabel = (value: string | null) => {
   const key = `recordPage.diagnostics.enum.${value}`;
   return te(key) ? t(key) : t("common.notAvailable");
 };
-const transformStatus = (value: string) => te(`recordV23.statuses.${value}`) ? t(`recordV23.statuses.${value}`) : t("common.notAvailable");
-const integer = (value: number | string) => new Intl.NumberFormat().format(typeof value === "string" ? BigInt(value) : value);
-const modelIdentity = (record: RequestRecordListItem) =>
-  buildRecordModelIdentity(record);
-const identityText = (
-  record: RequestRecordListItem,
-  key: "logicalModelName" | "physicalModelName" | "upstreamModelName",
-) => modelIdentity(record)[key] ?? "";
-const usageSummary = (record: RequestRecordListItem, exact = false) =>
-  [
-    ...buildRecordUsageMetrics(record.totals.usage)
-      .map((item) => t(`recordV2.usageMetric.${item.key}`, { value: !exact && (item.key === "inputTokens" || item.key === "outputTokens") ? formatIntegerString(String(item.value), locale.value) ?? integer(item.value) : integer(item.value) })),
-    (() => {
-      const rate = calculateRecordCacheRate(
-        record.totals.usage.known_cache_read_input_tokens,
-        record.totals.usage.known_input_tokens,
-      );
-      return rate == null ? null : `${t("recordPage.table.cacheRate")} ${(rate * 100).toFixed(1)}%`;
-    })(),
-  ].filter(Boolean).join(" · ");
-const timingSummary = (record: RequestRecordListItem) =>
-  buildRecordTimingMetrics({...record,primary_output_tokens:record.totals.usage.primary_output_tokens})
-    .map((item) => item.unit === "ms"
-      ? t(`recordV2.timingMetric.${item.key}`, { value: formatMilliseconds(item.value) })
-      : t(`recordV2.timingMetric.${item.key}`, { value: formatTps(item.value) }))
-    .join(" · ");
-const cost = (record: RequestRecordListItem) => {
-  const summary = requestMoney(record, props.moneyMetric);
-  const amount = summary.amount ?? t("recordV22.unknownAmount");
-  return `${amount}${summary.usd ? ` · ${summary.usd}` : ""} · ${t(`recordV22.status.${summary.status}`)}`;
+const usageIcons = { inputTokens: ArrowDownToLine, outputTokens: ArrowUpFromLine, inputImages: ImageDown, outputImages: ImageUp, knownTokenLowerBound: Sigma };
+const usageItems = (record: RequestRecordListItem) => {
+  const metrics = buildRecordUsageMetrics(record.totals.usage)
+    .filter(item => (item.key !== "inputImages" && item.key !== "outputImages") || BigInt(item.value) > 0n)
+    .map(item => {
+      const value = formatIntegerString(String(item.value), locale.value) ?? String(item.value);
+      return { key: item.key, value, label: t(`recordV2.usageMetric.${item.key}`, { value }), icon: usageIcons[item.key] };
+    });
+  const rate = calculateRecordCacheRate(record.totals.usage.known_cache_read_input_tokens, record.totals.usage.known_input_tokens);
+  return [...metrics, ...(rate == null ? [] : [{ key: "cacheRate", value: `${(rate * 100).toFixed(1)}%`, label: `${t("recordPage.table.cacheRate")} ${(rate * 100).toFixed(1)}%`, icon: DatabaseZap }])];
 };
+const timingSummary = (record: RequestRecordListItem) => {
+  const speed = calculateRecordTokensPerSecond({ ...record, primary_output_tokens: record.totals.usage.primary_output_tokens });
+  return `${formatMilliseconds(record.total_duration_ms)}${speed ? ` | ${speed.approximate ? "≈" : ""}${formatTps(speed.value)} tok/s` : ""}`;
+};
+const costAmounts = (record: RequestRecordListItem) =>
+  requestMoney(record, props.moneyMetric).amounts.map(amount => formatPicoAmountString(amount.amount_picos, amount.currency)!);
 
 const CompactValue = defineComponent({
-  props: { label: { type: String, required: true }, value: { type: String, required: true }, mono: { type: Boolean, default: false }, detail: { type: String, default: "" } },
+  props: { label: { type: String, required: true }, value: { type: String, required: true }, mono: { type: Boolean, default: false } },
   setup(props) {
     return () => h("div", { class: "min-w-0" }, [
       h("dt", { class: "text-muted-foreground" }, props.label),
-      h("dd", { class: ["mt-1 break-words", props.mono && "font-mono"] }, props.detail ? h(HelpHint, {text:true,label:props.label,content:props.detail,class:"h-auto w-auto p-0 text-inherit hover:bg-transparent"}, {icon:()=>props.value}) : props.value),
+      h("dd", { class: ["mt-1 break-words", props.mono && "font-mono"] }, props.value),
     ]);
   },
 });

@@ -23,7 +23,7 @@ export const dialogPopupLayerClass = "z-[70]";
 export function hasOpenPopupLayer(ownerDocument: Document): boolean {
   return Boolean(
     ownerDocument.querySelector(
-      '[data-state="open"][data-slot="select-content"], [data-state="open"][data-slot="popover-content"], [data-state="open"][data-slot="dropdown-menu-content"]',
+      '[data-state="open"][data-slot="select-content"], [data-state="open"][data-slot="popover-content"], [data-state="open"][data-slot="dropdown-menu-content"], [data-state="open"][data-slot="combobox-list"]',
     ),
   );
 }

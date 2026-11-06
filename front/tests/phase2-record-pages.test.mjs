@@ -9,8 +9,14 @@ import { createPinia, setActivePinia } from "pinia";
 import { useRecordList } from "../src/pages/record/composables/useRecordList.ts";
 import * as usage from "../src/pages/record/composables/recordUsageCost.ts";
 import * as selfBilling from "../src/pages/account-record/billingPresentation.ts";
+import * as recordFormat from "../src/pages/record/composables/recordFormat.ts";
+import * as money from "../src/pages/record/composables/costPresentation.ts";
+import * as listPresentation from "../src/pages/record/composables/recordListPresentation.ts";
+import * as exactAmounts from "../src/utils/exactAmounts.ts";
+import * as recordQuery from "../src/pages/record/composables/useRecordQuery.ts";
+import { recordTimeBounds } from "../src/pages/account-record/recordState.ts";
 import { calculateRecordTokensPerSecond as speed, calculateRecordCacheRate as cache, buildRecordTimingMetrics as timing, buildRecordUsageMetrics } from "../src/pages/record/composables/recordListPresentation.ts";
-import { DEFAULT_RECORD_FILTERS, buildRecordListParams, parseRecordRouteState, mergeRecordFiltersIntoQuery } from "../src/pages/record/composables/useRecordQuery.ts";
+import { DEFAULT_RECORD_FILTERS, RECORD_ADVANCED_FILTER_KEYS, buildRecordListParams, parseRecordRouteState, mergeRecordFiltersIntoQuery } from "../src/pages/record/composables/useRecordQuery.ts";
 const read = path => readFile(new URL(`../${path}`, import.meta.url), "utf8");
 const base = { primary_output_tokens: "25", upstream_request_sent_after_ms: 100, first_token_after_ms: 200, total_duration_ms: 1200, actual_response_mode: "STREAMING" };
 async function component(path, modules) {
@@ -23,6 +29,77 @@ async function component(path, modules) {
   return exports.default;
 }
 const i18n = { t: key => key, locale: vue.ref("en"), te: () => true };
+
+test("compact management records preserve exact usage, optional TPS and original currency amounts", async () => {
+  const module = await component("pages/record/components/RecordTable.vue", {
+    vue, "vue-i18n": { useI18n: () => i18n },
+    "../composables/recordFormat": recordFormat,
+    "../composables/costPresentation": money,
+    "../composables/recordListPresentation": listPresentation,
+    "@/utils/exactAmounts": exactAmounts,
+  });
+  const props = vue.reactive({ moneyMetric: "VALUATION" });
+  const view = module.setup(props, { expose() {}, emit() {} });
+  const record = {
+    ...base,
+    totals: {
+      usage: { known_input_tokens: "9223372036854775808", known_output_tokens: "0", known_input_images: "0", known_output_images: "2", known_token_lower_bound: null, known_cache_read_input_tokens: "0", primary_output_tokens: "25" },
+      money: { pricing: [
+        { currency: "CNY", amount_picos: "123456789", usd_amount_picos: "17000000" },
+        { currency: "USD", amount_picos: "1000000000000", usd_amount_picos: "1000000000000" },
+      ], cost: [], wallet: [] },
+      pricing_status: "PARTIAL", cost_status: "NOT_BILLABLE", wallet_settlement_status: "NOT_REQUIRED",
+    },
+  };
+  assert.deepEqual(Array.from(view.usageItems(record), ({ key, value }) => ({ key, value })), [
+    { key: "inputTokens", value: "9,223,372,036,854,775,808" },
+    { key: "outputTokens", value: "0" },
+    { key: "outputImages", value: "2" },
+    { key: "cacheRate", value: "0.0%" },
+  ]);
+  record.totals.usage.known_output_images = "0";
+  assert.equal(view.usageItems(record).some(item => item.key === "inputImages" || item.key === "outputImages"), false);
+  assert.equal(view.usageItems(record).find(item => item.key === "outputTokens").value, "0");
+  record.totals.usage.known_input_images = "1";
+  assert.equal(view.usageItems(record).find(item => item.key === "inputImages").value, "1");
+  assert.equal(view.timingSummary(record), "1.2 s | 24 tok/s");
+  record.totals.usage.primary_output_tokens = null;
+  assert.equal(view.timingSummary(record), "1.2 s");
+  record.totals.usage.primary_output_tokens = "25";
+  record.first_token_after_ms = null;
+  assert.equal(view.timingSummary(record), "1.2 s | ≈22.73 tok/s");
+  assert.deepEqual(Array.from(view.costAmounts(record)), ["CNY 0.000123456789", "USD 1"]);
+  props.moneyMetric = "COST";
+  assert.deepEqual(Array.from(view.costAmounts(record)), []);
+  record.totals.money.cost = [{ currency: "USD", amount_picos: "0", usd_amount_picos: "0" }];
+  assert.deepEqual(Array.from(view.costAmounts(record)), ["USD 0"]);
+});
+
+test("advanced record filter count follows the compact visible filter set", () => {
+  for (const key of ["api_key_id", "money_metric", "request_transform_status", "response_transform_status", "operation"]) assert.ok(RECORD_ADVANCED_FILTER_KEYS.includes(key), key);
+  for (const key of ["provider_id", "model_id", "logical_model_id", "user_id", "status", "request_source", "received_at_from", "received_at_to"]) assert.equal(RECORD_ADVANCED_FILTER_KEYS.includes(key), false, key);
+});
+
+test("management calendar drafts reject partial times and reversed bounds before applying", async () => {
+  const module = await component("pages/record/components/RecordFilters.vue", {
+    vue, "vue-i18n": { useI18n: () => i18n },
+    "../composables/useRecordQuery": recordQuery,
+    "@/pages/account-record/recordState": { recordTimeBounds },
+  });
+  const filters = vue.reactive({ ...DEFAULT_RECORD_FILTERS });
+  const view = module.setup({ filters, appliedFilters: filters }, { expose() {}, emit() {} });
+  assert.equal(view.timeError.value, false);
+  filters.received_at_from = String(new Date("2026-11-01T12:30:00").getTime());
+  assert.equal(view.timeError.value, false);
+  filters.received_at_to = "2026-11-01T12:29:59";
+  assert.equal(view.timeError.value, true);
+  filters.received_at_to = "2026-11-01T12:30:01";
+  assert.equal(view.timeError.value, false);
+  filters.received_at_to = "2026-11-01T12:3";
+  assert.equal(view.timeError.value, true);
+  filters.received_at_to = "";
+  assert.equal(view.timeError.value, false);
+});
 
 test("TPS uses primary output and dispatch offset with generation and visibly approximate fallbacks", () => {
   assert.deepEqual(speed(base), { value: 24, approximate: false });

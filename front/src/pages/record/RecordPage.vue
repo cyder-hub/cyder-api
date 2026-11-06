@@ -1,7 +1,7 @@
 <template>
-  <div ref="pageElement" class="app-page">
-    <div class="app-page-shell" data-record-scroll-root>
-      <div class="app-section app-section--fill min-h-full gap-4 sm:gap-6">
+  <div class="app-page flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div class="app-page-shell app-page-shell--fill overflow-hidden" data-record-scroll-root>
+      <div class="app-section app-section--fill gap-3 overflow-hidden">
         <Button v-if="statisticsBacklink" as-child variant="outline" class="self-start" data-statistics-backlink><RouterLink :to="{name:RouteName.UsageStatistics,query:statisticsBacklink}">{{ t('operationsStatistics.backToStatistics') }}</RouterLink></Button>
         <RecordFilters
           :filters="draftFilters"
@@ -19,10 +19,11 @@
           @reset="resetFilters"
           @remove-filter="removeAppliedFilter"
         >
-          <template #user-filter><OperationsHistoryFilter kind="USER" :selected="store.filters.user_id||undefined" :selected-name="historyNames['USER:'+store.filters.user_id]" :block="historyState.USER" @select="(id,name)=>selectHistory('USER','user_id',id,name)" @open="historyOptions.open('USER')" @search="historyOptions.open('USER',$event)" @more="historyOptions.open('USER','',true)" @close="historyOptions.close('USER')" @retry="historyOptions.retry('USER')" /></template>
-          <template #key-filter><OperationsHistoryFilter kind="KEY" :selected="store.filters.api_key_id||undefined" :selected-name="historyNames['KEY:'+store.filters.api_key_id]" :block="historyState.KEY" @select="(id,name)=>selectHistory('KEY','api_key_id',id,name)" @open="historyOptions.open('KEY')" @search="historyOptions.open('KEY',$event)" @more="historyOptions.open('KEY','',true)" @close="historyOptions.close('KEY')" @retry="historyOptions.retry('KEY')" /></template>
+          <template #user-filter><OperationsHistoryFilter kind="USER" class="gap-1 [&_[data-slot=field-label]]:text-xs [&_[data-slot=field-label]]:font-normal [&_[data-slot=field-label]]:text-muted-foreground" :selected="store.filters.user_id||undefined" :selected-name="historyNames['USER:'+store.filters.user_id]" :block="historyState.USER" @select="(id,name)=>selectHistory('USER','user_id',id,name)" @open="historyOptions.open('USER')" @search="historyOptions.open('USER',$event)" @more="historyOptions.open('USER','',true)" @close="historyOptions.close('USER')" @retry="historyOptions.retry('USER')" /></template>
+          <template #key-filter><OperationsHistoryFilter kind="KEY" class="gap-1 [&_[data-slot=field-label]]:text-xs [&_[data-slot=field-label]]:font-normal [&_[data-slot=field-label]]:text-muted-foreground" :selected="store.filters.api_key_id||undefined" :selected-name="historyNames['KEY:'+store.filters.api_key_id]" :block="historyState.KEY" @select="(id,name)=>selectHistory('KEY','api_key_id',id,name)" @open="historyOptions.open('KEY')" @search="historyOptions.open('KEY',$event)" @more="historyOptions.open('KEY','',true)" @close="historyOptions.close('KEY')" @retry="historyOptions.retry('KEY')" /></template>
         </RecordFilters>
         <RecordTable
+          ref="recordTable"
           :records="records"
           :loading="loading"
           :loading-more="loadingMore"
@@ -34,6 +35,7 @@
           @open="openRecord"
           @page="loadPage"
           @retry="retryList"
+          @scroll="rememberScroll"
         />
       </div>
     </div>
@@ -132,8 +134,7 @@ const retiredFiltersPresent = computed(() => parseRecordRouteState(route.query).
 const router = useRouter();
 const statisticsBacklink=computed(()=>statisticsBacklinkQuery(route.query.statistics_scope));
 const authStore = useAuthStore();
-const listScrollElement = ref<HTMLElement | null>(null);
-const pageElement = ref<HTMLElement | null>(null);
+const recordTable = ref<InstanceType<typeof RecordTable> | null>(null);
 const advancedFiltersOpen = ref(false);
 const selectedRequestId = ref("");
 const activeRecordTab = ref<RecordTab>("overview");
@@ -222,10 +223,10 @@ const changePayloadContext = (reason: "superseded" | "tab-exit") => {
 };
 const restoreScroll = async () => {
   await nextTick();
-  if (!disposed) listScrollElement.value?.scrollTo({ top: store.scrollPosition });
+  if (!disposed) recordTable.value?.scrollTo(store.scrollPosition);
 };
-const rememberScroll = () => {
-  if (!selectedRequestId.value && listScrollElement.value) store.rememberScroll(listScrollElement.value.scrollTop);
+const rememberScroll = (top: number) => {
+  if (!selectedRequestId.value) store.rememberScroll(top);
 };
 
 const normalizeRoute = async () => {
@@ -333,7 +334,7 @@ const removeAppliedFilter = async (key: keyof RecordFilterState) => {
   await router.replace({ query: mergeRecordFiltersIntoQuery(route.query, filters) });
 };
 const openRecord = async (requestId: string) => {
-  if (listScrollElement.value) store.rememberScroll(listScrollElement.value.scrollTop);
+  store.rememberScroll(recordTable.value?.scrollTop() ?? 0);
   await router.push(buildOpenRecordLocation(route.query, requestId, (globalThis.history?.state || {}) as Record<string, unknown>));
 };
 const closeRecord = async () => {
@@ -414,8 +415,6 @@ watch([selectedRequestId, activeRecordTab, () => detail.record.value?.operation]
 
 onMounted(async () => {
   document.addEventListener("visibilitychange",historyVisibility);
-  listScrollElement.value = pageElement.value?.closest<HTMLElement>("[data-page-scroll-root]") ?? null;
-  listScrollElement.value?.addEventListener("scroll", rememberScroll, { passive: true });
   void loadFilterOptions();
   await normalizeRoute();
   if (disposed) return;
@@ -425,7 +424,6 @@ onMounted(async () => {
   await restoreScroll();
 });
 onBeforeUnmount(() => {
-  listScrollElement.value?.removeEventListener("scroll", rememberScroll);
   disposed = true;
   detail.dispose();
   diagnostics.dispose();

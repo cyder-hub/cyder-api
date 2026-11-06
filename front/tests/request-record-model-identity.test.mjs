@@ -86,7 +86,7 @@ test("request list model column drops the request id and preserves known zero us
   assert.match(hint, /recordPage\.table\.upstreamModel/);
   assert.doesNotMatch(table, /usageState\(record\)/);
   assert.doesNotMatch(table, /\.filter\(\(item\) => BigInt\(item\.value\) > 0n\)/);
-  assert.match(table, /upstream_reported_model/);
+  assert.doesNotMatch(table, /record\.upstream_reported_model/);
   assert.match(hint, /@click\.stop/);
   assert.match(hint, /@keydown\.stop/);
 

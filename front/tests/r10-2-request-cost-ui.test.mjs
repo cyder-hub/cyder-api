@@ -22,10 +22,10 @@ test("V24 request projection exposes primary facts, multiple tools and request t
   assert.match(saved, /downstream_materialized/);
   assert.match(saved, /image\.spec\.dimensions/);
   assert.match(table, /requestMoney\(record, props\.moneyMetric\)/);
-  assert.match(table, /record\.upstream_reported_model/);
+  assert.doesNotMatch(table, /record\.upstream_reported_model/);
   assert.match(table, /record\.user_name/);
   assert.match(table, /known_cache_read_input_tokens/);
-  assert.match(table, /usageSummary\(record\)/);
+  assert.match(table, /usageItems\(record\)/);
   assert.match(table, /timingSummary\(record\)/);
   assert.match(diagnostics, /facts\.detail/);
   assert.doesNotMatch(diagnostics, /billing/);
@@ -54,7 +54,7 @@ test("request list stays request-cardinal with current filters, stable numbered 
   assert.match(table, /recordPage\.pagination\.total/);
   assert.match(table, /:key="record\.request_id"/);
   assert.match(table, /@keydown\.enter/);
-  assert.match(table, /@keydown\.space\.prevent/);
+  assert.match(table, /@keydown\.space\.self\.prevent/);
   assert.match(table, /md:hidden/);
   assert.match(table, /hidden md:block/);
   assert.doesNotMatch(table, /component_ordinal.*v-for/s);

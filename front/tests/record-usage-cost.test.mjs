@@ -12,13 +12,12 @@ test("Record list and overview display User attribution while retaining Key diag
     readFile(new URL("components/RecordDiagnosticsPanel.vue", root), "utf8"),
   ]);
   assert.match(table, /record\.user_name/);
+  assert.doesNotMatch(table, /record\.api_key_name|record\.api_key_mask|record\.provider_name/);
   assert.match(overview, /record\.user_name/);
-  for (const source of [table, overview]) {
-    assert.match(source, /record\.api_key_name/);
-    assert.match(source, /record\.api_key_mask/);
-    assert.match(source, /record\.provider_name/);
-    assert.doesNotMatch(source, /getSelfKeys|getApiKey|loadKey/);
-  }
+  assert.match(overview, /record\.api_key_name/);
+  assert.match(overview, /record\.api_key_mask/);
+  assert.match(overview, /record\.provider_name/);
+  for (const source of [table, overview]) assert.doesNotMatch(source, /getSelfKeys|getApiKey|loadKey/);
   assert.match(overview, /record\.provider_credential_mask/);
   assert.ok(diagnostics.includes("diagnostic"));
 });

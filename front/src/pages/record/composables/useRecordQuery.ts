@@ -51,6 +51,7 @@ export const DEFAULT_RECORD_FILTERS: RecordFilters = {
 };
 
 export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
+  "api_key_id", "money_metric", "request_transform_status", "response_transform_status",
   "has_pricing_adjustment",
   "view", "grouping", "group_kind", "group_id", "primary_model_id", "response_mode", "source", "failure_category",
   "request_id",
@@ -64,8 +65,6 @@ export const RECORD_ADVANCED_FILTER_KEYS: Array<keyof RecordFilters> = [
   "downstream_protocol",
   "visibility",
   "error_code",
-  "received_at_from",
-  "received_at_to",
   "total_duration_ms_min",
   "total_duration_ms_max",
 ];

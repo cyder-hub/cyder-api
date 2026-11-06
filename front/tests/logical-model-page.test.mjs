@@ -8,7 +8,7 @@ import {
   createLogicalModelFormDraft,
   validateLogicalModelForm,
 } from "../src/pages/logical-model/composables/logicalModelForm.ts";
-import { buildLogicalModelPageState } from "../src/pages/logical-model/composables/logicalModelViewModel.ts";
+import { buildLogicalModelPageState, buildLogicalTargetGroups } from "../src/pages/logical-model/composables/logicalModelViewModel.ts";
 
 const ROOT = new URL("../", import.meta.url);
 const readSource = (path) => readFile(new URL(path, ROOT), "utf8");
@@ -28,6 +28,21 @@ function detail(overrides = {}) {
     ...overrides,
   };
 }
+
+test("physical targets group only matching models by Provider and preserve disabled choices", () => {
+  const models = [
+    { id: 7, provider_id: 1, provider_name: "North", public_name: "Chat Alpha", upstream_model_name: "vendor/alpha", is_enabled: true },
+    { id: 8, provider_id: 2, provider_name: "South", public_name: "Image Beta", upstream_model_name: "vendor/beta", is_enabled: true },
+    { id: 9, provider_id: 1, provider_name: "North", public_name: "Chat Zeta", upstream_model_name: "vendor/zeta", is_enabled: false },
+  ];
+  assert.deepEqual(buildLogicalTargetGroups(models).map(group => [group.providerId, group.providerName, group.models.map(model => model.id)]), [[1, "North", [7, 9]], [2, "South", [8]]]);
+  assert.deepEqual(buildLogicalTargetGroups(models, "  NORTH   zeta ").map(group => group.models.map(model => model.id)), [[9]]);
+  assert.deepEqual(buildLogicalTargetGroups(models, "chat").map(group => group.providerId), [1]);
+  assert.deepEqual(buildLogicalTargetGroups(models, "vendor/beta").map(group => group.providerId), [2]);
+  assert.deepEqual(buildLogicalTargetGroups(models, "absent"), []);
+  assert.deepEqual(buildLogicalTargetGroups([], "North"), []);
+  assert.equal(models.length, 3);
+});
 
 test("Logical form emits complete current create and edit contracts", () => {
   const createDraft = {

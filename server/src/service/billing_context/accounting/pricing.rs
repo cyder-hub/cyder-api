@@ -1,54 +1,51 @@
 //! One native request context. No retired wallet identity/status or V4 context.
 use super::{BillingPreflightFailure, BillingPreflightFailureKind, failure};
 use crate::service::rating_context::{
-    accounting::{ComponentPriceV22, ComponentPricingV22},
+    accounting::{ComponentPrice, ComponentPricing},
     money_currency,
 };
 use cyder_domain::{
     cost::{
-        preflight::KnownDispatchPriceFactV3,
-        rate_card::{
-            CurrencyCode,
-            v2::{PriceSelectionError, PriceSelectorV2},
+        rate_card::{CurrencyCode, PriceSelectionError, PriceSelector},
+        rating::{
+            FrozenOwnerPricing, FrozenRequestFx, ImageSpecNamespaces, KnownDispatchPriceFact,
+            OwnerPricingDraft, TokenPriceContract, request::FrozenRequestPricing,
         },
-        rating::v22::*,
     },
-    fx::v2::FxRateFactV2,
-    request_evidence::v22::*,
-    usage::v2::{MAX_IMAGE_SPEC_LABEL_BYTES, UsageComponentRole},
+    fx::FxRateFact,
+    request_evidence::facts::*,
+    usage::observation::{MAX_IMAGE_SPEC_LABEL_BYTES, UsageComponentRole},
 };
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FrozenUserCreditAdmissionV22 {
+pub(crate) struct FrozenUserCreditAdmission {
     pub(crate) user_id: i64,
     pub(crate) api_key_id: i64,
     pub(crate) currency: CurrencyCode,
-    pub(crate) revision: i64,
-    pub(crate) available_amount_picos: i64,
-    pub(crate) verified_at: i64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DispatchRatingV22 {
+pub(crate) struct DispatchRating {
     request_id: String,
     pricing_at: i64,
     currency: Option<CurrencyCode>,
-    components: Vec<ComponentPricingV22>,
+    components: Vec<ComponentPricing>,
 }
-impl DispatchRatingV22 {
+impl DispatchRating {
     pub(crate) fn pricing_at(&self) -> i64 {
         self.pricing_at
     }
     pub(crate) fn request_id(&self) -> &str {
         &self.request_id
     }
+    #[cfg(test)]
     pub(crate) fn account_currency(&self) -> Option<&CurrencyCode> {
         self.currency.as_ref()
     }
-    pub(crate) fn components(&self) -> &[ComponentPricingV22] {
+    pub(crate) fn components(&self) -> &[ComponentPricing] {
         &self.components
     }
-    pub(crate) fn component(&self, id: u16) -> Option<&ComponentPricingV22> {
+    pub(crate) fn component(&self, id: u16) -> Option<&ComponentPricing> {
         self.components
             .iter()
             .find(|c| c.identity.component_id == id)
@@ -60,28 +57,28 @@ impl DispatchRatingV22 {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FrozenDispatchPricingV22 {
-    pub(crate) rating: DispatchRatingV22,
-    pub(crate) credit: Option<FrozenUserCreditAdmissionV22>,
+pub(crate) struct FrozenDispatchPricing {
+    pub(crate) rating: DispatchRating,
+    pub(crate) credit: Option<FrozenUserCreditAdmission>,
     pub(crate) valid_until: Option<i64>,
-    pub(crate) request: Box<cyder_domain::cost::rating::v24::FrozenRequestPricingV24>,
-    pub(crate) fx_fact: FxRateFactV2,
-    known_facts: Vec<KnownDispatchPriceFactV3>,
+    pub(crate) request: Box<FrozenRequestPricing>,
+    pub(crate) fx_fact: FxRateFact,
+    known_facts: Vec<KnownDispatchPriceFact>,
 }
-impl FrozenDispatchPricingV22 {
+impl FrozenDispatchPricing {
     pub(crate) fn try_new(
         request_id: String,
         pricing_at: i64,
-        mut components: Vec<ComponentPricingV22>,
-        credit: Option<FrozenUserCreditAdmissionV22>,
+        mut components: Vec<ComponentPricing>,
+        credit: Option<FrozenUserCreditAdmission>,
         mut valid_until: Option<i64>,
-        known_facts: &[KnownDispatchPriceFactV3],
-        fx_fact: FxRateFactV2,
+        known_facts: &[KnownDispatchPriceFact],
+        fx_fact: FxRateFact,
     ) -> Result<Self, BillingPreflightFailure> {
         let invalid = || failure(BillingPreflightFailureKind::InvalidRatingContext);
         if uuid::Uuid::parse_str(&request_id).is_err()
             || components.is_empty()
-            || known_facts.len() > cyder_domain::cost::rating::v4::MAX_COST_ISSUES_V4
+            || known_facts.len() > MAX_PRICING_ISSUES
         {
             return Err(invalid());
         }
@@ -107,13 +104,7 @@ impl FrozenDispatchPricingV22 {
             return Err(invalid());
         }
         if let Some(c) = &credit {
-            if c.user_id <= 0
-                || c.api_key_id <= 0
-                || c.revision < 0
-                || c.verified_at < 0
-                || c.verified_at > pricing_at
-                || c.available_amount_picos <= 0
-            {
+            if c.user_id <= 0 || c.api_key_id <= 0 {
                 return Err(invalid());
             }
         }
@@ -130,9 +121,9 @@ impl FrozenDispatchPricingV22 {
         let mut owners = Vec::new();
         for c in &mut components {
             c.profile.validate_for(&c.identity).map_err(|_| invalid())?;
-            let mut image_namespaces = ImageSpecNamespacesV22::default();
+            let mut image_namespaces = ImageSpecNamespaces::default();
             let (card, adjustment, issues) = match &mut c.pricing {
-                ComponentPriceV22::Ready(p) => {
+                ComponentPrice::Ready(p) => {
                     let (_, profile) = p
                         .rate_card
                         .pricing()
@@ -175,19 +166,10 @@ impl FrozenDispatchPricingV22 {
                         valid_until = Some(valid_until.map_or(next, |v| v.min(next)));
                     }
                     p.dispatch_price_issues = issues.clone();
-                    let adjustment = p
-                        .adjustment
-                        .map(|a| {
-                            FrozenAdjustmentV22::try_new(
-                                FactIdV22::try_new(a.adjustment_id).map_err(|_| invalid())?,
-                                u32::try_from(a.factor_ppm).map_err(|_| invalid())?,
-                            )
-                            .map_err(|_| invalid())
-                        })
-                        .transpose()?;
+                    let adjustment = p.adjustment.clone();
                     (Some(p.rate_card.frozen()), adjustment, issues)
                 }
-                ComponentPriceV22::Unavailable(_) => {
+                ComponentPrice::Unavailable(_) => {
                     if c.profile.accounting_mode.requires_wallet() {
                         return Err(failure(
                             BillingPreflightFailureKind::InvalidRateCardSnapshot,
@@ -204,16 +186,16 @@ impl FrozenDispatchPricingV22 {
                 return Err(invalid());
             }
             owners.push(
-                FrozenOwnerPricingV22::try_new(OwnerPricingDraftV22 {
-                    model_version_id: FactIdV22::try_new(c.identity.model_version_id)
+                FrozenOwnerPricing::try_new(OwnerPricingDraft {
+                    model_version_id: FactId::try_new(c.identity.model_version_id)
                         .map_err(|_| invalid())?,
-                    billing_profile_version_id: FactIdV22::try_new(c.profile.profile_version_id)
+                    billing_profile_version_id: FactId::try_new(c.profile.profile_version_id)
                         .map_err(|_| invalid())?,
                     scene: c.identity.scene,
                     mode: c.profile.accounting_mode,
                     card,
                     adjustment,
-                    token_contract: TokenPriceContractV22::WireTotals,
+                    token_contract: TokenPriceContract::WireTotals,
                     image_namespaces,
                     dispatch_issues: issues,
                 })
@@ -232,7 +214,7 @@ impl FrozenDispatchPricingV22 {
             .zip(owners)
             .collect();
         let currency = credit.as_ref().map(|c| c.currency.clone());
-        let request = cyder_domain::cost::rating::v24::FrozenRequestPricingV24::try_new(
+        let request = FrozenRequestPricing::try_new(
             pricing_at,
             primary,
             tools,
@@ -241,12 +223,12 @@ impl FrozenDispatchPricingV22 {
                 .map(money_currency)
                 .transpose()
                 .map_err(|_| invalid())?,
-            FrozenRequestFxV22::from_fact(&fx_fact, pricing_at)
+            FrozenRequestFx::from_fact(&fx_fact, pricing_at)
                 .map_err(|_| failure(BillingPreflightFailureKind::FxIntegrity))?,
         )
         .map_err(|_| invalid())?;
         Ok(Self {
-            rating: DispatchRatingV22 {
+            rating: DispatchRating {
                 request_id,
                 pricing_at,
                 currency,
@@ -259,45 +241,59 @@ impl FrozenDispatchPricingV22 {
             known_facts: known_facts.to_vec(),
         })
     }
+    pub(crate) fn identities(
+        &self,
+    ) -> Vec<cyder_domain::usage::observation::UsageComponentIdentity> {
+        self.rating
+            .components()
+            .iter()
+            .map(|c| c.identity.clone())
+            .collect()
+    }
+    pub(crate) fn identity(
+        &self,
+        id: u16,
+    ) -> Option<&cyder_domain::usage::observation::UsageComponentIdentity> {
+        self.rating.component(id).map(|c| &c.identity)
+    }
     pub(crate) fn requires_refresh(&self, at: i64) -> bool {
         at < self.rating.pricing_at || self.valid_until.is_some_and(|b| at >= b)
     }
-    pub(crate) fn known_facts(&self) -> &[KnownDispatchPriceFactV3] {
+    pub(crate) fn known_facts(&self) -> &[KnownDispatchPriceFact] {
         &self.known_facts
     }
 }
 fn dispatch_issue(
-    f: &KnownDispatchPriceFactV3,
+    f: &KnownDispatchPriceFact,
     reason: PriceSelectionError,
-) -> Result<PricingIssueV22, BillingPreflightFailure> {
-    let spec = f.image_spec.as_ref().map(|s| ImageSpecV22 {
-        dimensions: s
-            .width
-            .as_ref()
-            .zip(s.height.as_ref())
-            .map(|(w, h)| ImageDimensionsV22 {
-                width: w.value,
-                height: h.value,
-                source: w.source,
+) -> Result<PricingIssue, BillingPreflightFailure> {
+    let spec =
+        f.image_spec.as_ref().map(|s| BillingImageSpec {
+            dimensions: s.width.as_ref().zip(s.height.as_ref()).map(|(w, h)| {
+                BillingImageDimensions {
+                    width: w.value,
+                    height: h.value,
+                    source: w.source,
+                }
             }),
-        resolution: s.resolution_tier.as_ref().map(|v| ImageLabelV22 {
-            value: v.value.as_str().to_owned(),
-            source: v.source,
-        }),
-        quality: s.quality.as_ref().map(|v| ImageLabelV22 {
-            value: v.value.as_str().to_owned(),
-            source: v.source,
-        }),
-    });
-    Ok(PricingIssueV22 {
+            resolution: s.resolution_tier.as_ref().map(|v| BillingImageLabel {
+                value: v.value.as_str().to_owned(),
+                source: v.source,
+            }),
+            quality: s.quality.as_ref().map(|v| BillingImageLabel {
+                value: v.value.as_str().to_owned(),
+                source: v.source,
+            }),
+        });
+    Ok(PricingIssue {
         code: match reason {
-            PriceSelectionError::UnknownTierBasis => PricingIssueCodeV22::TierBasisUnknown,
-            PriceSelectionError::UnknownSpec => PricingIssueCodeV22::UnknownSpec,
-            PriceSelectionError::UnmatchedSpec => PricingIssueCodeV22::UnmatchedSpec,
-            _ => PricingIssueCodeV22::MissingPrice,
+            PriceSelectionError::UnknownTierBasis => PricingIssueCode::TierBasisUnknown,
+            PriceSelectionError::UnknownSpec => PricingIssueCode::UnknownSpec,
+            PriceSelectionError::UnmatchedSpec => PricingIssueCode::UnmatchedSpec,
+            _ => PricingIssueCode::MissingPrice,
         },
         selector: match f.selector {
-            PriceSelectorV2::Usage { key } => Some(UsageDimensionV22 {
+            PriceSelector::Usage { key } => Some(UsageDimension {
                 measure: key.measure,
                 direction: key.direction,
                 modality: key.modality,
@@ -306,13 +302,13 @@ fn dispatch_issue(
             }),
             _ => None,
         },
-        at_dispatch: Some(DispatchPriceBasisV22 {
+        at_dispatch: Some(DispatchPriceBasis {
             input_total_tokens: f
                 .tier_basis_quantity
                 .map(|n| {
                     i64::try_from(n)
                         .ok()
-                        .and_then(|n| NonnegativeV22::try_new(n).ok())
+                        .and_then(|n| Nonnegative::try_new(n).ok())
                 })
                 .map(|n| {
                     n.ok_or_else(|| failure(BillingPreflightFailureKind::InvalidRatingContext))

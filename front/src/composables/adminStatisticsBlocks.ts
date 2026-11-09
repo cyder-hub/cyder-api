@@ -1,9 +1,8 @@
 import { createPersonalReadQueue, readTerminal } from "../pages/personalRead.ts";
 import type { PersonalPageMeasurement, PersonalReadScope } from "../pages/personalRead.ts";
-import { createAdminReadBlock, assertAdminDefinition } from "./adminStatisticsRead.ts";
+import { createAdminReadBlock } from "./adminStatisticsRead.ts";
 import { adminBusinessSignature, adminCustomTime, adminModelsSignature, defaultAdminQuery, encodeAdminQuery, parseAdminQuery } from "./adminStatisticsQuery.ts";
 import type { AdminStatisticsQuery, AdminUrlQuery } from "./adminStatisticsQuery.ts";
-import { ADMIN_STATISTICS_DEFINITION } from "../services/types/adminStatistics.ts";
 import type { AdminAnalysis, AdminContext, AdminCurrent, AdminCustomTime, AdminModels, AdminModelsInput, AdminOption, AdminOptionKind, AdminOptions, AdminOptionsInput, AdminPrevious, AdminReadInput, AdminTimeInput, AdminTimePlan } from "../services/types/adminStatistics.ts";
 
 export const ADMIN_OPTION_KINDS: AdminOptionKind[] = ["PROVIDER", "PHYSICAL", "PRIMARY", "LOGICAL", "USER", "KEY"];
@@ -44,7 +43,7 @@ export function createAdminStatisticsState(deps: Dependencies, notify: () => voi
   const analysis = createAdminReadBlock<AdminAnalysis>(deps, changed, queue);
   const options = Object.fromEntries(ADMIN_OPTION_KINDS.map(kind => [kind, createAdminReadBlock<AdminOptionPage>(deps, notify, queue)])) as Record<AdminOptionKind, ReturnType<typeof createAdminReadBlock<AdminOptionPage>>>;
   const facts = [current, previous, models], all = [context, resolution, ...facts, analysis, ...Object.values(options)];
-  function input(): AdminReadInput { return { time: structuredClone(query.time), view: query.view, filters: structuredClone(query.filters), as_of_ms: resolution.state.data!.as_of_ms, expected_definition: ADMIN_STATISTICS_DEFINITION }; }
+  function input(): AdminReadInput { return { time: structuredClone(query.time), view: query.view, filters: structuredClone(query.filters), as_of_ms: resolution.state.data!.as_of_ms }; }
   function readCurrent() { const request = input(); void current.read(signal => deps.current(request, signal, parent)); }
   function readPrevious() {
     if (!resolution.state.data?.previous) { if (previous.state.status !== "unavailable") previous.reset("unavailable"); return; }
@@ -84,7 +83,7 @@ export function createAdminStatisticsState(deps: Dependencies, notify: () => voi
   }
   async function readContext() {
     const version = round, requestParent = parent;
-    await context.read(async signal => { const value = await deps.context(signal, requestParent); assertAdminDefinition(value.definition); return value; });
+    await context.read(async signal => { const value = await deps.context(signal, requestParent); return value; });
     if (version === round && !deps.blocked() && context.state.status === "success") void resolve();
   }
   function resume() {
@@ -130,7 +129,7 @@ export function createAdminStatisticsState(deps: Dependencies, notify: () => voi
   function retry(name: "context" | "resolution" | "current" | "previous" | "models" | "analysis" | AdminOptionKind) {
     if (deps.blocked()) return;
     const block = { context, resolution, current, previous, models, analysis, ...options }[name];
-    if (block.state.status !== "failure" || block.state.issue?.reason === "DEFINITION_CONFLICT") return;
+    if (block.state.status !== "failure") return;
     block.reset();
     if (name === "context") void readContext(); else if (name === "resolution") void resolve();
     else if (name === "current") readCurrent(); else if (name === "previous") readPrevious();

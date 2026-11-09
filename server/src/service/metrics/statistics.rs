@@ -1,7 +1,5 @@
 //! Display buckets shared with the fixed prior-period plan.
 
-pub(crate) use cyder_domain::statistics::buckets::{StatisticsBucket, plan_display_buckets};
-
 #[cfg(test)]
 use cyder_domain::statistics::buckets::StatisticsPlanError;
 
@@ -13,6 +11,7 @@ use cyder_domain::statistics::{
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cyder_domain::statistics::buckets::plan_display_buckets;
     use cyder_domain::statistics::self_statistics::SelfStatisticsPreset;
 
     fn ms(value: &str) -> i64 {

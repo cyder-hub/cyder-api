@@ -20,10 +20,7 @@ const emit = defineEmits<{ open: [id: number] }>();
             <Badge variant="outline">{{
               $t(`modelCapabilities.items.${card.scene}.label`)
             }}</Badge
-            ><Badge variant="outline">{{ card.currency_code }}</Badge
-            ><Badge v-if="card.archived_at" variant="outline">{{
-              $t("rateCardPage.status.archived")
-            }}</Badge>
+            ><Badge variant="outline">{{ card.currency_code }}</Badge>
           </div>
         </div>
         <Button size="sm" variant="outline" @click="emit('open', card.id)">{{
@@ -31,7 +28,7 @@ const emit = defineEmits<{ open: [id: number] }>();
         }}</Button>
       </div>
       <p class="mt-3 text-xs text-gray-500">
-        {{ $t("rateCardV2.versionCount", { count: card.versions.length }) }} ·
+        {{ $t("rateCard.versionCount", { count: card.versions.length }) }} ·
         {{
           buildRateCardLifecycleCapabilities(card).currentVersion
             ? $t("rateCardPage.status.current")

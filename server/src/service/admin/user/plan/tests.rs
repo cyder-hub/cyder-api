@@ -1,6 +1,7 @@
 use super::*;
 use crate::service::admin::model::audit_tests::actor as manager_actor;
-use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
+use cyder_domain::credit::wallet::CreditError;
+
 use cyder_database::{TestDatabase, user_auth::AuthRequestContext};
 use cyder_domain::user::{UserOperation, UserRole, Username};
 use serde_json::json;
@@ -22,15 +23,11 @@ async fn fixture(name: &str) -> (TestDatabase, UserAdminService) {
     let db = TestDatabase::new_sqlite_default(name).await;
     let runtime = db.runtime();
     let now = chrono::Utc::now().timestamp_millis() - 10;
-    db.execute_batch(format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(101,'native-plan','Plan',TRUE,0,{now},{now},'user',NULL,'00000000-0000-4000-8000-000000000001',0); INSERT INTO user_admission_policy VALUES(101,NULL,NULL,0,{now},{now}); INSERT INTO credit_account VALUES(101,'USD',0,0,0,0,{now});")).await.unwrap();
-    let service = UserAdminService::new(
+    db.execute_batch(format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(101,'native_plan','Plan',TRUE,0,{now},{now},'user','{}','00000000-0000-4000-8000-000000000001',1); INSERT INTO user_admission_policy VALUES(101,NULL,NULL,0,{now},{now}); INSERT INTO credit_account VALUES(101,'USD',0,0,0,{now});",crate::native_test_support::PASSWORD_VERIFIER)).await.unwrap();
+    let service = UserAdminService::new_for_test(
         runtime.clone(),
         Arc::new(CatalogService::new(runtime.clone(), true).await),
         Arc::new(UserGovernanceService::new_memory(runtime.clone())),
-        Arc::new(CreditRuntimeService::new(
-            runtime.clone(),
-            Arc::new(MemoryCreditRuntimeStore::default()),
-        )),
         Arc::new(SecretEncryptionService::from_config(
             &crate::config::SecretEncryptionConfig::default(),
         )),
@@ -38,13 +35,13 @@ async fn fixture(name: &str) -> (TestDatabase, UserAdminService) {
     );
     (db, service)
 }
-fn save(enabled: bool) -> SaveUserPlanRequestV2 {
+fn save(enabled: bool) -> SaveUserPlanRequest {
     serde_json::from_value(json!({"expected_revision":null,"initial_enabled":enabled,"plan":{"mode":"FIXED_GRANT","interval":"DAILY","grant_amount_micros":10}})).unwrap()
 }
 #[tokio::test]
 async fn native_plan_permission_and_current_view_contract() {
-    let (db, service) = fixture("phase2-plan-service-contract.sqlite").await;
-    db.execute_batch("CREATE TRIGGER fail_phase3_log BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
+    let (db, service) = fixture("plan-service-contract.sqlite").await;
+    db.execute_batch("CREATE TRIGGER fail_log BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
     let wrong = manager_actor(UserOperation::ProviderManagement);
     assert!(matches!(
         service
@@ -104,21 +101,8 @@ async fn native_plan_permission_and_current_view_contract() {
         .unwrap();
     assert!(!saved.enabled);
     assert_eq!(saved.revision, 4);
-    let value = serde_json::to_value(saved).unwrap();
-    for retired in [
-        "id",
-        "credit_account_id",
-        "version_no",
-        "schema_version",
-        "effective_from",
-        "version_id",
-        "grant_amount_micros",
-        "amount_sub_micro_nonzero",
-    ] {
-        assert!(value.get(retired).is_none(), "{retired}");
-    }
     assert_eq!(
-        cyder_database::credit_account::v2::WalletRepositoryV2::get(&db, 101)
+        cyder_database::credit_account::WalletRepository::get(&db, 101)
             .await
             .unwrap()
             .amounts()
@@ -150,24 +134,24 @@ fn native_plan_closed_input_rejects_retired_fields_and_missing_cas() {
         let mut value = valid.clone();
         value["plan"][field] = json!(1);
         assert!(
-            serde_json::from_value::<SaveUserPlanRequestV2>(value).is_err(),
+            serde_json::from_value::<SaveUserPlanRequest>(value).is_err(),
             "{field}"
         );
     }
     let mut missing = valid;
     missing.as_object_mut().unwrap().remove("expected_revision");
-    assert!(serde_json::from_value::<SaveUserPlanRequestV2>(missing).is_err());
+    assert!(serde_json::from_value::<SaveUserPlanRequest>(missing).is_err());
 }
 
 #[tokio::test]
 async fn timezone_maintenance_commits_before_stale_editor_conflict_without_grant() {
-    let (db, mut service) = fixture("phase2-plan-timezone-cas.sqlite").await;
+    let (db, mut service) = fixture("plan-timezone-cas.sqlite").await;
     let actor = admin_actor();
     let first = service
         .save_plan_audited(actor.clone(), 101, save(true))
         .await
         .unwrap();
-    let wallet = cyder_database::credit_account::v2::WalletRepositoryV2::get(&db, 101)
+    let wallet = cyder_database::credit_account::WalletRepository::get(&db, 101)
         .await
         .unwrap();
     service.timezone = chrono_tz::Asia::Shanghai;
@@ -180,8 +164,8 @@ async fn timezone_maintenance_commits_before_stale_editor_conflict_without_grant
         .await;
     assert!(matches!(
         failed,
-        Err(UserAdminError::Plan(PlanRepositoryErrorV2::Domain(
-            CreditErrorV2::Conflict
+        Err(UserAdminError::Plan(PlanRepositoryError::Domain(
+            CreditError::Conflict
         )))
     ));
     let synchronized = service.get_plan(101).await.unwrap().unwrap();
@@ -191,7 +175,7 @@ async fn timezone_maintenance_commits_before_stale_editor_conflict_without_grant
     assert_eq!(synchronized.amount_picos, "10000000");
     assert!(synchronized.enabled);
     assert_eq!(
-        cyder_database::credit_account::v2::WalletRepositoryV2::get(&db, 101)
+        cyder_database::credit_account::WalletRepository::get(&db, 101)
             .await
             .unwrap(),
         wallet
@@ -201,7 +185,7 @@ async fn timezone_maintenance_commits_before_stale_editor_conflict_without_grant
     assert_eq!(saved.revision, 2);
     assert_eq!(saved.amount_picos, "20000000");
     assert_eq!(
-        cyder_database::credit_account::v2::WalletRepositoryV2::get(&db, 101)
+        cyder_database::credit_account::WalletRepository::get(&db, 101)
             .await
             .unwrap(),
         wallet

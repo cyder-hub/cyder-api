@@ -1,4 +1,5 @@
 use super::*;
+use crate::request_evidence::facts::MoneyCurrency;
 fn ratio(change: AdminMetricChange) -> ComparisonFraction {
     let AdminMetricChange::Relative(value) = change else {
         panic!("expected exact ratio")
@@ -83,22 +84,22 @@ fn success_rate_is_an_absolute_percent_difference_and_has_no_empty_sample_rate()
     );
     assert!(success_rate_change(counts(u64::MAX, 1), counts(1, 0)).is_err());
 }
-fn amount(p: i128, u: i128) -> CurrencyAmountV24 {
-    CurrencyAmountV24 {
+fn amount(p: i128, u: i128) -> CurrencyAmount {
+    CurrencyAmount {
         original_picos: p,
         usd_picos: u,
     }
 }
 #[test]
 fn same_currency_uses_original_including_positive_wallet_with_zero_usd() {
-    let mut current = MoneyTotalsV24::default();
-    let mut previous = MoneyTotalsV24::default();
-    current.wallet.insert(MoneyCurrencyV22::Cny, amount(1, 0));
-    previous.wallet.insert(MoneyCurrencyV22::Cny, amount(2, 0));
+    let mut current = MoneyTotals::default();
+    let mut previous = MoneyTotals::default();
+    current.wallet.insert(MoneyCurrency::Cny, amount(1, 0));
+    previous.wallet.insert(MoneyCurrency::Cny, amount(2, 0));
     let v = money_comparison(&current, &previous, OperationsMoneyMetric::WalletDebit).unwrap();
     assert_eq!(
         v.basis,
-        AdminMoneyComparisonBasis::Original(MoneyCurrencyV22::Cny)
+        AdminMoneyComparisonBasis::Original(MoneyCurrency::Cny)
     );
     assert_eq!((v.current, v.previous), (1, 2));
     assert_eq!(
@@ -112,33 +113,33 @@ fn same_currency_uses_original_including_positive_wallet_with_zero_usd() {
         }
     );
     let v = money_comparison(
-        &MoneyTotalsV24::default(),
+        &MoneyTotals::default(),
         &previous,
         OperationsMoneyMetric::WalletDebit,
     )
     .unwrap();
     assert_eq!(
         v.basis,
-        AdminMoneyComparisonBasis::Original(MoneyCurrencyV22::Cny)
+        AdminMoneyComparisonBasis::Original(MoneyCurrency::Cny)
     );
     assert_eq!((v.current, v.previous), (0, 2));
 }
 #[test]
 fn mixed_currencies_use_saved_usd_and_each_money_view_selects_its_own_set() {
-    let mut current = MoneyTotalsV24::default();
-    let mut previous = MoneyTotalsV24::default();
-    current.pricing.insert(MoneyCurrencyV22::Usd, amount(5, 5));
-    current.pricing.insert(MoneyCurrencyV22::Cny, amount(14, 2));
-    previous.pricing.insert(MoneyCurrencyV22::Cny, amount(7, 1));
-    current.cost.insert(MoneyCurrencyV22::Cny, amount(14, 2));
-    previous.cost.insert(MoneyCurrencyV22::Cny, amount(7, 1));
+    let mut current = MoneyTotals::default();
+    let mut previous = MoneyTotals::default();
+    current.pricing.insert(MoneyCurrency::Usd, amount(5, 5));
+    current.pricing.insert(MoneyCurrency::Cny, amount(14, 2));
+    previous.pricing.insert(MoneyCurrency::Cny, amount(7, 1));
+    current.cost.insert(MoneyCurrency::Cny, amount(14, 2));
+    previous.cost.insert(MoneyCurrency::Cny, amount(7, 1));
     let v = money_comparison(&current, &previous, OperationsMoneyMetric::Valuation).unwrap();
     assert_eq!(v.basis, AdminMoneyComparisonBasis::Usd);
     assert_eq!((v.current, v.previous), (7, 1));
     let v = money_comparison(&current, &previous, OperationsMoneyMetric::Cost).unwrap();
     assert_eq!(
         v.basis,
-        AdminMoneyComparisonBasis::Original(MoneyCurrencyV22::Cny)
+        AdminMoneyComparisonBasis::Original(MoneyCurrency::Cny)
     );
     assert_eq!((v.current, v.previous), (14, 7));
     assert_eq!(
@@ -151,13 +152,13 @@ fn mixed_currencies_use_saved_usd_and_each_money_view_selects_its_own_set() {
 }
 #[test]
 fn wide_usd_comparison_does_not_add_different_original_units_and_rejects_negative_inputs() {
-    let mut current = MoneyTotalsV24::default();
+    let mut current = MoneyTotals::default();
     current
         .pricing
-        .insert(MoneyCurrencyV22::Usd, amount(i128::MAX, i128::MAX));
+        .insert(MoneyCurrency::Usd, amount(i128::MAX, i128::MAX));
     current
         .pricing
-        .insert(MoneyCurrencyV22::Cny, amount(i128::MAX, i128::MAX));
+        .insert(MoneyCurrency::Cny, amount(i128::MAX, i128::MAX));
     let v = money_comparison(
         &current,
         &Default::default(),
@@ -168,7 +169,7 @@ fn wide_usd_comparison_does_not_add_different_original_units_and_rejects_negativ
     assert_eq!(v.change, AdminMetricChange::New);
     current
         .pricing
-        .get_mut(&MoneyCurrencyV22::Cny)
+        .get_mut(&MoneyCurrency::Cny)
         .unwrap()
         .original_picos = -1;
     assert_eq!(

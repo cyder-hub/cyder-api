@@ -95,21 +95,6 @@ impl ProviderCheckResult {
             provider_credential_id,
         }
     }
-
-    fn failed(
-        context: &ProviderCheckContext,
-        provider_credential_id: Option<i64>,
-        message: String,
-    ) -> Self {
-        Self {
-            success: false,
-            message,
-            provider_id: context.provider.id,
-            channel_api: context.channel_api,
-            request_contract: context.request_contract,
-            provider_credential_id,
-        }
-    }
 }
 
 struct PreparedProviderCheckRequest {
@@ -473,7 +458,7 @@ pub(super) async fn check_provider_route(
     State(app_state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
     Path(provider_id): Path<i64>,
-    Extension(manager): Extension<crate::utils::auth::ManagerAuthContext>,
+    Extension(manager): Extension<crate::utils::auth::ManagementAuthContext>,
     payload: Result<Json<CheckProviderPayload>, JsonRejection>,
 ) -> Result<HttpResult<ProviderCheckResult>, ManagerApiError> {
     if actor.permission() != cyder_domain::user::UserOperation::ProviderManagement {
@@ -493,7 +478,7 @@ pub(super) async fn check_provider_route(
         .provider_credential_id
         .expect("saved-only check has a credential");
     let preview_input = crate::service::model_diagnostics::planner::DiagnosticPlanInput {
-        manager_id: manager.manager_id,
+        manager_id: manager.user_id,
         provider_id,
         intent: DiagnosticIntent::Preview,
         entry_kind: DiagnosticEntryKind::ModelQuick,
@@ -512,7 +497,7 @@ pub(super) async fn check_provider_route(
     let prepared = crate::service::model_diagnostics::planner::build_plan(
         &app_state,
         crate::service::model_diagnostics::planner::DiagnosticPlanInput {
-            manager_id: manager.manager_id,
+            manager_id: manager.user_id,
             provider_id,
             intent: DiagnosticIntent::Prepare,
             entry_kind: DiagnosticEntryKind::ModelQuick,
@@ -539,7 +524,7 @@ pub(super) async fn check_provider_route(
     let credential = app_state
         .model_diagnostics()
         .authority()
-        .verify(&token, manager.manager_id, chrono::Utc::now().timestamp())
+        .verify(&token, manager.user_id, chrono::Utc::now().timestamp())
         .map_err(|error| ManagerApiError::DiagnosticCredentialInvalid {
             reason: error.to_string(),
         })?;
@@ -569,22 +554,6 @@ pub(super) async fn check_provider_route(
             .request_contract,
         provider_credential_id: Some(provider_credential_id),
     }))
-}
-
-fn base_error_message(error: &ManagerApiError) -> String {
-    match error {
-        ManagerApiError::ParamInvalid(message)
-        | ManagerApiError::DatabaseFatal(message)
-        | ManagerApiError::DatabaseDup(message)
-        | ManagerApiError::NotFound(message)
-        | ManagerApiError::Unauthorized(message)
-        | ManagerApiError::Forbidden(message)
-        | ManagerApiError::StoreError(message)
-        | ManagerApiError::InternalServerError(message) => message
-            .clone()
-            .unwrap_or_else(|| "Provider check failed".to_string()),
-        _ => "Provider check failed".to_string(),
-    }
 }
 
 pub(super) async fn bootstrap_provider(

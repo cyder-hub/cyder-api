@@ -1,4 +1,4 @@
-//! Persistent quality projections from retained evidence. These histograms are
+//! Quality summaries computed from retained evidence. These histograms are
 //! independent of the current-process Prometheus bucket contract.
 
 mod failure;
@@ -14,11 +14,10 @@ use thiserror::Error;
 
 /// Entry-to-first-body and dispatch-to-first-token semantics, including the
 /// eligible PRIMARY streaming output-rate definition.
-pub const QUALITY_METRIC_DEFINITION_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum QualityError {
-    #[error("invalid quality histogram or version")]
+    #[error("invalid quality histogram")]
     InvalidHistogram,
     #[error("invalid quality timing evidence")]
     InvalidTiming,

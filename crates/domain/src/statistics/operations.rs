@@ -20,7 +20,7 @@ use super::{
 use crate::{
     channel::ChannelApiId,
     enums::{ActualResponseMode, DownstreamProtocol, RequestOperation, RequestRecordStatus},
-    usage::v2::{MAX_QUANTITIES_PER_COMPONENT, MAX_USAGE_COMPONENTS, UsageComponentRole},
+    usage::observation::{MAX_QUANTITIES_PER_COMPONENT, MAX_USAGE_COMPONENTS, UsageComponentRole},
 };
 
 pub use money::*;

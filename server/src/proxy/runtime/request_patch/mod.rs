@@ -1,8 +1,8 @@
 use axum::http::HeaderMap;
 use cyder_domain::request_evidence::{
-    DiagnosticTextV1, DiagnosticValidationError, PatchConflictDetailV2, PatchEvaluatedDetailV2,
-    PatchEvaluationFailureKindV2, PatchLayerDetailV2, PatchLayerStatusV1, PatchRuleAppliedDetailV2,
-    PatchRuleOverriddenDetailV2, PatchTargetRelationV1, PatchVariantOriginV2,
+    DiagnosticText, DiagnosticValidationError, PatchConflictDetail, PatchEvaluatedDetail,
+    PatchEvaluationFailureKind, PatchLayerDetail, PatchLayerStatus, PatchRuleAppliedDetail,
+    PatchRuleOverriddenDetail, PatchTargetRelation, PatchVariantOrigin,
 };
 use reqwest::{
     Url,
@@ -24,16 +24,14 @@ use {
     },
     cyder_domain::{
         channel::ApiRequestContractId,
-        enums::{RequestOperation, RequestPatchOperation, RequestPatchPlacement},
+        enums::{RequestPatchOperation, RequestPatchPlacement},
     },
 };
 
 mod apply;
-mod capture_v22;
+mod capture;
 
-pub(crate) use apply::{
-    apply_request_patches, apply_request_patches_with_context, apply_request_patches_with_observer,
-};
+pub(crate) use apply::{apply_request_patches, apply_request_patches_with_observer};
 
 fn patch_error(message: impl Into<String>) -> ProxyError {
     ProxyError::gateway(
@@ -122,33 +120,33 @@ fn bounded_patch_count(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-fn diagnostic_patch_origin(origin: &RequestPatchVariantOrigin) -> PatchVariantOriginV2 {
+fn diagnostic_patch_origin(origin: &RequestPatchVariantOrigin) -> PatchVariantOrigin {
     match origin {
-        RequestPatchVariantOrigin::ProviderBase => PatchVariantOriginV2::ProviderBase,
-        RequestPatchVariantOrigin::ModelBase => PatchVariantOriginV2::ModelBase,
-        RequestPatchVariantOrigin::ProviderSuffix => PatchVariantOriginV2::ProviderSuffix,
-        RequestPatchVariantOrigin::ModelSuffix => PatchVariantOriginV2::ModelSuffix,
+        RequestPatchVariantOrigin::ProviderBase => PatchVariantOrigin::ProviderBase,
+        RequestPatchVariantOrigin::ModelBase => PatchVariantOrigin::ModelBase,
+        RequestPatchVariantOrigin::ProviderSuffix => PatchVariantOrigin::ProviderSuffix,
+        RequestPatchVariantOrigin::ModelSuffix => PatchVariantOrigin::ModelSuffix,
     }
 }
 
-fn diagnostic_patch_layer_status(status: &RequestPatchExplainStatus) -> PatchLayerStatusV1 {
+fn diagnostic_patch_layer_status(status: &RequestPatchExplainStatus) -> PatchLayerStatus {
     match status {
-        RequestPatchExplainStatus::Effective => PatchLayerStatusV1::Effective,
-        RequestPatchExplainStatus::Overridden => PatchLayerStatusV1::Overridden,
-        RequestPatchExplainStatus::Conflicted => PatchLayerStatusV1::Conflicted,
-        RequestPatchExplainStatus::Masked => PatchLayerStatusV1::Masked,
-        RequestPatchExplainStatus::Dormant => PatchLayerStatusV1::Dormant,
+        RequestPatchExplainStatus::Effective => PatchLayerStatus::Effective,
+        RequestPatchExplainStatus::Overridden => PatchLayerStatus::Overridden,
+        RequestPatchExplainStatus::Conflicted => PatchLayerStatus::Conflicted,
+        RequestPatchExplainStatus::Masked => PatchLayerStatus::Masked,
+        RequestPatchExplainStatus::Dormant => PatchLayerStatus::Dormant,
     }
 }
 
-fn diagnostic_patch_target_relation(relation: RequestPatchTargetRelation) -> PatchTargetRelationV1 {
+fn diagnostic_patch_target_relation(relation: RequestPatchTargetRelation) -> PatchTargetRelation {
     match relation {
-        RequestPatchTargetRelation::Equal => PatchTargetRelationV1::Equal,
+        RequestPatchTargetRelation::Equal => PatchTargetRelation::Equal,
         RequestPatchTargetRelation::LowerAncestorOfHigher => {
-            PatchTargetRelationV1::LowerAncestorOfHigher
+            PatchTargetRelation::LowerAncestorOfHigher
         }
         RequestPatchTargetRelation::LowerDescendantOfHigher => {
-            PatchTargetRelationV1::LowerDescendantOfHigher
+            PatchTargetRelation::LowerDescendantOfHigher
         }
     }
 }
@@ -159,7 +157,7 @@ fn is_relevant_patch_layer(layer: &RequestPatchLayerState) -> bool {
             || (layer.origin == RequestPatchVariantOrigin::ModelSuffix && !layer.enabled))
 }
 
-fn runtime_patch_source_identity(source: &RequestPatchSource) -> (i64, i64, PatchVariantOriginV2) {
+fn runtime_patch_source_identity(source: &RequestPatchSource) -> (i64, i64, PatchVariantOrigin) {
     match source {
         RequestPatchSource::Variant {
             variant_id,
@@ -173,8 +171,8 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
     trace: &RuntimeRequestPatchTrace,
     evidence: &RequestEvidenceHandle,
 ) -> Result<bool, DiagnosticValidationError> {
-    let patch = capture_v22::capture(trace)?;
-    if !evidence.record_patch_evaluation_v22(patch) {
+    let patch = capture::capture(trace)?;
+    if !evidence.record_patch_evaluation(patch) {
         return Ok(false);
     }
     let relevant_layer_count = trace
@@ -191,21 +189,21 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
         .iter()
         .filter(|entry| entry.status == RequestPatchExplainStatus::Overridden)
         .count();
-    let evaluation = PatchEvaluatedDetailV2 {
+    let evaluation = PatchEvaluatedDetail {
         provider_id: trace.provider_id,
         request_contract: trace.request_contract,
         applicability: trace.applicability,
         model_id: trace.model_id,
-        suffix: trace.suffix.as_deref().map(DiagnosticTextV1::new),
+        suffix: trace.suffix.as_deref().map(DiagnosticText::new),
         executable: trace.executable,
         relevant_layer_count: bounded_patch_count(relevant_layer_count),
         applied_count: bounded_patch_count(trace.applied_rules.len()),
         overridden_count: bounded_patch_count(overridden_count),
         conflict_count: bounded_patch_count(trace.conflicts.len()),
         failure: (!trace.executable).then_some(if trace.has_conflicts {
-            PatchEvaluationFailureKindV2::Conflict
+            PatchEvaluationFailureKind::Conflict
         } else {
-            PatchEvaluationFailureKindV2::InvalidConfiguration
+            PatchEvaluationFailureKind::InvalidConfiguration
         }),
     };
 
@@ -213,7 +211,7 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
         .layers
         .iter()
         .filter(|layer| is_relevant_patch_layer(layer))
-        .map(|layer| PatchLayerDetailV2 {
+        .map(|layer| PatchLayerDetail {
             applicability: layer.applicability,
             variant_id: layer
                 .variant_id
@@ -232,7 +230,7 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
             runtime_patch_source_identity(&conflict.lower_priority_source);
         let (higher_variant_id, higher_version_id, higher_origin) =
             runtime_patch_source_identity(&conflict.higher_priority_source);
-        PatchConflictDetailV2 {
+        PatchConflictDetail {
             lower_variant_id,
             lower_version_id,
             lower_rule_ordinal: conflict.lower_priority_rule_ordinal,
@@ -242,14 +240,14 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
             higher_rule_ordinal: conflict.higher_priority_rule_ordinal,
             higher_origin,
             placement: conflict.placement,
-            lower_target: DiagnosticTextV1::new(&conflict.lower_priority_target),
-            higher_target: DiagnosticTextV1::new(&conflict.higher_priority_target),
+            lower_target: DiagnosticText::new(&conflict.lower_priority_target),
+            higher_target: DiagnosticText::new(&conflict.higher_priority_target),
             target_relation: diagnostic_patch_target_relation(conflict.target_relation),
         }
     });
     let applied = trace.applied_rules.iter().enumerate().map(|(index, rule)| {
         let (variant_id, version_id, origin) = runtime_patch_source_identity(&rule.source);
-        PatchRuleAppliedDetailV2 {
+        PatchRuleAppliedDetail {
             variant_id,
             version_id,
             rule_ordinal: rule
@@ -257,7 +255,7 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
                 .expect("evaluated Request Patch rule must retain its ordinal"),
             origin,
             placement: rule.placement,
-            target: DiagnosticTextV1::new(&rule.target),
+            target: DiagnosticText::new(&rule.target),
             action: rule.operation,
             application_order: bounded_patch_count(index.saturating_add(1)),
         }
@@ -270,13 +268,13 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
             let effective = entry
                 .effective_rule
                 .expect("overridden Request Patch rule must retain its effective identity");
-            PatchRuleOverriddenDetailV2 {
+            PatchRuleOverriddenDetail {
                 variant_id: entry.rule.variant_id,
                 version_id: entry.rule.version_id,
                 rule_ordinal: entry.rule.ordinal,
                 origin: diagnostic_patch_origin(&entry.origin),
                 placement: entry.rule.placement,
-                target: DiagnosticTextV1::new(&entry.rule.target),
+                target: DiagnosticText::new(&entry.rule.target),
                 action: entry.rule.operation,
                 effective_variant_id: effective.variant_id,
                 effective_version_id: effective.version_id,

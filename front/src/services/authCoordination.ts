@@ -6,13 +6,12 @@ import {
   invalidateAccountData,
 } from "./accountScope.ts";
 
-export const MANAGER_AUTH_CHANNEL_NAME = "cyder-web-auth-v2";
-export const MANAGER_AUTH_EVENT_SCHEMA_VERSION = 2;
+export const MANAGER_AUTH_CHANNEL_NAME = "cyder-web-auth";
 
 export type ManagerAuthCoordinationEvent =
-  | { schema_version: 2; type: "session_changed"; user_id: number }
-  | { schema_version: 2; type: "session_revoked" }
-  | { schema_version: 2; type: "authorization_changed" };
+  | { type: "session_changed"; user_id: number }
+  | { type: "session_revoked" }
+  | { type: "authorization_changed" };
 
 interface MessageEventLike {
   data: unknown;
@@ -74,12 +73,11 @@ function isCoordinationEvent(
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const event = value as Record<string, unknown>;
   const keys = Object.keys(event).sort();
-  if (event.schema_version !== MANAGER_AUTH_EVENT_SCHEMA_VERSION) return false;
   if (event.type === "session_changed") {
-    return keys.join(",") === "schema_version,type,user_id" &&
+    return keys.join(",") === "type,user_id" &&
       Number.isSafeInteger(event.user_id) && Number(event.user_id) > 0;
   }
-  return keys.join(",") === "schema_version,type" &&
+  return keys.join(",") === "type" &&
     (event.type === "session_revoked" || event.type === "authorization_changed");
 }
 
@@ -146,9 +144,9 @@ export function createAuthCoordination(
     if (type === "session_changed") {
       const userId = currentAccountSubject()?.user_id;
       if (userId === undefined) return;
-      channel?.postMessage({ schema_version: MANAGER_AUTH_EVENT_SCHEMA_VERSION, type, user_id: userId });
+      channel?.postMessage({ type, user_id: userId });
     } else {
-      channel?.postMessage({ schema_version: MANAGER_AUTH_EVENT_SCHEMA_VERSION, type });
+      channel?.postMessage({ type });
     }
   };
 

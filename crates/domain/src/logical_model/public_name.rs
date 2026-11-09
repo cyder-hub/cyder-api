@@ -11,9 +11,9 @@ use crate::request_patch::{
 
 use super::MAX_LOGICAL_MODEL_NAME_BYTES;
 
-pub mod impact;
+pub mod transition;
 
-pub use impact::*;
+pub use transition::*;
 
 pub const MAX_LOGICAL_PUBLIC_NAME_BYTES: usize = 193;
 
@@ -893,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn r53_public_name_validators_enforce_64_and_193_byte_boundaries() {
+    fn public_name_validators_enforce_64_and_193_byte_boundaries() {
         assert!(validate_request_patch_suffix(&"a".repeat(64)).is_ok());
         assert_eq!(
             validate_request_patch_suffix(&"a".repeat(65)),
@@ -998,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn r53_public_name_conflicts_cover_base_and_derived_without_case_folding() {
+    fn public_name_conflicts_cover_base_and_derived_without_case_folding() {
         let state = LogicalPublicNameState {
             logical_models: vec![
                 logical(1, "alpha", 10),
@@ -1049,7 +1049,7 @@ mod tests {
     }
 
     #[test]
-    fn r53_public_name_only_reserved_invalid_suffixes_produce_stable_typed_diagnostics() {
+    fn public_name_only_reserved_invalid_suffixes_produce_stable_typed_diagnostics() {
         let too_long = "x".repeat(65);
         let state = LogicalPublicNameState {
             logical_models: vec![logical(1, "chat", 10)],

@@ -220,7 +220,7 @@ fn add_conflict(
 /// Resolve the only supported Request Patch contract.
 ///
 /// The input is an immutable catalog snapshot. Resolution is deliberately pure so
-/// Manager Preview, Explain, `/models`, and execution all share the same four-layer
+/// Management Explain, `/models`, and execution all share the same four-layer
 /// state machine and fail-closed conflict behavior.
 pub fn evaluate_request_patch_variants(
     variants: &[CatalogRequestPatchVariant],

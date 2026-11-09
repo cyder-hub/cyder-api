@@ -1,34 +1,25 @@
 use super::*;
 use crate::service::rating_context::{
-    FrozenValuationPriceV5, ResolvedRateCardV5, accounting::ComponentPricingV22,
+    FrozenValuationPrice, ResolvedRateCard, accounting::ComponentPricing,
 };
 use cyder_database::pricing_schedule::PricingScheduleRepository;
 use cyder_domain::cost::{
     pricing_schedule::{
-        BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1,
-        ValidatedPricingScheduleV1,
+        BaseDayKind, BaseRule, MinuteInterval, PricingSchedulePayload, ValidatedPricingSchedule,
     },
-    rate_card::{
-        ChargeTrigger,
-        v2::PriceSelectorV2,
-        v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
-        v5::{
-            PriceProfileV5, PricingPayloadV5, ScheduledPricingV5, TierModeV5,
-            ValidatedPricingPayloadV5,
-        },
-    },
+    rate_card::*,
 };
 
 async fn schedule(
     db: &TestDatabase,
-) -> cyder_domain::cost::pricing_schedule::v2::PricingScheduleVersionV2 {
-    let payload = ValidatedPricingScheduleV1::try_new(PricingSchedulePayloadV1 {
+) -> cyder_domain::cost::pricing_schedule::PricingScheduleVersion {
+    let payload = ValidatedPricingSchedule::try_new(PricingSchedulePayload {
         timezone: "UTC".into(),
-        rules: vec![BaseRuleV1 {
+        rules: vec![BaseRule {
             rule_key: "all".into(),
             name: "All".into(),
-            day_kind: BaseDayKindV1::EveryDay,
-            intervals: vec![MinuteIntervalV1 {
+            day_kind: BaseDayKind::EveryDay,
+            intervals: vec![MinuteInterval {
                 start_minute: 0,
                 end_minute: 1440,
             }],
@@ -37,21 +28,19 @@ async fn schedule(
         exclude_dates: vec![],
     })
     .unwrap();
-    let version = cyder_domain::cost::pricing_schedule::v2::PricingScheduleVersionV2 {
+    let version = cyder_domain::cost::pricing_schedule::PricingScheduleVersion {
         id: 101,
         schedule_id: 100,
         effective_from: 20,
         created_at: 1,
         cancelled_at: None,
         cancellation_reason: None,
-        schema_version: 1,
         canonical_payload: payload.canonical().into(),
-        payload_digest: payload.digest(),
     };
     PricingScheduleRepository::insert_with_initial_version(
         db,
-        cyder_domain::cost::pricing_schedule::v2::PricingScheduleAggregateV2 {
-            root: cyder_domain::cost::pricing_schedule::v2::PricingScheduleRootV2 {
+        cyder_domain::cost::pricing_schedule::PricingScheduleAggregate {
+            root: cyder_domain::cost::pricing_schedule::PricingScheduleRoot {
                 id: 100,
                 name: "Boundary".into(),
                 description: None,
@@ -76,17 +65,17 @@ async fn schedule(
 
 fn frozen(
     catalog: &CatalogService,
-    version: &cyder_domain::cost::pricing_schedule::v2::PricingScheduleVersionV2,
+    version: &cyder_domain::cost::pricing_schedule::PricingScheduleVersion,
     mode: AccountingMode,
     deadline: Instant,
 ) -> AccountingContextResolution {
-    let price = |amount| PriceProfileV5 {
-        tier_mode: TierModeV5::None,
-        base: PriceBandV5 {
+    let price = |amount| PriceProfile {
+        tier_mode: TierMode::None,
+        base: PriceBand {
             min_basis_quantity: 0,
-            items: vec![PriceItemV5 {
-                selector: PriceSelectorV2::RequestCount,
-                unit_price: UnitPriceV5::Flat {
+            items: vec![PriceItem {
+                selector: PriceSelector::RequestCount,
+                unit_price: UnitPrice::Flat {
                     amount_picos: amount,
                 },
                 charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
@@ -94,12 +83,12 @@ fn frozen(
         },
         tiers: vec![],
     };
-    let pricing = ValidatedPricingPayloadV5::try_new(
+    let pricing = ValidatedPricingPayload::try_new(
         BillingScene::Conversation,
         Some(100),
-        PricingPayloadV5 {
+        PricingPayload {
             standard: None,
-            scheduled: Some(ScheduledPricingV5 {
+            scheduled: Some(ScheduledPricing {
                 default_profile: price(20),
                 alternate_profile: price(30),
             }),
@@ -107,7 +96,7 @@ fn frozen(
     )
     .unwrap();
     let usd = CurrencyCode::parse("USD").unwrap();
-    let card = ResolvedRateCardV5::try_new(
+    let card = ResolvedRateCard::try_new(
         200,
         201,
         20,
@@ -119,27 +108,22 @@ fn frozen(
     )
     .unwrap();
     let component = target(mode, Some(200));
-    let components = vec![ComponentPricingV22 {
+    let components = vec![ComponentPricing {
         identity: component.identity,
         profile: component.profile,
-        pricing: ComponentPriceV22::Ready(FrozenValuationPriceV5 {
+        pricing: ComponentPrice::Ready(FrozenValuationPrice {
             rate_card: card,
             adjustment: None,
             dispatch_price_issues: vec![],
         }),
     }];
-    let credit = mode
-        .requires_wallet()
-        .then(|| FrozenUserCreditAdmissionV22 {
-            user_id: 4,
-            api_key_id: 2,
-            currency: usd,
-            revision: 0,
-            available_amount_picos: 100,
-            verified_at: 100,
-        });
+    let credit = mode.requires_wallet().then(|| FrozenUserCreditAdmission {
+        user_id: 4,
+        api_key_id: 2,
+        currency: usd,
+    });
     AccountingContextResolution {
-        pricing: FrozenDispatchPricingV22::try_new(
+        pricing: FrozenDispatchPricing::try_new(
             "00000000-0000-0000-0000-000000006602".into(),
             100,
             components,
@@ -149,7 +133,6 @@ fn frozen(
             boundary_fx(),
         )
         .unwrap(),
-        credit_lease: None,
         pricing_generation: catalog.pricing_generation(),
         accounting_generation: catalog.accounting_generation(),
         lookup_deadline: deadline,
@@ -251,7 +234,7 @@ async fn blocked_publication_fence_has_a_bounded_policy_specific_outcome() {
             let snapshot = outcome.snapshot.unwrap();
             assert_eq!(
                 snapshot.rating.components()[0].pricing,
-                ComponentPriceV22::Unavailable(PricingUnavailableReason::LookupTimeout)
+                ComponentPrice::Unavailable(PricingUnavailableReason::LookupTimeout)
             );
             assert!(outcome._publication_guard.is_none());
             assert_eq!(snapshot.credit, None);

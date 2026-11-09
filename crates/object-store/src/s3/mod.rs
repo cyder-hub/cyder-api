@@ -1,6 +1,4 @@
 mod error;
-#[cfg(test)]
-mod minio_conformance;
 mod startup;
 mod store;
 

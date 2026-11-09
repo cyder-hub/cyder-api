@@ -9,7 +9,7 @@ use cyder_domain::{
         SelfStatisticsFilters, SelfStatisticsGroup, SelfStatisticsGrouping,
         SelfStatisticsModelOrder,
     },
-    statistics::v22::PersonalTotalsV22 as SelfStatisticsTotals,
+    statistics::totals::PersonalTotals as SelfStatisticsTotals,
 };
 
 #[derive(Clone, Debug)]

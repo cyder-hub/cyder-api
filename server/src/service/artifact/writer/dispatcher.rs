@@ -11,8 +11,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::super::{
-    ArtifactFailureCodeV4, ArtifactObjectBackend, ArtifactObjectCapacity,
-    ArtifactObjectWriteSuccess,
+    ArtifactFailureCode, ArtifactObjectBackend, ArtifactObjectCapacity, ArtifactObjectWriteSuccess,
 };
 #[cfg(test)]
 use super::state::ArtifactWorkerHook;
@@ -135,7 +134,7 @@ pub(super) async fn run_dispatcher(
                 receiver.close();
                 while let Ok(command) = receiver.try_recv() {
                     command.complete_failed(
-                        ArtifactFailureCodeV4::ShutdownInterrupted,
+                        ArtifactFailureCode::ShutdownInterrupted,
                         &shared,
                     );
                 }
@@ -173,20 +172,20 @@ pub(super) async fn run_dispatcher(
                 let permit = tokio::select! {
                     biased;
                     () = force_shutdown.cancelled() => {
-                        shared.record_failure(ArtifactFailureCodeV4::ShutdownInterrupted);
-                        submission.complete_failed(ArtifactFailureCodeV4::ShutdownInterrupted);
+                        shared.record_failure(ArtifactFailureCode::ShutdownInterrupted);
+                        submission.complete_failed(ArtifactFailureCode::ShutdownInterrupted);
                         continue;
                     }
                     () = tokio::time::sleep_until(deadline) => {
-                        shared.record_failure(ArtifactFailureCodeV4::CompletionTimeout);
-                        submission.complete_failed(ArtifactFailureCodeV4::CompletionTimeout);
+                        shared.record_failure(ArtifactFailureCode::CompletionTimeout);
+                        submission.complete_failed(ArtifactFailureCode::CompletionTimeout);
                         continue;
                     }
                     permit = Arc::clone(&worker_capacity).acquire_owned() => permit,
                 };
                 let Ok(permit) = permit else {
-                    shared.record_failure(ArtifactFailureCodeV4::WriterUnavailable);
-                    submission.complete_failed(ArtifactFailureCodeV4::WriterUnavailable);
+                    shared.record_failure(ArtifactFailureCode::WriterUnavailable);
+                    submission.complete_failed(ArtifactFailureCode::WriterUnavailable);
                     continue;
                 };
                 tasks.spawn(run_submission(
@@ -248,15 +247,15 @@ pub(super) async fn run_submission(
     });
 
     let Ok(mut worker) = worker else {
-        shared.record_failure(ArtifactFailureCodeV4::WriterUnavailable);
+        shared.record_failure(ArtifactFailureCode::WriterUnavailable);
         shared.mark_degraded();
         let _ =
-            completion.complete(metadata.failed_manifest(ArtifactFailureCodeV4::WriterUnavailable));
+            completion.complete(metadata.failed_manifest(ArtifactFailureCode::WriterUnavailable));
         return;
     };
 
     enum CompletionResult {
-        Worker(Result<ArtifactObjectWriteSuccess, ArtifactFailureCodeV4>),
+        Worker(Result<ArtifactObjectWriteSuccess, ArtifactFailureCode>),
         WorkerPanicked,
         Timeout,
         Shutdown,
@@ -282,20 +281,20 @@ pub(super) async fn run_submission(
             metadata.failed_manifest(code)
         }
         CompletionResult::WorkerPanicked => {
-            shared.record_failure(ArtifactFailureCodeV4::WriterUnavailable);
+            shared.record_failure(ArtifactFailureCode::WriterUnavailable);
             shared.mark_degraded();
-            metadata.failed_manifest(ArtifactFailureCodeV4::WriterUnavailable)
+            metadata.failed_manifest(ArtifactFailureCode::WriterUnavailable)
         }
         CompletionResult::Timeout => {
             completion_cancellation.cancel();
-            shared.record_failure(ArtifactFailureCodeV4::CompletionTimeout);
+            shared.record_failure(ArtifactFailureCode::CompletionTimeout);
             shared.mark_degraded();
-            metadata.failed_manifest(ArtifactFailureCodeV4::CompletionTimeout)
+            metadata.failed_manifest(ArtifactFailureCode::CompletionTimeout)
         }
         CompletionResult::Shutdown => {
             completion_cancellation.cancel();
-            shared.record_failure(ArtifactFailureCodeV4::ShutdownInterrupted);
-            metadata.failed_manifest(ArtifactFailureCodeV4::ShutdownInterrupted)
+            shared.record_failure(ArtifactFailureCode::ShutdownInterrupted);
+            metadata.failed_manifest(ArtifactFailureCode::ShutdownInterrupted)
         }
     };
     let _ = completion.complete(manifest);

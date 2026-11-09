@@ -1,22 +1,23 @@
 use super::*;
+use crate::service::auth::credentials::IssuedUserPassword;
 use crate::service::auth::{UserSecurityCommand, UserSecurityMutationError};
 use cyder_database::user_auth::UserSecurityMutationInput;
 use cyder_domain::user::ExpectedUserRevisions;
 use std::sync::atomic::AtomicUsize;
 
 async fn setup(database: &TestDatabase) -> (AuthService, UserAuthTokenPair, Arc<AtomicI64>) {
-    candidate_with_case(
+    seed_options(
         database,
-        fixture::Case {
-            totp: fixture::TotpCase::Disabled,
-            ..fixture::Case::retained()
+        fixture::Seed {
+            totp: fixture::TotpSeed::Disabled,
+            ..fixture::Seed::default()
         },
     )
     .await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let service = service_with_time(database, clock.clone());
     let PasswordLoginResult::Authenticated(admin) = service
-        .login_user_password(SOURCE, "admin", "r103 synthetic manager password")
+        .login_user_password(SOURCE, "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -50,7 +51,7 @@ async fn ticket(service: &AuthService, admin: &UserAuthTokenPair, scope: UserRea
             SOURCE,
             &admin.access_token,
             scope,
-            UserReauthCredential::Password("r103 synthetic manager password"),
+            UserReauthCredential::Password("synthetic manager password"),
         )
         .await
         .unwrap()
@@ -77,7 +78,6 @@ async fn commands(database: &TestDatabase) {
         .await
         .unwrap()
         .password_verifier()
-        .unwrap()
         .to_owned();
     let old_context = service.validate_access(&old.access_token).await.unwrap();
     let old_approval = UserReauthEvidence::after_verified_secondary_factor(
@@ -304,7 +304,7 @@ async fn commands(database: &TestDatabase) {
             .await
             .unwrap()
             .password_verifier(),
-        Some(original_verifier.as_str())
+        original_verifier.as_str()
     );
 }
 
@@ -474,7 +474,7 @@ async fn seed_totp(database: &TestDatabase, user_id: i64) {
             "decode(repeat('00',24),'hex')",
         ),
     };
-    database.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,last_accepted_step,enabled_at,binding_version) VALUES({user_id},{cipher},{nonce},1,'{}',10,{NOW},'USER_V1'); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({user_id},'ABCD','{}');", "a".repeat(64), DUMMY_VERIFIER)).await.unwrap();
+    database.execute_batch(format!("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_key_fingerprint,last_accepted_step,enabled_at) VALUES({user_id},{cipher},{nonce},'{}',10,{NOW}); INSERT INTO user_totp_recovery_code(user_id,code_id,code_verifier) VALUES({user_id},'ABCD','{}');", "a".repeat(64), DUMMY_VERIFIER)).await.unwrap();
 }
 
 async fn clear_rollback(database: &TestDatabase) {
@@ -497,7 +497,7 @@ async fn clear_rollback(database: &TestDatabase) {
         }
     };
     database.execute_batch(trigger.to_owned()).await.unwrap();
-    let snapshot = fixture::source_graph(database);
+    let before_mutation = snapshot(database);
     let error = service
         .mutate_user_security(
             &admin.access_token,
@@ -512,8 +512,8 @@ async fn clear_rollback(database: &TestDatabase) {
         matches!(error,UserSecurityMutationError::OutcomeUnknown{user_id} if user_id==issued.user_id)
     );
     assert_eq!(
-        fixture::source_graph(database),
-        snapshot,
+        snapshot(database),
+        before_mutation,
         "binding, codes, User and sessions roll back together"
     );
     assert_eq!(publishes.load(Ordering::SeqCst), 0);
@@ -650,7 +650,7 @@ async fn cancellation_boundaries(database: &TestDatabase) {
     let (mut service, admin, _) = setup(database).await;
     let (issued, old) = target(&service, "security_cancellation").await;
     let role_ticket = ticket(&service, &admin, UserReauthScope::UserRoleChange).await;
-    let before = fixture::source_graph(database);
+    let before = snapshot(database);
     let not_admitted = service.mutate_user_security(
         &admin.access_token,
         role_ticket,
@@ -659,7 +659,7 @@ async fn cancellation_boundaries(database: &TestDatabase) {
         UserSecurityCommand::ChangeRole(UserRole::Manager),
     );
     drop(not_admitted);
-    assert_eq!(fixture::source_graph(database), before);
+    assert_eq!(snapshot(database), before);
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let completed = Arc::new(Notify::new());
@@ -743,33 +743,29 @@ async fn cancellation_boundaries(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_security_commands_bound_scopes_invalidate_old_state_and_preserve_noop() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("security-service-commands.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("security-service-commands.sqlite").await;
     commands(&database).await;
     database.runtime().close_and_drain().await;
 }
 #[tokio::test]
 async fn sqlite_security_delayed_completion_preserves_new_epoch_and_reports_commit_failure() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("security-service-completion.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("security-service-completion.sqlite").await;
     epoch_completion(&database).await;
     database.runtime().close_and_drain().await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_security_commands_bound_scopes_invalidate_old_state_and_preserve_noop() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     commands(&database).await;
     database.runtime().close_and_drain().await;
 }
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_security_delayed_completion_preserves_new_epoch_and_reports_commit_failure() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     epoch_completion(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -779,22 +775,15 @@ macro_rules! security_case {
         #[tokio::test]
         async fn $sqlite() {
             let database =
-                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sqlite), ".sqlite"))
-                    .await;
+                TestDatabase::new_sqlite_default(concat!(stringify!($sqlite), ".sqlite")).await;
             $test(&database).await;
             database.runtime().close_and_drain().await;
         }
         #[tokio::test]
-        #[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+        #[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
         async fn $pg() {
-            let url =
-                fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
-            TestDatabase::reset_dedicated_postgres17_schema(
-                &url,
-                "cyder_user_login_test",
-                "postgres",
-            );
-            let database = TestDatabase::new_postgres_source16(&url).await;
+            let _resource = OwnedPostgres::new();
+            let database = TestDatabase::new_postgres(_resource.url()).await;
             $test(&database).await;
             database.runtime().close_and_drain().await;
         }
@@ -821,7 +810,7 @@ async fn selected_role_and_totp_commands_record_actual_commit_after_current_seco
  {
     use crate::service::operation_audit::VerifiedOperationActor;
     use cyder_domain::user::UserOperation;
-    let database = TestDatabase::new_sqlite_source16_default("selected-auth-security.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("selected-auth-security.sqlite").await;
     let (mut service, admin, _) = setup(&database).await;
     let (issued, old) = target(&service, "selected_security_owner").await;
     assert!(super::audit::selected_records(&database).is_empty());
@@ -930,7 +919,7 @@ async fn selected_role_and_totp_commands_record_actual_commit_after_current_seco
             .changed
     );
     assert_eq!(super::audit::selected_records(&database).len(), 2);
-    let graph = fixture::source_graph(&database);
+    let graph = snapshot(&database);
     assert!(
         !serde_json::to_string(&records)
             .unwrap()

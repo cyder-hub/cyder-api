@@ -67,7 +67,6 @@ export function sensitiveSummaryView(value: unknown): SummaryView {
   if (value === null || value === undefined) return { state: "ABSENT" };
   if (
     !object(value) ||
-    value.schema_version !== 1 ||
     typeof value.status !== "string" ||
     !statuses.includes(value.status) ||
     ![

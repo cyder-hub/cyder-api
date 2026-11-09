@@ -1,5 +1,5 @@
 //! Request-local current configuration and credential identity snapshots.
-use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text};
+use diesel::sql_types::{BigInt, Bool, Nullable, Text};
 
 use super::*;
 use cyder_domain::provider::balance::AllowanceStrategy;
@@ -42,8 +42,6 @@ struct TargetRow {
     is_enabled: bool,
     #[diesel(sql_type = Text)]
     channel_type: DbChannelType,
-    #[diesel(sql_type = Integer)]
-    config_structure_version: i32,
     #[diesel(sql_type = Text)]
     config_json: String,
     #[diesel(sql_type = Nullable<BigInt>)]
@@ -72,7 +70,7 @@ impl AllowanceQueryRepository {
         database.run_db(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, {
                 let rows = diesel_async::RunQueryDsl::load::<TargetRow>(diesel::sql_query(
-                    "SELECT p.id AS provider_id,p.revision AS provider_revision,v.id AS provider_version_id,v.is_enabled,v.channel_type,v.config_structure_version,v.config_json,c.id AS credential_id,c.revision AS credential_revision,c.secret_hmac,c.description,c.key_mask FROM provider p JOIN provider_version v ON v.id=p.current_version_id AND v.provider_id=p.id LEFT JOIN provider_credential c ON c.provider_id=p.id AND c.deleted_at IS NULL AND c.is_enabled=TRUE WHERE p.deleted_at IS NULL AND ($1 IS NULL OR p.id=$1) ORDER BY p.id,c.created_at,c.id"
+                    "SELECT p.id AS provider_id,p.revision AS provider_revision,v.id AS provider_version_id,v.is_enabled,v.channel_type,v.config_json,c.id AS credential_id,c.revision AS credential_revision,c.secret_hmac,c.description,c.key_mask FROM provider p JOIN provider_version v ON v.id=p.current_version_id AND v.provider_id=p.id LEFT JOIN provider_credential c ON c.provider_id=p.id AND c.deleted_at IS NULL AND c.is_enabled=TRUE WHERE p.deleted_at IS NULL AND ($1 IS NULL OR p.id=$1) ORDER BY p.id,c.created_at,c.id"
                 ).bind::<Nullable<BigInt>,_>(provider_id), &mut **conn).await
                     .map_err(|_| PersistenceError::DatabaseFatal(Some("Failed to load allowance query targets".into())))?;
                 let mut targets = std::collections::BTreeMap::<i64,AllowanceQueryTarget>::new();
@@ -80,8 +78,8 @@ impl AllowanceQueryRepository {
                     let target = match targets.entry(row.provider_id) {
                         std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                         std::collections::btree_map::Entry::Vacant(entry) => {
-                            let version = u32::try_from(row.config_structure_version).map_err(|_| PersistenceError::DatabaseFatal(Some("Invalid allowance config version".into())))?;
-                            let channel_config = ChannelConfig::from_json(row.channel_type.into(), version, &row.config_json).map_err(|_| PersistenceError::DatabaseFatal(Some("Invalid allowance channel config".into())))?;
+
+                            let channel_config = ChannelConfig::from_json(row.channel_type.into(), &row.config_json).map_err(|_| PersistenceError::DatabaseFatal(Some("Invalid allowance channel config".into())))?;
                             entry.insert(AllowanceQueryTarget { provider_id: row.provider_id, provider_revision: row.provider_revision, provider_version_id: row.provider_version_id, is_enabled: row.is_enabled, channel_config, credentials: vec![] })
                         }
                     };

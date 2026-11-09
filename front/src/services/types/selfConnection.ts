@@ -23,8 +23,6 @@ export interface SelfConnectionCell {
   image_resource_limits: boolean;
 }
 export interface SelfModelConnection {
-  format_version: 1;
-  route_contract_version: 1;
   name: string;
   base_name: string;
   suffix: string | null;

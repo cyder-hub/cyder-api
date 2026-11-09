@@ -235,6 +235,7 @@ impl PerformanceLog {
     pub(crate) fn config(&self) -> &PerformanceLogConfig {
         &self.config
     }
+    #[cfg(test)]
     pub(crate) fn root(&self) -> &Path {
         &self.root
     }
@@ -268,8 +269,24 @@ impl PerformanceLog {
                 );
             }
         }
-        let retain_details =
-            slow || (event.source == EventSource::Client && event.kind == EventKind::Page);
+        // Keep the bounded Writer timings in the existing transaction summary.
+        let writer_phase = event.source == EventSource::Server
+            && event.kind == EventKind::Background
+            && event.operation == Operation::TerminalPersistence
+            && event.stages.iter().any(|timing| {
+                matches!(
+                    timing.stage,
+                    Stage::WriterAdmission
+                        | Stage::WriterByteWait
+                        | Stage::TerminalPreparationWait
+                        | Stage::ArtifactWait
+                        | Stage::TerminalBuild
+                        | Stage::WriterQueue
+                )
+            });
+        let retain_details = slow
+            || writer_phase
+            || (event.source == EventSource::Client && event.kind == EventKind::Page);
         let omitted =
             event
                 .stages
@@ -391,7 +408,6 @@ fn stored<'a>(
     collector: Option<CollectorMetadata<'a>>,
 ) -> StoredEvent<'a> {
     StoredEvent {
-        format_version: event::FORMAT_VERSION,
         build_version: env!("CARGO_PKG_VERSION"),
         instance_id: snapshot.instance_id,
         boot_id: snapshot.boot_id,
@@ -445,6 +461,12 @@ fn stored<'a>(
                 Stage::Sort,
                 Stage::Serialize,
                 Stage::SourceAssembly,
+                Stage::WriterAdmission,
+                Stage::WriterByteWait,
+                Stage::TerminalPreparationWait,
+                Stage::ArtifactWait,
+                Stage::TerminalBuild,
+                Stage::WriterQueue,
             ]
             .into_iter()
             .filter(|stage| !event.stages.iter().any(|timing| timing.stage == *stage))

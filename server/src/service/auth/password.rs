@@ -223,4 +223,58 @@ mod tests {
         assert_eq!(calls, PASSWORD_LEN * 2);
         assert!(normalize_password(password.expose()).is_ok());
     }
+    #[tokio::test]
+    async fn password_engine_hashes_verifies_and_rejects_wrong_password() {
+        let engine = PasswordEngine::new();
+        let password = normalize_password("correct horse battery staple")
+            .expect("password should satisfy policy");
+        let verifier = engine
+            .hash(password.clone())
+            .await
+            .expect("hash should succeed");
+
+        validate_verifier(&verifier).expect("generated verifier should match fixed contract");
+        engine
+            .verify(password, verifier.clone())
+            .await
+            .expect("correct password should verify");
+        assert_eq!(
+            engine
+                .verify(
+                    normalize_password("wrong horse battery staple")
+                        .expect("password should satisfy policy"),
+                    verifier,
+                )
+                .await,
+            Err(PasswordOperationError::IncorrectPassword)
+        );
+    }
+
+    #[tokio::test]
+    async fn password_engine_rejects_second_operation_without_waiting() {
+        let engine = PasswordEngine::new();
+        let _occupied = engine
+            .semaphore
+            .clone()
+            .try_acquire_owned()
+            .expect("test should acquire only permit");
+
+        assert_eq!(
+            engine
+                .hash(
+                    normalize_password("correct horse battery staple")
+                        .expect("password should satisfy policy")
+                )
+                .await,
+            Err(PasswordOperationError::Busy)
+        );
+    }
+
+    #[tokio::test]
+    async fn fixed_argon2_phc_known_answer_verifies_without_installation_fixture() {
+        PasswordEngine::new().verify(
+            normalize_password("synthetic manager password").unwrap(),
+            Zeroizing::new("$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ".into()),
+        ).await.unwrap();
+    }
 }

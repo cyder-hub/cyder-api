@@ -383,7 +383,7 @@ fn clinepass_stream_opaque_details_are_native_and_refused_cross_wire_without_lea
 fn clinepass_stream_and_non_stream_producers_agree_without_total_and_missing_cache_stays_unknown() {
     for missing_cache in [false, true] {
         let mut wrapped: Value = serde_json::from_str(include_str!(
-            "../../testdata/r103/clinepass_non_stream_wrapped.json"
+            "../../testdata/channel_contracts/clinepass_non_stream_wrapped.json"
         ))
         .unwrap();
         wrapped["data"]["usage"]

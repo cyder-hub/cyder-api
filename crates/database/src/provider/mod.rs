@@ -1,4 +1,6 @@
 use chrono::Utc;
+#[cfg(any(test, feature = "test-support"))]
+use cyder_domain::provider::ProviderVersionDraft;
 use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -8,13 +10,11 @@ use crate::request_patch::{RequestPatchVariantAggregate, RequestPatchVariantRepo
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
 use crate::schema::db_enum::{DbChannelCredentialForm, DbChannelType, DbProviderApiKeyMode};
 use crate::{IncompleteStoredSecret, StoredProviderSecretEnvelope, StoredSecretEnvelope};
-use cyder_domain::channel::{
-    CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
-};
+use cyder_domain::channel::{ChannelConfig, ChannelCredentialForm, ChannelType};
 use cyder_domain::enums::ProviderApiKeyMode;
 use cyder_domain::provider::{
     Provider, ProviderAggregate, ProviderCatalogAggregate, ProviderCredentialSummary, ProviderRoot,
-    ProviderSummaryItem, ProviderVersion, ProviderVersionDraft,
+    ProviderSummaryItem, ProviderVersion,
 };
 
 mod allowance;
@@ -46,7 +46,6 @@ pub struct NewProvider {
     pub updated_at: i64,
     pub credential_selection_mode: ProviderApiKeyMode,
     pub channel_type: ChannelType,
-    pub config_structure_version: u32,
     pub channel_config: ChannelConfig,
 }
 
@@ -72,26 +71,18 @@ pub(crate) struct ProviderDb {
     updated_at: i64,
     credential_selection_mode: DbProviderApiKeyMode,
     channel_type: DbChannelType,
-    config_structure_version: i32,
     config_json: String,
 }
 
 impl ProviderDb {
     pub(crate) fn from_db(self) -> DbResult<Provider> {
         let channel_type = self.channel_type.into();
-        let config_structure_version =
-            u32::try_from(self.config_structure_version).map_err(|_| {
+        let channel_config =
+            ChannelConfig::from_json(channel_type, &self.config_json).map_err(|_| {
                 PersistenceError::DatabaseFatal(Some(
-                    "Persisted channel config version is invalid".into(),
+                    "Persisted channel configuration is invalid".into(),
                 ))
             })?;
-        let channel_config =
-            ChannelConfig::from_json(channel_type, config_structure_version, &self.config_json)
-                .map_err(|_| {
-                    PersistenceError::DatabaseFatal(Some(
-                        "Persisted channel configuration is invalid".into(),
-                    ))
-                })?;
         Ok(Provider {
             id: self.id,
             current_version_id: self.current_version_id,
@@ -104,7 +95,7 @@ impl ProviderDb {
             updated_at: self.updated_at,
             credential_selection_mode: self.credential_selection_mode.into(),
             channel_type,
-            config_structure_version,
+
             channel_config,
         })
     }
@@ -127,7 +118,6 @@ macro_rules! provider_projection {
             provider::dsl::updated_at,
             provider_version::dsl::credential_selection_mode,
             provider_version::dsl::channel_type,
-            provider_version::dsl::config_structure_version,
             provider_version::dsl::config_json,
         )
     };
@@ -143,7 +133,6 @@ pub struct StoredProviderApiKey {
     pub revision: i64,
     pub secret_ciphertext: Option<Vec<u8>>,
     pub secret_nonce: Option<Vec<u8>>,
-    pub secret_format_version: Option<i32>,
     pub secret_key_fingerprint: Option<String>,
     pub secret_hmac: Option<String>,
     pub deleted_at: Option<i64>,
@@ -202,7 +191,6 @@ impl StoredProviderApiKey {
         StoredProviderSecretEnvelope::try_from_optional_parts(
             self.secret_ciphertext.clone(),
             self.secret_nonce.clone(),
-            self.secret_format_version,
             self.secret_key_fingerprint.clone(),
             self.secret_hmac.clone(),
         )?
@@ -221,7 +209,6 @@ type StoredProviderApiKeyTuple = (
     i64,
     Option<Vec<u8>>,
     Option<Vec<u8>>,
-    Option<i32>,
     Option<String>,
     Option<String>,
     Option<i64>,
@@ -238,7 +225,6 @@ type ProviderApiKeySelectionTuple = (
     i64,
     Option<Vec<u8>>,
     Option<Vec<u8>>,
-    Option<i32>,
     Option<String>,
     Option<String>,
     DbChannelCredentialForm,
@@ -252,19 +238,18 @@ fn stored_provider_api_key_from_tuple(row: StoredProviderApiKeyTuple) -> StoredP
     StoredProviderApiKey {
         id: row.0,
         provider_id: row.1,
-        credential_form: row.14.into(),
+        credential_form: row.13.into(),
         description: row.2,
         key_mask: row.3,
         revision: row.4,
         secret_ciphertext: row.5,
         secret_nonce: row.6,
-        secret_format_version: row.7,
-        secret_key_fingerprint: row.8,
-        secret_hmac: row.9,
-        deleted_at: row.10,
-        is_enabled: row.11,
-        created_at: row.12,
-        updated_at: row.13,
+        secret_key_fingerprint: row.7,
+        secret_hmac: row.8,
+        deleted_at: row.9,
+        is_enabled: row.10,
+        created_at: row.11,
+        updated_at: row.12,
     }
 }
 
@@ -295,7 +280,6 @@ macro_rules! stored_provider_key_columns {
             diesel::dsl::sql::<diesel::sql_types::BigInt>("provider_credential.revision"),
             provider_credential::dsl::secret_ciphertext,
             provider_credential::dsl::secret_nonce,
-            provider_credential::dsl::secret_format_version,
             provider_credential::dsl::secret_key_fingerprint,
             provider_credential::dsl::secret_hmac,
             provider_credential::dsl::deleted_at,
@@ -313,7 +297,6 @@ pub struct BootstrapProviderInput {
     pub provider_key: String,
     pub name: String,
     pub channel_type: ChannelType,
-    pub config_structure_version: u32,
     pub channel_config: ChannelConfig,
     pub credential_form: ChannelCredentialForm,
     pub credential_selection_mode: ProviderApiKeyMode,
@@ -447,7 +430,7 @@ fn aggregate_projection(aggregate: ProviderCatalogAggregate) -> ProviderAggregat
             updated_at: aggregate.root.updated_at,
             credential_selection_mode: aggregate.current.credential_selection_mode,
             channel_type: aggregate.current.channel_type,
-            config_structure_version: aggregate.current.config_structure_version,
+
             channel_config: aggregate.current.channel_config,
         },
     }
@@ -626,7 +609,7 @@ impl ProviderRepository {
                 is_enabled: input.is_enabled,
                 credential_selection_mode: input.credential_selection_mode.clone(),
                 channel_type: input.channel_type,
-                config_structure_version: input.config_structure_version,
+
                 channel_config: input.channel_config.clone(),
                 created_at: input.created_at,
             },
@@ -669,7 +652,7 @@ impl ProviderRepository {
                     .clone()
                     .unwrap_or(current.current.credential_selection_mode),
                 channel_type: channel_config.channel_type(),
-                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+
                 channel_config,
             },
         )
@@ -731,26 +714,17 @@ impl ProviderRepository {
                 is_enabled: true,
                 credential_selection_mode: input.credential_selection_mode.clone(),
                 channel_type: input.channel_type,
-                config_structure_version: input.config_structure_version,
+
                 channel_config: input.channel_config.clone(),
                 created_at: current_time,
             },
         };
-        provider_aggregate.validate_for_create().map_err(|error| {
+        provider_aggregate.validate().map_err(|error| {
             PersistenceError::ParamInvalid(Some(format!(
                 "Provider bootstrap aggregate is invalid: {error}"
             )))
         })?;
 
-        let config_json = provider_aggregate
-            .current
-            .channel_config
-            .to_json()
-            .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
-        let config_structure_version =
-            i32::try_from(provider_aggregate.current.config_structure_version).map_err(|_| {
-                PersistenceError::ParamInvalid(Some("Channel config version is invalid".into()))
-            })?;
         let input = input.clone();
         let committed_projection = BootstrapProviderResult {
             provider: aggregate_projection(provider_aggregate.clone()),
@@ -767,13 +741,13 @@ impl ProviderRepository {
             },
         };
         database
-            .run_db(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     provider_async_transaction!(connection as conn, {
                         versioned_repository::insert_provider_root!(conn, &provider_aggregate.root)?;
                         versioned_repository::insert_provider_version!(conn, &provider_aggregate.current)?;
                         diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO provider_credential(id,credential_form,provider_id,description,key_mask,revision,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac,is_enabled,deleted_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)")
+                            diesel::sql_query("INSERT INTO provider_credential(id,credential_form,provider_id,description,key_mask,revision,secret_ciphertext,secret_nonce,secret_key_fingerprint,secret_hmac,is_enabled,deleted_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)")
 .bind::<diesel::sql_types::BigInt,_>(input.credential_id)
 .bind::<diesel::sql_types::Text,_>(DbChannelCredentialForm::from(input.credential_form))
 .bind::<diesel::sql_types::BigInt,_>(input.provider_id)
@@ -782,7 +756,6 @@ impl ProviderRepository {
 .bind::<diesel::sql_types::BigInt,_>(1_i64)
 .bind::<diesel::sql_types::Nullable<diesel::sql_types::Binary>,_>(input.encrypted_secret.ciphertext())
 .bind::<diesel::sql_types::Nullable<diesel::sql_types::Binary>,_>(input.encrypted_secret.nonce())
-.bind::<diesel::sql_types::Nullable<diesel::sql_types::Integer>,_>(input.encrypted_secret.format_version())
 .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>,_>(input.encrypted_secret.key_fingerprint())
 .bind::<diesel::sql_types::Nullable<diesel::sql_types::Text>,_>(&input.secret_hmac)
 .bind::<diesel::sql_types::Bool,_>(true)
@@ -816,7 +789,7 @@ impl ProviderRepository {
     ) -> Result<ProviderDeleteResult, ProviderDeleteError> {
         let now = Utc::now().timestamp_millis();
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     provider_async_transaction!(connection as conn, {
                         let owner = diesel_async::RunQueryDsl::execute(
@@ -958,7 +931,7 @@ impl ProviderRepository {
                             if now < updated_at { return Err(PersistenceError::ParamInvalid(Some("Provider credential time moved backwards".into())).into()); }
                             let next_time = now.max(updated_at.checked_add(1).ok_or_else(|| PersistenceError::ParamInvalid(Some("Provider credential time overflow".into())))?);
                             let changed = diesel_async::RunQueryDsl::execute(
-                                diesel::sql_query("UPDATE provider_credential SET revision=$1,updated_at=$2,deleted_at=$2,is_enabled=FALSE,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id=$3 AND provider_id=$4 AND revision=$5 AND deleted_at IS NULL")
+                                diesel::sql_query("UPDATE provider_credential SET revision=$1,updated_at=$2,deleted_at=$2,is_enabled=FALSE,secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id=$3 AND provider_id=$4 AND revision=$5 AND deleted_at IS NULL")
                                     .bind::<diesel::sql_types::BigInt,_>(next_revision).bind::<diesel::sql_types::BigInt,_>(next_time)
                                     .bind::<diesel::sql_types::BigInt,_>(credential_id).bind::<diesel::sql_types::BigInt,_>(target_id_value)
                                     .bind::<diesel::sql_types::BigInt,_>(revision), &mut *conn,
@@ -975,7 +948,7 @@ impl ProviderRepository {
                             )
                             .set((
                                 request_patch_variant::dsl::deleted_at.eq(now),
-                                request_patch_variant::dsl::updated_at.eq(now),
+                                request_patch_variant::dsl::updated_at.eq(diesel::dsl::sql::<diesel::sql_types::BigInt>("CASE WHEN updated_at > ").bind::<diesel::sql_types::BigInt, _>(now).sql(" THEN updated_at ELSE ").bind::<diesel::sql_types::BigInt, _>(now).sql(" END")),
                             )),
                             &mut *conn,
                         )
@@ -1011,28 +984,27 @@ impl ProviderRepository {
 fn provider_api_key_selection_from_row(
     row: ProviderApiKeySelectionTuple,
 ) -> DbResult<ProviderApiKeySelection> {
-    let stored =
-        StoredProviderSecretEnvelope::try_from_optional_parts(row.4, row.5, row.6, row.7, row.8)
-            .map_err(|_| {
-                PersistenceError::DatabaseFatal(Some(
-                    "Provider API key secret contract is incomplete".to_string(),
-                ))
-            })?
-            .ok_or_else(|| {
-                PersistenceError::DatabaseFatal(Some(
-                    "Provider API key secret contract is incomplete".to_string(),
-                ))
-            })?;
+    let stored = StoredProviderSecretEnvelope::try_from_optional_parts(row.4, row.5, row.6, row.7)
+        .map_err(|_| {
+            PersistenceError::DatabaseFatal(Some(
+                "Provider API key secret contract is incomplete".to_string(),
+            ))
+        })?
+        .ok_or_else(|| {
+            PersistenceError::DatabaseFatal(Some(
+                "Provider API key secret contract is incomplete".to_string(),
+            ))
+        })?;
     Ok(ProviderApiKeySelection {
         id: row.0,
         provider_id: row.1,
-        credential_form: row.9.into(),
+        credential_form: row.8.into(),
         key_mask: row.2,
         revision: row.3,
-        description: row.10,
-        is_enabled: row.11,
-        created_at: row.12,
-        updated_at: row.13,
+        description: row.9,
+        is_enabled: row.10,
+        created_at: row.11,
+        updated_at: row.12,
         secret: stored.into_parts().0,
     })
 }

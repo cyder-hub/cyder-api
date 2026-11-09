@@ -16,10 +16,7 @@ use cyder_domain::{
 };
 use serde::Deserialize;
 
-const SCHEMA_VERSION: u32 = 15;
-/// The accumulated executable contract this matrix describes. It keeps both
-/// delivered channel increments visible instead of naming only the newest one.
-const CURRENT_RELEASE: &str = "R10.6/R10.8, R10.4/R10.7, R10.5/R10.9, periodic pricing, database phase 3, and V24 facts, OpenCode Go, and Command Code";
+const CURRENT_RELEASE: &str = "1.0";
 const SOURCE_RELATIVE_PATH: &str = "docs/protocol-compatibility.yaml";
 const GENERATED_RELATIVE_PATH: &str = "docs/protocol-compatibility.md";
 

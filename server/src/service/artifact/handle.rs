@@ -1,47 +1,45 @@
 use std::fmt;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use thiserror::Error;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ArtifactFailureCodeV4, ArtifactInitialManifestV4, ArtifactManifestValidationError,
-    ArtifactOwnershipGuard, FailedArtifactManifestInputV4,
+    ArtifactFailureCode, ArtifactInitialManifest, ArtifactManifestValidationError,
+    ArtifactOwnershipGuard, FailedArtifactManifestInput,
 };
 
 pub(crate) struct ArtifactCaptureHandle {
-    receiver: oneshot::Receiver<ArtifactInitialManifestV4>,
-    fallback: ArtifactInitialManifestV4,
+    receiver: oneshot::Receiver<ArtifactInitialManifest>,
+    fallback: ArtifactInitialManifest,
     ownership: Option<ArtifactOwnershipGuard>,
     writer_shutdown: Option<CancellationToken>,
 }
 
 impl ArtifactCaptureHandle {
-    pub(crate) const fn artifact_kind(&self) -> super::ArtifactKindV4 {
+    pub(crate) const fn artifact_kind(&self) -> super::ArtifactKind {
         self.fallback.artifact_kind()
     }
 
     pub(crate) fn try_ready_failed(
-        input: FailedArtifactManifestInputV4,
+        input: FailedArtifactManifestInput,
     ) -> Result<Self, ArtifactManifestValidationError> {
-        ArtifactInitialManifestV4::try_failed(input).map(Self::ready)
+        ArtifactInitialManifest::try_failed(input).map(Self::ready)
     }
 
-    pub(crate) fn ready(manifest: ArtifactInitialManifestV4) -> Self {
+    pub(crate) fn ready(manifest: ArtifactInitialManifest) -> Self {
         let (completion, handle) = Self::pending(manifest.clone());
         let _ = completion.complete(manifest);
         handle
     }
 
-    pub(crate) fn pending(
-        fallback: ArtifactInitialManifestV4,
-    ) -> (ArtifactCaptureCompletion, Self) {
+    pub(crate) fn pending(fallback: ArtifactInitialManifest) -> (ArtifactCaptureCompletion, Self) {
         Self::pending_inner(fallback, None, None)
     }
 
     pub(super) fn pending_owned(
-        fallback: ArtifactInitialManifestV4,
+        fallback: ArtifactInitialManifest,
         ownership: ArtifactOwnershipGuard,
         writer_shutdown: CancellationToken,
     ) -> (ArtifactCaptureCompletion, Self) {
@@ -49,7 +47,7 @@ impl ArtifactCaptureHandle {
     }
 
     fn pending_inner(
-        fallback: ArtifactInitialManifestV4,
+        fallback: ArtifactInitialManifest,
         ownership: Option<ArtifactOwnershipGuard>,
         writer_shutdown: Option<CancellationToken>,
     ) -> (ArtifactCaptureCompletion, Self) {
@@ -67,10 +65,10 @@ impl ArtifactCaptureHandle {
         )
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn resolve(
         self,
-    ) -> Result<ArtifactInitialManifestV4, ArtifactCaptureResolutionError> {
+    ) -> Result<ArtifactInitialManifest, ArtifactCaptureResolutionError> {
         let Self {
             receiver,
             fallback,
@@ -80,7 +78,7 @@ impl ArtifactCaptureHandle {
         match receiver.await {
             Ok(manifest) => Ok(manifest),
             Err(_) if writer_shutdown.is_some_and(|shutdown| shutdown.is_cancelled()) => {
-                Ok(fallback.failed_with(ArtifactFailureCodeV4::ShutdownInterrupted))
+                Ok(fallback.failed_with(ArtifactFailureCode::ShutdownInterrupted))
             }
             Err(_) => Err(ArtifactCaptureResolutionError::CompletionUnavailable),
         }
@@ -100,13 +98,13 @@ impl ArtifactCaptureHandle {
             biased;
             result = receiver => result.unwrap_or_else(|_| {
                 if writer_shutdown.is_some_and(|shutdown| shutdown.is_cancelled()) {
-                    fallback.failed_with(ArtifactFailureCodeV4::ShutdownInterrupted)
+                    fallback.failed_with(ArtifactFailureCode::ShutdownInterrupted)
                 } else {
                     fallback
                 }
             }),
             () = shutdown.cancelled() => {
-                fallback.failed_with(ArtifactFailureCodeV4::ShutdownInterrupted)
+                fallback.failed_with(ArtifactFailureCode::ShutdownInterrupted)
             }
         };
         ResolvedArtifactCapture {
@@ -117,12 +115,12 @@ impl ArtifactCaptureHandle {
 }
 
 pub(crate) struct ResolvedArtifactCapture {
-    manifest: ArtifactInitialManifestV4,
+    manifest: ArtifactInitialManifest,
     ownership: Option<ArtifactOwnershipGuard>,
 }
 
 impl ResolvedArtifactCapture {
-    pub(crate) fn into_parts(self) -> (ArtifactInitialManifestV4, Option<ArtifactOwnershipGuard>) {
+    pub(crate) fn into_parts(self) -> (ArtifactInitialManifest, Option<ArtifactOwnershipGuard>) {
         (self.manifest, self.ownership)
     }
 }
@@ -134,14 +132,14 @@ impl fmt::Debug for ArtifactCaptureHandle {
 }
 
 pub(crate) struct ArtifactCaptureCompletion {
-    sender: Option<oneshot::Sender<ArtifactInitialManifestV4>>,
+    sender: Option<oneshot::Sender<ArtifactInitialManifest>>,
 }
 
 impl ArtifactCaptureCompletion {
     pub(crate) fn complete(
         mut self,
-        manifest: ArtifactInitialManifestV4,
-    ) -> Result<(), ArtifactInitialManifestV4> {
+        manifest: ArtifactInitialManifest,
+    ) -> Result<(), ArtifactInitialManifest> {
         let Some(sender) = self.sender.take() else {
             return Err(manifest);
         };
@@ -155,7 +153,7 @@ impl fmt::Debug for ArtifactCaptureCompletion {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub(crate) enum ArtifactCaptureResolutionError {
     #[error("artifact capture completion became unavailable")]
@@ -169,13 +167,13 @@ mod tests {
 
     const REQUEST_ID: &str = "018f0f52-9f87-7d6b-bc11-493b7a1a4fb2";
 
-    fn failed_manifest() -> ArtifactInitialManifestV4 {
-        ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
+    fn failed_manifest() -> ArtifactInitialManifest {
+        ArtifactInitialManifest::try_failed(FailedArtifactManifestInput {
             request_id: RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
-            artifact_kind: ArtifactKindV4::DownstreamRequest,
-            failure_code: ArtifactFailureCodeV4::WriterUnavailable,
-            content_type: ArtifactContentTypeV4::Json,
-            content_encoding: ArtifactContentEncodingV4::Identity,
+            artifact_kind: ArtifactKind::DownstreamRequest,
+            failure_code: ArtifactFailureCode::WriterUnavailable,
+            content_type: ArtifactContentType::Json,
+            content_encoding: ArtifactContentEncoding::Identity,
             original_size_bytes: Some(6),
             captured_at: 1,
         })
@@ -188,7 +186,7 @@ mod tests {
         let handle = ArtifactCaptureHandle::ready(expected.clone());
         let actual = handle.resolve().await.expect("ready handle should resolve");
         assert_eq!(actual, expected);
-        assert_eq!(actual.capture_outcome(), ArtifactCaptureOutcomeV4::Failed);
+        assert_eq!(actual.capture_outcome(), ArtifactCaptureOutcome::Failed);
 
         let fallback = failed_manifest();
         let (completion, handle) = ArtifactCaptureHandle::pending(fallback.clone());
@@ -206,18 +204,18 @@ mod tests {
             .into_parts();
         assert_eq!(
             resolved.failure_code(),
-            Some(ArtifactFailureCodeV4::WriterUnavailable)
+            Some(ArtifactFailureCode::WriterUnavailable)
         );
     }
 
     #[tokio::test]
     async fn ready_failed_capture_has_no_object_or_ownership() {
-        let handle = ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
+        let handle = ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInput {
             request_id: RequestRecordId::parse(REQUEST_ID).expect("request id should parse"),
-            artifact_kind: ArtifactKindV4::UpstreamResponse,
-            failure_code: ArtifactFailureCodeV4::BodyDecodeFailed,
-            content_type: ArtifactContentTypeV4::Unknown,
-            content_encoding: ArtifactContentEncodingV4::Identity,
+            artifact_kind: ArtifactKind::UpstreamResponse,
+            failure_code: ArtifactFailureCode::BodyDecodeFailed,
+            content_type: ArtifactContentType::Unknown,
+            content_encoding: ArtifactContentEncoding::Identity,
             original_size_bytes: None,
             captured_at: 1,
         })
@@ -227,10 +225,10 @@ mod tests {
             .resolve_for_finalization(&CancellationToken::new())
             .await
             .into_parts();
-        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV4::Failed);
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Failed);
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV4::BodyDecodeFailed)
+            Some(ArtifactFailureCode::BodyDecodeFailed)
         );
         assert!(manifest.object_key().is_none());
         assert!(ownership.is_none());

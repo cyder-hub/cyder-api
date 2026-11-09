@@ -1,4 +1,4 @@
-//! Temporary product boundary while channel configuration replaces Portable V2.
+//! Closed Portable Config boundary for the current release.
 //!
 //! Keep the original HTTP surface behind the ordinary Manager access guard,
 //! but never extract a request body, passphrase, or configuration package.
@@ -31,7 +31,7 @@ async fn unavailable() -> Response {
         Json(json!({
             "code": 1563,
             "symbol": "PORTABLE_CONFIG_UNAVAILABLE",
-            "msg": "Portable Config is unavailable during channel development; it will be rebuilt in R10.10.",
+            "msg": "Portable Config is unavailable in this release.",
         })),
     )
         .into_response();

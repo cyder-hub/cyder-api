@@ -6,7 +6,7 @@ use cyder_domain::user::UserOperation;
 use std::{collections::BTreeMap, sync::Arc};
 
 use cyder_database::{
-    catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
+    catalog::{CatalogPersistenceError, CatalogRepository},
     provider::ProviderVersionedRepository,
     request_patch::RequestPatchVariantRepository,
 };
@@ -32,7 +32,7 @@ use super::mutation::{AdminCatalogWriteError, AdminModelsCatalogWriter, AdminMut
 pub(crate) mod batch;
 mod batch_record;
 #[cfg(test)]
-pub mod capability_v2;
+pub mod capability;
 pub(crate) mod import_models;
 mod record;
 
@@ -65,7 +65,7 @@ pub enum ModelAdminError {
     #[error(transparent)]
     Contract(#[from] CapabilityContractError),
     #[error(transparent)]
-    Persistence(#[from] CatalogV2PersistenceError),
+    Persistence(#[from] CatalogPersistenceError),
     #[error("Model administration invariant failed")]
     Invariant(Option<String>),
     #[error("Model mutation committed but Models Catalog synchronization failed")]
@@ -205,6 +205,7 @@ impl ModelAdminService {
         .map_err(|_| ModelAdminError::Internal)?
     }
 
+    #[cfg(test)]
     pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
         &self.mutation_runner
     }
@@ -343,7 +344,7 @@ impl ModelAdminService {
                 AdminModelsCatalogWriter::ModelCreate { provider_id },
                 async move {
                     let view = service.project_model(returned, returned_profiles).await?;
-                    CatalogV2Repository::insert_model_with_accounting_profiles(
+                    CatalogRepository::insert_model_with_accounting_profiles(
                         &database, aggregate, profiles,
                     )
                     .await?;
@@ -364,8 +365,8 @@ impl ModelAdminService {
 
     pub async fn list_models(&self) -> Result<Vec<CapabilityModelView>, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let models = CatalogV2Repository::list_models(&database, false).await?;
-        let profiles = CatalogV2Repository::list_accounting_profiles(&database, None).await?;
+        let models = CatalogRepository::list_models(&database, false).await?;
+        let profiles = CatalogRepository::list_accounting_profiles(&database, None).await?;
         let mut grouped = BTreeMap::<i64, Vec<VersionedModelAccountingProfile>>::new();
         for profile in profiles {
             grouped
@@ -398,9 +399,9 @@ impl ModelAdminService {
 
     pub async fn get_model_detail(&self, model_id: i64) -> Result<ModelDetail, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let model = CatalogV2Repository::get_model(&database, model_id).await?;
+        let model = CatalogRepository::get_model(&database, model_id).await?;
         let profiles =
-            CatalogV2Repository::list_accounting_profiles(&database, Some(model_id)).await?;
+            CatalogRepository::list_accounting_profiles(&database, Some(model_id)).await?;
         let request_patch_variants =
             RequestPatchVariantRepository::list_by_provider(&database, model.root.provider_id)
                 .await
@@ -447,7 +448,7 @@ impl ModelAdminService {
         input: UpdateModelInput,
     ) -> Result<CapabilityModelView, ModelAdminError> {
         let database = self.mutation_runner.database();
-        let existing = CatalogV2Repository::get_model(&database, model_id).await?;
+        let existing = CatalogRepository::get_model(&database, model_id).await?;
         let now = chrono::Utc::now().timestamp_millis().max(0);
         let plan = existing.plan_update(
             input.expected_revision,
@@ -474,7 +475,7 @@ impl ModelAdminService {
         };
         self.validate_default_tool(&projected).await?;
         let mut profiles =
-            CatalogV2Repository::list_accounting_profiles(&database, Some(model_id)).await?;
+            CatalogRepository::list_accounting_profiles(&database, Some(model_id)).await?;
         let configured_scenes = profiles
             .iter()
             .map(|profile| profile.root.scene)
@@ -523,7 +524,7 @@ impl ModelAdminService {
                         .map(BillingProfileView::from)
                         .collect::<Vec<_>>();
                     let view = service.project_model(returned, profiles).await?;
-                    CatalogV2Repository::commit_model_with_accounting_profiles(
+                    CatalogRepository::commit_model_with_accounting_profiles(
                         &database,
                         model_id,
                         plan,
@@ -598,7 +599,7 @@ impl ModelAdminService {
             .run_models_catalog_write(
                 AdminModelsCatalogWriter::ModelRateCardGovernance { model_id },
                 async move {
-                    let model = CatalogV2Repository::get_model(&database, model_id).await?;
+                    let model = CatalogRepository::get_model(&database, model_id).await?;
                     if !model
                         .current
                         .capabilities
@@ -608,7 +609,7 @@ impl ModelAdminService {
                         return Err(CapabilityContractError::InvalidValue.into());
                     }
                     let existing =
-                        CatalogV2Repository::list_accounting_profiles(&database, Some(model_id))
+                        CatalogRepository::list_accounting_profiles(&database, Some(model_id))
                             .await?
                             .into_iter()
                             .find(|profile| profile.root.scene == scene);
@@ -626,7 +627,7 @@ impl ModelAdminService {
                                 cyder_domain::model::ModelAccountingProfileMutationPlan::Noop { .. }
                             );
                             let projected = batch::project_profile(&existing, &plan, now);
-                            CatalogV2Repository::commit_accounting_profile(&database, plan, now)
+                            CatalogRepository::commit_accounting_profile(&database, plan, now)
                                 .await?;
                             if let Some(record) = &record {
                                 if changed {
@@ -667,7 +668,7 @@ impl ModelAdminService {
                                 },
                             };
                             profile.validate()?;
-                            CatalogV2Repository::insert_accounting_profile(
+                            CatalogRepository::insert_accounting_profile(
                                 &database,
                                 profile.clone(),
                             )
@@ -747,8 +748,8 @@ impl ModelAdminService {
             .run_models_catalog_write(
                 AdminModelsCatalogWriter::Model { model_id },
                 async move {
-                    let model = CatalogV2Repository::get_model(&database, model_id).await?;
-                    let changed = CatalogV2Repository::delete_model(
+                    let model = CatalogRepository::get_model(&database, model_id).await?;
+                    let changed = CatalogRepository::delete_model(
                         &database,
                         model_id,
                         expected_revision,
@@ -794,7 +795,7 @@ impl ModelAdminService {
     ) -> Result<(), ModelAdminError> {
         let referenced = match aggregate.current.default_image_tool_model_id {
             Some(id) => {
-                Some(CatalogV2Repository::get_model(&self.mutation_runner.database(), id).await?)
+                Some(CatalogRepository::get_model(&self.mutation_runner.database(), id).await?)
             }
             None => None,
         };

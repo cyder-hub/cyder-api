@@ -37,7 +37,7 @@ test("actual statistics page keeps current, previous and table independent; tabl
     "@/services/performance":{beginPageMeasurement:()=>null},
   });
   const of=kind=>calls.filter(c=>c.kind===kind);page.mounts.forEach(fn=>fn());
-  of("context")[0].work.resolve({definition:types.ADMIN_STATISTICS_DEFINITION,timezone:"UTC",server_time_ms:10000});await tick();
+  of("context")[0].work.resolve({timezone:"UTC",server_time_ms:10000});await tick();
   of("resolve")[0].work.resolve({as_of_ms:10000,timezone:"UTC",current:{start_ms:2000,end_ms:10000},previous:{start_ms:0,end_ms:2000},adjustments:{}});await tick();
   assert.deepEqual(calls.map(c=>c.kind),["context","resolve","current","models"]);
   of("current")[0].work.resolve({summary:summary(),performance:{total_duration_mean_ms:null,ttft_mean_ms:null,generation_output_rate:rate,end_to_end_output_rate:rate},trend:[]});await tick();

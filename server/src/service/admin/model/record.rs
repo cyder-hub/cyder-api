@@ -3,13 +3,13 @@ use super::*;
 pub(super) fn failure(error: &ModelAdminError) -> ResultFailure {
     match error {
         ModelAdminError::Contract(CapabilityContractError::RevisionConflict)
-        | ModelAdminError::Persistence(CatalogV2PersistenceError::RevisionConflict) => {
+        | ModelAdminError::Persistence(CatalogPersistenceError::RevisionConflict) => {
             ResultFailure::Failed(FailureReason::Conflict)
         }
-        ModelAdminError::Persistence(CatalogV2PersistenceError::Persistence(error)) => {
+        ModelAdminError::Persistence(CatalogPersistenceError::Persistence(error)) => {
             ResultFailure::persistence(error)
         }
-        ModelAdminError::Persistence(CatalogV2PersistenceError::Inconsistent)
+        ModelAdminError::Persistence(CatalogPersistenceError::Inconsistent)
         | ModelAdminError::Invariant(_) => ResultFailure::Unknown(UnknownReason::ResultUnavailable),
         ModelAdminError::RuntimeSync { .. } => {
             ResultFailure::PostCommit(PostCommitFailure::CacheSynchronizationFailed)
@@ -102,16 +102,14 @@ pub(super) fn billing(
     })
 }
 
-pub(super) fn catalog_failure(error: &CatalogV2PersistenceError) -> ResultFailure {
+pub(super) fn catalog_failure(error: &CatalogPersistenceError) -> ResultFailure {
     match error {
-        CatalogV2PersistenceError::RevisionConflict => {
-            ResultFailure::Failed(FailureReason::Conflict)
-        }
-        CatalogV2PersistenceError::Persistence(error) => ResultFailure::persistence(error),
-        CatalogV2PersistenceError::InvalidBinding => {
+        CatalogPersistenceError::RevisionConflict => ResultFailure::Failed(FailureReason::Conflict),
+        CatalogPersistenceError::Persistence(error) => ResultFailure::persistence(error),
+        CatalogPersistenceError::InvalidBinding => {
             ResultFailure::Failed(FailureReason::BusinessRejected)
         }
-        CatalogV2PersistenceError::Inconsistent => {
+        CatalogPersistenceError::Inconsistent => {
             ResultFailure::Unknown(UnknownReason::ResultUnavailable)
         }
     }
@@ -221,7 +219,7 @@ pub(super) fn import_created(
     Ok(changes)
 }
 
-pub(super) fn catalog_read_failure(error: &CatalogV2PersistenceError) -> ResultFailure {
+pub(super) fn catalog_read_failure(error: &CatalogPersistenceError) -> ResultFailure {
     match catalog_failure(error) {
         ResultFailure::Unknown(_) => ResultFailure::Failed(FailureReason::DatabaseFailure),
         failure => failure,

@@ -1,8 +1,6 @@
 # CLIProxyAPI and SiliconFlow channels
 
-Current migration/recovery follows the [phase-three guide](database-refactor-phase3-upgrade.md). Historical channel increments below do not override the frozen step28/29 resets or step30 preservation boundary.
-
-This guide describes the executable R10.6/R10.8 contracts for the
+This guide describes the current contracts for the
 `CLIPROXYAPI` and `SILICONFLOW` Provider channels. Both are ordinary Cyder
 channels: the administrator supplies one Provider credential, declares Models
 and operations, and governs downstream access with issued API keys and Logical
@@ -12,7 +10,7 @@ is the machine-validated support inventory.
 Repository tests exercise both channels through the real Cyder Router and
 isolated mock upstreams. They do **not** call a paid or production upstream;
 real-upstream verification is an operator activity and is not a release gate.
-The R10.4/R10.7 OpenRouter and OpenCode Zen channels are documented separately in
+The OpenRouter and OpenCode Zen channels are documented separately in
 [OpenRouter and OpenCode Zen](openrouter-opencode-zen.md).
 
 ## Connection configuration
@@ -28,8 +26,7 @@ for the selected API. SiliconFlow uses the default API root
 `https://api.siliconflow.cn/v1`; an override, when needed, is an API root and
 therefore includes its version segment. Both channels use the configured API
 key as a Bearer credential and honor the Provider's existing outbound-proxy
-setting. Cyder does not perform account discovery, OAuth setup, remote model
-discovery, or API-version probing.
+setting. Cyder does not perform account discovery, OAuth setup, API-version probing. Saved model discovery uses the current code-owned capability and explicit administrator action; see [model management](model-management.md).
 
 ## API registry and selection
 
@@ -92,7 +89,7 @@ generation time.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one native Evidence V24 graph (V22/V23 decoding is confined to step31 conversion and frozen source verification).
+Each dispatched operation produces at most one immutable native request/financial graph.
 Usage is normalized per channel/API contract: wire totals cross-check known
 components instead of being added twice, valid final images determine image
 count, and absent or ambiguous quantities remain unknown. SiliconFlow rerank's
@@ -101,43 +98,14 @@ CLIProxyAPI deployment accounting and SiliconFlow platform totals are not
 Cyder pricing authorities.
 
 Cyder rates only its normalized Usage with the Model's internal Rate Card,
-then applies the current Pricing V5 and atomic native wallet settlement contracts.
+then applies the current pricing and atomic native wallet settlement contracts.
 Unknown quantity, image specification, price, or FX stays unknown—it is never
 treated as free or filled with zero. Cyder's single upstream HTTP dispatch also
 says nothing about retry, routing, execution count, or billing inside a
 CLIProxyAPI deployment or the SiliconFlow platform.
 
-## Upgrade and operational boundary
+## Configuration, evidence and verification
 
-The current paired SQLite/PostgreSQL migration chain is R10.1 base, R10.3,
-R10.2, `20260920100000` for R10.6/R10.8, `20260921090000` for
-R10.4/R10.7, `20260921100000` for missing model FREE profiles, then
-`20260921110000` for request-channel snapshot invariants. New databases run the full chain;
-existing databases must be stopped, backed up, and upgraded in place through
-all pending migrations inside the startup transaction. Do not replace an
-existing deployment with an empty database or manually edit registrations.
-Manager authentication, API keys and governance, Provider credentials,
-Models/Logical/Patches, pricing, FX, Credit, and current R10.2 business facts
-are preserved by the new increment. Validate configuration before restart and
-exercise an existing Manager login and API key after migration. The current
-Catalog cache prefix is `r10407:`; `r10608:` and `r102:` are retired and never
-read as a fallback.
+Provider configuration is current strict Source JSON, with real immutable business versions but no configuration/rules format discriminator. Source/API/capability selection and the applied Patch plan are frozen before dispatch. Price/FX/adjustment references and saved primary/tool money remain authoritative; current Provider state never rewrites those facts. Supported JSON image Patch groups include the Source-specific background controls, while multipart BODY Patch is rejected explicitly.
 
-Provider Config remains V2. New execution freezes Rules V5; Rules V1—V4
-identities retain their own frozen definitions and are read using the recorded
-version. Portable import/export remains closed until R10.10, so database backup
-and the normal retained-data migration chain are the only current upgrade path.
-
-Useful repository checks are:
-
-```bash
-rtk cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
-rtk cargo test --locked -p cyder-api proxy::channel_extension_regression
-rtk cargo test --locked -p cyder-api proxy::direct_execution_regression
-rtk cargo test --locked -p cyder-domain
-rtk cargo test --locked -p cyder-database
-```
-
-Production cutover, real-provider credentials, paid requests, provider account
-management, and the upstream platform's internal behavior remain outside this
-repository's automated acceptance scope.
+Use the [current protocol matrix](protocol-compatibility.md), [native proxy/DB verification targets](backend-architecture.md#verification) and [deployment](deployment.md). Tests use synthetic current-base fixtures and controlled local upstreams; they do not prove production credentials, paid-model support, platform billing or internal upstream retry/routing. New installation has independent empty database/object/cache/log locations without schema-chain upgrade or resource-package import/export.

@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use super::QualityError;
 use crate::statistics::StatisticsArithmeticError;
 
-pub const QUALITY_HISTOGRAM_VERSION: u16 = 1;
 pub const QUALITY_HISTOGRAM_MAX_MS: u64 = 86_400_000;
 
 /// Inclusive upper bounds; index zero is exclusively the zero-value bucket.
@@ -41,7 +40,6 @@ pub fn quality_histogram_interval(bucket: u16) -> Option<(u64, Option<u64>)> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QualityHistogramSnapshot {
-    pub version: u16,
     pub buckets: BTreeMap<u16, u64>,
     pub count: u64,
     pub sum_ms: u128,
@@ -55,7 +53,6 @@ pub struct QualityHistogram(QualityHistogramSnapshot);
 impl Default for QualityHistogram {
     fn default() -> Self {
         Self(QualityHistogramSnapshot {
-            version: QUALITY_HISTOGRAM_VERSION,
             buckets: BTreeMap::new(),
             count: 0,
             sum_ms: 0,
@@ -96,9 +93,6 @@ impl QualityHistogram {
 
     pub fn try_from_snapshot(snapshot: QualityHistogramSnapshot) -> Result<Self, QualityError> {
         let invalid = || QualityError::InvalidHistogram;
-        if snapshot.version != QUALITY_HISTOGRAM_VERSION {
-            return Err(invalid());
-        }
         if snapshot.count == 0 {
             return if snapshot.buckets.is_empty()
                 && snapshot.sum_ms == 0

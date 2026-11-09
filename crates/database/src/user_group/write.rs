@@ -80,7 +80,7 @@ impl UserGroupRepository {
             .iter()
             .map(|_| database.id_generator().generate_id())
             .collect::<Vec<_>>();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
                 check_targets!(conn, &group.rules);
                 diesel_async::RunQueryDsl::execute(
@@ -140,7 +140,7 @@ impl UserGroupRepository {
             .iter()
             .map(|_| database.id_generator().generate_id())
             .collect::<Vec<_>>();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
                 let setting = if draft.is_enabled { None } else { Some(lock_setting!(conn, SystemSettingKey::UserDefaultGroupId)) };
                 let old = diesel_async::RunQueryDsl::get_result::<GroupRow>(
@@ -223,7 +223,7 @@ impl UserGroupRepository {
         if group_id <= 0 || expected_revision < 0 || now_ms < 0 {
             return Err(UserGroupError::InvalidState.into());
         }
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
                 let setting = lock_setting!(conn, SystemSettingKey::UserDefaultGroupId);
                 let row = diesel_async::RunQueryDsl::get_result::<GroupRow>(
@@ -288,7 +288,7 @@ impl UserGroupRepository {
         if expected_revision < 0 || now_ms < 0 || group_id.is_some_and(|id| id <= 0) {
             return Err(UserGroupError::InvalidState.into());
         }
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserGroupRepositoryError), async move |conn| {
                 let setting = lock_setting!(conn, SystemSettingKey::UserDefaultGroupId);
                 if setting.revision() != expected_revision { return Err(UserGroupRepositoryError::DefaultRevisionConflict); }
@@ -349,7 +349,7 @@ impl UserGroupRepository {
             .iter()
             .copied()
             .collect::<BTreeSet<_>>();
-        database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             async_db_execute!(connection as conn,no_models,write_transaction(UserGroupRepositoryError),async move |conn| {
                 // Sorted Group locks precede the User lock; no setting/global access row is used.
                 for group in &adds {

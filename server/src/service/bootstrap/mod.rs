@@ -29,22 +29,18 @@ use crate::service::infra::AppInfra;
 use crate::service::lifecycle::{AppLifecycle, TaskId, TaskSupervisorError, WorkerPolicy};
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
-use crate::service::request_evidence::{
-    EvidenceFinalizer, EvidenceTaskReporters, EvidenceWriter, RequestRecordPersistedSink,
-};
+use crate::service::request_evidence::{EvidenceFinalizer, EvidenceTaskReporters, EvidenceWriter};
 use crate::service::runtime::{
     ProviderKeySelector, RuntimeStateBackendBundle, RuntimeStateBackendError,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 use crate::service::user_model_access::{UserModelAccessError, UserModelAccessService};
-use cyder_database::request_artifact::v24::RequestArtifactRepositoryV24;
+use cyder_database::request_artifact::RequestArtifactRepository;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_transform::TransformContext;
 
 #[cfg(test)]
 use crate::service::app_state::TestContext;
-#[cfg(test)]
-use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
 #[cfg(test)]
 use cyder_database::test_support::TestDatabase;
 
@@ -70,8 +66,8 @@ pub(crate) enum AppStateInitializationError {
     CostAnalysisTimezone(#[from] CostAnalysisTimezoneError),
     #[error("background task supervision registration is invalid")]
     TaskSupervision(#[from] TaskSupervisorError),
-    #[error("USD backfill startup recovery failed")]
-    UsdBackfillRecovery(#[source] cyder_database::error::PersistenceError),
+    #[error("FX snapshot initialization failed")]
+    FxSnapshot(#[from] crate::service::fx_rate::FxRateServiceError),
     #[error("User model access snapshot initialization failed")]
     UserModelAccess(#[from] UserModelAccessError),
 }
@@ -86,6 +82,8 @@ pub(crate) struct AppStateBuilder {
     test_database: Option<TestDatabase>,
     #[cfg(test)]
     runtime_backend_override: Option<RuntimeStateBackendBundle>,
+    #[cfg(test)]
+    fx_clock: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
     #[cfg(test)]
     artifact_temp_dir: Arc<tempfile::TempDir>,
 }
@@ -108,7 +106,6 @@ impl AppStateBuilder {
             worker_policy: WorkerPolicy {
                 fx_rate: true,
                 credit_replenishment: true,
-                credit_runtime: true,
             },
             #[cfg(test)]
             worker_policy: WorkerPolicy::default(),
@@ -116,6 +113,8 @@ impl AppStateBuilder {
             test_database: None,
             #[cfg(test)]
             runtime_backend_override: None,
+            #[cfg(test)]
+            fx_clock: None,
             #[cfg(test)]
             artifact_temp_dir,
         }
@@ -133,13 +132,14 @@ impl AppStateBuilder {
             #[cfg(test)]
             runtime_backend_override,
             #[cfg(test)]
+            fx_clock,
+            #[cfg(test)]
             artifact_temp_dir,
         } = self;
         let force_memory_runtime_state = force_memory_cache;
         let lifecycle = Arc::new(AppLifecycle::new(worker_policy, config.shutdown.clone()));
         let evidence_task_reporters = EvidenceTaskReporters {
             persistence: lifecycle.register_task(TaskId::RequestEvidencePersistence, true)?,
-            post_commit: lifecycle.register_task(TaskId::RequestEvidencePostCommit, true)?,
         };
         let artifact_writer_reporter =
             lifecycle.register_task(TaskId::RequestArtifactWriter, true)?;
@@ -156,6 +156,29 @@ impl AppStateBuilder {
             .join("logs/performance");
         #[cfg(test)]
         let performance_root = artifact_temp_dir.path().join("logs/performance");
+        let infra = Arc::new(
+            AppInfra::new_with_config(
+                config.outbound_http.clone(),
+                config.proxy_request.clone(),
+                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
+            )
+            .await,
+        );
+
+        let fx_rate = FxRateService::new(
+            Arc::clone(&database),
+            infra
+                .auxiliary_client(false)
+                .await
+                .expect("the direct auxiliary HTTP client must always be configured"),
+        );
+        #[cfg(test)]
+        let fx_rate = match fx_clock {
+            Some(clock) => fx_rate.with_clock(clock),
+            None => fx_rate,
+        };
+        let fx_rate = Arc::new(fx_rate);
+        fx_rate.state().await?;
         let performance_log = Arc::new(
             crate::service::performance_log::PerformanceLog::new(
                 performance_root,
@@ -226,7 +249,7 @@ impl AppStateBuilder {
                 ))
             }
         };
-        if RequestArtifactRepositoryV24::backend_mismatch_exists(
+        if RequestArtifactRepository::backend_mismatch_exists(
             &database,
             artifact_backend.storage_backend(),
         )
@@ -285,18 +308,9 @@ impl AppStateBuilder {
             config.query_read.clone(),
         ));
         let process_metrics = Arc::new(ProcessMetrics::new(config.prometheus.enabled));
-        let persisted_sink: Arc<dyn RequestRecordPersistedSink> =
-            runtime_backend.credit_runtime.clone();
-        #[cfg(test)]
-        let test_persisted_sink = Arc::new(TestRequestRecordPersistedSinkHub::new(persisted_sink));
-        #[cfg(test)]
-        let writer_sink: Arc<dyn RequestRecordPersistedSink> = test_persisted_sink.clone();
-        #[cfg(not(test))]
-        let writer_sink = persisted_sink;
-        let evidence_writer = Arc::new(EvidenceWriter::with_config_sink_and_task_reporters(
+        let evidence_writer = Arc::new(EvidenceWriter::with_config_and_task_reporters(
             Arc::clone(&database),
             config.evidence_writer.clone(),
-            writer_sink,
             evidence_task_reporters,
             Arc::clone(&performance_log),
         ));
@@ -314,38 +328,9 @@ impl AppStateBuilder {
             &config.prometheus,
         )
         .map(Arc::new);
-        let infra = Arc::new(
-            AppInfra::new_with_config(
-                config.outbound_http.clone(),
-                config.proxy_request.clone(),
-                config.proxy.as_ref().map(|proxy| proxy.expose().to_owned()),
-            )
-            .await,
-        );
-
         let catalog =
             Arc::new(CatalogService::new(Arc::clone(&database), force_memory_cache).await);
-        let (user_model_access, publish_user_model_access) =
-            match UserModelAccessService::new(Arc::clone(&database)).await {
-                Ok(service) => (Arc::new(service), true),
-                #[cfg(test)]
-                Err(error)
-                    if error
-                        .to_string()
-                        .contains("no such table: user_model_access_policy")
-                        || error
-                            .to_string()
-                            .contains("relation \"user_model_access_policy\" does not exist") =>
-                {
-                    (
-                        Arc::new(UserModelAccessService::unavailable_for_legacy_fixture(
-                            Arc::clone(&database),
-                        )),
-                        false,
-                    )
-                }
-                Err(error) => return Err(error.into()),
-            };
+        let user_model_access = Arc::new(UserModelAccessService::new(Arc::clone(&database)).await?);
         lifecycle.register_task(
             TaskId::CatalogMemoryCacheCleanup,
             catalog.memory_cache_cleanup_enabled(),
@@ -364,51 +349,30 @@ impl AppStateBuilder {
         let account_balance = Arc::new(
             crate::service::account_balance::AccountBalanceService::new(Arc::clone(&database)),
         );
-        let fx_rate = Arc::new(FxRateService::new(
-            Arc::clone(&database),
-            infra
-                .auxiliary_client(false)
-                .await
-                .expect("the direct auxiliary HTTP client must always be configured"),
-        ));
         let credit_replenishment = Arc::new(UserCreditReplenishmentService::new(
             Arc::clone(&database),
             cost_analysis_timezone.timezone(),
-            runtime_backend.credit_runtime.clone(),
         ));
         let publish_governance = Arc::clone(&runtime_backend.user_governance);
-        let publish_credit = Arc::clone(&runtime_backend.credit_runtime);
-        let publish_database = Arc::clone(&database);
         let publish_user: PublishUser = Arc::new(move |user_id| {
             let governance = Arc::clone(&publish_governance);
-            let credit = Arc::clone(&publish_credit);
-            let database = Arc::clone(&publish_database);
             Box::pin(async move {
                 governance
                     .reconcile_user(user_id)
                     .await
                     .map_err(|error| error.to_string())?;
-                let snapshot = cyder_database::user::UserRepository::get(&database, user_id)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                credit
-                    .publish_wallet(&snapshot.wallet)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                Ok(())
             })
         });
-        let mut auth = AuthService::new_candidate(
+        let auth = AuthService::new(
             Arc::clone(&database),
             config.wallet.default_currency,
             publish_user,
             config.jwt_secret.expose().as_bytes(),
             Arc::clone(&secret_encryption),
         )
-        .with_operation_records(Arc::clone(&operation_audit));
-        if publish_user_model_access {
-            auth = auth.with_user_model_access(Arc::clone(&user_model_access));
-        }
+        .with_operation_records(Arc::clone(&operation_audit))
+        .with_user_model_access(Arc::clone(&user_model_access));
         let auth = Arc::new(auth);
         let user_group_admin = Arc::new(UserGroupAdminService::new(
             Arc::clone(&database),
@@ -421,10 +385,8 @@ impl AppStateBuilder {
                 Arc::clone(&secret_encryption),
                 Arc::clone(&fx_rate),
                 cost_analysis_timezone,
-                Arc::clone(&runtime_backend.credit_runtime),
                 Arc::clone(&runtime_backend.user_governance),
                 Arc::clone(&operation_audit),
-                #[cfg(not(test))]
                 Arc::clone(&auth),
             )
             .await,
@@ -438,10 +400,6 @@ impl AppStateBuilder {
         lifecycle.register_task(
             TaskId::CreditReplenishment,
             worker_policy.credit_replenishment,
-        )?;
-        lifecycle.register_task(
-            TaskId::CreditRuntimeReconciliation,
-            worker_policy.credit_runtime,
         )?;
         lifecycle.register_task(TaskId::ManagerSessionCleanup, true)?;
         let persistence = PersistenceContext {
@@ -476,10 +434,7 @@ impl AppStateBuilder {
             user_group_admin,
         };
         let runtime = RuntimeContext {
-            credit_runtime: Arc::clone(&runtime_backend.credit_runtime),
             provider_key_selector,
-            #[cfg(test)]
-            api_key_governance: Arc::clone(&runtime_backend.api_key_governance),
             user_governance: Arc::clone(&runtime_backend.user_governance),
             backend_status: Arc::new(runtime_backend.status),
             backend_health: Arc::new(runtime_backend.health),
@@ -501,9 +456,6 @@ impl AppStateBuilder {
         };
         #[cfg(test)]
         let test = TestContext {
-            persisted_sink: test_persisted_sink,
-            request_artifact_config: config.request_artifact.clone(),
-            artifact_backend,
             _database: test_database,
             _artifact_temp_dir: artifact_temp_dir,
         };
@@ -531,13 +483,6 @@ pub(crate) struct TestAppStateBuilder {
 #[cfg(test)]
 impl TestAppStateBuilder {
     pub(crate) fn new(test_database: TestDatabase) -> Self {
-        // AppState exercises the running application, whose repositories require
-        // the complete current boundary. Historical database fixtures opt into
-        // their own pinned readers and never construct this application builder.
-        test_database
-            .upgrade_to_current_boundary_for_test()
-            .expect("application fixture should use the complete Current schema");
-        test_database.refresh_statistics_schema_boundary();
         let database = test_database.runtime();
         let id_generator = Arc::clone(database.id_generator());
         let mut inner = AppStateBuilder::new(database, id_generator);
@@ -555,11 +500,6 @@ impl TestAppStateBuilder {
         }
     }
 
-    pub(crate) fn runtime_backend(mut self, runtime_backend: RuntimeStateBackendBundle) -> Self {
-        self.inner.runtime_backend_override = Some(runtime_backend);
-        self
-    }
-
     #[cfg(test)]
     pub(crate) fn secret_encryption_config(
         mut self,
@@ -569,10 +509,6 @@ impl TestAppStateBuilder {
         self
     }
 
-    pub(crate) fn metrics_config(mut self, config: crate::config::MetricsConfig) -> Self {
-        self.inner.config.metrics = config;
-        self
-    }
     pub(crate) fn query_read_config(mut self, config: crate::config::QueryReadConfig) -> Self {
         self.inner.config.query_read = config;
         self
@@ -596,23 +532,8 @@ impl TestAppStateBuilder {
         self
     }
 
-    pub(crate) fn shutdown_config(mut self, config: crate::config::ShutdownConfig) -> Self {
-        self.inner.config.shutdown = config;
-        self
-    }
-
-    pub(crate) fn enable_fx_worker(mut self) -> Self {
-        self.inner.worker_policy.fx_rate = true;
-        self
-    }
-
-    pub(crate) fn enable_credit_replenishment_worker(mut self) -> Self {
-        self.inner.worker_policy.credit_replenishment = true;
-        self
-    }
-
-    pub(crate) fn enable_credit_runtime_worker(mut self) -> Self {
-        self.inner.worker_policy.credit_runtime = true;
+    pub(crate) fn fx_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.inner.fx_clock = Some(clock);
         self
     }
 

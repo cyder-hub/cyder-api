@@ -8,7 +8,7 @@ use base64::Engine;
 use cyder_database::user_group::GroupDraft;
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiId},
-    enums::{Action, ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     logical_model::capability::CapabilityLogicalModelDraft,
     model::LogicalCapabilityPolicy,
     request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
@@ -102,7 +102,7 @@ async fn logical_only_access_matches_four_protocol_directories_execution_and_den
             json_body(response).await
         );
         fixture
-            .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_native_terminal(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
     }
     assert_eq!(upstream.requests().await.len(), 4);
@@ -877,7 +877,7 @@ async fn downstream_api_directory_pages_visibility_tokens_and_facts() {
     fixture.app_state().flush_request_records().await;
     for request_id in request_ids {
         assert!(
-            QueryV2Repository::get_request(fixture.database(), request_id)
+            RequestQueryRepository::get_request(fixture.database(), request_id)
                 .await
                 .is_err()
         );
@@ -908,7 +908,7 @@ async fn downstream_api_directory_gemini_name_is_reusable_with_models_provider_a
             provider_key: "models".into(),
             name: "Models provider".into(),
             channel_type: ChannelType::Gemini,
-            channel_config: channel_config(ChannelType::Gemini, "https://r102-images.example"),
+            channel_config: channel_config(ChannelType::Gemini, "https://images.example"),
             credential_selection_mode: ProviderApiKeyMode::Queue,
             credential: "models-provider-secret".into(),
             credential_description: None,

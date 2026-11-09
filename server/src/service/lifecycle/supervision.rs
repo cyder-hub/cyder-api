@@ -9,7 +9,7 @@ use std::{
 
 use tokio::sync::{Notify, watch};
 
-pub(crate) const TASK_COUNT: usize = 10;
+pub(crate) const TASK_COUNT: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskPolicy {
@@ -142,13 +142,11 @@ macro_rules! define_task_catalog {
 
 define_task_catalog! {
     RequestEvidencePersistence => ("request_evidence_persistence", Critical),
-    RequestEvidencePostCommit => ("request_evidence_post_commit", Degradable),
     RequestArtifactWriter => ("request_artifact_writer", Degradable),
     RequestArtifactReconciler => ("request_artifact_reconciler", Degradable),
     CatalogMemoryCacheCleanup => ("catalog_memory_cache_cleanup", Degradable),
     FxRateRefresh => ("fx_rate_refresh", Degradable),
     CreditReplenishment => ("credit_replenishment", Degradable),
-    CreditRuntimeReconciliation => ("credit_runtime_reconciliation", Degradable),
     ManagerSessionCleanup => ("manager_session_cleanup", Degradable),
     PerformanceLogWriter => ("performance_log_writer", Degradable),
 }
@@ -1072,13 +1070,11 @@ mod tests {
     fn fixed_catalog_has_the_required_unique_order_policy_and_labels() {
         let expected = [
             ("request_evidence_persistence", "CRITICAL"),
-            ("request_evidence_post_commit", "DEGRADABLE"),
             ("request_artifact_writer", "DEGRADABLE"),
             ("request_artifact_reconciler", "DEGRADABLE"),
             ("catalog_memory_cache_cleanup", "DEGRADABLE"),
             ("fx_rate_refresh", "DEGRADABLE"),
             ("credit_replenishment", "DEGRADABLE"),
-            ("credit_runtime_reconciliation", "DEGRADABLE"),
             ("manager_session_cleanup", "DEGRADABLE"),
             ("performance_log_writer", "DEGRADABLE"),
         ];
@@ -1207,8 +1203,6 @@ mod tests {
             TaskState::Running,
             TaskState::Running,
             TaskState::Degraded,
-            TaskState::Degraded,
-            TaskState::Failed,
             TaskState::Failed,
             TaskState::Stopping,
             TaskState::Stopping,
@@ -1222,8 +1216,8 @@ mod tests {
         assert_eq!(summary.total, TASK_COUNT);
         assert_eq!(summary.disabled, 1);
         assert_eq!(summary.running, 2);
-        assert_eq!(summary.degraded, 2);
-        assert_eq!(summary.failed, 2);
+        assert_eq!(summary.degraded, 1);
+        assert_eq!(summary.failed, 1);
         assert_eq!(summary.stopping, 2);
         assert_eq!(summary.stopped, 1);
         assert_eq!(summary.classified(), TASK_COUNT);
@@ -1264,7 +1258,7 @@ mod tests {
         assert_eq!(
             supervisor.seal(),
             Err(TaskSupervisorError::MissingRegistration(
-                TaskId::RequestEvidencePostCommit
+                TaskId::RequestArtifactWriter
             ))
         );
 
@@ -1350,9 +1344,9 @@ mod tests {
     fn concurrent_normal_return_and_stop_are_linearized_without_deadlock_or_reclassification() {
         let supervisor = TaskSupervisor::with_clock(Arc::new(TestClock::new(102)));
         let reporters = register_all(&supervisor, |task_id| {
-            task_id == TaskId::CreditRuntimeReconciliation
+            task_id == TaskId::CreditReplenishment
         });
-        let reporter = &reporters[TaskId::CreditRuntimeReconciliation.index()];
+        let reporter = &reporters[TaskId::CreditReplenishment.index()];
         assert!(reporter.entered_run_body());
         let terminal_guard = reporter.terminal_guard();
         let start = Arc::new(Barrier::new(3));
@@ -1380,7 +1374,7 @@ mod tests {
             !supervisor.request_stop(),
             "repeated stop must be idempotent"
         );
-        let task = supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()];
+        let task = supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()];
         match task.state {
             TaskState::Stopped => {
                 assert_eq!(task.failure_category, None);
@@ -1576,11 +1570,10 @@ mod tests {
     async fn aborted_registry_owned_future_is_join_failed_and_never_restarted() {
         let supervisor = TaskSupervisor::with_clock(Arc::new(TestClock::new(30)));
         let reporters = register_all(&supervisor, |task_id| {
-            task_id == TaskId::CreditRuntimeReconciliation
+            task_id == TaskId::CreditReplenishment
         });
         supervisor.seal().expect("catalog should seal");
-        let handle =
-            reporters[TaskId::CreditRuntimeReconciliation.index()].spawn(std::future::pending());
+        let handle = reporters[TaskId::CreditReplenishment.index()].spawn(std::future::pending());
 
         supervisor
             .wait_for_startup()
@@ -1588,7 +1581,7 @@ mod tests {
             .expect("run body should satisfy the barrier");
         handle.abort();
         handle.join().await;
-        let task = supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()];
+        let task = supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()];
         assert_eq!(task.state, TaskState::Degraded);
         assert_eq!(task.failure_category, Some(TaskFailureCategory::JoinFailed));
         assert_eq!(task.failure_counts.get(TaskFailureCategory::JoinFailed), 1);
@@ -1651,7 +1644,7 @@ mod tests {
             TaskId::CatalogMemoryCacheCleanup,
             TaskId::FxRateRefresh,
             TaskId::CreditReplenishment,
-            TaskId::CreditRuntimeReconciliation,
+            TaskId::CreditReplenishment,
             TaskId::ManagerSessionCleanup,
         ];
         for task_id in task_ids {
@@ -1691,7 +1684,7 @@ mod tests {
             TaskId::CatalogMemoryCacheCleanup,
             TaskId::FxRateRefresh,
             TaskId::CreditReplenishment,
-            TaskId::CreditRuntimeReconciliation,
+            TaskId::CreditReplenishment,
             TaskId::ManagerSessionCleanup,
         ];
         for task_id in task_ids {

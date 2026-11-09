@@ -275,7 +275,7 @@ const overviewMetrics = computed<OverviewMetric[]>(() => {
 function debit(record: SelfRecordSummary): string {
   const amount = recordDecimalText(record.consumption.amount) ?? t(`selfRecords.consumption.${record.consumption.state}`);
   const status = record.consumption.settlement_status;
-  return status === "PARTIALLY_SETTLED" || status === "UNSETTLED" ? `${amount} · ${t(`recordV22.status.${status}`)}` : amount;
+  return status === "PARTIALLY_SETTLED" || status === "UNSETTLED" ? `${amount} · ${t(`recordMoneyLabels.status.${status}`)}` : amount;
 }
 </script>
 

@@ -108,10 +108,10 @@ mod tests {
 
     #[test]
     fn generic_keys_accept_nested_canonical_names() {
-        let key = ObjectKey::parse("objects/v1/aa/bb/value.body.gz").unwrap();
-        let staging = StagingObjectKey::parse("staging/v1/value.part-01.tmp").unwrap();
-        assert_eq!(key.as_str(), "objects/v1/aa/bb/value.body.gz");
-        assert_eq!(staging.as_str(), "staging/v1/value.part-01.tmp");
+        let key = ObjectKey::parse("objects/aa/bb/value.body.gz").unwrap();
+        let staging = StagingObjectKey::parse("staging/value.part-01.tmp").unwrap();
+        assert_eq!(key.as_str(), "objects/aa/bb/value.body.gz");
+        assert_eq!(staging.as_str(), "staging/value.part-01.tmp");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import type { SavedUsage, SavedImage, SavedRequestCharge, SavedPricingIssue, PricingStatus, WalletSettlementStatus } from "./recordBilling";
-import type { SensitiveContentSummaryV1 } from "./sensitiveContentSummary";
+import type { SensitiveContentSummary } from "./sensitiveContentSummary";
 import type { SelfRecordError } from "./selfErrors";
 /** Self-only retained request evidence. These are not Manager record DTOs. */
 export interface SelfRecordUsage {
@@ -67,9 +67,8 @@ export interface SelfRecordOptions {
 }
 
 export interface SelfRecordDetail {
-  sensitive_content: SensitiveContentSummaryV1 | null;
+  sensitive_content: SensitiveContentSummary | null;
   summary: SelfRecordSummary;
-  record_format_version: 24;
   billing: SelfBilling;
 }
 export interface SelfBillingOwner {
@@ -87,7 +86,7 @@ export interface SelfWalletPricing {
   subtotal_before_picos: string | null;
   subtotal_after_picos: string;
   usd_amount_picos: string;
-  adjustment_factor_ppm: number | null;
+  adjustment_factor_permille: number | null;
   issues: SavedPricingIssue[];
   wallet_settlement_status: WalletSettlementStatus;
   wallet_currency: string | null;

@@ -378,12 +378,6 @@ fn encode_evidence(
         "Evidence finalization high-water mark",
         snapshot.finalizations_high_water,
     )?;
-    encode_usize_gauge(
-        encoder,
-        "evidence_writer_notification_pending",
-        "Evidence persistence notifications pending",
-        snapshot.notification_pending,
-    )?;
 
     for (name, help, value) in [
         (
@@ -441,29 +435,6 @@ fn encode_evidence(
                 *value,
             )
         }),
-    )?;
-    encode_labeled_counters(
-        encoder,
-        "evidence_writer_notifications",
-        "Evidence persistence notifications by outcome",
-        [
-            (
-                OutcomeLabels {
-                    outcome: "completed",
-                },
-                snapshot.notification_completed,
-            ),
-            (
-                OutcomeLabels {
-                    outcome: "deferred",
-                },
-                snapshot.notification_deferred,
-            ),
-            (
-                OutcomeLabels { outcome: "failed" },
-                snapshot.notification_failed,
-            ),
-        ],
     )?;
     encode_optional_timestamp(
         encoder,
@@ -998,7 +969,7 @@ mod tests {
     };
 
     use cyder_domain::request_evidence::{
-        ArtifactFailureCodeV4, ArtifactPartialReasonV4, EvidenceGapReason, EvidenceGapSample,
+        ArtifactFailureCode, ArtifactPartialReason, EvidenceGapReason, EvidenceGapSample,
         EvidenceWriterLifecycle, RequestRecordId,
     };
     use prometheus_client::{encoding::text::encode, registry::Registry};
@@ -1151,9 +1122,7 @@ mod tests {
                     task_id.policy(),
                     !matches!(
                         task_id,
-                        TaskId::RequestEvidencePostCommit
-                            | TaskId::CreditRuntimeReconciliation
-                            | TaskId::ManagerSessionCleanup
+                        TaskId::PerformanceLogWriter | TaskId::ManagerSessionCleanup
                     ),
                 )
                 .expect("mixed fixed task should register")
@@ -1226,10 +1195,6 @@ mod tests {
                 attempt_count: 9_999,
                 error_category: None,
             }],
-            notification_pending: 18,
-            notification_completed: 19,
-            notification_deferred: 20,
-            notification_failed: 21,
             finalizations_active: 22,
             finalizations_high_water: 23,
             worker_panics: 24,
@@ -1243,11 +1208,11 @@ mod tests {
 
     fn full_artifact_snapshot() -> ArtifactRuntimeSnapshot {
         let mut failures_by_reason = BTreeMap::new();
-        failures_by_reason.insert(ArtifactFailureCodeV4::DiskReserveExhausted, 41);
+        failures_by_reason.insert(ArtifactFailureCode::DiskReserveExhausted, 41);
         let mut backend_errors_by_class = BTreeMap::new();
         backend_errors_by_class.insert(ArtifactRuntimeErrorClass::Transport, 42);
         let mut stream_partial_by_reason = BTreeMap::new();
-        stream_partial_by_reason.insert(ArtifactPartialReasonV4::ClientCancelled, 43);
+        stream_partial_by_reason.insert(ArtifactPartialReason::ClientCancelled, 43);
         ArtifactRuntimeSnapshot {
             lifecycle: ArtifactRuntimeLifecycle::Degraded,
             accepting: false,
@@ -1333,7 +1298,7 @@ mod tests {
         fixture.assert_one_sync_read_each();
         for expected in [
             "cyder_api_supervised_task_state{task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"FAILED\"} 1",
-            "cyder_api_supervised_task_state{task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"DISABLED\"} 1",
+            "cyder_api_supervised_task_state{task_id=\"performance_log_writer\",policy=\"DEGRADABLE\",state=\"DISABLED\"} 1",
             "cyder_api_supervised_task_state{task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"} 1",
             "cyder_api_supervised_task_state{task_id=\"request_artifact_reconciler\",policy=\"DEGRADABLE\",state=\"DEGRADED\"} 1",
             "cyder_api_supervised_task_state{task_id=\"catalog_memory_cache_cleanup\",policy=\"DEGRADABLE\",state=\"STOPPING\"} 1",
@@ -1374,7 +1339,7 @@ mod tests {
             crate::service::lifecycle::TASK_COUNT
         );
         assert!(!body.contains(
-            "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"request_evidence_post_commit\"}"
+            "cyder_api_supervised_task_last_success_timestamp_seconds{task_id=\"performance_log_writer\"}"
         ));
         for forbidden in [
             "supervised_task_started_at",
@@ -1441,7 +1406,6 @@ mod tests {
             "cyder_api_evidence_writer_finalizations_high_water 23",
             "cyder_api_evidence_writer_worker_panics_total 24",
             "cyder_api_evidence_writer_gaps_total{reason=\"freeze_invalid\"} 17",
-            "cyder_api_evidence_writer_notifications_total{outcome=\"deferred\"} 20",
             "cyder_api_evidence_writer_last_success_timestamp_seconds 1.25",
             "cyder_api_artifact_writer_lifecycle{state=\"DEGRADED\"} 1",
             "cyder_api_artifact_writer_accepting 0",

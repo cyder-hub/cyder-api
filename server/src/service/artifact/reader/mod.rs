@@ -9,14 +9,14 @@ use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
-    ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-    ArtifactFailureCodeV4, ArtifactHashingReader, ArtifactKindV4, ArtifactObjectBackend,
-    ArtifactObjectKeyV1, ArtifactObjectReadOpenError, ArtifactObjectStateV4,
-    ArtifactRuntimeLifecycle, ArtifactStorageBackendV4, ArtifactWriter, lower_digest,
+    ArtifactContentEncoding, ArtifactContentType, ArtifactFailureCode, ArtifactHashingReader,
+    ArtifactKind, ArtifactObjectBackend, ArtifactObjectKey, ArtifactObjectReadOpenError,
+    ArtifactObjectState, ArtifactRuntimeLifecycle, ArtifactStorageBackend, ArtifactWriter,
+    lower_digest,
 };
 use {
     cyder_database::{
-        request_artifact::v24::{PersistedRequestArtifactV24, RequestArtifactRepositoryV24},
+        request_artifact::{PersistedRequestArtifact, RequestArtifactRepository},
         runtime::DatabaseRuntime,
     },
     cyder_domain::enums::{ActualResponseMode, RequestOperation},
@@ -36,14 +36,16 @@ pub(crate) enum ArtifactReadEncoding {
 pub(crate) struct ArtifactReadStream {
     receiver: mpsc::Receiver<Result<Bytes, ArtifactReadStreamError>>,
     completion: oneshot::Receiver<()>,
+    #[cfg(test)]
     verified: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) content_length: u64,
     pub(crate) encoding: ArtifactReadEncoding,
-    pub(crate) content_type: ArtifactContentTypeV4,
-    pub(crate) source_content_encoding: ArtifactContentEncodingV4,
+    pub(crate) content_type: ArtifactContentType,
+    pub(crate) source_content_encoding: ArtifactContentEncoding,
 }
 
 impl ArtifactReadStream {
+    #[cfg(test)]
     /// Set only after integrity verification and its lifecycle check or recovery succeed,
     /// before the withheld final chunk can be released to the HTTP consumer.
     pub(crate) fn verification(&self) -> Arc<std::sync::atomic::AtomicBool> {
@@ -54,12 +56,6 @@ impl ArtifactReadStream {
     }
 
     pub(crate) async fn wait_finished(self) {
-        let _ = self.completion.await;
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn cancel(self) {
-        drop(self.receiver);
         let _ = self.completion.await;
     }
 }
@@ -100,11 +96,11 @@ impl ArtifactReader {
     pub(crate) async fn open(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV4,
+        artifact_kind: ArtifactKind,
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         let context =
-            RequestArtifactRepositoryV24::get_record_context(&self.database, request_id.as_str())
+            RequestArtifactRepository::get_record_context(&self.database, request_id.as_str())
                 .await
                 .map_err(|error| match error {
                     cyder_database::error::PersistenceError::NotFound(_) => {
@@ -127,7 +123,7 @@ impl ArtifactReader {
     pub(crate) async fn open_persisted(
         &self,
         request_id: RequestRecordId,
-        artifact: PersistedRequestArtifactV24,
+        artifact: PersistedRequestArtifact,
         encoding: ArtifactReadEncoding,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
         let prepared =
@@ -189,8 +185,8 @@ impl ArtifactReader {
     fn prepare_persisted(
         &self,
         request_id: &RequestRecordId,
-        artifact: &PersistedRequestArtifactV24,
-        expected_backend: ArtifactStorageBackendV4,
+        artifact: &PersistedRequestArtifact,
+        expected_backend: ArtifactStorageBackend,
     ) -> Result<ArtifactPreparedRead, ArtifactReadOpenError> {
         let metadata = &artifact.metadata;
         if &artifact.request_id != request_id || metadata.validate_for_request(request_id).is_err()
@@ -204,14 +200,14 @@ impl ArtifactReader {
         if !artifact_lifecycle_allows_read(self.writer.runtime_snapshot().lifecycle) {
             return Err(ArtifactReadOpenError::StorageUnavailable);
         }
-        if metadata.object_state == ArtifactObjectStateV4::Corrupt
+        if metadata.object_state == ArtifactObjectState::Corrupt
             || metadata.storage_backend != Some(expected_backend)
         {
             return Err(ArtifactReadOpenError::Corrupt);
         }
         Ok(ArtifactPreparedRead {
             artifact_kind,
-            object_key: ArtifactObjectKeyV1::for_request(request_id, artifact_kind),
+            object_key: ArtifactObjectKey::for_request(request_id, artifact_kind),
             expected_stored_size: u64::try_from(
                 metadata
                     .stored_size_bytes
@@ -243,18 +239,18 @@ impl ArtifactReader {
     async fn record_missing(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: ArtifactKindV4,
-        previous_state: ArtifactObjectStateV4,
+        artifact_kind: ArtifactKind,
+        previous_state: ArtifactObjectState,
     ) -> Result<(), ArtifactReadOpenError> {
-        if previous_state != ArtifactObjectStateV4::Present {
+        if previous_state != ArtifactObjectState::Present {
             return Ok(());
         }
-        if RequestArtifactRepositoryV24::transition_state(
+        if RequestArtifactRepository::transition_state(
             &self.database,
             request_id,
             artifact_kind,
-            ArtifactObjectStateV4::Present,
-            ArtifactObjectStateV4::Missing,
+            ArtifactObjectState::Present,
+            ArtifactObjectState::Missing,
             now_millis(),
         )
         .await
@@ -269,15 +265,15 @@ impl ArtifactReader {
     async fn record_corrupt(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: ArtifactKindV4,
-        previous_state: ArtifactObjectStateV4,
+        artifact_kind: ArtifactKind,
+        previous_state: ArtifactObjectState,
     ) -> Result<(), ArtifactReadOpenError> {
-        if RequestArtifactRepositoryV24::transition_state(
+        if RequestArtifactRepository::transition_state(
             &self.database,
             request_id,
             artifact_kind,
             previous_state,
-            ArtifactObjectStateV4::Corrupt,
+            ArtifactObjectState::Corrupt,
             now_millis(),
         )
         .await
@@ -342,7 +338,7 @@ impl ArtifactReader {
             let at = now_millis();
             let (lifecycle_result, terminal) = match outcome {
                 BlockingReadOutcome::Verified(tail) => (
-                    RequestArtifactRepositoryV24::verify_state(
+                    RequestArtifactRepository::verify_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,
@@ -353,12 +349,12 @@ impl ArtifactReader {
                     tail.map(Ok),
                 ),
                 BlockingReadOutcome::Corrupt => (
-                    RequestArtifactRepositoryV24::transition_state(
+                    RequestArtifactRepository::transition_state(
                         &database,
                         &request_id,
                         prepared.artifact_kind,
                         prepared.previous_state,
-                        ArtifactObjectStateV4::Corrupt,
+                        ArtifactObjectState::Corrupt,
                         at,
                     )
                     .await,
@@ -396,6 +392,7 @@ impl ArtifactReader {
         ArtifactReadStream {
             receiver,
             completion,
+            #[cfg(test)]
             verified,
             content_length,
             encoding,
@@ -413,15 +410,15 @@ const fn artifact_lifecycle_allows_read(lifecycle: ArtifactRuntimeLifecycle) -> 
 }
 
 struct ArtifactPreparedRead {
-    artifact_kind: ArtifactKindV4,
-    object_key: ArtifactObjectKeyV1,
+    artifact_kind: ArtifactKind,
+    object_key: ArtifactObjectKey,
     expected_stored_size: u64,
     expected_original_size: u64,
     expected_object_sha256: String,
     expected_content_sha256: String,
-    previous_state: ArtifactObjectStateV4,
-    content_type: ArtifactContentTypeV4,
-    source_content_encoding: ArtifactContentEncodingV4,
+    previous_state: ArtifactObjectState,
+    content_type: ArtifactContentType,
+    source_content_encoding: ArtifactContentEncoding,
 }
 
 pub(crate) fn stream_gzip_object<R: Read>(
@@ -557,7 +554,7 @@ pub(crate) enum ArtifactReadOpenError {
         downstream_http_status: Option<i32>,
     },
     #[error("request Artifact capture failed")]
-    CaptureFailed(ArtifactFailureCodeV4),
+    CaptureFailed(ArtifactFailureCode),
     #[error("request Artifact object is missing")]
     Missing,
     #[error("request Artifact object is corrupt")]

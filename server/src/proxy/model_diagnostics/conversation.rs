@@ -2,7 +2,7 @@ use axum::http::StatusCode;
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiIdentity},
     enums::{DownstreamProtocol, ProxyErrorCode, RequestOperation},
-    model_diagnostics::{DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseId},
+    model_diagnostics::DiagnosticCaseId,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -28,7 +28,6 @@ const RED_PIXEL_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACAQMAAABIeJ9n
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NativeConversationTemplate {
-    pub(crate) template_version: u32,
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) downstream_protocol: DownstreamProtocol,
     pub(crate) is_stream: bool,
@@ -119,7 +118,6 @@ pub(crate) fn build_conversation_template(
         _ => unreachable!("conversation cases were checked above"),
     };
     Ok(NativeConversationTemplate {
-        template_version: DIAGNOSTIC_TEMPLATE_VERSION,
         case_id,
         downstream_protocol,
         is_stream,
@@ -736,7 +734,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn r105_r109_xai_native_templates_keep_chat_and_responses_budget_meanings() {
+    fn xai_native_templates_keep_chat_and_responses_budget_meanings() {
         for api_id in [
             cyder_domain::channel::ChannelApiId::ChatCompletions,
             cyder_domain::channel::ChannelApiId::Responses,
@@ -750,7 +748,6 @@ mod tests {
                 DiagnosticCaseId::ConversationReasoning,
             ] {
                 let template = build_conversation_template(api, case_id, "grok-test").unwrap();
-                assert_eq!(template.template_version, 3);
                 assert_eq!(template.request["model"], "grok-test");
                 if api_id == cyder_domain::channel::ChannelApiId::ChatCompletions {
                     assert_eq!(template.request["max_tokens"], TEXT_OUTPUT_TOKENS);
@@ -790,7 +787,6 @@ mod tests {
                     DiagnosticCaseId::ConversationReasoning,
                 ] {
                     let template = build_conversation_template(api, case_id, "model").unwrap();
-                    assert_eq!(template.template_version, DIAGNOSTIC_TEMPLATE_VERSION);
                     assert!(!template.is_stream);
                     assert!(serde_json::to_vec(&template.request).unwrap().len() < 4_096);
                     cyder_transform::transform_request_data(

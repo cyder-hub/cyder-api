@@ -1,5 +1,5 @@
 use cyder_domain::cost::accounting::AccountingMode;
-use cyder_domain::cost::rate_card::v5::{PriceProfileV5, PricingPayloadV5, TierModeV5};
+use cyder_domain::cost::rate_card::{PriceProfile, PricingPayload, TierMode};
 use std::{
     collections::{BTreeMap, VecDeque},
     net::SocketAddr,
@@ -14,7 +14,7 @@ use axum::{
     response::Response,
     routing::any,
 };
-use cyder_database::{TestDatabase, api_key::UpdateApiKeyMetadataPayload, user_group::GroupDraft};
+use cyder_database::{TestDatabase, user_group::GroupDraft};
 use cyder_domain::{
     channel::{
         ChannelApiId, ChannelConfig, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
@@ -22,18 +22,17 @@ use cyder_domain::{
         VertexChannelConfig,
     },
     cost::rate_card::{
-        v2::PriceSelectorV2,
-        v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
+        PriceSelector, {PriceBand, PriceItem, UnitPrice},
     },
     credit::AccountCurrency,
-    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement, RuleScope},
+    enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     model::{
         BillingScene, LogicalCapabilityPolicy, ModelAccountingProfileDraft, ModelCapability,
         ModelCapabilitySet,
     },
-    request_evidence::{ArtifactKindV4, RequestRecordId},
+    request_evidence::{ArtifactKind, RequestRecordId},
     request_patch::{RequestPatchRuleInput, RequestPatchVariantInput},
-    usage::v2::{
+    usage::observation::{
         IMAGE_OUTPUT_FINAL, TOKEN_INPUT_STANDARD, TOKEN_OUTPUT_STANDARD, UsageCache,
         UsageDirection, UsageMeasure, UsageModality, UsageObservationScope, UsagePurpose,
         UsageQuantityKey,
@@ -61,7 +60,7 @@ use crate::{
                 UpdateModelInput,
             },
             provider::BootstrapProviderCommand,
-            rate_card::CreateRateCardV5Input,
+            rate_card::CreateRateCardInput,
         },
         app_state::{AppState, create_test_app_state, create_test_app_state_with_artifact_workers},
         artifact::ArtifactReadEncoding,
@@ -70,35 +69,36 @@ use crate::{
 };
 
 mod accounting;
+mod cliproxy_siliconflow_billing;
+mod cliproxyapi_conversation_images;
 mod go_command;
 mod logical_access;
 mod model_import;
+mod newapi_conversation;
+mod newapi_conversation_images;
+mod newapi_images;
+mod newapi_utility;
+mod openrouter_utility;
 #[path = "../periodic_pricing.rs"]
 mod periodic_pricing;
-mod phase3_transform;
-mod r102_postgres;
-mod r102_resources;
-mod r104_r107_billing;
-mod r104_r107_openrouter_utility;
-mod r105_r109_billing;
-mod r105_r109_governance;
-mod r105_r109_newapi_conversation;
-mod r105_r109_newapi_conversation_images;
-mod r105_r109_newapi_images;
-mod r105_r109_newapi_utility;
-mod r105_r109_xai_conversation;
-mod r105_r109_xai_image_tool;
-mod r105_r109_xai_images;
-mod r106_cliproxyapi_conversation_images;
-mod r106_r108_billing;
-mod r108_siliconflow_conversation;
-mod r108_siliconflow_images;
-mod r108_siliconflow_utility;
+mod postgres_contracts;
 mod r_periodic_boundary;
+mod resource_contracts;
+mod siliconflow_conversation;
+mod siliconflow_images;
+mod siliconflow_utility;
+mod transform_evidence;
 #[path = "../user_foundation.rs"]
 mod user_foundation;
+mod writer_capacity;
+mod xai_conversation;
+mod xai_image_tool;
+mod xai_images;
+mod xai_newapi_billing;
+mod xai_newapi_governance;
+mod zen_billing;
 
-const PROVIDER_SECRET: &str = "r102-image-provider-secret";
+const PROVIDER_SECRET: &str = "image-provider-secret";
 
 #[derive(Clone, Debug)]
 pub(in crate::proxy) struct CapturedRequest {
@@ -381,21 +381,17 @@ pub(in crate::proxy) struct ImageRouterFixture {
     requested_model: String,
 }
 
-#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod user_transition;
-
 /// Reads the actual native User wallet behind the subordinate Key.
 async fn user_wallet_for_key(
     database: &cyder_database::runtime::DatabaseRuntime,
     key_id: i64,
 ) -> Result<
-    Option<cyder_domain::credit::v2::CreditWalletV2>,
+    Option<cyder_domain::credit::wallet::CreditWallet>,
     cyder_database::user::UserRepositoryError,
 > {
     let key = cyder_database::user::UserKeyRepository::get_by_id(database, key_id).await?;
     Ok(Some(
-        cyder_database::credit_account::v2::WalletRepositoryV2::get(database, key.user_id).await?,
+        cyder_database::credit_account::WalletRepository::get(database, key.user_id).await?,
     ))
 }
 
@@ -525,7 +521,7 @@ impl ImageRouterFixture {
     }
 
     pub(in crate::proxy) async fn revoke_group_access(&self) {
-        let revision = self
+        let _ = self
             .app_state
             .user_model_access()
             .trusted_lease()
@@ -574,63 +570,61 @@ impl ImageRouterFixture {
             .expect("fixture should issue another Key under the User")
     }
 
-    pub(in crate::proxy) async fn update_user_key_metadata(
+    pub(in crate::proxy) async fn update_key(
         &self,
-        payload: UpdateApiKeyMetadataPayload,
+        change: impl FnOnce(&mut crate::service::admin::user::UpdateUserKeyRequest),
     ) -> Result<(), String> {
-        use crate::service::admin::user::{UpdateUserKeyRequest, UpdateUserRequest};
-        use cyder_database::user::UserKeyRepository;
+        use crate::service::admin::user::UpdateUserKeyRequest;
+        let key = cyder_database::user::UserKeyRepository::get_by_id(
+            self.database(),
+            self.downstream_key_id,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        let mut input = UpdateUserKeyRequest {
+            expected_revision: key.revision,
+            name: key.name,
+            description: key.description,
+            is_enabled: key.is_enabled,
+            expires_at: key.expires_at,
+        };
+        change(&mut input);
+        self.app_state
+            .admin()
+            .user
+            .update_key(key.user_id, key.id, input)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
 
-        if payload.quota_daily_requests.is_some()
-            || payload.quota_daily_tokens.is_some()
-            || payload.quota_monthly_tokens.is_some()
-            || payload.default_action.is_some()
-            || payload.acl_rules.is_some()
-        {
-            return Err("retired Key quota or ACL fields cannot be updated".into());
-        }
-        let key = UserKeyRepository::get_by_id(self.database(), self.downstream_key_id)
+    pub(in crate::proxy) async fn update_user_limits(
+        &self,
+        change: impl FnOnce(&mut crate::service::admin::user::UpdateUserRequest),
+    ) -> Result<(), String> {
+        use crate::service::admin::user::UpdateUserRequest;
+        let user = self
+            .app_state
+            .admin()
+            .user
+            .get_user(self.downstream_user_id)
             .await
             .map_err(|error| error.to_string())?;
-        let admin = &self.app_state.admin().user;
-        if payload.rate_limit_rpm.is_some() || payload.max_concurrent_requests.is_some() {
-            let user = admin
-                .get_user(key.user_id)
-                .await
-                .map_err(|error| error.to_string())?;
-            admin
-                .update_user(
-                    key.user_id,
-                    UpdateUserRequest {
-                        expected_policy_revision: user.policy_revision,
-                        expected_revision: user.revision,
-                        nickname: user.nickname,
-                        is_enabled: user.is_enabled,
-                        rate_limit_rpm: payload.rate_limit_rpm.unwrap_or(user.rate_limit_rpm),
-                        max_concurrent_requests: payload
-                            .max_concurrent_requests
-                            .unwrap_or(user.max_concurrent_requests),
-                    },
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-        admin
-            .update_key(
-                key.user_id,
-                key.id,
-                UpdateUserKeyRequest {
-                    expected_revision: key.revision,
-                    name: payload.name.unwrap_or(key.name),
-                    description: payload.description.unwrap_or(key.description),
-                    is_enabled: payload.is_enabled.unwrap_or(key.is_enabled),
-                    expires_at: payload.expires_at.unwrap_or(key.expires_at),
-                },
-            )
+        let mut input = UpdateUserRequest {
+            expected_policy_revision: user.policy_revision,
+            expected_revision: user.revision,
+            nickname: user.nickname,
+            is_enabled: user.is_enabled,
+            rate_limit_rpm: user.rate_limit_rpm,
+            max_concurrent_requests: user.max_concurrent_requests,
+        };
+        change(&mut input);
+        self.app_state
+            .admin()
+            .user
+            .update_user(user.id, input)
             .await
             .map_err(|error| error.to_string())?;
-        self.app_state.catalog().clear_cache().await;
-        self.app_state.catalog().reload().await;
         Ok(())
     }
 
@@ -710,24 +704,6 @@ impl ImageRouterFixture {
         .await
     }
 
-    pub(in crate::proxy) async fn new_with_database_for_conversation_api_with_artifact_workers(
-        database: TestDatabase,
-        channel: ChannelType,
-        api_id: ChannelApiId,
-        base_url: &str,
-        worker_concurrency: usize,
-    ) -> Self {
-        Self::new_with_database_and_default_api(
-            database,
-            channel,
-            base_url,
-            ModelCapabilitySet::from_array([ModelCapability::Conversation]),
-            Some(api_id),
-            Some(worker_concurrency),
-        )
-        .await
-    }
-
     pub(in crate::proxy) async fn new_for_conversation_api_with_capabilities(
         name: &str,
         channel: ChannelType,
@@ -755,19 +731,16 @@ impl ImageRouterFixture {
         default_api: Option<ChannelApiId>,
         artifact_workers: Option<usize>,
     ) -> Self {
-        database
-            .upgrade_to_current_boundary_for_test()
-            .expect("execution fixture should use the complete Current schema");
         // A committed native fact initializes ordinary execution fixtures.
         // Dedicated no-FX tests construct their own explicitly empty state.
-        let fx = cyder_database::fx_rate::v2::FxRateRepositoryV2::control(&database)
+        let fx = cyder_database::fx_rate::FxRateRepository::control(&database)
             .await
             .unwrap();
         if fx.current().is_none() {
-            cyder_database::fx_rate::v2::FxRateRepositoryV2::manual(
+            cyder_database::fx_rate::FxRateRepository::manual(
                 &database,
                 fx.pair(),
-                cyder_domain::fx::v2::FxFactCandidateV2::manual(
+                cyder_domain::fx::FxFactCandidate::manual(
                     cyder_domain::fx::FxRatio::try_new(7, 1).unwrap(),
                     None,
                 )
@@ -783,8 +756,8 @@ impl ImageRouterFixture {
             create_test_app_state(database.clone()).await
         };
         let provider_id = app_state.database().id_generator().generate_id();
-        let provider_key = format!("r102-images-{provider_id}");
-        let mut provider_channel_config = channel_config(channel, "https://r102-images.example");
+        let provider_key = format!("images-{provider_id}");
+        let mut provider_channel_config = channel_config(channel, "https://images.example");
         if let Some(default_api) = default_api {
             let disabled_apis = channel
                 .definition()
@@ -820,21 +793,21 @@ impl ImageRouterFixture {
             .bootstrap_provider_persist(BootstrapProviderCommand {
                 provider_id,
                 provider_key: provider_key.clone(),
-                name: format!("R10.2 images {provider_id}"),
+                name: format!("images {provider_id}"),
                 channel_type: channel,
                 channel_config: provider_channel_config,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 credential: if channel == ChannelType::VertexAi {
-                    r#"{"client_email":"svc@example.com","token_uri":"https://oauth2.googleapis.com/token","private_key_id":"r102-fixture","private_key":"unused-with-cached-token"}"#.to_owned()
+                    r#"{"client_email":"svc@example.com","token_uri":"https://oauth2.googleapis.com/token","private_key_id":"fixture","private_key":"unused-with-cached-token"}"#.to_owned()
                 } else {
                     PROVIDER_SECRET.to_owned()
                 },
-                credential_description: Some("R10.2 image regression".to_owned()),
+                credential_description: Some("image regression".to_owned()),
             })
             .await
             .expect("provider bootstrap");
         if channel == ChannelType::VertexAi {
-            cache_vertex_token_for_test(provider.created_credential.id, "r102-vertex-token");
+            cache_vertex_token_for_test(provider.created_credential.id, "vertex-token");
         }
 
         let public_model = format!("image-model-{provider_id}");
@@ -884,8 +857,8 @@ impl ImageRouterFixture {
             .issue_key(
                 downstream_user_id,
                 crate::service::admin::user::CreateUserKeyRequest {
-                    name: format!("r102-image-key-{provider_id}"),
-                    description: Some("R10.2 image regression".into()),
+                    name: format!("image-key-{provider_id}"),
+                    description: Some("image regression".into()),
                     is_enabled: true,
                     expires_at: None,
                 },
@@ -896,7 +869,7 @@ impl ImageRouterFixture {
             .user_group_admin()
             .create(
                 GroupDraft {
-                    name: format!("r102-access-{provider_id}"),
+                    name: format!("access-{provider_id}"),
                     description: None,
                     default_action: GroupAction::Allow,
                     is_enabled: true,
@@ -906,7 +879,7 @@ impl ImageRouterFixture {
             )
             .await
             .expect("fixture should create explicit User group access");
-        let access_revision = app_state
+        let _ = app_state
             .user_model_access()
             .trusted_lease()
             .await
@@ -928,7 +901,7 @@ impl ImageRouterFixture {
         app_state.catalog().reload().await;
         app_state
             .infra()
-            .set_provider_url_rewrite_for_test("https://r102-images.example", base_url);
+            .set_provider_url_rewrite_for_test("https://images.example", base_url);
         if channel == ChannelType::VertexAi {
             app_state.infra().set_provider_url_rewrite_for_test(
                 "https://us-central1-aiplatform.googleapis.com",
@@ -955,7 +928,7 @@ impl ImageRouterFixture {
             .logical_model
             .create(CreateLogicalModelInput {
                 public_name: public_name.to_owned(),
-                description: Some("R10.2 image Router regression".to_owned()),
+                description: Some("image Router regression".to_owned()),
                 target_model_id: self.physical_model_id,
                 is_enabled: true,
                 capability_policy: LogicalCapabilityPolicy::FollowTarget,
@@ -1175,10 +1148,10 @@ impl ImageRouterFixture {
                     expose_in_models: true,
                     rules: vec![RequestPatchRuleInput {
                         placement: RequestPatchPlacement::Header,
-                        target: "x-r102-image-suffix".to_owned(),
+                        target: "x-image-suffix".to_owned(),
                         operation: RequestPatchOperation::Set,
                         value_json: Some(Some(json!("applied"))),
-                        description: Some("R10.2 image suffix regression".to_owned()),
+                        description: Some("image suffix regression".to_owned()),
                     }],
                 },
             )
@@ -1214,7 +1187,7 @@ impl ImageRouterFixture {
                         target: header.to_owned(),
                         operation: RequestPatchOperation::Set,
                         value_json: Some(Some(json!(value))),
-                        description: Some("R10.6/R10.8 no-reselection regression".to_owned()),
+                        description: Some("no-reselection regression".to_owned()),
                     }],
                 },
             )
@@ -1230,23 +1203,23 @@ impl ImageRouterFixture {
             .app_state
             .admin()
             .rate_card
-            .create_v5(CreateRateCardV5Input {
-                name: format!("R10.2 image USD {}", self.physical_model_id),
-                description: Some("R10.2 PostgreSQL billed image acceptance".to_owned()),
+            .create(CreateRateCardInput {
+                name: format!("image USD {}", self.physical_model_id),
+                description: Some("PostgreSQL billed image acceptance".to_owned()),
                 scene: BillingScene::ImageGeneration,
                 currency_code: "USD".to_owned(),
                 effective_from,
                 schedule_id: None,
-                pricing: PricingPayloadV5 {
-                    standard: Some(PriceProfileV5 {
-                        tier_mode: TierModeV5::None,
-                        base: PriceBandV5 {
+                pricing: PricingPayload {
+                    standard: Some(PriceProfile {
+                        tier_mode: TierMode::None,
+                        base: PriceBand {
                             min_basis_quantity: 0,
-                            items: vec![PriceItemV5 {
-                                selector: PriceSelectorV2::Usage {
+                            items: vec![PriceItem {
+                                selector: PriceSelector::Usage {
                                     key: IMAGE_OUTPUT_FINAL,
                                 },
-                                unit_price: UnitPriceV5::Flat { amount_picos },
+                                unit_price: UnitPrice::Flat { amount_picos },
                                 charge_trigger: None,
                             }],
                         },
@@ -1297,8 +1270,9 @@ impl ImageRouterFixture {
         model_id: i64,
         prices: &[(BillingScene, UsageQuantityKey, i64)],
     ) {
-        let effective_from = chrono::Utc::now().timestamp_millis().max(0) + 2_000;
+        let mut effective_from = 0;
         for (scene, key, amount_picos) in prices {
+            effective_from = chrono::Utc::now().timestamp_millis().max(0) + 2_000;
             let quantity_key = |measure, direction, modality, cache, purpose| UsageQuantityKey {
                 measure,
                 direction,
@@ -1350,25 +1324,25 @@ impl ImageRouterFixture {
                 BillingScene::HostedImageTool => vec![*key, image_output_tokens],
                 BillingScene::CountTokens => vec![*key],
             };
-            let card = self.app_state.admin().rate_card.create_v5(CreateRateCardV5Input {
-                    name: format!("R10.6/R10.8 {scene:?} {model_id}"),
-                    description: Some("R10.6/R10.8 metered evidence regression".to_owned()),
+            let card = self.app_state.admin().rate_card.create(CreateRateCardInput {
+                    name: format!("{scene:?} {model_id}"),
+                    description: Some("metered evidence regression".to_owned()),
                     scene: *scene,
                     currency_code: "USD".to_owned(),
                     effective_from,
                     schedule_id: None,
-                    pricing: PricingPayloadV5 {
-                        standard: Some(PriceProfileV5 {
-                            tier_mode: TierModeV5::None,
-                            base: PriceBandV5 {
+                    pricing: PricingPayload {
+                        standard: Some(PriceProfile {
+                            tier_mode: TierMode::None,
+                            base: PriceBand {
                                 min_basis_quantity: 0,
                                 items: keys
                                     .into_iter()
-                                    .map(|priced_key| PriceItemV5 {
-                                        selector: PriceSelectorV2::Usage { key: priced_key },
-                                        unit_price: UnitPriceV5::Flat {
+                                    .map(|priced_key| PriceItem {
+                                        selector: PriceSelector::Usage { key: priced_key },
+                                        unit_price: UnitPrice::Flat {
                                             amount_picos: if priced_key == *key {
-                                                amount_picos.checked_mul(cyder_domain::cost::rate_card::v5::fixed_pricing_quantity(PriceSelectorV2::Usage {key:priced_key})).expect("fixed-unit synthetic price")
+                                                amount_picos.checked_mul(cyder_domain::cost::rate_card::fixed_pricing_quantity(PriceSelector::Usage {key:priced_key})).expect("fixed-unit synthetic price")
                                             } else {
                                                 0
                                             },
@@ -1499,18 +1473,18 @@ impl ImageRouterFixture {
     pub(in crate::proxy) async fn committed_terminal(
         &self,
         request_id: &str,
-    ) -> cyder_domain::request_evidence::v24::TerminalRecordV24 {
+    ) -> cyder_domain::request_evidence::facts::TerminalRecord {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             self.app_state.flush_request_records().await;
-            match cyder_database::test_support::v24_terminal_read::load_terminal(
+            match cyder_database::test_support::terminal_read::load_terminal(
                 self.app_state.database(),
                 request_id,
             )
             .await
             {
                 Ok(terminal) => return terminal,
-                Err(cyder_database::terminal_v24::TerminalStoreV24Error::Database(
+                Err(cyder_database::terminal::TerminalStoreError::Database(
                     diesel::result::Error::NotFound,
                 )) if Instant::now() < deadline
                     && self.app_state.evidence_writer().snapshot().gap_total == 0 =>
@@ -1528,7 +1502,7 @@ impl ImageRouterFixture {
         }
     }
 
-    pub(in crate::proxy) async fn assert_v24(
+    pub(in crate::proxy) async fn assert_native_terminal(
         &self,
         request_id: &str,
         operation: &str,
@@ -1539,7 +1513,7 @@ impl ImageRouterFixture {
         let input = terminal.input();
         assert_eq!(input.record.request_id.as_str(), request_id);
         assert_eq!(input.record.record_id, input.data.request_record_id);
-        assert_eq!(input.data.record_format_version, 24);
+
         assert_eq!(
             serde_json::to_value(input.record.operation).unwrap(),
             operation
@@ -1585,11 +1559,11 @@ impl ImageRouterFixture {
     pub(in crate::proxy) async fn request_summary(
         &self,
         request_id: &str,
-    ) -> cyder_database::query_v2::v24::RequestSummaryV24 {
+    ) -> cyder_database::query::RequestSummary {
         self.committed_terminal(request_id).await;
-        let mut page = cyder_database::query_v2::v24::RequestQueryRepositoryV24::list_numbered(
+        let mut page = cyder_database::query::RequestQueryRepository::list_numbered(
             self.app_state.database(),
-            cyder_database::query_v2::v24::RequestFiltersV24 {
+            cyder_database::query::RequestFilters {
                 request_id: Some(request_id.to_owned()),
                 ..Default::default()
             },
@@ -1677,7 +1651,7 @@ pub(in crate::proxy) fn channel_config(channel: ChannelType, base_url: &str) -> 
             base_url_override: Some(format!("{base_url}/v1")),
             use_proxy: false,
         }),
-        // The R10.4/R10.7 fixtures. Each channel dispatches only the entries it
+        // The fixtures. Each channel dispatches only the entries it
         // publishes; images reach OpenRouter through its own single JSON route
         // and are absent from OpenCode Zen entirely.
         ChannelType::Openrouter => ChannelConfig::Openrouter(OpenrouterChannelConfig {
@@ -1732,7 +1706,7 @@ pub(in crate::proxy) async fn consume(response: Response<Body>) -> (StatusCode, 
 pub(in crate::proxy) async fn read_artifact_identity(
     app_state: &AppState,
     request_id: &str,
-    kind: ArtifactKindV4,
+    kind: ArtifactKind,
 ) -> Bytes {
     let mut stream = app_state
         .artifact_reader()
@@ -1758,12 +1732,12 @@ pub(in crate::proxy) async fn read_artifact_identity(
 }
 
 #[tokio::test]
-async fn native_openai_generation_dispatches_once_and_persists_v17() {
+async fn native_openai_generation_dispatches_once_and_persists_owner_facts() {
     let upstream =
         MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"UE5H"}],"usage":{"images":1}}))
             .await;
     let fixture = ImageRouterFixture::new(
-        "r102-native-image.sqlite",
+        "native-image.sqlite",
         ChannelType::Openai,
         &upstream.base_url,
         image_capabilities(),
@@ -1778,13 +1752,13 @@ async fn native_openai_generation_dispatches_once_and_persists_v17() {
     assert_eq!(requests[0].path, "/v1/images/generations");
     assert_eq!(
         requests[0].headers.get("authorization").unwrap(),
-        "Bearer r102-image-provider-secret"
+        "Bearer image-provider-secret"
     );
     let wire: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(wire["model"], "upstream-image-model");
     assert_eq!(wire["prompt"], "draw a gateway");
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let terminal = fixture.committed_terminal(&request_id).await;
     assert_eq!(
@@ -1793,8 +1767,8 @@ async fn native_openai_generation_dispatches_once_and_persists_v17() {
             terminal.input().data.response_transform_status
         ),
         (
-            cyder_domain::request_evidence::v23::TransformStatusV23::Converted,
-            cyder_domain::request_evidence::v23::TransformStatusV23::Passthrough
+            cyder_domain::request_evidence::facts::TransformStatus::Converted,
+            cyder_domain::request_evidence::facts::TransformStatus::Passthrough
         ),
     );
     upstream.stop().await;
@@ -1806,13 +1780,13 @@ async fn cliproxyapi_generation_preserves_owned_extensions_and_truthful_output_c
     let upstream = MockUpstream::spawn(
         serde_json::from_slice(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../crates/transform/src/transform/testdata/r106_r108/cliproxyapi-images-response.json"
+            "/../crates/transform/src/transform/testdata/cliproxy_siliconflow_sources/cliproxyapi-images-response.json"
         )))
         .unwrap(),
     )
     .await;
     let fixture = ImageRouterFixture::new(
-        "r106-cliproxyapi-image.sqlite",
+        "cliproxyapi-image.sqlite",
         ChannelType::Cliproxyapi,
         &upstream.base_url,
         image_capabilities(),
@@ -1859,7 +1833,7 @@ async fn cliproxyapi_generation_preserves_owned_extensions_and_truthful_output_c
     assert_eq!(requests[0].path, "/v1/images/generations");
     assert_eq!(
         requests[0].headers.get("authorization").unwrap(),
-        "Bearer r102-image-provider-secret"
+        "Bearer image-provider-secret"
     );
     let wire: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(wire["model"], "upstream-image-model");
@@ -1868,7 +1842,7 @@ async fn cliproxyapi_generation_preserves_owned_extensions_and_truthful_output_c
     assert_eq!(wire["opaque_text_extension"], "keep-native");
     assert_eq!(wire["response_format"], "url");
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1881,7 +1855,7 @@ async fn cliproxyapi_json_edit_forwards_external_and_data_urls_without_fetching(
     )
     .await;
     let fixture = ImageRouterFixture::new(
-        "r106-cliproxyapi-json-edit.sqlite",
+        "cliproxyapi-json-edit.sqlite",
         ChannelType::Cliproxyapi,
         &upstream.base_url,
         image_capabilities(),
@@ -1915,7 +1889,7 @@ async fn cliproxyapi_json_edit_forwards_external_and_data_urls_without_fetching(
         Some("data:image/png;base64,TUFTSw==")
     );
     fixture
-        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1928,13 +1902,13 @@ async fn cliproxyapi_multipart_edit_binds_images_mask_and_text_extension_once() 
     )
     .await;
     let fixture = ImageRouterFixture::new(
-        "r106-cliproxyapi-edit.sqlite",
+        "cliproxyapi-edit.sqlite",
         ChannelType::Cliproxyapi,
         &upstream.base_url,
         image_capabilities(),
     )
     .await;
-    let boundary = "r106-cli-boundary";
+    let boundary = "cli-boundary";
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nedit it\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"one.png\"\r\nContent-Type: image/png\r\n\r\nIMAGE-ONE\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"two.png\"\r\nContent-Type: image/png\r\n\r\nIMAGE-TWO\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"mask\"; filename=\"mask.png\"\r\nContent-Type: image/png\r\n\r\nMASK-BYTES\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"seed\"\r\n\r\n7\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\nb64_json\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"opaque_text_extension\"\r\n\r\nkeep-native\r\n--{boundary}--\r\n",
         fixture.requested_model
@@ -1966,7 +1940,7 @@ async fn cliproxyapi_multipart_edit_binds_images_mask_and_text_extension_once() 
         assert!(wire.contains(expected), "missing {expected} in {wire}");
     }
     fixture
-        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -1978,12 +1952,12 @@ async fn cliproxyapi_image_stream_forwards_preview_and_completed_but_counts_one_
         "text/event-stream",
         Bytes::from_static(include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../crates/transform/src/transform/testdata/r106_r108/cliproxyapi-images-stream.sse"
+            "/../crates/transform/src/transform/testdata/cliproxy_siliconflow_sources/cliproxyapi-images-stream.sse"
         ))),
     )
     .await;
     let fixture = ImageRouterFixture::new(
-        "r106-cliproxyapi-image-stream.sqlite",
+        "cliproxyapi-image-stream.sqlite",
         ChannelType::Cliproxyapi,
         &upstream.base_url,
         image_capabilities(),
@@ -2009,7 +1983,7 @@ async fn cliproxyapi_image_stream_forwards_preview_and_completed_but_counts_one_
     );
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let terminal = fixture.committed_terminal(&request_id).await;
     assert_eq!(
@@ -2018,8 +1992,8 @@ async fn cliproxyapi_image_stream_forwards_preview_and_completed_but_counts_one_
             terminal.input().data.response_transform_status
         ),
         (
-            cyder_domain::request_evidence::v23::TransformStatusV23::Converted,
-            cyder_domain::request_evidence::v23::TransformStatusV23::Passthrough
+            cyder_domain::request_evidence::facts::TransformStatus::Converted,
+            cyder_domain::request_evidence::facts::TransformStatus::Passthrough
         ),
     );
     upstream.stop().await;
@@ -2038,7 +2012,7 @@ async fn non_cli_image_channels_reject_candidate_extensions_before_dispatch() {
     .enumerate()
     {
         let fixture = ImageRouterFixture::new(
-            &format!("r106-image-extension-isolation-{index}.sqlite"),
+            &format!("image-extension-isolation-{index}.sqlite"),
             channel,
             &upstream.base_url,
             image_capabilities(),
@@ -2056,7 +2030,7 @@ async fn non_cli_image_channels_reject_candidate_extensions_before_dispatch() {
             "{channel:?} must reject before dispatch"
         );
         fixture
-            .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_native_terminal(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2070,13 +2044,13 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
     )
     .await;
     let fixture = ImageRouterFixture::new(
-        "r102-native-edit.sqlite",
+        "native-edit.sqlite",
         ChannelType::OpenaiCompatible,
         &upstream.base_url,
         image_capabilities(),
     )
     .await;
-    let boundary = "r102-boundary";
+    let boundary = "boundary";
     let body = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nremove background\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"input.png\"\r\nContent-Type: image/png\r\n\r\nPNG-BYTES\r\n--{boundary}--\r\n", fixture.requested_model).into_bytes();
     let original_body = body.clone();
     let (response, request_id) = fixture
@@ -2104,13 +2078,13 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
             .starts_with("multipart/form-data; boundary=")
     );
     fixture
-        .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     assert_eq!(
         read_artifact_identity(
             &fixture.app_state,
             &request_id,
-            ArtifactKindV4::DownstreamRequest,
+            ArtifactKind::DownstreamRequest,
         )
         .await,
         Bytes::from(original_body)
@@ -2118,7 +2092,7 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
     let upstream_request = read_artifact_identity(
         &fixture.app_state,
         &request_id,
-        ArtifactKindV4::UpstreamRequest,
+        ArtifactKind::UpstreamRequest,
     )
     .await;
     assert!(
@@ -2127,8 +2101,8 @@ async fn native_multipart_edit_preserves_attachment_and_dispatches_once() {
             .any(|window| window == b"PNG-BYTES")
     );
     for kind in [
-        ArtifactKindV4::UpstreamResponse,
-        ArtifactKindV4::DownstreamResponse,
+        ArtifactKind::UpstreamResponse,
+        ArtifactKind::DownstreamResponse,
     ] {
         assert!(
             !read_artifact_identity(&fixture.app_state, &request_id, kind)
@@ -2145,7 +2119,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
     let generation_upstream =
         MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"QUxJQVM="}]})).await;
     let generation = ImageRouterFixture::new(
-        "r102-native-generation-alias.sqlite",
+        "native-generation-alias.sqlite",
         ChannelType::OpenaiCompatible,
         &generation_upstream.base_url,
         image_capabilities(),
@@ -2162,7 +2136,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].path, "/v1/images/generations");
     generation
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     generation_upstream.stop().await;
     generation.close().await;
@@ -2170,7 +2144,7 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
     let edit_upstream =
         MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"SlNPTg=="}]})).await;
     let edit = ImageRouterFixture::new(
-        "r102-native-json-edit-alias.sqlite",
+        "native-json-edit-alias.sqlite",
         ChannelType::Openai,
         &edit_upstream.base_url,
         image_capabilities(),
@@ -2196,17 +2170,17 @@ async fn native_unversioned_generation_and_versioned_json_edit_aliases_dispatch_
         wire.pointer("/image/0").and_then(Value::as_str),
         Some("data:image/png;base64,UE5H")
     );
-    edit.assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+    edit.assert_native_terminal(&request_id, "IMAGE_EDIT", "SUCCESS", true)
         .await;
     edit_upstream.stop().await;
     edit.close().await;
 }
 
 #[tokio::test]
-async fn gemini_bridge_generation_maps_once_and_persists_v17() {
+async fn gemini_bridge_generation_maps_once_and_persists_owner_facts() {
     let upstream = MockUpstream::spawn(json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"R0VNSU5J"}}]}}]})).await;
     let fixture = ImageRouterFixture::new(
-        "r102-gemini-bridge.sqlite",
+        "gemini-bridge.sqlite",
         ChannelType::Gemini,
         &upstream.base_url,
         image_capabilities(),
@@ -2239,7 +2213,7 @@ async fn gemini_bridge_generation_maps_once_and_persists_v17() {
         Some("bridge this")
     );
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let terminal = fixture.committed_terminal(&request_id).await;
     assert_eq!(
@@ -2248,8 +2222,8 @@ async fn gemini_bridge_generation_maps_once_and_persists_v17() {
             terminal.input().data.response_transform_status
         ),
         (
-            cyder_domain::request_evidence::v23::TransformStatusV23::Converted,
-            cyder_domain::request_evidence::v23::TransformStatusV23::Converted
+            cyder_domain::request_evidence::facts::TransformStatus::Converted,
+            cyder_domain::request_evidence::facts::TransformStatus::Converted
         ),
     );
     upstream.stop().await;
@@ -2260,7 +2234,7 @@ async fn gemini_bridge_generation_maps_once_and_persists_v17() {
 async fn gemini_compatible_bridge_uses_the_same_single_dispatch_contract() {
     let upstream = MockUpstream::spawn(json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"Q09NUEFU"}}]}}]})).await;
     let fixture = ImageRouterFixture::new(
-        "r102-gemini-compatible-bridge.sqlite",
+        "gemini-compatible-bridge.sqlite",
         ChannelType::GeminiCompatible,
         &upstream.base_url,
         image_capabilities(),
@@ -2286,7 +2260,7 @@ async fn gemini_compatible_bridge_uses_the_same_single_dispatch_contract() {
         PROVIDER_SECRET
     );
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2296,7 +2270,7 @@ async fn gemini_compatible_bridge_uses_the_same_single_dispatch_contract() {
 async fn vertex_bridge_uses_cached_oauth_and_single_generate_content_dispatch() {
     let upstream = MockUpstream::spawn(json!({"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"VkVSVEVY"}}]}}]})).await;
     let fixture = ImageRouterFixture::new(
-        "r102-vertex-bridge.sqlite",
+        "vertex-bridge.sqlite",
         ChannelType::VertexAi,
         &upstream.base_url,
         image_capabilities(),
@@ -2319,10 +2293,10 @@ async fn vertex_bridge_uses_cached_oauth_and_single_generate_content_dispatch() 
     );
     assert_eq!(
         requests[0].headers.get("authorization").unwrap(),
-        "Bearer r102-vertex-token"
+        "Bearer vertex-token"
     );
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2333,7 +2307,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
     let upstream =
         MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"TE9HSUNBTA=="}]})).await;
     let mut fixture = ImageRouterFixture::new(
-        "r102-logical-image.sqlite",
+        "logical-image.sqlite",
         ChannelType::Openai,
         &upstream.base_url,
         image_capabilities(),
@@ -2355,7 +2329,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(upstream.requests().await.len(), 1);
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
 
     let (response, denied_request_id) = fixture
@@ -2371,7 +2345,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
         "closed direct entry must make zero additional business calls"
     );
     fixture
-        .assert_v24(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_native_terminal(&denied_request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     upstream.stop().await;
     fixture.close().await;
@@ -2381,7 +2355,7 @@ async fn logical_image_execution_uses_its_independent_acl_and_single_physical_ta
 async fn image_generation_suffix_applies_the_images_contract_before_one_dispatch() {
     let upstream = MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"U1VGRklY"}]})).await;
     let mut fixture = ImageRouterFixture::new(
-        "r102-image-suffix.sqlite",
+        "image-suffix.sqlite",
         ChannelType::Openai,
         &upstream.base_url,
         image_capabilities(),
@@ -2398,16 +2372,16 @@ async fn image_generation_suffix_applies_the_images_contract_before_one_dispatch
     assert_eq!(status, StatusCode::OK, "{body}");
     let requests = upstream.requests().await;
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].headers["x-r102-image-suffix"], "applied");
+    assert_eq!(requests[0].headers["x-image-suffix"], "applied");
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     upstream.stop().await;
     fixture.close().await;
 }
 
 #[tokio::test]
-async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_v17() {
+async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_failure() {
     let upstream = MockUpstream::spawn(json!({"unused":true})).await;
     for (index, channel) in [
         ChannelType::Gemini,
@@ -2418,7 +2392,7 @@ async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_v17() {
     .enumerate()
     {
         let fixture = ImageRouterFixture::new(
-            &format!("r102-image-stream-reject-{index}.sqlite"),
+            &format!("image-stream-reject-{index}.sqlite"),
             channel,
             &upstream.base_url,
             image_capabilities(),
@@ -2437,7 +2411,7 @@ async fn gemini_bridge_stream_rejects_before_dispatch_and_persists_v17() {
             "{channel:?} pre-dispatch rejection must make zero business calls"
         );
         fixture
-            .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_native_terminal(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }
@@ -2458,7 +2432,7 @@ async fn channels_without_independent_images_reject_without_fallback_or_dispatch
     .enumerate()
     {
         let fixture = ImageRouterFixture::new(
-            &format!("r102-image-unsupported-{index}.sqlite"),
+            &format!("image-unsupported-{index}.sqlite"),
             channel,
             &upstream.base_url,
             image_capabilities(),
@@ -2477,7 +2451,7 @@ async fn channels_without_independent_images_reject_without_fallback_or_dispatch
             "{channel:?} must not fall back to another API"
         );
         fixture
-            .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
+            .assert_native_terminal(&request_id, "IMAGE_GENERATION", "ERROR", false)
             .await;
         fixture.close().await;
     }

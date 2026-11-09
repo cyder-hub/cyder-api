@@ -7,10 +7,10 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use super::{
-    ArtifactCaptureRequestPartsV4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-    ArtifactFailureCodeV4, ArtifactInitialManifestV4, ArtifactKindV4, ArtifactObjectWriteSuccess,
-    ArtifactPartialReasonV4, ArtifactStreamCaptureRequestPartsV4, CompleteArtifactManifestInputV4,
-    FailedArtifactManifestInputV4, PartialArtifactManifestInputV4,
+    ArtifactCaptureRequestParts, ArtifactContentEncoding, ArtifactContentType, ArtifactFailureCode,
+    ArtifactInitialManifest, ArtifactKind, ArtifactObjectWriteSuccess, ArtifactPartialReason,
+    ArtifactStreamCaptureRequestParts, CompleteArtifactManifestInput, FailedArtifactManifestInput,
+    PartialArtifactManifestInput,
 };
 use cyder_domain::request_evidence::RequestRecordId;
 
@@ -29,15 +29,15 @@ pub(crate) struct ArtifactCodecCompletion {
 #[derive(Clone)]
 pub(crate) struct ArtifactManifestMetadata {
     pub(crate) request_id: RequestRecordId,
-    pub(crate) artifact_kind: ArtifactKindV4,
-    content_type: ArtifactContentTypeV4,
-    content_encoding: ArtifactContentEncodingV4,
+    pub(crate) artifact_kind: ArtifactKind,
+    content_type: ArtifactContentType,
+    content_encoding: ArtifactContentEncoding,
     original_size_bytes: i64,
     captured_at: i64,
 }
 
 impl ArtifactManifestMetadata {
-    pub(crate) fn from_parts(parts: &ArtifactCaptureRequestPartsV4) -> Self {
+    pub(crate) fn from_parts(parts: &ArtifactCaptureRequestParts) -> Self {
         Self {
             request_id: parts.request_id.clone(),
             artifact_kind: parts.artifact_kind,
@@ -48,7 +48,7 @@ impl ArtifactManifestMetadata {
         }
     }
 
-    pub(crate) fn from_stream_parts(parts: &ArtifactStreamCaptureRequestPartsV4) -> Self {
+    pub(crate) fn from_stream_parts(parts: &ArtifactStreamCaptureRequestParts) -> Self {
         Self {
             request_id: parts.request_id.clone(),
             artifact_kind: parts.artifact_kind,
@@ -61,25 +61,25 @@ impl ArtifactManifestMetadata {
 
     pub(crate) fn failed_manifest(
         &self,
-        failure_code: ArtifactFailureCodeV4,
-    ) -> ArtifactInitialManifestV4 {
+        failure_code: ArtifactFailureCode,
+    ) -> ArtifactInitialManifest {
         self.failed_stream_manifest(failure_code, self.original_size_bytes)
     }
 
     pub(crate) fn failed_stream_manifest(
         &self,
-        failure_code: ArtifactFailureCodeV4,
+        failure_code: ArtifactFailureCode,
         original_size_bytes: i64,
-    ) -> ArtifactInitialManifestV4 {
+    ) -> ArtifactInitialManifest {
         self.failed_manifest_with_original_size(failure_code, Some(original_size_bytes))
     }
 
     pub(crate) fn failed_manifest_with_original_size(
         &self,
-        failure_code: ArtifactFailureCodeV4,
+        failure_code: ArtifactFailureCode,
         original_size_bytes: Option<i64>,
-    ) -> ArtifactInitialManifestV4 {
-        ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
+    ) -> ArtifactInitialManifest {
+        ArtifactInitialManifest::try_failed(FailedArtifactManifestInput {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             failure_code,
@@ -94,7 +94,7 @@ impl ArtifactManifestMetadata {
     pub(crate) fn complete_manifest(
         &self,
         success: ArtifactObjectWriteSuccess,
-    ) -> ArtifactInitialManifestV4 {
+    ) -> ArtifactInitialManifest {
         self.complete_stream_manifest(success, self.original_size_bytes)
     }
 
@@ -102,8 +102,8 @@ impl ArtifactManifestMetadata {
         &self,
         success: ArtifactObjectWriteSuccess,
         original_size_bytes: i64,
-    ) -> ArtifactInitialManifestV4 {
-        ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
+    ) -> ArtifactInitialManifest {
+        ArtifactInitialManifest::try_complete(CompleteArtifactManifestInput {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             content_type: self.content_type,
@@ -123,9 +123,9 @@ impl ArtifactManifestMetadata {
         &self,
         success: ArtifactObjectWriteSuccess,
         original_size_bytes: i64,
-        partial_reason: ArtifactPartialReasonV4,
-    ) -> ArtifactInitialManifestV4 {
-        ArtifactInitialManifestV4::try_partial(PartialArtifactManifestInputV4 {
+        partial_reason: ArtifactPartialReason,
+    ) -> ArtifactInitialManifest {
+        ArtifactInitialManifest::try_partial(PartialArtifactManifestInput {
             request_id: self.request_id.clone(),
             artifact_kind: self.artifact_kind,
             partial_reason,

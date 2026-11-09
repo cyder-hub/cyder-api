@@ -5,10 +5,6 @@ use crate::{
     model::{ModelCapability, ModelCapabilitySet},
 };
 
-/// Bumped whenever a diagnostic request template or its assertion semantics
-/// change. Prepared execution credentials bind this value.
-pub const DIAGNOSTIC_TEMPLATE_VERSION: u32 = 3;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum DiagnosticEntryKind {

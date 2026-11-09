@@ -4,10 +4,10 @@ pub(super) fn failure(error: &LogicalModelAdminError) -> ResultFailure {
     match error {
         LogicalModelAdminError::RevisionConflict { .. }
         | LogicalModelAdminError::Contract(CapabilityLogicalModelError::RevisionConflict)
-        | LogicalModelAdminError::Persistence(CatalogV2PersistenceError::RevisionConflict) => {
+        | LogicalModelAdminError::Persistence(CatalogPersistenceError::RevisionConflict) => {
             ResultFailure::Failed(FailureReason::Conflict)
         }
-        LogicalModelAdminError::Persistence(CatalogV2PersistenceError::Persistence(error)) => {
+        LogicalModelAdminError::Persistence(CatalogPersistenceError::Persistence(error)) => {
             ResultFailure::persistence(error)
         }
         LogicalModelAdminError::RuntimeSync { .. } => {
@@ -16,7 +16,7 @@ pub(super) fn failure(error: &LogicalModelAdminError) -> ResultFailure {
         LogicalModelAdminError::Internal | LogicalModelAdminError::Access(_) => {
             ResultFailure::Unknown(UnknownReason::CompletionLost)
         }
-        LogicalModelAdminError::Persistence(CatalogV2PersistenceError::Inconsistent) => {
+        LogicalModelAdminError::Persistence(CatalogPersistenceError::Inconsistent) => {
             ResultFailure::Unknown(UnknownReason::ResultUnavailable)
         }
         _ => ResultFailure::Failed(FailureReason::BusinessRejected),

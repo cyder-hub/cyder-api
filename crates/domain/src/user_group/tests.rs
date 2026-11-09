@@ -291,7 +291,7 @@ fn invalid_stable_ids_and_group_state_are_rejected() {
 }
 
 #[test]
-fn phase1_membership_delta_is_positive_disjoint_deduplicated_and_idempotent() {
+fn membership_delta_is_positive_disjoint_deduplicated_and_idempotent() {
     let delta = super::MembershipDelta {
         add_group_ids: vec![2, 2, 3],
         remove_group_ids: vec![1, 1, 9],

@@ -33,7 +33,7 @@ struct CreateRequest {
     model_id: i64,
     name: String,
     description: Option<String>,
-    factor_ppm: i64,
+    factor_permille: i64,
     starts_at: i64,
     ends_at: i64,
 }
@@ -102,7 +102,7 @@ async fn create_adjustment(
                     model_id: request.model_id,
                     name: request.name,
                     description: request.description,
-                    factor_ppm: request.factor_ppm,
+                    factor_permille: request.factor_permille,
                     starts_at: request.starts_at,
                     ends_at: request.ends_at,
                 },
@@ -184,14 +184,14 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
     async fn insert(db: &cyder_database::TestDatabase, id: i64, start: i64, end: i64) {
-        cyder_database::catalog_v2::CatalogV2Repository::insert_adjustment(
+        cyder_database::catalog::CatalogRepository::insert_adjustment(
             db,
-            cyder_domain::cost::rate_card::v2::PricingAdjustmentV2 {
+            cyder_domain::cost::pricing_adjustment::PricingAdjustment {
                 id,
                 model_id: 10,
                 name: format!("Adjustment {id}"),
                 description: None,
-                factor_ppm: 0,
+                factor_permille: 0,
                 starts_at: start,
                 ends_at: end,
                 stopped_at: None,
@@ -229,10 +229,9 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{value}");
-        let values =
-            cyder_database::catalog_v2::CatalogV2Repository::list_adjustments(&db, Some(10))
-                .await
-                .unwrap();
+        let values = cyder_database::catalog::CatalogRepository::list_adjustments(&db, Some(10))
+            .await
+            .unwrap();
         let actual = values
             .iter()
             .find(|v| v.id == 25000)
@@ -269,10 +268,9 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{value}");
-        let values =
-            cyder_database::catalog_v2::CatalogV2Repository::list_adjustments(&db, Some(10))
-                .await
-                .unwrap();
+        let values = cyder_database::catalog::CatalogRepository::list_adjustments(&db, Some(10))
+            .await
+            .unwrap();
         assert_eq!(values.len(), 2);
         state.database().close_and_drain().await;
     }
@@ -305,10 +303,9 @@ mod tests {
             result.stopped_at.unwrap() >= after_wait,
             "clock sampled before lock release"
         );
-        let values =
-            cyder_database::catalog_v2::CatalogV2Repository::list_adjustments(&db, Some(10))
-                .await
-                .unwrap();
+        let values = cyder_database::catalog::CatalogRepository::list_adjustments(&db, Some(10))
+            .await
+            .unwrap();
         assert_eq!(values[0].stopped_at, result.stopped_at);
         state.database().close_and_drain().await;
     }

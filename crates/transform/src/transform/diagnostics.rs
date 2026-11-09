@@ -14,10 +14,8 @@ use super::capability::TransformValueKind;
 use super::policy::{PolicyDecision, PolicyEngine};
 use super::stream::StreamTransformContext;
 
-mod v23;
-pub use v23::{
-    CollectedTransformV23, TransformCollectorV23, TransformRunFactV23, TransformSideV23,
-};
+mod capture;
+pub use capture::{CollectedTransform, TransformCollector, TransformRunFact, TransformSide};
 
 pub(crate) const TRANSFORM_DIAGNOSTIC_LIMIT: usize = 32;
 pub(crate) const TRANSFORM_ISSUE_GROUP_LIMIT: usize = 33;
@@ -215,7 +213,7 @@ impl TransformDiagnosticFact {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransformOutcomeSummary {
-    native_v23: v23::TransformCaptureV23,
+    run_capture: capture::TransformCapture,
     pub facts: Vec<TransformDiagnosticFact>,
     first_control_fact: Option<TransformDiagnosticFact>,
     pub dropped_diagnostic_count: u64,
@@ -233,17 +231,17 @@ pub struct TransformOutcomeSummary {
 
 impl TransformOutcomeSummary {
     /// Direct, untruncated capture carried alongside the legacy logging summary.
-    pub fn collector_v23(&self, side: TransformSideV23) -> &TransformCollectorV23 {
-        self.native_v23.side(side)
+    pub fn collector(&self, side: TransformSide) -> &TransformCollector {
+        self.run_capture.side(side)
     }
 
-    pub fn record_run_fact_v23(&mut self, side: TransformSideV23, fact: TransformRunFactV23) {
-        self.native_v23.side_mut(side).record_run_fact(fact);
+    pub fn record_run_fact(&mut self, side: TransformSide, fact: TransformRunFact) {
+        self.run_capture.side_mut(side).record_run_fact(fact);
     }
 
-    pub(in crate::transform) fn retain_response_observation_v23(&mut self) {
-        self.native_v23
-            .side_mut(TransformSideV23::Response)
+    pub(in crate::transform) fn retain_response_observation(&mut self) {
+        self.run_capture
+            .side_mut(TransformSide::Response)
             .retain_observation_only();
     }
 
@@ -296,9 +294,9 @@ impl TransformDiagnosticCollector {
     pub fn record_with_parameters(
         &mut self,
         fact: TransformDiagnosticFact,
-        parameters: cyder_domain::request_evidence::v23::TransformSafeParametersV23,
+        parameters: cyder_domain::request_evidence::facts::TransformSafeParameters,
     ) {
-        self.summary.native_v23.record(&fact, parameters);
+        self.summary.run_capture.record(&fact, parameters);
         self.record_legacy(fact);
     }
 
@@ -355,12 +353,12 @@ impl TransformDiagnosticCollector {
         self.summary.clone()
     }
 
-    pub fn record_run_fact_v23(&mut self, side: TransformSideV23, fact: TransformRunFactV23) {
-        self.summary.record_run_fact_v23(side, fact);
+    pub fn record_run_fact(&mut self, side: TransformSide, fact: TransformRunFact) {
+        self.summary.record_run_fact(side, fact);
     }
 
     pub fn absorb(&mut self, summary: TransformOutcomeSummary) {
-        self.summary.native_v23.absorb(&summary.native_v23);
+        self.summary.run_capture.absorb(&summary.run_capture);
         let sequence_offset = self.summary.total_fact_count;
         let incoming_control_fact = summary.control_fact().cloned();
         if summary.dropped_diagnostic_count == 0
@@ -623,9 +621,9 @@ pub(in crate::transform) fn transform_success<T>(
             TransformPhase::StreamDecode | TransformPhase::StreamEncode
         )
     {
-        collector.summary.record_run_fact_v23(
-            TransformSideV23::for_phase(phase),
-            TransformRunFactV23::PassthroughCompleted,
+        collector.summary.record_run_fact(
+            TransformSide::for_phase(phase),
+            TransformRunFact::PassthroughCompleted,
         );
     }
     TransformSuccess {
@@ -663,11 +661,11 @@ pub fn transform_failure(
         safe_summary,
     });
     if reason_code != TransformReasonCode::UpstreamApplicationFailed {
-        collector.summary.record_run_fact_v23(
-            TransformSideV23::for_phase(phase),
+        collector.summary.record_run_fact(
+            TransformSide::for_phase(phase),
             match action {
-                TransformAction::Reject => TransformRunFactV23::Rejected,
-                _ => TransformRunFactV23::Error,
+                TransformAction::Reject => TransformRunFact::Rejected,
+                _ => TransformRunFact::Error,
             },
         );
     }
@@ -740,7 +738,7 @@ pub(in crate::transform) fn record_captured_transform_fact(fact: TransformDiagno
 
 pub(in crate::transform) fn record_captured_transform_fact_with_parameters(
     fact: TransformDiagnosticFact,
-    parameters: cyder_domain::request_evidence::v23::TransformSafeParametersV23,
+    parameters: cyder_domain::request_evidence::facts::TransformSafeParameters,
 ) {
     TRANSFORM_DIAGNOSTIC_STACK.with(|stack| {
         if let Some(active_capture) = stack.borrow_mut().last_mut() {

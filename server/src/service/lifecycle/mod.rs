@@ -34,7 +34,6 @@ use super::app_state::AppState;
 pub(crate) struct WorkerPolicy {
     pub(crate) fx_rate: bool,
     pub(crate) credit_replenishment: bool,
-    pub(crate) credit_runtime: bool,
 }
 
 #[cfg(test)]
@@ -43,7 +42,6 @@ impl Default for WorkerPolicy {
         Self {
             fx_rate: false,
             credit_replenishment: false,
-            credit_runtime: false,
         }
     }
 }
@@ -417,11 +415,6 @@ impl AppLifecycle {
     pub(crate) fn worker_count(&self) -> usize {
         self.registry.handle_count()
     }
-
-    #[cfg(test)]
-    pub(crate) async fn tick_manager_session_cleanup(&self, app_state: &AppState) -> Option<usize> {
-        workers::tick_manager_session_cleanup(app_state).await
-    }
 }
 
 async fn wait_for_critical_fault(
@@ -561,8 +554,8 @@ mod tests {
         let supervisor = TaskSupervisor::new();
         let reporter = supervisor
             .register(
-                TaskId::CreditRuntimeReconciliation,
-                TaskId::CreditRuntimeReconciliation.policy(),
+                TaskId::CreditReplenishment,
+                TaskId::CreditReplenishment.policy(),
                 true,
             )
             .expect("fixed task should register");
@@ -593,7 +586,7 @@ mod tests {
 
         assert!(supervisor.request_stop());
         assert_eq!(
-            supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()].state,
+            supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()].state,
             super::TaskState::Stopping,
             "STOPPING must be visible before Registry cancellation"
         );
@@ -608,14 +601,14 @@ mod tests {
             .expect("worker should observe Registry cancellation")
             .forget();
         assert_eq!(
-            supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()].state,
+            supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()].state,
             super::TaskState::Stopping,
             "cancellation alone must not be reported as STOPPED"
         );
 
         release.add_permits(1);
         drain.await.expect("Registry drain should join");
-        let task = supervisor.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()];
+        let task = supervisor.snapshot().tasks[TaskId::CreditReplenishment.index()];
         assert_eq!(task.state, super::TaskState::Stopped);
         for category in TaskFailureCategory::ALL {
             assert_eq!(task.failure_counts.get(category), 0);
@@ -628,7 +621,7 @@ mod tests {
         let reporters = register_catalog(&supervisor, |task_id| {
             matches!(
                 task_id,
-                TaskId::RequestEvidencePersistence | TaskId::CreditRuntimeReconciliation
+                TaskId::RequestEvidencePersistence | TaskId::CreditReplenishment
             )
         });
         supervisor.seal().unwrap();
@@ -640,16 +633,16 @@ mod tests {
         reporters[TaskId::RequestEvidencePersistence.index()].entered_run_body();
         tokio::task::yield_now().await;
         assert_eq!(listener_calls.load(Ordering::Acquire), 0);
-        reporters[TaskId::CreditRuntimeReconciliation.index()].entered_run_body();
+        reporters[TaskId::CreditReplenishment.index()].entered_run_body();
         gated.await.unwrap().unwrap();
         assert_eq!(listener_calls.load(Ordering::Acquire), 1);
 
         let degradable = TaskSupervisor::new();
         let reporters = register_catalog(&degradable, |task_id| {
-            task_id == TaskId::CreditRuntimeReconciliation
+            task_id == TaskId::CreditReplenishment
         });
         degradable.seal().unwrap();
-        let handle = reporters[TaskId::CreditRuntimeReconciliation.index()].spawn(async {});
+        let handle = reporters[TaskId::CreditReplenishment.index()].spawn(async {});
         handle.join().await;
         let listener_calls = Arc::new(AtomicUsize::new(0));
         invoke_listener_after_barrier(Arc::clone(&degradable), Arc::clone(&listener_calls))
@@ -657,7 +650,7 @@ mod tests {
             .expect("degradable early return must allow listener startup");
         assert_eq!(listener_calls.load(Ordering::Acquire), 1);
         assert_eq!(
-            degradable.snapshot().tasks[TaskId::CreditRuntimeReconciliation.index()].state,
+            degradable.snapshot().tasks[TaskId::CreditReplenishment.index()].state,
             super::TaskState::Degraded
         );
         assert!(degradable.subscribe_critical_fault().borrow().is_none());
@@ -684,7 +677,7 @@ mod tests {
             crate::config::ShutdownConfig::default(),
         );
         let reporter = external
-            .register_task(TaskId::CreditRuntimeReconciliation, true)
+            .register_task(TaskId::CreditReplenishment, true)
             .unwrap();
         let selected = external.begin_shutdown(ShutdownCause::ExternalSignal);
         assert_eq!(selected, ShutdownCause::ExternalSignal);

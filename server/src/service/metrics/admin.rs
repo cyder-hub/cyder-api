@@ -7,7 +7,6 @@ use cyder_domain::statistics::{
     admin_time::{AdminStatisticsPreset, AdminStatisticsTimeError, AdminStatisticsTimeSelection},
     operations::OperationsView,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 mod input;
@@ -16,32 +15,10 @@ mod response;
 mod tests;
 pub(crate) use input::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct AdminStatisticsDefinition {
-    pub statistics_epoch: u16,
-    pub quality_version: u16,
-    pub histogram_version: u16,
-}
-impl AdminStatisticsDefinition {
-    pub const CURRENT: Self = Self {
-        statistics_epoch: 4,
-        quality_version: cyder_domain::statistics::v22::QUALITY_METRIC_DEFINITION_VERSION_V22,
-        histogram_version: cyder_domain::statistics::quality::QUALITY_HISTOGRAM_VERSION,
-    };
-    fn validate(expected: Option<Self>) -> Result<(), AdminStatisticsError> {
-        if expected.is_some_and(|value| value != Self::CURRENT) {
-            Err(AdminStatisticsError::DefinitionConflict(Self::CURRENT))
-        } else {
-            Ok(())
-        }
-    }
-}
 #[derive(Debug)]
 pub(crate) enum AdminStatisticsError {
     Invalid(String),
     Time(AdminStatisticsTimeError),
-    DefinitionConflict(AdminStatisticsDefinition),
     Read(QueryReadError),
 }
 impl From<QueryReadError> for AdminStatisticsError {
@@ -80,14 +57,14 @@ impl MetricsService {
             match block {
                 AdminBlock::Current => {
                     let value =
-                        StatisticsRepository::admin_current_v24(owner.database(), scope.clone())
+                        StatisticsRepository::admin_current(owner.database(), scope.clone())
                             .await
                             .map_err(|e| e.to_string())?;
                     response::current(&scope, value)
                 }
                 AdminBlock::Previous => {
                     let value =
-                        StatisticsRepository::admin_previous_v24(owner.database(), scope.clone())
+                        StatisticsRepository::admin_previous(owner.database(), scope.clone())
                             .await
                             .map_err(|e| e.to_string())?;
                     response::period(&scope, value)
@@ -95,7 +72,7 @@ impl MetricsService {
                 AdminBlock::Models => {
                     let query = model.expect("validated model block");
                     let grouping = query.grouping;
-                    let value = StatisticsRepository::admin_models_v24(owner.database(), query)
+                    let value = StatisticsRepository::admin_models(owner.database(), query)
                         .await
                         .map_err(|e| e.to_string())?;
                     crate::service::performance_log::trace::describe_rows(value.rows.len() as u64);
@@ -103,7 +80,7 @@ impl MetricsService {
                 }
                 AdminBlock::Analysis => {
                     let quality =
-                        StatisticsRepository::admin_analysis_v24(owner.database(), scope.clone())
+                        StatisticsRepository::admin_analysis(owner.database(), scope.clone())
                             .await
                             .map_err(|e| e.to_string())?;
                     response::analysis(&scope, quality)
@@ -127,7 +104,7 @@ impl MetricsService {
     ) -> Result<Arc<Value>, AdminStatisticsError> {
         let owner = Arc::clone(self);
         self.read_statistics(move || async move {
-            let value = StatisticsRepository::admin_overview_v24(owner.database())
+            let value = StatisticsRepository::admin_overview(owner.database())
                 .await
                 .map_err(|e| e.to_string())?;
             response::overview(value)
@@ -160,9 +137,9 @@ impl MetricsService {
         let owner = Arc::clone(self);
         self.read_statistics(move || async move {
             let value = if let Some(time) = &time {
-                StatisticsRepository::admin_today_v24(
+                StatisticsRepository::admin_today(
                     owner.database(),
-                    cyder_database::statistics::facts::StatisticsAdminScopeV24 {
+                    cyder_database::statistics::facts::StatisticsAdminScope {
                         time: time.clone(),
                         view: OperationsView::Request,
                         filters: Default::default(),
@@ -170,7 +147,7 @@ impl MetricsService {
                 )
                 .await
             } else {
-                StatisticsRepository::admin_lifetime_v24(owner.database(), anchor).await
+                StatisticsRepository::admin_lifetime(owner.database(), anchor).await
             }
             .map_err(|e| e.to_string())?;
             response::home(anchor, time.map(|t| t.current), value)

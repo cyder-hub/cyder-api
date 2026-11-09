@@ -4,7 +4,7 @@ use std::fmt;
 
 use bytes::Bytes;
 use cyder_domain::request_evidence::{
-    ArtifactKindV4, ArtifactManifestValidationError, ArtifactObjectKeyV1, RequestRecordId,
+    ArtifactKind, ArtifactManifestValidationError, ArtifactObjectKey, RequestRecordId,
 };
 use cyder_object_store::NamespaceMarker;
 use cyder_object_store::{
@@ -14,41 +14,38 @@ use thiserror::Error;
 
 use super::{ARTIFACT_ROOT_MARKER_CONTENT, ARTIFACT_ROOT_MARKER_NAME};
 use super::{
-    ArtifactStagingNonceV1,
-    local::{LocalFinalObjectKeyV1, LocalStagingKeyV1},
+    ArtifactStagingNonce,
+    local::{LocalFinalObjectKey, LocalStagingKey},
 };
 
 #[derive(Clone)]
 pub(crate) struct ArtifactObjectStoreSpec {
-    artifact_key: ArtifactObjectKeyV1,
+    artifact_key: ArtifactObjectKey,
     write_spec: ObjectWriteSpec,
 }
 
 impl ArtifactObjectStoreSpec {
     pub(crate) fn try_for_request(
         request_id: &RequestRecordId,
-        artifact_kind: ArtifactKindV4,
+        artifact_kind: ArtifactKind,
     ) -> Result<Self, ArtifactObjectStoreAdapterError> {
-        let artifact_key = ArtifactObjectKeyV1::for_request(request_id, artifact_kind);
+        let artifact_key = ArtifactObjectKey::for_request(request_id, artifact_kind);
         Self::from_artifact_key(artifact_key)
     }
 
     pub(crate) fn try_from_persisted(
         request_id: &RequestRecordId,
-        artifact_kind: ArtifactKindV4,
-        artifact_key: &ArtifactObjectKeyV1,
+        artifact_kind: ArtifactKind,
+        artifact_key: &ArtifactObjectKey,
     ) -> Result<Self, ArtifactObjectStoreAdapterError> {
-        let artifact_key = ArtifactObjectKeyV1::parse_for_request(
-            request_id,
-            artifact_kind,
-            artifact_key.as_str(),
-        )
-        .map_err(ArtifactObjectStoreAdapterError::ArtifactKey)?;
+        let artifact_key =
+            ArtifactObjectKey::parse_for_request(request_id, artifact_kind, artifact_key.as_str())
+                .map_err(ArtifactObjectStoreAdapterError::ArtifactKey)?;
         Self::from_artifact_key(artifact_key)
     }
 
     fn from_artifact_key(
-        artifact_key: ArtifactObjectKeyV1,
+        artifact_key: ArtifactObjectKey,
     ) -> Result<Self, ArtifactObjectStoreAdapterError> {
         let object_key = ObjectKey::parse(artifact_key.as_str())
             .map_err(ArtifactObjectStoreAdapterError::ObjectKey)?;
@@ -58,7 +55,7 @@ impl ArtifactObjectStoreSpec {
         })
     }
 
-    pub(crate) fn artifact_key(&self) -> &ArtifactObjectKeyV1 {
+    pub(crate) fn artifact_key(&self) -> &ArtifactObjectKey {
         &self.artifact_key
     }
 
@@ -84,18 +81,18 @@ impl fmt::Debug for ArtifactObjectStoreSpec {
 #[derive(Clone)]
 pub(crate) struct ArtifactLocalObjectStoreSpec {
     generic: ArtifactObjectStoreSpec,
-    final_key: LocalFinalObjectKeyV1,
-    staging_key: LocalStagingKeyV1,
+    final_key: LocalFinalObjectKey,
+    staging_key: LocalStagingKey,
 }
 
 impl ArtifactLocalObjectStoreSpec {
     pub(crate) fn try_for_request(
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV4,
-        nonce: ArtifactStagingNonceV1,
+        artifact_kind: ArtifactKind,
+        nonce: ArtifactStagingNonce,
     ) -> Result<Self, ArtifactObjectStoreAdapterError> {
-        let final_key = LocalFinalObjectKeyV1::for_request(request_id.clone(), artifact_kind);
-        let staging_key = LocalStagingKeyV1::for_request(request_id, artifact_kind, nonce);
+        let final_key = LocalFinalObjectKey::for_request(request_id.clone(), artifact_kind);
+        let staging_key = LocalStagingKey::for_request(request_id, artifact_kind, nonce);
         let staging_transport_key = StagingObjectKey::parse(staging_key.relative_key_value())
             .map_err(ArtifactObjectStoreAdapterError::StagingKey)?;
         let generic = ArtifactObjectStoreSpec::from_artifact_key(final_key.object_key().clone())?;
@@ -117,12 +114,12 @@ impl ArtifactLocalObjectStoreSpec {
         &self.generic
     }
 
-    pub(crate) fn final_key(&self) -> &LocalFinalObjectKeyV1 {
+    pub(crate) fn final_key(&self) -> &LocalFinalObjectKey {
         &self.final_key
     }
 
     #[cfg(test)]
-    pub(crate) fn staging_key(&self) -> &LocalStagingKeyV1 {
+    pub(crate) fn staging_key(&self) -> &LocalStagingKey {
         &self.staging_key
     }
 }
@@ -180,14 +177,14 @@ mod tests {
             "upstream-response.body.gz",
             "downstream-response.body.gz",
         ];
-        for (kind, expected_file) in ArtifactKindV4::ALL.into_iter().zip(expected_files) {
+        for (kind, expected_file) in ArtifactKind::ALL.into_iter().zip(expected_files) {
             let local = ArtifactLocalObjectStoreSpec::try_for_request(
                 request_id(),
                 kind,
-                ArtifactStagingNonceV1::from_bytes([0xab; 16]),
+                ArtifactStagingNonce::from_bytes([0xab; 16]),
             )
             .unwrap();
-            let expected_final = format!("objects/v1/5f/1c/{REQUEST_ID}/{expected_file}");
+            let expected_final = format!("objects/5f/1c/{REQUEST_ID}/{expected_file}");
             assert_eq!(local.final_key().object_key().as_str(), expected_final);
             assert_eq!(local.generic().object_key().as_str(), expected_final);
             assert_eq!(
@@ -197,7 +194,7 @@ mod tests {
             assert_eq!(
                 local.generic().write_spec().staging_key().unwrap().as_str(),
                 format!(
-                    "staging/v1/{REQUEST_ID}/{}.abababababababababababababababab.tmp",
+                    "staging/{REQUEST_ID}/{}.abababababababababababababababab.tmp",
                     kind.file_token()
                 )
             );
@@ -207,11 +204,8 @@ mod tests {
     #[test]
     fn adapter_locks_namespace_marker_name_and_exact_bytes() {
         let marker = artifact_namespace_marker().unwrap();
-        assert_eq!(marker.name(), ".cyder-request-artifact-root-v1");
-        assert_eq!(
-            marker.content().as_ref(),
-            b"cyder-request-artifact-root:v1\n"
-        );
+        assert_eq!(marker.name(), ".cyder-request-artifact-root");
+        assert_eq!(marker.content().as_ref(), b"cyder-request-artifact-root\n");
     }
 
     #[test]
@@ -237,10 +231,10 @@ mod tests {
     #[test]
     fn persisted_business_key_is_validated_before_generic_mapping() {
         let expected =
-            ArtifactObjectKeyV1::for_request(&request_id(), ArtifactKindV4::DownstreamRequest);
+            ArtifactObjectKey::for_request(&request_id(), ArtifactKind::DownstreamRequest);
         let mapped = ArtifactObjectStoreSpec::try_from_persisted(
             &request_id(),
-            ArtifactKindV4::DownstreamRequest,
+            ArtifactKind::DownstreamRequest,
             &expected,
         )
         .unwrap();
@@ -248,7 +242,7 @@ mod tests {
         assert!(
             ArtifactObjectStoreSpec::try_from_persisted(
                 &request_id(),
-                ArtifactKindV4::UpstreamRequest,
+                ArtifactKind::UpstreamRequest,
                 &expected,
             )
             .is_err()

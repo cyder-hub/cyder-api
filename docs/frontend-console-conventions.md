@@ -1,8 +1,9 @@
 # Frontend console conventions
 
-The frontend is the single-administrator Cyder management console. It exists
-to help one operator inspect gateway health, request evidence, provider
-runtime, User/Key governance, cost, FX, User wallet, and manager session state.
+The frontend serves fixed admin/manager operations and every identity's own
+personal console. Management covers gateway health, request evidence, Provider
+runtime, User/Key governance, cost, FX and User wallets. The shared shell keeps
+management and session-bound personal routes separate.
 Pages should make those decisions quick to inspect and should keep the
 existing light neutral visual system.
 
@@ -98,35 +99,32 @@ overflow.
 The canonical frontend suite is:
 
 ```text
-rtk proxy node front/tests/browser/frontend-console-improvements-smoke.mjs
+node front/tests/browser/console.mjs
 ```
 
-It runs the current built application through temporary local Manager fixtures
-and system Chrome. The suite composes the following focused browser contracts
-so each fixture remains independently useful:
-
-- `table-scroll-contract-smoke.mjs`: Model, Logical Model, Rate Card, and
-  Record list scrolling, sticky headers, and desktop/mobile geometry;
-- the existing `r9-7-security-smoke.mjs` remains a separate deployment security
-  acceptance. It requires the generated R9.7 environment file and covers
-  Manager login, TOTP reauthentication, sensitive action cleanup, artifact
-  access, and mobile/desktop security boundaries; it is not silently folded
-  into the local console suite.
+It uses the production frontend, a fresh native SQLite database, the actual
+application router and system Chrome. Independent flows cover admin, fixed
+manager and ordinary User ownership, management CRUD, Provider details,
+formal diagnostics, personal Keys/passwords/TOTP, exact wallet/pricing facts,
+record diagnostics, Artifact analysis/export and shared desktop/mobile layout.
+The suite owns its loopback upstreams, synthetic credentials, private fixture
+directories and graceful shutdown. Missing Chrome or fixture startup is a
+failure.
 
 The suite must use a built `front/dist`, must not use production credentials,
 and must fail on browser errors, missing interaction results, page overflow,
 misaligned sticky headers, or a fixture response that masks the expected API
 contract. The static fixture is evidence for interaction and geometry; backend
-amount, evidence, migration, and lifecycle claims require the real Rust tests
-listed in `task/frontend-console-improvements.md`.
+amount, evidence and lifecycle claims require the database, domain, HTTP and
+process tests documented in [Backend architecture](backend-architecture.md).
 
 The fast non-browser checks remain:
 
 ```text
-rtk npm --prefix front test
-rtk npm --prefix front run i18n:check
-rtk npm --prefix front run build
-rtk npm --prefix front run security:check
+npm --prefix front test
+npm --prefix front run i18n:check
+npm --prefix front run build
+npm --prefix front run security:check
 ```
 
 When a page changes, update the owning Node test and the browser evidence

@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use chrono::Utc;
-
 use super::AppLifecycle;
 use crate::service::app_state::AppState;
 use crate::service::catalog::CatalogService;
@@ -19,9 +17,6 @@ pub(super) fn start(lifecycle: &Arc<AppLifecycle>, app_state: &Arc<AppState>) {
     }
     if lifecycle.policy.credit_replenishment {
         spawn_credit_replenishment(lifecycle, app_state);
-    }
-    if lifecycle.policy.credit_runtime {
-        spawn_credit_runtime_reconciliation(lifecycle, app_state);
     }
 }
 
@@ -91,24 +86,6 @@ fn spawn_credit_replenishment(lifecycle: &AppLifecycle, app_state: &AppState) {
     let cancellation = lifecycle.registry.cancellation();
     let handle = reporter.spawn(async move {
         service.run_supervised(cancellation, worker_reporter).await;
-    });
-    lifecycle.registry.push_supervised(handle);
-}
-
-fn spawn_credit_runtime_reconciliation(lifecycle: &AppLifecycle, app_state: &AppState) {
-    let reporter = lifecycle
-        .task_reporter(TaskId::CreditRuntimeReconciliation)
-        .expect("Credit Runtime reconciliation must be registered before worker startup");
-    let worker_reporter = reporter.clone();
-    let service = Arc::clone(app_state.credit_runtime());
-    let cancellation = lifecycle.registry.cancellation();
-    let handle = reporter.spawn(async move {
-        crate::service::runtime::credit::run_supervised_credit_runtime_reconciliation_worker(
-            service,
-            cancellation,
-            worker_reporter,
-        )
-        .await;
     });
     lifecycle.registry.push_supervised(handle);
 }

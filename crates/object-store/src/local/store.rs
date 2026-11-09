@@ -341,9 +341,9 @@ mod tests {
         for directory in [
             fixture.root.clone(),
             fixture.root.join("objects"),
-            fixture.root.join("objects/v1"),
+            fixture.root.join("objects"),
             fixture.root.join("staging"),
-            fixture.root.join("staging/v1"),
+            fixture.root.join("staging"),
         ] {
             assert_eq!(
                 fs::symlink_metadata(directory)
@@ -370,11 +370,11 @@ mod tests {
     #[test]
     fn finite_and_streamed_bytes_round_trip_through_the_facade() {
         let fixture = fixture();
-        let final_value = "objects/v1/aa/bb/value.body.bin";
+        let final_value = "objects/aa/bb/value.body.bin";
         let outcome = write_bytes(
             &fixture.store,
             final_value,
-            "staging/v1/run/value.01.tmp",
+            "staging/run/value.01.tmp",
             &[b"first", b"", b"-second"],
         );
         assert_eq!(outcome.disposition, ObjectWriteDisposition::Created);
@@ -394,20 +394,20 @@ mod tests {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"first-second");
-        assert!(!fixture.root.join("staging/v1/run/value.01.tmp").exists());
+        assert!(!fixture.root.join("staging/run/value.01.tmp").exists());
     }
 
     #[test]
     fn conditional_collision_never_overwrites_and_preserves_staging_for_verification() {
         let fixture = fixture();
-        let final_value = "objects/v1/aa/bb/collision.bin";
+        let final_value = "objects/aa/bb/collision.bin";
         write_bytes(
             &fixture.store,
             final_value,
-            "staging/v1/run/collision.01.tmp",
+            "staging/run/collision.01.tmp",
             &[b"original"],
         );
-        let second_staging = "staging/v1/run/collision.02.tmp";
+        let second_staging = "staging/run/collision.02.tmp";
         let mut writer = fixture
             .store
             .begin_write_blocking(write_spec(final_value, second_staging))
@@ -433,8 +433,8 @@ mod tests {
     #[test]
     fn abort_and_precommit_failure_leave_no_published_object() {
         let fixture = fixture();
-        let aborted_final = "objects/v1/aa/bb/aborted.bin";
-        let aborted_staging = "staging/v1/run/aborted.tmp";
+        let aborted_final = "objects/aa/bb/aborted.bin";
+        let aborted_staging = "staging/run/aborted.tmp";
         let mut writer = fixture
             .store
             .begin_write_blocking(write_spec(aborted_final, aborted_staging))
@@ -444,8 +444,8 @@ mod tests {
         assert!(!fixture.root.join(aborted_final).exists());
         assert!(!fixture.root.join(aborted_staging).exists());
 
-        let failed_final = "objects/v1/aa/bb/size-mismatch.bin";
-        let failed_staging = "staging/v1/run/size-mismatch.tmp";
+        let failed_final = "objects/aa/bb/size-mismatch.bin";
+        let failed_staging = "staging/run/size-mismatch.tmp";
         let spec = write_spec(failed_final, failed_staging).with_expected_size(99);
         let mut writer = fixture.store.begin_write_blocking(spec).unwrap();
         writer.write_all(b"short").unwrap();
@@ -470,14 +470,14 @@ mod tests {
                 object_key("other/v1/arbitrary.bin"),
                 ObjectWriteCondition::IfAbsent,
             )
-            .with_staging_key(staging_key("staging/v1/arbitrary.tmp")),
+            .with_staging_key(staging_key("staging/arbitrary.tmp")),
             ObjectWriteSpec::new(
-                object_key("objects/v1/arbitrary.bin"),
+                object_key("objects/arbitrary.bin"),
                 ObjectWriteCondition::Unconditional,
             )
-            .with_staging_key(staging_key("staging/v1/arbitrary.tmp")),
+            .with_staging_key(staging_key("staging/arbitrary.tmp")),
             ObjectWriteSpec::new(
-                object_key("objects/v1/arbitrary.bin"),
+                object_key("objects/arbitrary.bin"),
                 ObjectWriteCondition::IfAbsent,
             )
             .with_staging_key(staging_key("other/v1/arbitrary.tmp")),
@@ -487,8 +487,8 @@ mod tests {
         }
         write_bytes(
             &fixture.store,
-            "objects/v1/tenant-free/name.bin",
-            "staging/v1/random/opaque.tmp",
+            "objects/tenant-free/name.bin",
+            "staging/random/opaque.tmp",
             &[b"generic"],
         );
     }
@@ -499,12 +499,12 @@ mod tests {
         for index in 0..3 {
             write_bytes(
                 &fixture.store,
-                &format!("objects/v1/aa/value-{index}.bin"),
-                &format!("staging/v1/run/value-{index}.tmp"),
+                &format!("objects/aa/value-{index}.bin"),
+                &format!("staging/run/value-{index}.tmp"),
                 &[format!("value-{index}").as_bytes()],
             );
         }
-        let unknown_path = fixture.root.join("objects/v1/bad name");
+        let unknown_path = fixture.root.join("objects/bad name");
         fs::write(&unknown_path, b"unknown").unwrap();
         set_mode(&unknown_path, 0o600);
 
@@ -542,7 +542,7 @@ mod tests {
             .scan_blocking(
                 ScanRequest::try_new(
                     ScanSpace::Objects,
-                    Some("objects/v1/aa/value-1".to_string()),
+                    Some("objects/aa/value-1".to_string()),
                     None,
                     10,
                 )
@@ -552,10 +552,10 @@ mod tests {
         assert_eq!(prefixed.entries.len(), 1);
         assert_eq!(prefixed.entries[0].kind(), ScanEntryKind::Object);
 
-        let staging_value = "staging/v1/run/unpublished.tmp";
+        let staging_value = "staging/run/unpublished.tmp";
         let mut unpublished = fixture
             .store
-            .begin_write_blocking(write_spec("objects/v1/aa/unpublished.bin", staging_value))
+            .begin_write_blocking(write_spec("objects/aa/unpublished.bin", staging_value))
             .unwrap();
         unpublished.write_all(b"unpublished").unwrap();
         let staging_page = fixture
@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn scan_limit_bounds_unknown_heavy_directories_and_cursor_namespace() {
         let fixture = fixture();
-        let staging_root = fixture.root.join("staging/v1");
+        let staging_root = fixture.root.join("staging");
         for index in 0..200 {
             let path = staging_root.join(format!("unknown {index:03}"));
             fs::write(&path, b"unknown").unwrap();
@@ -685,12 +685,12 @@ mod tests {
         assert_eq!(error.kind(), ObjectStoreErrorKind::Corrupt);
 
         let file_fixture = fixture();
-        let final_path = file_fixture.root.join("objects/v1/symlink.bin");
+        let final_path = file_fixture.root.join("objects/symlink.bin");
         fs::write(temp.path().join("outside"), b"outside").unwrap();
         symlink(temp.path().join("outside"), &final_path).unwrap();
         let error = file_fixture
             .store
-            .open_reader_blocking(&object_key("objects/v1/symlink.bin"))
+            .open_reader_blocking(&object_key("objects/symlink.bin"))
             .unwrap_err();
         assert_eq!(error.kind(), ObjectStoreErrorKind::Corrupt);
     }

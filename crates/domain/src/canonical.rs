@@ -10,12 +10,9 @@ use serde::{
         SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,
     },
 };
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 pub const MAX_CANONICAL_JSON_DEPTH: usize = 32;
-pub const MAX_DIGEST_DOMAIN_BYTES: usize = 64;
-const CONTENT_DIGEST_PREFIX: &[u8] = b"CYDER-CONTENT-SHA256-V1\0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum CanonicalJsonError {
@@ -792,87 +789,6 @@ pub fn sort_unordered_by_stable_key<T, K: Ord>(
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ContentDigest([u8; 32]);
-
-impl ContentDigest {
-    pub fn compute(
-        domain: &str,
-        schema_version: u32,
-        canonical: &CanonicalJsonBytes,
-    ) -> Result<Self, ContentDigestError> {
-        validate_digest_domain(domain)?;
-        if schema_version == 0 {
-            return Err(ContentDigestError::InvalidSchemaVersion);
-        }
-        let domain_len =
-            u32::try_from(domain.len()).map_err(|_| ContentDigestError::InvalidDomain)?;
-        let payload_len = u64::try_from(canonical.len())
-            .map_err(|_| ContentDigestError::PayloadLengthOverflow)?;
-        let mut digest = Sha256::new();
-        digest.update(CONTENT_DIGEST_PREFIX);
-        digest.update(domain_len.to_be_bytes());
-        digest.update(domain.as_bytes());
-        digest.update(schema_version.to_be_bytes());
-        digest.update(payload_len.to_be_bytes());
-        digest.update(canonical.as_slice());
-        Ok(Self(digest.finalize().into()))
-    }
-
-    pub fn try_from_slice(value: &[u8]) -> Result<Self, ContentDigestError> {
-        let bytes: [u8; 32] = value
-            .try_into()
-            .map_err(|_| ContentDigestError::InvalidDigestLength)?;
-        Ok(Self(bytes))
-    }
-
-    pub const fn as_bytes(&self) -> &[u8; 32] {
-        &self.0
-    }
-
-    pub fn to_hex(self) -> String {
-        let mut output = String::with_capacity(64);
-        for byte in self.0 {
-            use fmt::Write;
-            write!(&mut output, "{byte:02x}").expect("writing to String cannot fail");
-        }
-        output
-    }
-}
-
-impl fmt::Debug for ContentDigest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("ContentDigest")
-            .field(&self.to_hex())
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-pub enum ContentDigestError {
-    #[error("content digest domain must be 1..=64 lowercase ASCII identifier bytes")]
-    InvalidDomain,
-    #[error("content digest schema version must be positive")]
-    InvalidSchemaVersion,
-    #[error("content digest input length does not fit u64")]
-    PayloadLengthOverflow,
-    #[error("content digest must contain exactly 32 bytes")]
-    InvalidDigestLength,
-}
-
-fn validate_digest_domain(domain: &str) -> Result<(), ContentDigestError> {
-    if domain.is_empty()
-        || domain.len() > MAX_DIGEST_DOMAIN_BYTES
-        || !domain.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
-        })
-    {
-        return Err(ContentDigestError::InvalidDomain);
-    }
-    Ok(())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundedJsonValue {
     node: CanonicalNode,
@@ -1146,45 +1062,6 @@ mod tests {
         assert_eq!(
             sort_unordered_by_stable_key(&mut duplicate, |value| value.0),
             Err(CanonicalJsonError::DuplicateStableKey)
-        );
-    }
-
-    #[test]
-    fn digest_is_fixed_width_domain_and_schema_separated() {
-        let canonical = CanonicalJsonCodec::try_new(128, 4)
-            .unwrap()
-            .canonicalize(br#"{"a":1}"#)
-            .unwrap();
-        let digest = ContentDigest::compute("cost_fact.detail", 1, &canonical).unwrap();
-        assert_eq!(digest.as_bytes().len(), 32);
-        assert_eq!(digest.to_hex().len(), 64);
-        assert_eq!(
-            digest.to_hex(),
-            "e30297571b0db7abb6536d330d5ce619d6dd915dc9d5039d41111c35cb3b702e"
-        );
-        assert_ne!(
-            digest,
-            ContentDigest::compute("analysis.measure", 1, &canonical).unwrap()
-        );
-        assert_ne!(
-            digest,
-            ContentDigest::compute("cost_fact.detail", 2, &canonical).unwrap()
-        );
-        assert_eq!(
-            ContentDigest::try_from_slice(digest.as_bytes()).unwrap(),
-            digest
-        );
-        assert_eq!(
-            ContentDigest::try_from_slice(&[0; 31]),
-            Err(ContentDigestError::InvalidDigestLength)
-        );
-        assert_eq!(
-            ContentDigest::compute("Cost Fact", 1, &canonical),
-            Err(ContentDigestError::InvalidDomain)
-        );
-        assert_eq!(
-            ContentDigest::compute("cost_fact.detail", 0, &canonical),
-            Err(ContentDigestError::InvalidSchemaVersion)
         );
     }
 }

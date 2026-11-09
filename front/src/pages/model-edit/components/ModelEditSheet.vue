@@ -84,7 +84,7 @@ async function onSaveAndClose(): Promise<void> {
           <Tabs v-model="activeTab">
             <TabsList class="w-full justify-start overflow-x-auto">
               <TabsTrigger value="basic">{{ t("common.basicInfo") }}</TabsTrigger>
-              <TabsTrigger value="billing">{{ t("rateCardV2.modelBillingTitle") }}</TabsTrigger>
+              <TabsTrigger value="billing">{{ t("rateCard.modelBillingTitle") }}</TabsTrigger>
               <TabsTrigger value="patch">{{ t("providerEditPage.tabs.patch") }}</TabsTrigger>
             </TabsList>
             <TabsContent value="basic" class="space-y-4 pt-4">

@@ -25,18 +25,14 @@ use crate::service::lifecycle::{
     AppLifecycle, InvalidShutdownPhaseTransition, LifecycleSnapshot, LifecycleStartupError,
     ShutdownCause, ShutdownPhase, TaskFailureCategory, TaskId, TaskState, TaskSupervisionSnapshot,
 };
-#[cfg(test)]
-use crate::service::lifecycle::{ProxyRequestGuard, ProxyRequestRegistrationError};
 use crate::service::metrics::MetricsService;
 use crate::service::metrics::process::{ProcessMetrics, PrometheusExporter};
 use crate::service::model_diagnostics::ModelDiagnosticsRuntime;
 use crate::service::provider_balance::ProviderBalanceService;
 use crate::service::request_evidence::{EvidenceFinalizer, EvidenceWriter};
-#[cfg(test)]
-use crate::service::runtime::ApiKeyGovernanceService;
 use crate::service::runtime::{
-    CreditRuntimeService, ProviderKeySelector, RuntimeStateBackendHealth,
-    RuntimeStateBackendOperatorStatus, RuntimeStateBackendStatus, UserGovernanceService,
+    ProviderKeySelector, RuntimeStateBackendHealth, RuntimeStateBackendOperatorStatus,
+    RuntimeStateBackendStatus, UserGovernanceService,
 };
 use crate::service::secret_encryption::SecretEncryptionService;
 use crate::service::self_account::SelfAccountService;
@@ -46,12 +42,6 @@ use crate::service::user_model_access::UserModelAccessService;
 use cyder_database::runtime::DatabaseRuntime;
 use cyder_domain::request_evidence::EvidenceWriterSnapshot;
 
-#[cfg(test)]
-use crate::config::RequestArtifactConfig;
-#[cfg(test)]
-use crate::service::artifact::ArtifactObjectBackend;
-#[cfg(test)]
-use crate::service::request_evidence::TestRequestRecordPersistedSinkHub;
 #[cfg(test)]
 use cyder_database::test_support::TestDatabase;
 
@@ -88,10 +78,7 @@ pub(super) struct ServiceContext {
 
 #[derive(Clone)]
 pub(super) struct RuntimeContext {
-    pub(super) credit_runtime: Arc<CreditRuntimeService>,
     pub(super) provider_key_selector: Arc<ProviderKeySelector>,
-    #[cfg(test)]
-    pub(super) api_key_governance: Arc<ApiKeyGovernanceService>,
     pub(super) user_governance: Arc<UserGovernanceService>,
     pub(super) backend_status: Arc<RuntimeStateBackendStatus>,
     pub(super) backend_health: Arc<RuntimeStateBackendHealth>,
@@ -110,9 +97,6 @@ pub(super) struct RequestSettings {
 #[cfg(test)]
 #[derive(Clone)]
 pub(super) struct TestContext {
-    pub(super) persisted_sink: Arc<TestRequestRecordPersistedSinkHub>,
-    pub(super) request_artifact_config: RequestArtifactConfig,
-    pub(super) artifact_backend: Arc<ArtifactObjectBackend>,
     pub(super) _database: Option<TestDatabase>,
     pub(super) _artifact_temp_dir: Arc<tempfile::TempDir>,
 }
@@ -128,7 +112,7 @@ pub struct AppState {
     settings: RequestSettings,
     lifecycle: Arc<AppLifecycle>,
     #[cfg(test)]
-    test: TestContext,
+    _test: TestContext,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,17 +169,6 @@ impl AppState {
             .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn new_for_test_with_runtime_backend(
-        test_database: TestDatabase,
-        runtime_backend: crate::service::runtime::RuntimeStateBackendBundle,
-    ) -> Self {
-        crate::service::bootstrap::TestAppStateBuilder::new(test_database)
-            .runtime_backend(runtime_backend)
-            .build()
-            .await
-    }
-
     pub(super) fn from_bootstrap(
         persistence: PersistenceContext,
         transform: TransformContext,
@@ -217,7 +190,7 @@ impl AppState {
             settings,
             lifecycle,
             #[cfg(test)]
-            test,
+            _test: test,
         }
     }
 
@@ -318,13 +291,6 @@ impl AppState {
         Arc::clone(&self.lifecycle)
     }
 
-    #[cfg(test)]
-    pub(crate) fn register_proxy_request(
-        &self,
-    ) -> Result<ProxyRequestGuard, ProxyRequestRegistrationError> {
-        self.lifecycle.register_proxy_request()
-    }
-
     #[allow(dead_code)]
     pub(crate) fn advance_shutdown_phase(
         &self,
@@ -361,10 +327,6 @@ impl AppState {
         &self.services.credit_replenishment
     }
 
-    pub(crate) fn credit_runtime(&self) -> &Arc<CreditRuntimeService> {
-        &self.runtime.credit_runtime
-    }
-
     pub(crate) fn admin(&self) -> &Arc<AdminServices> {
         &self.services.admin
     }
@@ -375,11 +337,6 @@ impl AppState {
 
     pub(crate) fn provider_key_selector(&self) -> &Arc<ProviderKeySelector> {
         &self.runtime.provider_key_selector
-    }
-
-    #[cfg(test)]
-    pub(crate) fn api_key_governance(&self) -> &Arc<ApiKeyGovernanceService> {
-        &self.runtime.api_key_governance
     }
 
     pub(crate) fn user_governance(&self) -> &Arc<UserGovernanceService> {
@@ -405,14 +362,6 @@ impl AppState {
 
     pub(crate) fn prometheus_exporter(&self) -> Option<&Arc<PrometheusExporter>> {
         self.prometheus_exporter.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_prometheus_exporter_for_test(
-        &mut self,
-        exporter: Arc<PrometheusExporter>,
-    ) {
-        self.prometheus_exporter = Some(exporter);
     }
 
     pub(crate) fn secret_encryption(&self) -> &Arc<SecretEncryptionService> {
@@ -449,11 +398,6 @@ impl AppState {
 
     pub(crate) fn manager_auth_browser_origin(&self) -> Option<&str> {
         self.settings.manager_auth_browser_origin.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn base_path(&self) -> &str {
-        "/ai"
     }
 
     pub(crate) const fn max_body_size(&self) -> usize {
@@ -493,81 +437,8 @@ impl AppState {
     }
 
     #[cfg(test)]
-    pub(crate) fn test_persisted_sink(&self) -> &Arc<TestRequestRecordPersistedSinkHub> {
-        &self.test.persisted_sink
-    }
-
-    #[cfg(test)]
-    pub(crate) fn request_artifact_config(&self) -> &RequestArtifactConfig {
-        &self.test.request_artifact_config
-    }
-
-    #[cfg(test)]
-    pub(crate) fn artifact_backend(&self) -> &Arc<ArtifactObjectBackend> {
-        &self.test.artifact_backend
-    }
-
-    #[cfg(test)]
     pub(crate) fn worker_count(&self) -> usize {
         self.lifecycle.worker_count()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_metrics_config_for_test(
-        mut self,
-        config: crate::config::MetricsConfig,
-    ) -> Self {
-        self.services.metrics = Arc::new(MetricsService::new_with_query_read(
-            Arc::clone(&self.persistence.database),
-            config,
-            crate::config::QueryReadConfig::default(),
-        ));
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_runtime_backend_operator_for_test(
-        mut self,
-        status: RuntimeStateBackendStatus,
-        health: RuntimeStateBackendHealth,
-    ) -> Self {
-        self.runtime.backend_status = Arc::new(status);
-        self.runtime.backend_health = Arc::new(health);
-        self.lifecycle = Arc::new(AppLifecycle::new(
-            Default::default(),
-            crate::config::ShutdownConfig::default(),
-        ));
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn admin_mut_for_test(&mut self) -> &mut Arc<AdminServices> {
-        &mut self.services.admin
-    }
-
-    #[cfg(test)]
-    pub(crate) fn secret_encryption_mut_for_test(&mut self) -> &mut Arc<SecretEncryptionService> {
-        &mut self.services.secret_encryption
-    }
-
-    #[cfg(test)]
-    pub(crate) fn infra_mut_for_test(&mut self) -> &mut Arc<AppInfra> {
-        &mut self.services.infra
-    }
-
-    #[cfg(test)]
-    pub(crate) fn evidence_writer_mut_for_test(&mut self) -> &mut Arc<EvidenceWriter> {
-        &mut self.persistence.evidence_writer
-    }
-
-    #[cfg(test)]
-    pub(crate) fn evidence_finalizer_mut_for_test(&mut self) -> &mut Arc<EvidenceFinalizer> {
-        &mut self.persistence.evidence_finalizer
-    }
-
-    #[cfg(test)]
-    pub(crate) fn api_key_governance_mut_for_test(&mut self) -> &mut Arc<ApiKeyGovernanceService> {
-        &mut self.runtime.api_key_governance
     }
 
     pub async fn flush_request_records(&self) {
@@ -633,8 +504,18 @@ impl AppState {
     }
 
     #[cfg(test)]
-    pub(crate) async fn tick_manager_session_cleanup(&self) -> Option<usize> {
-        self.lifecycle.tick_manager_session_cleanup(self).await
+    pub(crate) fn admin_mut_for_test(&mut self) -> &mut Arc<AdminServices> {
+        &mut self.services.admin
+    }
+
+    #[cfg(test)]
+    pub(crate) fn secret_encryption_mut_for_test(&mut self) -> &mut Arc<SecretEncryptionService> {
+        &mut self.services.secret_encryption
+    }
+
+    #[cfg(test)]
+    pub(crate) fn infra_mut_for_test(&mut self) -> &mut Arc<AppInfra> {
+        &mut self.services.infra
     }
 }
 
@@ -742,27 +623,6 @@ pub async fn create_app_state(
 #[cfg(test)]
 pub(crate) async fn create_test_app_state(test_database: TestDatabase) -> Arc<AppState> {
     create_configured_app_state(AppState::new_for_test(test_database).await).await
-}
-
-/// Frozen pre-User Manager authentication runs against its own Source data;
-/// all other application services still use the complete Current schema.
-#[cfg(test)]
-pub(crate) async fn create_test_app_state_for_historical_manager_auth(
-    source: TestDatabase,
-) -> Arc<AppState> {
-    let current = TestDatabase::new_sqlite_default("historical-auth-current-services.sqlite").await;
-    let mut state = AppState::new_for_test(current).await;
-    let auth = Arc::new(
-        crate::service::admin::auth::ManagerAuthService::new(
-            source.runtime(),
-            Arc::clone(state.secret_encryption()),
-        )
-        .await,
-    );
-    Arc::get_mut(state.admin_mut_for_test())
-        .unwrap()
-        .replace_historical_auth_for_test(source, auth);
-    create_configured_app_state(state).await
 }
 
 #[cfg(test)]

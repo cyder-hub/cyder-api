@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use strum_macros::EnumString;
 
-use crate::request_evidence::{TransformOutcomeKind, TransformSegmentV3};
+use crate::request_evidence::{TransformOutcomeKind, TransformSegment};
 
 /// Request- or segment-level outcome exposed by Transform diagnostic read models.
 ///
@@ -212,7 +212,7 @@ pub struct ObservedTransformSegment {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransformSegmentClassificationInput {
-    pub segment: TransformSegmentV3,
+    pub segment: TransformSegment,
     /// Whether execution reached this logical segment.
     pub reached: bool,
     /// Whether the selected downstream/upstream wire pair requires Transform.
@@ -225,7 +225,7 @@ pub struct TransformSegmentClassificationInput {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransformSegmentClassification {
-    pub segment: TransformSegmentV3,
+    pub segment: TransformSegment,
     pub status: TransformSegmentStatus,
     /// `None` is reserved for a segment that was not reached.
     pub outcome: Option<TransformDiagnosticOutcome>,
@@ -317,7 +317,7 @@ pub fn classify_transform_request(
 pub mod test_support {
     use crate::{
         enums::{ActualResponseMode, DownstreamProtocol, ExecutionStage, UpstreamProtocol},
-        request_evidence::{TransformOutcomeKind, TransformSegmentV3},
+        request_evidence::{TransformOutcomeKind, TransformSegment},
     };
 
     use super::{TransformDiagnosticOutcome, TransformSegmentStatus};
@@ -361,7 +361,7 @@ pub mod test_support {
         pub non_stream_response: TransformParityEvidence,
         pub stream_response: TransformParityEvidence,
         pub expected_request_status: TransformSegmentStatus,
-        pub expected_response_segment: Option<TransformSegmentV3>,
+        pub expected_response_segment: Option<TransformSegment>,
         pub expected_response_status: TransformSegmentStatus,
         pub expected_request_outcome: Option<TransformDiagnosticOutcome>,
     }
@@ -393,7 +393,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::NONE,
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::NotRequired,
-            expected_response_segment: Some(TransformSegmentV3::NonStreamResponse),
+            expected_response_segment: Some(TransformSegment::NonStreamResponse),
             expected_response_status: TransformSegmentStatus::NotRequired,
             expected_request_outcome: Some(TransformDiagnosticOutcome::NotRequired),
         },
@@ -408,7 +408,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::NONE,
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::NotRequired,
-            expected_response_segment: Some(TransformSegmentV3::StreamResponse),
+            expected_response_segment: Some(TransformSegment::StreamResponse),
             expected_response_status: TransformSegmentStatus::NotRequired,
             expected_request_outcome: Some(TransformDiagnosticOutcome::NotRequired),
         },
@@ -423,7 +423,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::summary(TransformOutcomeKind::Lossless),
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::NonStreamResponse),
+            expected_response_segment: Some(TransformSegment::NonStreamResponse),
             expected_response_status: TransformSegmentStatus::Observed,
             expected_request_outcome: Some(TransformDiagnosticOutcome::Lossless),
         },
@@ -440,7 +440,7 @@ pub mod test_support {
                 TransformOutcomeKind::ControlledLossMinor,
             ),
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::StreamResponse),
+            expected_response_segment: Some(TransformSegment::StreamResponse),
             expected_response_status: TransformSegmentStatus::Observed,
             expected_request_outcome: Some(TransformDiagnosticOutcome::ControlledLossMinor),
         },
@@ -455,7 +455,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::NONE,
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::EvidenceIncomplete,
-            expected_response_segment: Some(TransformSegmentV3::NonStreamResponse),
+            expected_response_segment: Some(TransformSegment::NonStreamResponse),
             expected_response_status: TransformSegmentStatus::EvidenceIncomplete,
             expected_request_outcome: Some(TransformDiagnosticOutcome::EvidenceIncomplete),
         },
@@ -500,7 +500,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::summary(TransformOutcomeKind::Lossless),
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::NonStreamResponse),
+            expected_response_segment: Some(TransformSegment::NonStreamResponse),
             expected_response_status: TransformSegmentStatus::EvidenceIncomplete,
             expected_request_outcome: Some(TransformDiagnosticOutcome::EvidenceIncomplete),
         },
@@ -515,7 +515,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::NONE,
             stream_response: TransformParityEvidence::issue(TransformOutcomeKind::FatalError),
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::StreamResponse),
+            expected_response_segment: Some(TransformSegment::StreamResponse),
             expected_response_status: TransformSegmentStatus::Observed,
             expected_request_outcome: Some(TransformDiagnosticOutcome::FatalError),
         },
@@ -530,7 +530,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::NONE,
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::NonStreamResponse),
+            expected_response_segment: Some(TransformSegment::NonStreamResponse),
             expected_response_status: TransformSegmentStatus::NotReached,
             expected_request_outcome: Some(TransformDiagnosticOutcome::Lossless),
         },
@@ -547,7 +547,7 @@ pub mod test_support {
                 TransformOutcomeKind::ObservationDegraded,
             ),
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::StreamResponse),
+            expected_response_segment: Some(TransformSegment::StreamResponse),
             expected_response_status: TransformSegmentStatus::Observed,
             expected_request_outcome: Some(TransformDiagnosticOutcome::ObservationDegraded),
         },
@@ -562,7 +562,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::NONE,
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::NonStreamResponse),
+            expected_response_segment: Some(TransformSegment::NonStreamResponse),
             expected_response_status: TransformSegmentStatus::EvidenceIncomplete,
             expected_request_outcome: Some(TransformDiagnosticOutcome::ControlledLossMajor),
         },
@@ -577,7 +577,7 @@ pub mod test_support {
             non_stream_response: TransformParityEvidence::NONE,
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::StreamResponse),
+            expected_response_segment: Some(TransformSegment::StreamResponse),
             expected_response_status: TransformSegmentStatus::EvidenceIncomplete,
             expected_request_outcome: Some(TransformDiagnosticOutcome::EvidenceIncomplete),
         },
@@ -594,7 +594,7 @@ pub mod test_support {
             ),
             stream_response: TransformParityEvidence::NONE,
             expected_request_status: TransformSegmentStatus::Observed,
-            expected_response_segment: Some(TransformSegmentV3::NonStreamResponse),
+            expected_response_segment: Some(TransformSegment::NonStreamResponse),
             expected_response_status: TransformSegmentStatus::Observed,
             expected_request_outcome: Some(TransformDiagnosticOutcome::Passthrough),
         },
@@ -608,7 +608,7 @@ mod tests {
     use super::*;
 
     const fn no_evidence(
-        segment: TransformSegmentV3,
+        segment: TransformSegment,
         reached: bool,
         transform_required: bool,
     ) -> TransformSegmentClassificationInput {
@@ -622,7 +622,7 @@ mod tests {
     }
 
     fn observed(
-        segment: TransformSegmentV3,
+        segment: TransformSegment,
         highest_outcome: TransformOutcomeKind,
         has_issue: bool,
     ) -> TransformSegmentClassificationInput {
@@ -655,7 +655,7 @@ mod tests {
                 .all(|outcome| !outcome.is_attention())
         );
         assert_eq!(TransformSegmentStatus::ALL.len(), 4);
-        assert_eq!(TransformSegmentV3::ALL.len(), 3);
+        assert_eq!(TransformSegment::ALL.len(), 3);
         assert_eq!(TransformIssueOutcome::ALL.len(), 5);
 
         for outcome in TransformDiagnosticOutcome::ALL {
@@ -721,7 +721,7 @@ mod tests {
 
     #[test]
     fn transform_diagnostics_segment_truth_table_distinguishes_sparse_and_missing_evidence() {
-        for segment in TransformSegmentV3::ALL {
+        for segment in TransformSegment::ALL {
             assert_eq!(
                 classify_transform_segment(no_evidence(segment, false, true)),
                 TransformSegmentClassification {
@@ -766,7 +766,7 @@ mod tests {
     #[test]
     fn transform_terminal_requires_issue_evidence_even_when_a_summary_exists() {
         let mut summary_only = observed(
-            TransformSegmentV3::Request,
+            TransformSegment::Request,
             TransformOutcomeKind::Lossless,
             false,
         );
@@ -774,14 +774,14 @@ mod tests {
         assert_eq!(
             classify_transform_segment(summary_only),
             TransformSegmentClassification {
-                segment: TransformSegmentV3::Request,
+                segment: TransformSegment::Request,
                 status: TransformSegmentStatus::EvidenceIncomplete,
                 outcome: Some(TransformDiagnosticOutcome::EvidenceIncomplete),
             }
         );
 
         let mut with_issue = observed(
-            TransformSegmentV3::Request,
+            TransformSegment::Request,
             TransformOutcomeKind::ExplicitReject,
             true,
         );
@@ -795,17 +795,17 @@ mod tests {
     #[test]
     fn transform_request_classifier_uses_frozen_priority_and_ignores_not_reached_segments() {
         let request = classify_transform_segment(observed(
-            TransformSegmentV3::Request,
+            TransformSegment::Request,
             TransformOutcomeKind::ControlledLossMinor,
             true,
         ));
         let response = classify_transform_segment(observed(
-            TransformSegmentV3::NonStreamResponse,
+            TransformSegment::NonStreamResponse,
             TransformOutcomeKind::ObservationDegraded,
             true,
         ));
         let missing =
-            classify_transform_segment(no_evidence(TransformSegmentV3::StreamResponse, true, true));
+            classify_transform_segment(no_evidence(TransformSegment::StreamResponse, true, true));
         assert_eq!(
             classify_transform_request(TransformRequestClassificationInput {
                 segments: [request, response, missing],
@@ -817,7 +817,7 @@ mod tests {
         );
 
         let all_not_reached = TransformRequestClassificationInput {
-            segments: TransformSegmentV3::ALL
+            segments: TransformSegment::ALL
                 .map(|segment| classify_transform_segment(no_evidence(segment, false, true))),
         };
         assert_eq!(
@@ -862,25 +862,25 @@ mod tests {
             );
         }
 
-        for segment in TransformSegmentV3::ALL {
+        for segment in TransformSegment::ALL {
             let json = format!("\"{}\"", segment.as_str());
             assert_eq!(
                 serde_json::to_string(&segment).expect("segment should serialize"),
                 json
             );
             assert_eq!(
-                serde_json::from_str::<TransformSegmentV3>(&json)
+                serde_json::from_str::<TransformSegment>(&json)
                     .expect("canonical segment should parse"),
                 segment
             );
             assert_eq!(
-                TransformSegmentV3::from_str(segment.as_str())
+                TransformSegment::from_str(segment.as_str())
                     .expect("canonical segment string should parse"),
                 segment
             );
         }
 
         assert!(serde_json::from_str::<TransformOutcomeKind>("\"lossless\"").is_err());
-        assert!(serde_json::from_str::<TransformSegmentV3>("\"request\"").is_err());
+        assert!(serde_json::from_str::<TransformSegment>("\"request\"").is_err());
     }
 }

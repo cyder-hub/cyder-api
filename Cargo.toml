@@ -20,7 +20,6 @@ cyder-transform = { path = "crates/transform" }
 mime = "0.3.17"
 prometheus-client = "=0.25.0"
 rand = "0.9.3"
-rhai = { version = "=1.26.1", default-features = false, features = ["decimal", "no_float", "std", "sync"] }
 rust_decimal = { version = "=1.43.0", default-features = false, features = ["maths", "std"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["raw_value"] }

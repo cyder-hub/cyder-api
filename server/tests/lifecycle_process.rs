@@ -26,13 +26,13 @@ use cyder_domain::{
 };
 
 const BINARY: &str = env!("CARGO_BIN_EXE_cyder-api");
-const TEST_JWT_SECRET: &str = "R93_PROCESS_JWT_SECRET_0123456789_ABCDEFGHIJ";
+const TEST_JWT_SECRET: &str = "PROCESS_JWT_SECRET_0123456789_ABCDEFGHIJ";
 const TEST_ENCRYPTION_KEY: &str =
     "1123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-const TEST_REQUEST_BODY_CANARY: &str = "R93_REQUEST_BODY_MUST_NOT_BE_LOGGED";
-const TEST_URL_CANARY: &str = "R93_URL_MUST_NOT_BE_LOGGED";
-const TEST_OBJECT_KEY_CANARY: &str = "R93_OBJECT_KEY_MUST_NOT_BE_LOGGED";
-const FIXTURE_PASSWORD_VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
+const TEST_REQUEST_BODY_CANARY: &str = "REQUEST_BODY_MUST_NOT_BE_LOGGED";
+const TEST_URL_CANARY: &str = "URL_MUST_NOT_BE_LOGGED";
+const TEST_OBJECT_KEY_CANARY: &str = "OBJECT_KEY_MUST_NOT_BE_LOGGED";
+const FIXTURE_PASSWORD_VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ";
 const STARTUP_WATCHDOG: Duration = Duration::from_secs(30);
 const EXIT_WATCHDOG: Duration = Duration::from_secs(30);
 
@@ -181,10 +181,10 @@ fn sigint_after_structured_startup_stops_accept_and_exits_zero() {
 }
 
 #[test]
-fn current32_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
+fn native_serve_probes_eight_tasks_and_shutdown_need_no_retired_sql() {
     let root = tempfile::tempdir().unwrap();
     let port = reserve_port();
-    let paths = prepare_process_paths(root.path(), "current32-probes");
+    let paths = prepare_process_paths(root.path(), "native-probes");
     write_process_config(
         &paths.config,
         process_config(port, &paths.database, &paths.artifact_root, 0, 1, 30),
@@ -211,7 +211,7 @@ fn current32_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
             .unwrap();
         assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
     }
-    assert_ten_live_tasks(port);
+    assert_eight_live_tasks(port);
     let started = Instant::now();
     process.signal(15);
     let (status, _, output) = process.finish(started, EXIT_WATCHDOG);
@@ -237,7 +237,7 @@ fn current32_serve_probes_ten_tasks_and_shutdown_need_no_retired_sql() {
     )
     .get_result::<Row>(&mut c)
     .unwrap();
-    assert_eq!(marker.value, "[32,\"20261102120000\"]");
+    assert_eq!(marker.value, "[1,\"20261106000000\"]");
     let tables=diesel::sql_query("SELECT CAST(count(*) AS TEXT) AS value FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'__diesel_schema_migrations'").get_result::<Row>(&mut c).unwrap();
     assert_eq!(tables.value, "43");
 }
@@ -334,7 +334,7 @@ fn assert_idle_signal_shutdown(signal: i32, signal_name: &str) {
     let mut process = ProcessFixture::spawn(root.path(), &paths.data, &paths.config);
     process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
 
-    assert_ten_live_tasks(port);
+    assert_eight_live_tasks(port);
     let started_at = Instant::now();
     process.signal(signal);
     process.wait_for_log("event=shutdown.started", Duration::from_secs(5));
@@ -360,7 +360,7 @@ fn assert_idle_signal_shutdown(signal: i32, signal_name: &str) {
     assert_no_secret_canary(&output, &[]);
 }
 
-fn assert_ten_live_tasks(port: u16) {
+fn assert_eight_live_tasks(port: u16) {
     let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -373,8 +373,33 @@ fn assert_ten_live_tasks(port: u16) {
         .lines()
         .filter(|line| line.starts_with("cyder_api_supervised_task_state{"))
         .collect();
-    assert_eq!(states.len(), 10);
-    for task in ["ops_event_evaluation", "ops_notification_delivery"] {
+    assert_eq!(states.len(), 8);
+    for task in [
+        "request_evidence_persistence",
+        "request_artifact_writer",
+        "request_artifact_reconciler",
+        "catalog_memory_cache_cleanup",
+        "fx_rate_refresh",
+        "credit_replenishment",
+        "manager_session_cleanup",
+        "performance_log_writer",
+    ] {
+        assert_eq!(
+            states
+                .iter()
+                .filter(|line| line.contains(&format!("task_id=\"{task}\"")))
+                .count(),
+            1,
+            "{task}"
+        );
+    }
+
+    for task in [
+        "ops_event_evaluation",
+        "ops_notification_delivery",
+        "request_evidence_post_commit",
+        "credit_runtime_reconciliation",
+    ] {
         assert!(!text.contains(&format!("task_id=\"{task}\"")));
     }
 }

@@ -5,7 +5,7 @@ use cyder_domain::user::ExpectedUserRevisions;
 fn current_user_wallets(database: &TestDatabase) -> Vec<String> {
     rows(
         database,
-        "SELECT u.username || ':' || a.currency_code || ':' || CAST(a.available_amount_picos AS TEXT) || ':' || CAST(a.consumed_amount_picos AS TEXT) || ':' || CAST(a.unknown_exposure_count AS TEXT) || ':' || CAST(a.revision AS TEXT) AS value FROM users u JOIN credit_account a ON a.user_id=u.id ORDER BY u.username",
+        "SELECT u.username || ':' || a.currency_code || ':' || CAST(a.available_amount_picos AS TEXT) || ':' || CAST(a.consumed_amount_picos AS TEXT) || ':' || CAST(a.revision AS TEXT) AS value FROM users u JOIN credit_account a ON a.user_id=u.id ORDER BY u.username",
     )
 }
 
@@ -16,11 +16,11 @@ struct Actor {
 }
 
 async fn setup(database: &TestDatabase) -> (AuthService, Arc<AtomicI64>) {
-    candidate_with_case(
+    seed_options(
         database,
-        fixture::Case {
-            totp: fixture::TotpCase::Disabled,
-            ..fixture::Case::retained()
+        fixture::Seed {
+            totp: fixture::TotpSeed::Disabled,
+            ..fixture::Seed::default()
         },
     )
     .await;
@@ -35,7 +35,7 @@ async fn actor(
     now: i64,
 ) -> Actor {
     let password = if role == UserRole::Admin {
-        "r103 synthetic manager password".to_owned()
+        "synthetic manager password".to_owned()
     } else {
         let issued = service
             .create_user(CreateLoginUser {
@@ -86,7 +86,7 @@ async fn actor(
 }
 fn code(secret: &str, clock: &AtomicI64) -> zeroize::Zeroizing<String> {
     let now = clock.fetch_add(30, Ordering::SeqCst) + 30;
-    cyder_domain::auth::generate_manager_totp_code(secret, now).unwrap()
+    cyder_domain::auth::generate_totp_code(secret, now).unwrap()
 }
 async fn proof(
     service: &AuthService,
@@ -162,9 +162,9 @@ async fn lifecycle(database: &TestDatabase) {
     // lifecycle. Approval, session, epoch, recovery-code and TOTP safeguards
     // still decide each business result.
     database.execute_batch(if database.database_url().starts_with("postgres") {
-        "CREATE FUNCTION phase3_self_security_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic record failure'; END $$; CREATE TRIGGER phase3_self_security_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION phase3_self_security_log_fault();"
+        "CREATE FUNCTION self_security_log_fault() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic record failure'; END $$; CREATE TRIGGER self_security_log_fault BEFORE INSERT ON operation_audit FOR EACH ROW EXECUTE FUNCTION self_security_log_fault();"
     } else {
-        "CREATE TRIGGER phase3_self_security_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic record failure'); END;"
+        "CREATE TRIGGER self_security_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic record failure'); END;"
     }).await.unwrap();
     for role in [UserRole::Admin, UserRole::Manager, UserRole::User] {
         let mut actor = actor(
@@ -270,8 +270,8 @@ async fn lifecycle(database: &TestDatabase) {
                 .await
                 .unwrap()
                 .unwrap()
-                .binding_version,
-            "USER_V1"
+                .user_id,
+            id
         );
         assert!(matches!(
             service
@@ -484,7 +484,7 @@ async fn lifecycle(database: &TestDatabase) {
 
 #[tokio::test]
 async fn sqlite_three_roles_self_totp_full_lifecycle_and_scope_matrix() {
-    let database = TestDatabase::new_sqlite_source16_default("three-role-totp.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("three-role-totp.sqlite").await;
     lifecycle(&database).await;
     database.runtime().close_and_drain().await;
 }
@@ -793,10 +793,9 @@ async fn recovery_races(database: &TestDatabase) {
         // Exercise the atomic consumption race independently with an unused
         // code already verified from this User's controlled enrollment.
         let credential = UserAuthRepository::load(database, id).await.unwrap();
-        let (code_id, _) = cyder_domain::auth::normalize_manager_totp_recovery_code(
-            enrolled.recovery_codes[1].expose(),
-        )
-        .unwrap();
+        let (code_id, _) =
+            cyder_domain::auth::normalize_totp_recovery_code(enrolled.recovery_codes[1].expose())
+                .unwrap();
         let row = UserTotpRepository::recovery_codes(database, id)
             .await
             .unwrap()
@@ -881,22 +880,15 @@ macro_rules! case {
         #[tokio::test]
         async fn $sqlite() {
             let database =
-                TestDatabase::new_sqlite_source16_default(concat!(stringify!($sqlite), ".sqlite"))
-                    .await;
+                TestDatabase::new_sqlite_default(concat!(stringify!($sqlite), ".sqlite")).await;
             $body(&database).await;
             database.runtime().close_and_drain().await;
         }
         #[tokio::test]
-        #[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+        #[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
         async fn $pg() {
-            let url =
-                fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
-            TestDatabase::reset_dedicated_postgres17_schema(
-                &url,
-                "cyder_user_login_test",
-                "postgres",
-            );
-            let database = TestDatabase::new_postgres_source16(&url).await;
+            let _resource = OwnedPostgres::new();
+            let database = TestDatabase::new_postgres(_resource.url()).await;
             $body(&database).await;
             database.runtime().close_and_drain().await;
         }
@@ -913,11 +905,93 @@ case!(
     recovery_races
 );
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_three_roles_self_totp_full_lifecycle_and_scope_matrix() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url("cyder_user_login_test");
-    TestDatabase::reset_dedicated_postgres17_schema(&url, "cyder_user_login_test", "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     lifecycle(&database).await;
     database.runtime().close_and_drain().await;
 }
+
+async fn startup_rotation_authenticates_all_roles(database: &TestDatabase) {
+    let (auth, clock) = setup(database).await;
+    let mut actors = Vec::new();
+    for role in [UserRole::Admin, UserRole::Manager, UserRole::User] {
+        let mut actor = actor(
+            database,
+            &auth,
+            role,
+            &format!("rotation_{}", role.as_str()),
+            clock.load(Ordering::SeqCst),
+        )
+        .await;
+        let approval = proof(&auth, &actor, UserReauthScope::TotpManage, None, &clock).await;
+        let draft = auth
+            .begin_user_totp_setup(SOURCE, &actor.tokens.access_token, &approval)
+            .await
+            .unwrap();
+        let secret = draft.manual_secret.expose().to_owned();
+        let completed = auth
+            .confirm_user_totp_setup(SOURCE, draft.challenge, &code(&secret, &clock))
+            .await
+            .unwrap();
+        actor.tokens = completed.tokens;
+        actors.push((actor, secret, role));
+    }
+    let before = snapshot(database);
+    let cfg:crate::config::SecretEncryptionConfig=serde_yaml::from_str(&format!("encryption_key: '101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f'\nprevious_encryption_key: '{ENCRYPTION_KEY}'\n")).unwrap();
+    let summary = crate::service::secret_encryption::prepare_secrets_before_startup(
+        &cfg,
+        &mut database.startup_connection(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary.user_totp.state,
+        crate::service::secret_encryption::UserTotpPreparationState::Rotated
+    );
+    assert!(!cfg.has_previous_encryption_key());
+    let after = snapshot(database);
+    for (table, old) in before {
+        if table != "user_totp" {
+            assert_eq!(after[&table], old, "{table}");
+        }
+    }
+    let login_clock = Arc::clone(&clock);
+    let current = AuthService::with_clock(
+        database.runtime(),
+        AccountCurrency::Usd,
+        Arc::new(|_| Box::pin(async { Ok(()) })),
+        JWT_ROOT,
+        Arc::new(SecretEncryptionService::from_config(&cfg)),
+        Arc::new(move || login_clock.load(Ordering::SeqCst)),
+    );
+    for (actor, secret, role) in actors {
+        let old_context = current
+            .validate_access(&actor.tokens.access_token)
+            .await
+            .unwrap();
+        let tokens = login_bound(&current, &actor, &secret, &clock).await;
+        let context = current.validate_access(&tokens.access_token).await.unwrap();
+        assert_eq!(context.user_id, old_context.user_id);
+        assert_eq!(context.role, role);
+        assert_eq!(context.credential_epoch, old_context.credential_epoch);
+        let PasswordLoginResult::SecondFactorRequired(challenge) = auth
+            .login_user_password(SOURCE, &actor.username, &actor.password)
+            .await
+            .unwrap()
+        else {
+            panic!("TOTP required")
+        };
+        assert_eq!(
+            auth.verify_user_totp_challenge(SOURCE, challenge.challenge, &code(&secret, &clock))
+                .await
+                .err(),
+            Some(UserSessionError::Unavailable)
+        );
+    }
+}
+case!(
+    sqlite_rotation_authenticates_all_roles,
+    postgres_rotation_authenticates_all_roles,
+    startup_rotation_authenticates_all_roles
+);

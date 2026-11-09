@@ -10,8 +10,8 @@ use tokio::sync::Semaphore;
 use super::stream::ArtifactStreamOperationKind;
 use super::{
     super::{
-        ArtifactCaptureOutcomeV4, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
-        ArtifactObjectCapacity, ArtifactPartialReasonV4, ArtifactRuntimeErrorClass,
+        ArtifactCaptureOutcome, ArtifactFailureCode, ArtifactInitialManifest,
+        ArtifactObjectCapacity, ArtifactPartialReason, ArtifactRuntimeErrorClass,
         ArtifactRuntimeLifecycle, ArtifactRuntimeSnapshot, ArtifactS3MemoryAccount,
     },
     admission::{ArtifactDiskReservation, ArtifactPlaintextReservation},
@@ -47,10 +47,10 @@ struct ArtifactWriterRuntimeState {
     queued_stream_batches_high_water: usize,
     buffered_stream_batch_bytes: usize,
     buffered_stream_batch_bytes_high_water: usize,
-    owned_artifacts: HashMap<(RequestRecordId, super::super::ArtifactKindV4), usize>,
+    owned_artifacts: HashMap<(RequestRecordId, super::super::ArtifactKind), usize>,
     success_total: u64,
     failure_total: u64,
-    failures_by_reason: BTreeMap<ArtifactFailureCodeV4, u64>,
+    failures_by_reason: BTreeMap<ArtifactFailureCode, u64>,
     backend_errors_by_class: BTreeMap<ArtifactRuntimeErrorClass, u64>,
     last_backend_error_class: Option<ArtifactRuntimeErrorClass>,
     disk_reserved_bytes: u64,
@@ -60,7 +60,7 @@ struct ArtifactWriterRuntimeState {
     stream_complete_total: u64,
     stream_partial_total: u64,
     stream_failed_total: u64,
-    stream_partial_by_reason: BTreeMap<ArtifactPartialReasonV4, u64>,
+    stream_partial_by_reason: BTreeMap<ArtifactPartialReason, u64>,
     disk_free_threshold_bytes: u64,
     filesystem_capacity: Option<ArtifactObjectCapacity>,
     last_success_at: Option<i64>,
@@ -220,23 +220,23 @@ impl ArtifactWriterShared {
     pub(super) fn try_reserve_plaintext(
         self: &Arc<Self>,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCode> {
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
         if !state.accepting {
-            return Err(ArtifactFailureCodeV4::WriterUnavailable);
+            return Err(ArtifactFailureCode::WriterUnavailable);
         }
         let buffered = state
             .buffered_plaintext_bytes
             .checked_add(plaintext_bytes)
-            .ok_or(ArtifactFailureCodeV4::ByteCapacityExhausted)?;
+            .ok_or(ArtifactFailureCode::ByteCapacityExhausted)?;
         if buffered
             .checked_add(state.buffered_s3_compressed_bytes)
             .is_none_or(|combined| combined > self.max_buffered_plaintext_bytes)
         {
-            return Err(ArtifactFailureCodeV4::ByteCapacityExhausted);
+            return Err(ArtifactFailureCode::ByteCapacityExhausted);
         }
         state.buffered_plaintext_bytes = buffered;
         state.buffered_plaintext_high_water = state.buffered_plaintext_high_water.max(buffered);
@@ -249,14 +249,14 @@ impl ArtifactWriterShared {
     pub(super) fn try_reserve_disk(
         self: &Arc<Self>,
         disk_bytes: u64,
-    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV4> {
+    ) -> Result<ArtifactDiskReservation, ArtifactFailureCode> {
         self.try_reserve_disk_inner(disk_bytes, false)
     }
 
     pub(super) fn try_reserve_stream_disk(
         self: &Arc<Self>,
         disk_bytes: u64,
-    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV4> {
+    ) -> Result<ArtifactDiskReservation, ArtifactFailureCode> {
         self.try_reserve_disk_inner(disk_bytes, true)
     }
 
@@ -264,13 +264,13 @@ impl ArtifactWriterShared {
         self: &Arc<Self>,
         disk_bytes: u64,
         stream: bool,
-    ) -> Result<ArtifactDiskReservation, ArtifactFailureCodeV4> {
+    ) -> Result<ArtifactDiskReservation, ArtifactFailureCode> {
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
         if !state.accepting {
-            return Err(ArtifactFailureCodeV4::WriterUnavailable);
+            return Err(ArtifactFailureCode::WriterUnavailable);
         }
         let Some(capacity) = state.filesystem_capacity else {
             return Ok(ArtifactDiskReservation {
@@ -283,13 +283,13 @@ impl ArtifactWriterShared {
         let reserved = state
             .disk_reserved_bytes
             .checked_add(disk_bytes)
-            .ok_or(ArtifactFailureCodeV4::DiskReserveExhausted)?;
+            .ok_or(ArtifactFailureCode::DiskReserveExhausted)?;
         if capacity
             .free_bytes
             .checked_sub(reserved)
             .is_none_or(|remaining| remaining < state.disk_free_threshold_bytes)
         {
-            return Err(ArtifactFailureCodeV4::DiskReserveExhausted);
+            return Err(ArtifactFailureCode::DiskReserveExhausted);
         }
         state.disk_reserved_bytes = reserved;
         state.disk_reserved_high_water = state.disk_reserved_high_water.max(reserved);
@@ -297,7 +297,7 @@ impl ArtifactWriterShared {
             state.stream_disk_reserved_bytes = state
                 .stream_disk_reserved_bytes
                 .checked_add(disk_bytes)
-                .ok_or(ArtifactFailureCodeV4::DiskReserveExhausted)?;
+                .ok_or(ArtifactFailureCode::DiskReserveExhausted)?;
             state.stream_disk_reserved_high_water = state
                 .stream_disk_reserved_high_water
                 .max(state.stream_disk_reserved_bytes);
@@ -315,30 +315,30 @@ impl ArtifactWriterShared {
         current_bytes: u64,
         target_bytes: u64,
         stream: bool,
-    ) -> Result<(), ArtifactFailureCodeV4> {
+    ) -> Result<(), ArtifactFailureCode> {
         let growth = target_bytes
             .checked_sub(current_bytes)
-            .ok_or(ArtifactFailureCodeV4::DiskReserveExhausted)?;
+            .ok_or(ArtifactFailureCode::DiskReserveExhausted)?;
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
         if !state.accepting {
-            return Err(ArtifactFailureCodeV4::WriterUnavailable);
+            return Err(ArtifactFailureCode::WriterUnavailable);
         }
         let reserved = state
             .disk_reserved_bytes
             .checked_add(growth)
-            .ok_or(ArtifactFailureCodeV4::DiskReserveExhausted)?;
+            .ok_or(ArtifactFailureCode::DiskReserveExhausted)?;
         let capacity = state
             .filesystem_capacity
-            .ok_or(ArtifactFailureCodeV4::WriterUnavailable)?;
+            .ok_or(ArtifactFailureCode::WriterUnavailable)?;
         if capacity
             .free_bytes
             .checked_sub(reserved)
             .is_none_or(|remaining| remaining < state.disk_free_threshold_bytes)
         {
-            return Err(ArtifactFailureCodeV4::DiskReserveExhausted);
+            return Err(ArtifactFailureCode::DiskReserveExhausted);
         }
         state.disk_reserved_bytes = reserved;
         state.disk_reserved_high_water = state.disk_reserved_high_water.max(reserved);
@@ -346,7 +346,7 @@ impl ArtifactWriterShared {
             state.stream_disk_reserved_bytes = state
                 .stream_disk_reserved_bytes
                 .checked_add(growth)
-                .ok_or(ArtifactFailureCodeV4::DiskReserveExhausted)?;
+                .ok_or(ArtifactFailureCode::DiskReserveExhausted)?;
             state.stream_disk_reserved_high_water = state
                 .stream_disk_reserved_high_water
                 .max(state.stream_disk_reserved_bytes);
@@ -357,7 +357,7 @@ impl ArtifactWriterShared {
     pub(super) fn validate_worker_probe(
         &self,
         capacity: Option<ArtifactObjectCapacity>,
-    ) -> Result<(), ArtifactFailureCodeV4> {
+    ) -> Result<(), ArtifactFailureCode> {
         let mut state = self
             .state
             .lock()
@@ -370,7 +370,7 @@ impl ArtifactWriterShared {
             self.min_free_bytes,
             self.min_free_percent,
         )
-        .ok_or(ArtifactFailureCodeV4::DiskReserveExhausted)?;
+        .ok_or(ArtifactFailureCode::DiskReserveExhausted)?;
         state.filesystem_capacity = Some(capacity);
         state.disk_free_threshold_bytes = threshold;
         if capacity
@@ -381,7 +381,7 @@ impl ArtifactWriterShared {
             state.lifecycle = ArtifactRuntimeLifecycle::Degraded;
             state.accepting = false;
             state.last_error_at = Some(now_millis());
-            return Err(ArtifactFailureCodeV4::DiskReserveExhausted);
+            return Err(ArtifactFailureCode::DiskReserveExhausted);
         }
         Ok(())
     }
@@ -469,19 +469,19 @@ impl ArtifactWriterShared {
             .expect("Artifact buffered stream batch bytes underflow");
     }
 
-    pub(super) fn record_stream_outcome(&self, manifest: &ArtifactInitialManifestV4) {
+    pub(super) fn record_stream_outcome(&self, manifest: &ArtifactInitialManifest) {
         let mut state = self
             .state
             .lock()
             .expect("Artifact Writer state mutex poisoned");
         let succeeded = match manifest.capture_outcome() {
-            ArtifactCaptureOutcomeV4::Complete => {
+            ArtifactCaptureOutcome::Complete => {
                 state.stream_complete_total = state.stream_complete_total.saturating_add(1);
                 state.success_total = state.success_total.saturating_add(1);
                 state.last_success_at = Some(now_millis());
                 true
             }
-            ArtifactCaptureOutcomeV4::Partial => {
+            ArtifactCaptureOutcome::Partial => {
                 state.stream_partial_total = state.stream_partial_total.saturating_add(1);
                 if let Some(reason) = manifest.partial_reason() {
                     let count = state.stream_partial_by_reason.entry(reason).or_default();
@@ -490,7 +490,7 @@ impl ArtifactWriterShared {
                 state.last_error_at = Some(now_millis());
                 false
             }
-            ArtifactCaptureOutcomeV4::Failed => {
+            ArtifactCaptureOutcome::Failed => {
                 state.stream_failed_total = state.stream_failed_total.saturating_add(1);
                 false
             }
@@ -542,7 +542,7 @@ impl ArtifactWriterShared {
     pub(super) fn mark_artifact_owned(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::super::ArtifactKindV4,
+        artifact_kind: super::super::ArtifactKind,
     ) {
         let mut state = self
             .state
@@ -557,7 +557,7 @@ impl ArtifactWriterShared {
     pub(super) fn release_artifact_owned(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::super::ArtifactKindV4,
+        artifact_kind: super::super::ArtifactKind,
     ) {
         let mut state = self
             .state
@@ -579,7 +579,7 @@ impl ArtifactWriterShared {
     pub(super) fn owns_artifact(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::super::ArtifactKindV4,
+        artifact_kind: super::super::ArtifactKind,
     ) -> bool {
         self.state
             .lock()
@@ -599,15 +599,15 @@ impl ArtifactWriterShared {
         self.report_tick(true);
     }
 
-    pub(super) fn record_failure(&self, code: ArtifactFailureCodeV4) {
+    pub(super) fn record_failure(&self, code: ArtifactFailureCode) {
         self.record_failure_inner(code, true);
     }
 
-    pub(super) fn record_non_degrading_failure(&self, code: ArtifactFailureCodeV4) {
+    pub(super) fn record_non_degrading_failure(&self, code: ArtifactFailureCode) {
         self.record_failure_inner(code, false);
     }
 
-    pub(super) fn record_failure_inner(&self, code: ArtifactFailureCodeV4, degrade_storage: bool) {
+    pub(super) fn record_failure_inner(&self, code: ArtifactFailureCode, degrade_storage: bool) {
         let mut state = self
             .state
             .lock()
@@ -859,16 +859,16 @@ pub(crate) struct ArtifactReconcileTick {
     pub(crate) errors: u64,
 }
 
-fn is_storage_degrading_failure(code: ArtifactFailureCodeV4) -> bool {
+fn is_storage_degrading_failure(code: ArtifactFailureCode) -> bool {
     matches!(
         code,
-        ArtifactFailureCodeV4::DiskReserveExhausted
-            | ArtifactFailureCodeV4::WriterUnavailable
-            | ArtifactFailureCodeV4::CompressionFailed
-            | ArtifactFailureCodeV4::ObjectWriteFailed
-            | ArtifactFailureCodeV4::ObjectFinalizeFailed
-            | ArtifactFailureCodeV4::ObjectConflict
-            | ArtifactFailureCodeV4::CompletionTimeout
+        ArtifactFailureCode::DiskReserveExhausted
+            | ArtifactFailureCode::WriterUnavailable
+            | ArtifactFailureCode::CompressionFailed
+            | ArtifactFailureCode::ObjectWriteFailed
+            | ArtifactFailureCode::ObjectFinalizeFailed
+            | ArtifactFailureCode::ObjectConflict
+            | ArtifactFailureCode::CompletionTimeout
     )
 }
 
@@ -911,7 +911,7 @@ pub(super) trait ArtifactWorkerHook: Send + Sync {
     fn stream_failure(
         &self,
         _operation: ArtifactStreamOperationKind,
-    ) -> Option<ArtifactFailureCodeV4> {
+    ) -> Option<ArtifactFailureCode> {
         None
     }
 }

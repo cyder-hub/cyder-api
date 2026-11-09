@@ -4,7 +4,7 @@ use std::{
 };
 
 use axum::http::HeaderMap;
-use cyder_database::{catalog_v2::CatalogV2Repository, error::PersistenceError};
+use cyder_database::{catalog::CatalogRepository, error::PersistenceError};
 use cyder_domain::channel::ChannelType;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
@@ -325,7 +325,7 @@ pub(crate) async fn discover(
         .map_err(|_| DiscoveryError::Unavailable)?;
     let initial_names = timeout_at(
         deadline,
-        CatalogV2Repository::current_model_directory_names(state.database(), provider_id),
+        CatalogRepository::current_model_directory_names(state.database(), provider_id),
     )
     .await
     .map_err(|_| DiscoveryError::Unavailable)?
@@ -364,7 +364,7 @@ pub(crate) async fn discover(
     let current = if Instant::now() < deadline {
         match timeout_at(
             deadline,
-            CatalogV2Repository::current_model_directory_names(state.database(), provider_id),
+            CatalogRepository::current_model_directory_names(state.database(), provider_id),
         )
         .await
         {

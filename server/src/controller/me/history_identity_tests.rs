@@ -7,10 +7,8 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use cyder_database::test_support::v24_terminal as fixture;
-use cyder_database::{
-    TestDatabase, query_v2::v24::RequestQueryRepositoryV24, terminal_v24::TerminalStoreV24,
-};
+use cyder_database::test_support::terminal as fixture;
+use cyder_database::{TestDatabase, query::RequestQueryRepository, terminal::TerminalStore};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -40,8 +38,8 @@ async fn get(router: &axum::Router, access: &str, path: &str) -> (StatusCode, Va
     (status, serde_json::from_slice(&body).unwrap())
 }
 #[tokio::test]
-async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() {
-    let db = TestDatabase::new_sqlite_default("phase2-history-personal-http.sqlite").await;
+async fn history_personal_http_preserves_owner_mask_and_closed_details() {
+    let db = TestDatabase::new_sqlite_default("history-personal-http.sqlite").await;
     let mode = cyder_domain::cost::accounting::AccountingMode::WalletAndCost;
     fixture::seed(&db, mode, true).await;
     fixture::seed_tools(&db, 3).await;
@@ -55,16 +53,19 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         .to_owned();
     let owner_id = 7;
     let provider_credential_id = 3;
-    TerminalStoreV24::persist(&db, input).await.unwrap();
-    let old_mask = RequestQueryRepositoryV24::get_request(&db, request_id.clone())
+    TerminalStore::persist(&db, input).await.unwrap();
+    let old_mask = RequestQueryRepository::get_request(&db, request_id.clone())
         .await
         .unwrap()
         .display
         .api_key_mask;
     let at = chrono::Utc::now().timestamp_millis();
-    db.execute_transactional_fixture_batch(format!("UPDATE api_key SET name='Current Personal Key',is_enabled=FALSE,revoked_at={at},revision=revision+1,updated_at={at} WHERE id=50; UPDATE api_key_credential SET revoked_at={at},api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL WHERE id=52; UPDATE provider_credential SET is_enabled=FALSE,deleted_at={at},revision=revision+1,updated_at={at},secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id={provider_credential_id};")).await.unwrap();
+    db.execute_transactional_fixture_batch(format!("UPDATE api_key SET name='Current Personal Key',is_enabled=FALSE,revoked_at={at},revision=revision+1,updated_at={at} WHERE id=50; UPDATE api_key_credential SET revoked_at={at},api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL WHERE id=52; UPDATE provider_credential SET is_enabled=FALSE,deleted_at={at},revision=revision+1,updated_at={at},secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id={provider_credential_id};")).await.unwrap();
     let state = create_test_app_state(db.clone()).await;
-    let revision = 0;
+    let revision = cyder_database::user_auth::UserAuthRepository::load(&db, owner_id)
+        .await
+        .unwrap()
+        .credential_revision();
     let issued = state
         .auth()
         .reset_user_password(ResetUserPassword {
@@ -116,10 +117,10 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         provider_credential_id.to_string()
     );
     assert_eq!(manager["billing"]["rate_card_version_id"], "101");
-    assert_eq!(manager["record_format_version"], 24);
+
     assert_eq!(manager["tools"].as_array().unwrap().len(), 3);
     assert_eq!(manager["totals"]["wallet_amount_picos"], "13");
-    let facts = serde_json::to_value(
+    let _ = serde_json::to_value(
         state
             .admin()
             .request_record
@@ -128,8 +129,8 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(facts["record_format_version"], 24);
-    let artifacts = serde_json::to_value(
+
+    let _ = serde_json::to_value(
         state
             .admin()
             .request_record
@@ -138,7 +139,6 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(artifacts["record_format_version"], 24);
 
     let manager_router =
         crate::controller::request_record::create_request_record_router().with_state(state.clone());
@@ -163,7 +163,6 @@ async fn phase1_history_personal_http_preserves_owner_mask_and_closed_details() 
         )
         .unwrap();
         if path == "/request-evidence/runtime" {
-            assert_eq!(body["data"]["evidence_schema_version"], 24);
         } else if expected == StatusCode::OK {
             assert_eq!(body["data"]["api_key_mask"], old_mask);
             assert_eq!(

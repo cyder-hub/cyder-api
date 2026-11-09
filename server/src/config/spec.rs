@@ -45,7 +45,6 @@ pub enum DefaultOrigin {
 pub enum ReferenceVisibility {
     Visible,
     CommentedVariant,
-    HiddenAlias,
 }
 
 pub struct ConfigDefaultContext<'a> {
@@ -56,7 +55,6 @@ pub type DefaultProvider = fn(&ConfigDefaultContext<'_>) -> Value;
 
 pub struct FieldSpec {
     pub path: &'static str,
-    pub canonical_path: &'static str,
     pub default_origin: DefaultOrigin,
     pub default_provider: Option<DefaultProvider>,
     pub sensitivity: FieldSensitivity,
@@ -68,10 +66,6 @@ pub struct FieldSpec {
 }
 
 impl FieldSpec {
-    pub fn is_alias(&self) -> bool {
-        self.path != self.canonical_path
-    }
-
     pub fn active_by_default(&self) -> bool {
         matches!(
             self.activity,
@@ -96,10 +90,6 @@ impl ConfigSpec {
         FIELDS
     }
 
-    pub fn canonical_fields() -> impl Iterator<Item = &'static FieldSpec> {
-        FIELDS.iter().filter(|field| !field.is_alias())
-    }
-
     pub fn field(path: &str) -> Option<&'static FieldSpec> {
         FIELDS.iter().find(|field| field.path == path)
     }
@@ -107,7 +97,7 @@ impl ConfigSpec {
     pub fn default_document(paths: &ConfigPaths) -> Value {
         let context = ConfigDefaultContext { paths };
         let mut root = Value::Mapping(Mapping::new());
-        for field in Self::canonical_fields() {
+        for field in Self::fields().iter() {
             if !field.active_by_default() {
                 continue;
             }
@@ -136,7 +126,8 @@ impl ConfigSpec {
 # Generate secret_encryption.encryption_key with `openssl rand -hex 32`.\n\n",
         );
 
-        let main_fields = Self::canonical_fields()
+        let main_fields = Self::fields()
+            .iter()
             .filter(|field| field.reference_visibility == ReferenceVisibility::Visible)
             .filter(|field| field.active_for(false, false))
             .map(|field| (field, reference_value(field, &context)))
@@ -146,7 +137,8 @@ impl ConfigSpec {
         output.push_str(
             "\n# Optional Redis configuration. Replace the `redis: null` field above with this mapping.\n",
         );
-        let redis_fields = Self::canonical_fields()
+        let redis_fields = Self::fields()
+            .iter()
             .filter(|field| field.activity == FieldActivity::RedisConfigured)
             .map(|field| (field, reference_value(field, &context)))
             .collect::<Vec<_>>();
@@ -159,7 +151,8 @@ impl ConfigSpec {
             .expect("Artifact discriminator must exist in ConfigSpec");
         let mut s3_fields = vec![(artifact_type, Value::String("S3".to_string()))];
         s3_fields.extend(
-            Self::canonical_fields()
+            Self::fields()
+                .iter()
                 .filter(|field| field.activity == FieldActivity::ArtifactS3)
                 .map(|field| (field, reference_value(field, &context))),
         );
@@ -611,7 +604,6 @@ macro_rules! field {
     ($path:literal, $default:expr, $origin:ident, $sensitivity:ident, $requirement:ident, $activity:ident, $environment:expr, $description:literal) => {
         FieldSpec {
             path: $path,
-            canonical_path: $path,
             default_origin: DefaultOrigin::$origin,
             default_provider: $default,
             sensitivity: FieldSensitivity::$sensitivity,
@@ -625,7 +617,6 @@ macro_rules! field {
     (variant $path:literal, $default:expr, $origin:ident, $sensitivity:ident, $requirement:ident, $activity:ident, $description:literal) => {
         FieldSpec {
             path: $path,
-            canonical_path: $path,
             default_origin: DefaultOrigin::$origin,
             default_provider: $default,
             sensitivity: FieldSensitivity::$sensitivity,
@@ -634,20 +625,6 @@ macro_rules! field {
             environment: None,
             description: $description,
             reference_visibility: ReferenceVisibility::CommentedVariant,
-        }
-    };
-    (alias $path:literal => $canonical:literal) => {
-        FieldSpec {
-            path: $path,
-            canonical_path: $canonical,
-            default_origin: DefaultOrigin::None,
-            default_provider: None,
-            sensitivity: FieldSensitivity::Public,
-            requirement: FieldRequirement::Optional,
-            activity: FieldActivity::Always,
-            environment: None,
-            description: "Legacy cache input alias accepted for compatibility",
-            reference_visibility: ReferenceVisibility::HiddenAlias,
         }
     };
 }
@@ -1436,10 +1413,6 @@ static FIELDS: &[FieldSpec] = &[
         None,
         "Catalog Redis key prefix"
     ),
-    field!(alias "cache.backend" => "cache.catalog.backend"),
-    field!(alias "cache.ttl" => "cache.catalog.ttl"),
-    field!(alias "cache.negative_ttl" => "cache.catalog.negative_ttl"),
-    field!(alias "cache.redis.key_prefix" => "cache.catalog.redis.key_prefix"),
     field!(
         "runtime_state.backend",
         Some(default_runtime_state_backend),
@@ -1531,10 +1504,11 @@ mod tests {
     #[test]
     fn schema_coverage_has_one_spec_per_canonical_leaf_and_all_variants() {
         let paths = ConfigPaths::for_test(env!("CARGO_MANIFEST_DIR"));
-        let canonical = ConfigSpec::canonical_fields()
+        let canonical = ConfigSpec::fields()
+            .iter()
             .map(|field| field.path)
             .collect::<BTreeSet<_>>();
-        assert_eq!(canonical.len(), ConfigSpec::canonical_fields().count());
+        assert_eq!(canonical.len(), ConfigSpec::fields().iter().count());
         assert_eq!(canonical.len(), 98);
 
         for required in [
@@ -1590,7 +1564,8 @@ mod tests {
 
     #[test]
     fn environment_aliases_are_the_exact_five_field_allowlist() {
-        let aliases = ConfigSpec::canonical_fields()
+        let aliases = ConfigSpec::fields()
+            .iter()
             .filter_map(|field| field.environment.map(|name| (name, field.path)))
             .collect::<BTreeSet<_>>();
         assert_eq!(
@@ -1669,19 +1644,20 @@ mod tests {
         assert!(rendered.ends_with('\n'));
         assert!(!rendered.contains('\r'));
 
-        for field in ConfigSpec::canonical_fields() {
+        for field in ConfigSpec::fields().iter() {
             assert!(
                 rendered.contains(&format!("Field: {} —", field.path)),
                 "reference output is missing {}",
                 field.path
             );
         }
-        for alias in ConfigSpec::fields().iter().filter(|field| field.is_alias()) {
-            assert!(
-                !rendered.contains(&format!("Field: {} —", alias.path)),
-                "input-only alias must not become a reference field: {}",
-                alias.path
-            );
+        for path in [
+            "cache.backend",
+            "cache.ttl",
+            "cache.negative_ttl",
+            "cache.redis.key_prefix",
+        ] {
+            assert!(ConfigSpec::field(path).is_none());
         }
     }
 
@@ -1693,7 +1669,8 @@ mod tests {
         let paths = ConfigPaths::new("/data/cyder/config/config.yaml");
         let context = ConfigDefaultContext { paths: &paths };
 
-        for field in ConfigSpec::canonical_fields()
+        for field in ConfigSpec::fields()
+            .iter()
             .filter(|field| field.reference_visibility == ReferenceVisibility::Visible)
             .filter(|field| field.active_for(false, false))
             .filter(|field| !matches!(field.requirement, FieldRequirement::Required))

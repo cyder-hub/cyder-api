@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::{
     canonical::BoundedJsonValue,
     channel::ApiRequestContractId,
-    enums::{RequestOperation, RequestPatchOperation, RequestPatchPlacement},
+    enums::{RequestPatchOperation, RequestPatchPlacement},
     payload::{BoundedPayload, PayloadKind},
 };
 
@@ -78,6 +78,8 @@ const HARD_FORBIDDEN_HEADERS: &[&str] = &[
     "cookie",
     "host",
     "content-length",
+    "content-type",
+    "content-encoding",
     "transfer-encoding",
     "accept-encoding",
     "x-request-id",
@@ -85,6 +87,7 @@ const HARD_FORBIDDEN_HEADERS: &[&str] = &[
 ];
 pub const UNSUPPORTED_OBSERVABILITY_HEADERS: [&str; 3] = ["traceparent", "tracestate", "baggage"];
 const HARD_FORBIDDEN_BODY_TARGETS: &[&str] = &[
+    "/tools",
     "/model",
     "/stream",
     "/stream_options/include_usage",
@@ -385,7 +388,7 @@ pub fn validate_reserved_target(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestPatchProtectionContext {
     pub request_contract: ApiRequestContractId,
-    pub operation: RequestOperation,
+
     pub multipart: bool,
 }
 
@@ -397,48 +400,26 @@ pub fn validate_reserved_target_for_context(
     placement: RequestPatchPlacement,
     target: &str,
 ) -> RequestPatchValidationResult<()> {
+    if placement == RequestPatchPlacement::Body && context.multipart {
+        return Err(RequestPatchValidationError::ParamInvalid(Some(
+            "BODY rules cannot modify the final multipart request".into(),
+        )));
+    }
     validate_reserved_target(placement, target).or_else(|error| {
         if placement == RequestPatchPlacement::Body
+            && target == "/background"
             && matches!(
-                context.operation,
-                RequestOperation::ImageGeneration | RequestOperation::ImageEdit
+                context.request_contract,
+                ApiRequestContractId::ImagesGenerations
+                    | ApiRequestContractId::ImagesEdits
+                    | ApiRequestContractId::OpenrouterImages
             )
-            && (target == "/background"
-                || matches_body_prefix(target, "/background")
-                || matches_body_prefix("/background", target))
         {
             Ok(())
         } else {
             Err(error)
         }
-    })?;
-    if placement != RequestPatchPlacement::Body {
-        return Ok(());
-    }
-    let protected = ["/tools", "/model", "/stream"];
-    if protected.iter().any(|prefix| {
-        target == *prefix
-            || matches_body_prefix(target, prefix)
-            || matches_body_prefix(prefix, target)
-    }) || (context.multipart
-        && ["/image", "/image[]", "/mask", "/boundary"]
-            .iter()
-            .any(|prefix| {
-                target == *prefix
-                    || matches_body_prefix(target, prefix)
-                    || matches_body_prefix(prefix, target)
-            }))
-        || (matches!(context.operation, RequestOperation::Conversation)
-            && (target == "/background"
-                || matches_body_prefix(target, "/background")
-                || matches_body_prefix("/background", target)))
-    {
-        return Err(RequestPatchValidationError::ParamInvalid(Some(format!(
-            "BODY target '{target}' is protected for {:?}/{:?}",
-            context.request_contract, context.operation
-        ))));
-    }
-    Ok(())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -536,6 +517,29 @@ fn normalize_rules_inner(
         }
         let value_json =
             validate_value_for_placement(input.placement, input.operation, &input.value_json)?;
+        if input.placement == RequestPatchPlacement::Body
+            && target == "/background"
+            && input.operation == RequestPatchOperation::Set
+        {
+            let value = input
+                .value_json
+                .as_ref()
+                .and_then(|v| v.as_ref())
+                .and_then(Value::as_str);
+            let valid = value.is_some_and(|value| {
+                !value.is_empty()
+                    && value.len() <= 128
+                    && !value.chars().any(char::is_control)
+                    && (context.is_some_and(|c| {
+                        c.request_contract != ApiRequestContractId::OpenrouterImages
+                    }) || matches!(value, "auto" | "transparent" | "opaque"))
+            });
+            if !valid {
+                return Err(RequestPatchValidationError::ParamInvalid(Some(
+                    "invalid background for the selected request contract".into(),
+                )));
+            }
+        }
         normalized.push(NormalizedRequestPatchRule {
             placement: input.placement,
             target,
@@ -543,6 +547,29 @@ fn normalize_rules_inner(
             value_json,
             description: input.description.clone(),
         });
+    }
+
+    if context
+        .is_some_and(|context| context.request_contract == ApiRequestContractId::OpenrouterImages)
+    {
+        let selected = |target: &str| {
+            normalized
+                .iter()
+                .find(|rule| {
+                    rule.placement == RequestPatchPlacement::Body
+                        && rule.target == target
+                        && rule.operation == RequestPatchOperation::Set
+                })
+                .and_then(|rule| rule.value_json.as_deref())
+        };
+        if selected("/background") == Some("\"transparent\"")
+            && selected("/output_format")
+                .is_some_and(|format| !matches!(format, "\"png\"" | "\"webp\""))
+        {
+            return Err(RequestPatchValidationError::ParamInvalid(Some(
+                "transparent background requires png or webp output_format".into(),
+            )));
+        }
     }
 
     for (left_index, left) in normalized.iter().enumerate() {
@@ -601,19 +628,6 @@ fn validate_variant_shape(
 pub fn normalize_variant_input(
     input: &RequestPatchVariantInput,
 ) -> RequestPatchValidationResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
-    normalize_variant_input_inner(input, false)
-}
-
-pub fn normalize_variant_input_for_replace(
-    input: &RequestPatchVariantInput,
-) -> RequestPatchValidationResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
-    normalize_variant_input_inner(input, true)
-}
-
-fn normalize_variant_input_inner(
-    input: &RequestPatchVariantInput,
-    allow_empty_base: bool,
-) -> RequestPatchValidationResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
     BoundedPayload::try_encode(PayloadKind::RequestPatch, input).map_err(|error| {
         RequestPatchValidationError::ParamInvalid(Some(format!(
             "request patch Variant exceeds its canonical payload contract: {error}"
@@ -639,19 +653,11 @@ fn normalize_variant_input_inner(
         &input.rules,
         RequestPatchProtectionContext {
             request_contract: input.request_contract,
-            operation: RequestOperation::Conversation,
+
             multipart: false,
         },
     )?;
-    if allow_empty_base && suffix.is_none() && normalized_rules.is_empty() {
-        if input.expose_in_models {
-            return Err(RequestPatchValidationError::ParamInvalid(Some(
-                "base request patch Variants cannot be exposed in models".to_string(),
-            )));
-        }
-    } else {
-        validate_variant_shape(input, &suffix, &normalized_rules)?;
-    }
+    validate_variant_shape(input, &suffix, &normalized_rules)?;
     Ok((suffix, normalized_rules))
 }
 

@@ -1,36 +1,18 @@
 //! Current29 scheduler. Startup synchronizes every retained plan before due
 //! recovery. Every grant entry independently checks timezone under User locks.
 use super::{CREDIT_REPLENISHMENT_DUE_PLAN_LIMIT as PAGE, CREDIT_REPLENISHMENT_TICK_INTERVAL};
-use crate::service::{
-    lifecycle::{TaskReporter, TaskTickOutcome},
-    runtime::credit::CreditRuntimeService,
-};
-use async_trait::async_trait;
+use crate::service::lifecycle::{TaskReporter, TaskTickOutcome};
 use chrono::Utc;
 use chrono_tz::Tz;
 use cyder_database::{
-    credit_replenishment::v2::{
-        DueCursorV2, DuePlanV2, PlanMaintenanceV2, PlanRepositoryErrorV2 as Error,
-        PlanRepositoryV2 as Plans,
+    credit_replenishment::{
+        DueCursor, DuePlan, PlanMaintenance, PlanRepository as Plans, PlanRepositoryError as Error,
     },
     runtime::DatabaseRuntime,
 };
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-#[async_trait]
-pub(crate) trait UserWalletPublisher: Send + Sync {
-    async fn publish_user(&self, user_id: i64) -> Result<(), String>;
-}
-#[async_trait]
-impl UserWalletPublisher for CreditRuntimeService {
-    async fn publish_user(&self, user_id: i64) -> Result<(), String> {
-        CreditRuntimeService::publish_user(self, user_id)
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string())
-    }
-}
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UserReplenishmentTickReport {
     pub due_plan_count: usize,
@@ -39,28 +21,21 @@ pub(crate) struct UserReplenishmentTickReport {
     pub zero_grant_count: usize,
     pub advanced_count: usize,
     pub failed_plan_count: usize,
-    pub publish_failure_count: usize,
     pub timezone_plan_count: usize,
     pub timezone_version_count: usize,
 }
 pub(crate) struct UserCreditReplenishmentService {
     database: Arc<DatabaseRuntime>,
     timezone: Tz,
-    publisher: Arc<dyn UserWalletPublisher>,
-    due_cursor: Mutex<Option<DueCursorV2>>,
+    due_cursor: Mutex<Option<DueCursor>>,
     timezone_cursor: Mutex<Option<i64>>,
     scan_gate: tokio::sync::Mutex<()>,
 }
 impl UserCreditReplenishmentService {
-    pub(crate) fn new(
-        database: Arc<DatabaseRuntime>,
-        timezone: Tz,
-        publisher: Arc<dyn UserWalletPublisher>,
-    ) -> Self {
+    pub(crate) fn new(database: Arc<DatabaseRuntime>, timezone: Tz) -> Self {
         Self {
             database,
             timezone,
-            publisher,
             due_cursor: Mutex::new(None),
             timezone_cursor: Mutex::new(None),
             scan_gate: tokio::sync::Mutex::new(()),
@@ -116,7 +91,7 @@ impl UserCreditReplenishmentService {
     }
     fn validate_clock(now: i64) -> Result<(), Error> {
         if now < 0 {
-            Err(cyder_domain::credit::v2::CreditErrorV2::Invalid("User worker clock").into())
+            Err(cyder_domain::credit::wallet::CreditError::Invalid("User worker clock").into())
         } else {
             Ok(())
         }
@@ -138,10 +113,10 @@ impl UserCreditReplenishmentService {
             }
         }
     }
-    async fn execute(&self, plan: DuePlanV2, now: i64, report: &mut UserReplenishmentTickReport) {
+    async fn execute(&self, plan: DuePlan, now: i64, report: &mut UserReplenishmentTickReport) {
         report.due_plan_count += 1;
         match Plans::execute_due(&self.database, plan.user_id, self.timezone, now).await {
-            Ok(Some(PlanMaintenanceV2 {
+            Ok(Some(PlanMaintenance {
                 mutation,
                 timezone_versioned,
                 processed_current_cycle,
@@ -150,17 +125,6 @@ impl UserCreditReplenishmentService {
                 if mutation.cycle.is_some() {
                     report.cycle_count += 1;
                     report.grant_transaction_count += 1;
-                    // Publication happens after commit. The existing credit
-                    // reconciliation owner repairs an unsuccessful publication
-                    // from the wallet; it never retries a financial operation.
-                    if let Err(error) = self.publisher.publish_user(plan.user_id).await {
-                        report.publish_failure_count += 1;
-                        crate::warn_event!(
-                            "credit_replenishment.user_wallet_publish_failed",
-                            user_id = plan.user_id,
-                            publisher_failure = error
-                        );
-                    }
                 } else if processed_current_cycle {
                     report.zero_grant_count += 1;
                 } else if mutation.changed {
@@ -256,13 +220,11 @@ impl UserCreditReplenishmentService {
             .await
         {
             Ok(report) => {
-                reporter.report_tick_outcome(
-                    if report.failed_plan_count == 0 && report.publish_failure_count == 0 {
-                        TaskTickOutcome::Succeeded
-                    } else {
-                        TaskTickOutcome::Failed
-                    },
-                );
+                reporter.report_tick_outcome(if report.failed_plan_count == 0 {
+                    TaskTickOutcome::Succeeded
+                } else {
+                    TaskTickOutcome::Failed
+                });
             }
             Err(error) => {
                 reporter.report_tick_outcome(TaskTickOutcome::Failed);
@@ -279,13 +241,11 @@ impl UserCreditReplenishmentService {
                 .await
             {
                 Ok(report) => {
-                    reporter.report_tick_outcome(
-                        if report.failed_plan_count == 0 && report.publish_failure_count == 0 {
-                            TaskTickOutcome::Succeeded
-                        } else {
-                            TaskTickOutcome::Failed
-                        },
-                    );
+                    reporter.report_tick_outcome(if report.failed_plan_count == 0 {
+                        TaskTickOutcome::Succeeded
+                    } else {
+                        TaskTickOutcome::Failed
+                    });
                 }
                 Err(error) => {
                     reporter.report_tick_outcome(TaskTickOutcome::Failed);

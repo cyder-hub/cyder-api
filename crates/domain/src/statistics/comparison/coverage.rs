@@ -1,111 +1,15 @@
 use std::collections::BTreeSet;
 
-use super::{OperationsComparisonPlan, StatisticsRange};
-use crate::statistics::quality::{QUALITY_HISTOGRAM_VERSION, QUALITY_METRIC_DEFINITION_VERSION};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ComparisonDefinition {
-    pub statistics_epoch: u16,
-    pub quality_version: u16,
-    pub histogram_version: u16,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ComparisonProjectionState {
-    Building,
-    Lagging,
-    Ready,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ComparisonCoverageInput {
-    pub retained_from_ms: Option<i64>,
-    pub projected_from_ms: Option<i64>,
-    pub projected_through_ms: Option<i64>,
-    pub state: ComparisonProjectionState,
-    pub definition: Option<ComparisonDefinition>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ComparisonCoverageReason {
     PreviousUnavailable,
-    RetainedHistoryMissing,
-    ProjectionMissing,
-    Building,
-    Lagging,
-    DefinitionUnknown,
-    DefinitionMismatch,
 }
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComparisonCoverageAssessment {
     pub comparable: bool,
     pub reasons: BTreeSet<ComparisonCoverageReason>,
-    /// Calendar/DST durations can differ with otherwise complete coverage.
+    /// Calendar/DST periods can have different lengths.
     pub length_differs: bool,
-}
-
-fn assess_range(
-    range: StatisticsRange,
-    input: ComparisonCoverageInput,
-    reasons: &mut BTreeSet<ComparisonCoverageReason>,
-) {
-    if input
-        .retained_from_ms
-        .is_none_or(|start| start < 0 || start > range.start_ms)
-    {
-        reasons.insert(ComparisonCoverageReason::RetainedHistoryMissing);
-    }
-    if input
-        .projected_from_ms
-        .is_none_or(|start| start < 0 || start > range.start_ms)
-        || input
-            .projected_through_ms
-            .is_none_or(|end| end < range.end_ms)
-    {
-        reasons.insert(ComparisonCoverageReason::ProjectionMissing);
-    }
-    match input.state {
-        ComparisonProjectionState::Building => {
-            reasons.insert(ComparisonCoverageReason::Building);
-        }
-        ComparisonProjectionState::Lagging => {
-            reasons.insert(ComparisonCoverageReason::Lagging);
-        }
-        ComparisonProjectionState::Ready => {}
-    }
-    if input.definition.is_none_or(|d| {
-        d.statistics_epoch == 0
-            || d.quality_version != QUALITY_METRIC_DEFINITION_VERSION
-            || d.histogram_version != QUALITY_HISTOGRAM_VERSION
-    }) {
-        reasons.insert(ComparisonCoverageReason::DefinitionUnknown);
-    }
-}
-
-pub fn assess_comparison_coverage(
-    plan: &OperationsComparisonPlan,
-    current: ComparisonCoverageInput,
-    previous: ComparisonCoverageInput,
-) -> ComparisonCoverageAssessment {
-    let mut reasons = BTreeSet::new();
-    assess_range(plan.current, current, &mut reasons);
-    if let Some(range) = plan.previous {
-        assess_range(range, previous, &mut reasons);
-    } else {
-        reasons.insert(ComparisonCoverageReason::PreviousUnavailable);
-    }
-    if current.definition.is_some()
-        && previous.definition.is_some()
-        && current.definition != previous.definition
-    {
-        reasons.insert(ComparisonCoverageReason::DefinitionMismatch);
-    }
-    ComparisonCoverageAssessment {
-        comparable: reasons.is_empty(),
-        reasons,
-        length_differs: plan.adjustments.length_differs,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

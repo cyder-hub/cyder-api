@@ -3,26 +3,12 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 import {
-  LEGACY_AUTH_STORAGE_KEY,
   clearAccessToken,
-  clearLegacyAuthStorage,
   getAccessToken,
   setAccessToken,
 } from "../src/services/authTokens.ts";
 
 const ROOT = new URL("../", import.meta.url);
-
-function memoryStorage(initial = {}) {
-  const values = new Map(Object.entries(initial));
-  return {
-    getItem(key) {
-      return values.has(key) ? values.get(key) : null;
-    },
-    removeItem(key) {
-      values.delete(key);
-    },
-  };
-}
 
 test("manager access token has one process-memory owner", () => {
   clearAccessToken();
@@ -38,22 +24,23 @@ test("manager access token has one process-memory owner", () => {
   assert.equal(getAccessToken(), null);
 });
 
-test("startup cleanup removes only the legacy auth key from both storage scopes", () => {
-  const local = memoryStorage({
-    [LEGACY_AUTH_STORAGE_KEY]: "legacy-local-token",
-    preference: "keep-local",
+test("access token changes never read, write or delete browser storage", () => {
+  const scopes = ["localStorage", "sessionStorage"];
+  const descriptors = scopes.map((scope) => Object.getOwnPropertyDescriptor(globalThis, scope));
+  for (const scope of scopes) Object.defineProperty(globalThis, scope, {
+    configurable: true, get() { throw new Error("authentication must not access browser storage"); },
   });
-  const session = memoryStorage({
-    [LEGACY_AUTH_STORAGE_KEY]: "legacy-session-token",
-    draft: "keep-session",
-  });
-
-  clearLegacyAuthStorage(local, session);
-
-  assert.equal(local.getItem(LEGACY_AUTH_STORAGE_KEY), null);
-  assert.equal(session.getItem(LEGACY_AUTH_STORAGE_KEY), null);
-  assert.equal(local.getItem("preference"), "keep-local");
-  assert.equal(session.getItem("draft"), "keep-session");
+  try {
+    setAccessToken("synthetic-memory-only");
+    assert.equal(getAccessToken(), "synthetic-memory-only");
+    clearAccessToken();
+    assert.equal(getAccessToken(), null);
+  } finally {
+    scopes.forEach((scope, index) => {
+      if (descriptors[index]) Object.defineProperty(globalThis, scope, descriptors[index]);
+      else delete globalThis[scope];
+    });
+  }
 });
 
 test("runtime auth token module cannot persist or parse token records", async () => {
@@ -61,7 +48,5 @@ test("runtime auth token module cannot persist or parse token records", async ()
     new URL("src/services/authTokens.ts", ROOT),
     "utf8",
   );
-  assert.doesNotMatch(source, /setItem|getItem|JSON\.parse|revision|refresh_token/);
-  assert.match(source, /local\.removeItem\(LEGACY_AUTH_STORAGE_KEY\)/);
-  assert.match(source, /session\.removeItem\(LEGACY_AUTH_STORAGE_KEY\)/);
+  assert.doesNotMatch(source, /localStorage|sessionStorage|setItem|getItem|removeItem|JSON\.parse|revision|refresh_token/);
 });

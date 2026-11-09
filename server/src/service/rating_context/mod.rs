@@ -2,12 +2,15 @@ use crate::service::catalog::CatalogService;
 use std::borrow::Cow;
 
 pub(crate) mod accounting;
-mod v5;
+mod price;
 pub(crate) mod wire;
-use cyder_database::catalog_v2::CatalogV2Repository;
-pub(crate) use v5::*;
+#[cfg(test)]
+use cyder_database::catalog::CatalogRepository;
+pub(crate) use price::*;
 
-use cyder_domain::{cost::rate_card::v2::PricingAdjustmentV2, usage::v2::UsageComponentIdentity};
+use cyder_domain::{
+    cost::pricing_adjustment::PricingAdjustment, usage::observation::UsageComponentIdentity,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RatingContextFailureKind {
@@ -27,7 +30,7 @@ pub(crate) struct ValuationPriceFailure {
 }
 
 pub(crate) struct ValuationPriceResolution {
-    pub(crate) price: FrozenValuationPriceV5,
+    pub(crate) price: FrozenValuationPrice,
     pub(crate) valid_until: Option<i64>,
 }
 
@@ -56,7 +59,7 @@ pub(crate) async fn resolve_valuation_price_from_adjustments(
     identity: &UsageComponentIdentity,
     rate_card_id: i64,
     pricing_at: i64,
-    adjustments: &[PricingAdjustmentV2],
+    adjustments: &[PricingAdjustment],
 ) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
     resolve_valuation_price_inner(
         catalog,
@@ -90,14 +93,14 @@ pub(crate) async fn resolve_valuation_price_for_model(
     .await
 }
 
-/// Shared immutable schedule selection for Current29 pricing.
+/// Shared immutable schedule selection for current pricing.
 pub(crate) async fn resolve_price_schedule(
     catalog: &CatalogService,
     schedule_id: i64,
     pricing_at: i64,
 ) -> Result<
     (
-        cyder_domain::cost::pricing_schedule::v2::PricingScheduleVersionV2,
+        cyder_domain::cost::pricing_schedule::PricingScheduleVersion,
         i64,
     ),
     ValuationPriceFailure,
@@ -133,35 +136,70 @@ pub(crate) async fn resolve_price_schedule(
 
 async fn resolve_valuation_price_inner(
     catalog: &CatalogService,
-    database: &cyder_database::runtime::DatabaseRuntime,
+    _database: &cyder_database::runtime::DatabaseRuntime,
     scene: cyder_domain::model::BillingScene,
     model_id: i64,
     rate_card_id: i64,
     pricing_at: i64,
-    supplied_adjustments: Option<&[PricingAdjustmentV2]>,
+    supplied_adjustments: Option<&[PricingAdjustment]>,
 ) -> Result<ValuationPriceResolution, ValuationPriceFailure> {
-    let snapshot =
-        cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_for_pricing(
-            database,
-            rate_card_id,
-            pricing_at,
-        )
+    let timeline = catalog
+        .get_rate_card_timeline(rate_card_id)
         .await
         .map_err(|_| ValuationPriceFailure {
             kind: RatingContextFailureKind::RateCardStore,
             valid_until: None,
+        })?
+        .ok_or(ValuationPriceFailure {
+            kind: RatingContextFailureKind::RateCardStore,
+            valid_until: None,
         })?;
-    let mut valid_until = snapshot.next_effective_from;
-    if snapshot.root.scene != scene {
+    let mut valid_until = timeline
+        .versions
+        .iter()
+        .map(|v| v.effective_from)
+        .filter(|at| *at > pricing_at)
+        .min();
+    if timeline.rate_card_id != rate_card_id {
+        return Err(ValuationPriceFailure {
+            kind: RatingContextFailureKind::InvalidRateCardSnapshot,
+            valid_until,
+        });
+    }
+    if timeline.billing_scene != crate::service::cache::types::billing_scene_name(scene) {
         return Err(ValuationPriceFailure {
             kind: RatingContextFailureKind::BillingSceneMismatch,
             valid_until,
         });
     }
-    let version = snapshot.effective_version.ok_or(ValuationPriceFailure {
-        kind: RatingContextFailureKind::MissingEffectiveRateCardVersion,
-        valid_until,
-    })?;
+    let selected = timeline
+        .resolve(pricing_at)
+        .map_err(|_| ValuationPriceFailure {
+            kind: RatingContextFailureKind::MissingEffectiveRateCardVersion,
+            valid_until,
+        })?;
+    let version = catalog
+        .get_published_rate_card_version(selected.version_id)
+        .await
+        .map_err(|_| ValuationPriceFailure {
+            kind: RatingContextFailureKind::RateCardStore,
+            valid_until,
+        })?
+        .ok_or(ValuationPriceFailure {
+            kind: RatingContextFailureKind::InvalidRateCardSnapshot,
+            valid_until,
+        })?;
+    if version.rate_card_id != rate_card_id
+        || version.version_id != selected.version_id
+        || version.effective_from != selected.effective_from
+        || version.billing_scene != timeline.billing_scene
+        || version.currency_code != timeline.currency_code
+    {
+        return Err(ValuationPriceFailure {
+            kind: RatingContextFailureKind::InvalidRateCardSnapshot,
+            valid_until,
+        });
+    }
     let schedule = if let Some(schedule_id) = version.schedule_id {
         match resolve_price_schedule(catalog, schedule_id, pricing_at).await {
             Ok((schedule, boundary)) => {
@@ -183,13 +221,16 @@ async fn resolve_valuation_price_inner(
         valid_until,
     };
     let pricing = version
-        .validated_pricing(&snapshot.root)
+        .as_ref()
+        .clone()
+        .try_into_rating_snapshot()
         .map_err(|_| invalid())?;
-    let rate_card = ResolvedRateCardV5::try_new(
+    let rate_card = ResolvedRateCard::try_new(
         rate_card_id,
-        version.id,
+        version.version_id,
         version.effective_from,
-        snapshot.root.currency_code,
+        cyder_domain::cost::rate_card::CurrencyCode::parse(&version.currency_code)
+            .map_err(|_| invalid())?,
         pricing,
         schedule.as_ref(),
         scene,
@@ -198,14 +239,40 @@ async fn resolve_valuation_price_inner(
     .map_err(|_| invalid())?;
     let adjustments = match supplied_adjustments {
         Some(values) => Cow::Borrowed(values),
-        None => Cow::Owned(
-            CatalogV2Repository::list_adjustments(database, Some(model_id))
+        None => {
+            let timeline = catalog
+                .get_pricing_adjustment_timeline(model_id)
                 .await
                 .map_err(|_| ValuationPriceFailure {
                     kind: RatingContextFailureKind::PricingAdjustmentStore,
                     valid_until,
-                })?,
-        ),
+                })?;
+            if timeline.as_ref().is_some_and(|t| {
+                t.model_id != model_id || t.entries.iter().any(|v| v.model_id != model_id)
+            }) {
+                return Err(ValuationPriceFailure {
+                    kind: RatingContextFailureKind::PricingAdjustmentStore,
+                    valid_until,
+                });
+            }
+            Cow::Owned(
+                timeline
+                    .into_iter()
+                    .flat_map(|t| t.entries.clone())
+                    .map(|v| PricingAdjustment {
+                        id: v.id,
+                        model_id: v.model_id,
+                        name: v.name,
+                        description: v.description,
+                        factor_permille: v.factor_permille,
+                        starts_at: v.starts_at,
+                        ends_at: v.ends_at,
+                        stopped_at: v.stopped_at,
+                        created_at: v.created_at,
+                    })
+                    .collect(),
+            )
+        }
     };
     let next_adjustment = adjustments
         .iter()
@@ -229,12 +296,11 @@ async fn resolve_valuation_price_inner(
     }
     let adjustment = effective
         .first()
-        .map(|v| {
-            cyder_domain::cost::rating::v4::FrozenPricingAdjustmentV2::try_new(
-                v.id,
-                v.model_id,
-                v.factor_ppm,
-            )
+        .map(|value| {
+            let id =
+                cyder_domain::request_evidence::facts::FactId::try_new(value.id).map_err(|_| ())?;
+            let factor = u32::try_from(value.factor_permille).map_err(|_| ())?;
+            cyder_domain::cost::rating::FrozenAdjustment::try_new(id, factor).map_err(|_| ())
         })
         .transpose()
         .map_err(|_| ValuationPriceFailure {
@@ -242,7 +308,7 @@ async fn resolve_valuation_price_inner(
             valid_until,
         })?;
     Ok(ValuationPriceResolution {
-        price: FrozenValuationPriceV5 {
+        price: FrozenValuationPrice {
             rate_card,
             adjustment,
             dispatch_price_issues: vec![],
@@ -258,14 +324,11 @@ mod tests {
     };
     use super::*;
     use cyder_domain::{
-        cost::{
-            accounting::AccountingMode, rate_card::CurrencyCode,
-            rating::v6::FrozenAccountingProfileV1,
-        },
+        cost::{accounting::AccountingMode, rating::FrozenAccountingProfile},
         model::BillingScene,
-        usage::v2::UsageComponentRole,
+        usage::observation::UsageComponentRole,
     };
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
     use tokio::time::Instant;
 
     #[test]
@@ -283,7 +346,7 @@ mod tests {
         )
         .await;
         db.execute_transactional_fixture_batch("INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at) VALUES(1,2,'simulation','Simulation',0,1,1);
-       INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json) VALUES(2,1,TRUE,'QUEUE',1,'DEEPSEEK',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
+       INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_json) VALUES(2,1,TRUE,'QUEUE',1,'DEEPSEEK','{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
        INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at) VALUES(10,1,11,'model',0,1,1);
        INSERT INTO model_version_capability(model_version_id,capability) VALUES(11,'CONVERSATION');
        INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,created_at) VALUES(11,10,1,'model','upstream',FALSE,TRUE,1);").await.unwrap();
@@ -302,7 +365,7 @@ mod tests {
                 "upstream",
             )
             .unwrap(),
-            profile: FrozenAccountingProfileV1 {
+            profile: FrozenAccountingProfile {
                 scene: BillingScene::Conversation,
                 model_id: 10,
                 profile_id: 30,
@@ -327,20 +390,20 @@ mod tests {
         )
         .await
         .unwrap();
-        let super::accounting::ComponentPriceV22::Ready(price) = before.component.pricing else {
+        let super::accounting::ComponentPrice::Ready(price) = before.component.pricing else {
             panic!("price must be ready")
         };
         assert!(price.adjustment.is_none());
         let previous_generation = catalog.pricing_generation();
         let _publication_guard = catalog.begin_pricing_write().await;
-        CatalogV2Repository::insert_adjustment(
+        CatalogRepository::insert_adjustment(
             &runtime,
-            PricingAdjustmentV2 {
+            PricingAdjustment {
                 id: 300,
                 model_id: 10,
                 name: "Half price".into(),
                 description: None,
-                factor_ppm: 500_000,
+                factor_permille: 500,
                 starts_at: 100,
                 ends_at: 200,
                 stopped_at: None,
@@ -360,13 +423,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let super::accounting::ComponentPriceV22::Ready(price) = after.component.pricing else {
+        let super::accounting::ComponentPrice::Ready(price) = after.component.pricing else {
             panic!("published adjustment must be selected");
         };
-        assert_eq!(price.adjustment.unwrap().factor_ppm, 500_000);
+        assert_eq!(price.adjustment.as_ref().unwrap().factor_permille(), 500);
         assert_eq!(after.valid_until, Some(200));
         let stop_guard = catalog.begin_pricing_write().await;
-        CatalogV2Repository::stop_adjustment(&runtime, 300, 100)
+        CatalogRepository::stop_adjustment(&runtime, 300, 100)
             .await
             .unwrap();
         drop(stop_guard);
@@ -379,12 +442,46 @@ mod tests {
         )
         .await
         .unwrap();
-        let super::accounting::ComponentPriceV22::Ready(stopped_price) = stopped.component.pricing
+        let super::accounting::ComponentPrice::Ready(stopped_price) = stopped.component.pricing
         else {
             panic!("base price must remain ready after the adjustment stops");
         };
         assert!(stopped_price.adjustment.is_none());
-        assert_eq!(price.adjustment.unwrap().factor_ppm, 500_000);
+        assert_eq!(price.adjustment.as_ref().unwrap().factor_permille(), 500);
         runtime.close_and_drain().await;
+    }
+    #[tokio::test]
+    async fn pricing_generation_with_failed_eviction_reads_db_instead_of_a_stale_cached_price() {
+        use crate::service::cache::repository::FailingCacheRepository;
+        let db =
+            cyder_database::TestDatabase::new_sqlite_default("native-price-cache-failure.sqlite")
+                .await;
+        super::accounting::tests::card(&db, "USD", 20).await;
+        let mut catalog = CatalogService::new(db.runtime(), true).await;
+        let published = catalog
+            .get_published_rate_card_version(101)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut stale = (*published).clone();
+        stale.currency_code = "CNY".into();
+        catalog
+            .set_published_rate_card_version_for_test(101, &stale)
+            .await;
+        catalog.set_pricing_adjustment_timeline_cache_for_test(Arc::new(FailingCacheRepository));
+        let guard = catalog.begin_pricing_write().await;
+        drop(guard);
+        let selected = resolve_valuation_price_for_model(
+            &catalog,
+            &db.runtime(),
+            BillingScene::Conversation,
+            10,
+            100,
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(selected.price.rate_card.currency().as_str(), "USD");
+        db.runtime().close_and_drain().await;
     }
 }

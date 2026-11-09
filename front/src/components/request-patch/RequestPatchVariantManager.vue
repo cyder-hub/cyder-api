@@ -72,6 +72,7 @@
                 <Button variant="outline" size="sm" @click="openEditor(group.contract, scope.suffix, scope.ownVariant)">
                   {{ scope.ownVariant ? t("common.edit") : t("requestPatchVariant.actions.addModelRule") }}
                 </Button>
+                <Button v-if="scope.ownVariant && !scope.ownVariant.variant.is_enabled" variant="outline" size="sm" :disabled="busyIds.has(scope.ownVariant.variant.id)" @click="reenableVariant(scope.ownVariant)">{{ t("requestPatchVariant.actions.reenable") }}</Button>
                 <Button
                   v-if="scope.ownVariant"
                   variant="ghost"
@@ -80,7 +81,7 @@
                   :disabled="busyIds.has(scope.ownVariant.variant.id)"
                   @click="deleteVariant(scope.ownVariant)"
                 >
-                  {{ scope.ownVariant.variant.is_enabled ? t("common.delete") : t("requestPatchVariant.actions.restore") }}
+                  {{ t("requestPatchVariant.actions.deleteConfiguration") }}
                 </Button>
               </div>
             </div>
@@ -134,52 +135,33 @@
     :initial-suffix="editingSuffix"
     :variant="editingVariant"
     :require-suffix="editingRequiresSuffix"
-    :on-preview="previewEditingVariant"
+    :can-inherit-rules="canInheritEditingRules"
     :on-save="saveEditingVariant"
   />
 
-  <PublicNameImpactDialog
-    :open="publicNameMutation.open.value"
-    :title="publicNameMutation.intent.value?.title ?? ''"
-    :description="publicNameMutation.intent.value?.description ?? ''"
-    :confirm-label="publicNameMutation.intent.value?.confirmLabel ?? ''"
-    :classification="publicNameMutation.intent.value?.classification"
-    :preview="publicNameMutation.mutation.preview.value"
-    :phase="publicNameMutation.mutation.phase.value"
-    :error="publicNameMutation.mutation.error.value"
-    :committed-runtime-failure="publicNameMutation.mutation.committedRuntimeFailure.value"
-    :refresh-error="publicNameMutation.mutation.refreshError.value"
-    @cancel="publicNameMutation.close"
-    @confirm="publicNameMutation.confirm"
-    @repreview="publicNameMutation.repreview"
-  />
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Loader2, Plus } from "lucide-vue-next";
 
-import PublicNameImpactDialog from "@/components/request-patch/PublicNameImpactDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { usePublicNameDialog } from "@/composables/usePublicNameDialog";
 import { normalizeMutationError } from "@/composables/mutationErrors";
 import * as requestPatchService from "@/services/requestPatch";
-import { toastController } from "@/services/uiFeedback";
+import { confirm, toastController } from "@/services/uiFeedback";
 import type {
   ApiRequestContractId,
   ChannelType,
   RequestPatchEvaluation,
-  RequestPatchMutationApplyPayload,
-  RequestPatchMutationPreview,
-  RequestPatchMutationPreviewPayload,
   RequestPatchVariantAggregate,
   RequestPatchVariantInput,
 } from "@/services/types";
 import { useChannelDefinitionStore } from "@/store/channelDefinitionStore";
+import { currentAccountGeneration, onAccountScopeChange } from "@/services/accountScope";
 import { normalizeError } from "@/utils/error";
-import { formatRequestPatchValueForDisplay } from "@/utils/requestPatch";
+import { buildRequestPatchVariantPayload, formatRequestPatchValueForDisplay, supportedPatchContracts, variantEditorStateFromAggregate } from "@/utils/requestPatch";
 import RequestPatchVariantEditor from "./RequestPatchVariantEditor.vue";
 
 const props = defineProps<{
@@ -212,13 +194,15 @@ const editingRequiresSuffix = ref(false);
 const busyIds = ref(new Set<number>());
 
 const definition = computed(() => definitionStore.byType.get(props.channelType));
-const supportedContracts = computed(
-  () => new Set(
-    (definition.value?.apis ?? [])
-      .filter((api) => api.operations.includes("CONVERSATION"))
-      .map((api) => api.request_contract),
-  ),
-);
+const supportedContracts = computed(() => new Set<ApiRequestContractId>(supportedPatchContracts(definition.value)));
+let readSerial = 0;
+let readController: AbortController | null = null;
+let disposed = false;
+const scopeIdentity = () => `${currentAccountGeneration()}:${props.providerId}:${props.modelId ?? ""}:${props.channelType}`;
+const canInheritEditingRules = computed(() => {
+  const source = findVariant(providerVariants.value, editingContract.value, editingSuffix.value);
+  return Boolean(props.modelId && editingSuffix.value && source?.variant.is_enabled && source.rules.length);
+});
 
 function evaluationKey(contract: ApiRequestContractId, suffix: string | null) {
   return `${contract}:${suffix ?? ""}`;
@@ -266,46 +250,40 @@ const contractGroups = computed(() => {
   });
 });
 
-async function explain(contract: ApiRequestContractId, suffix: string | null) {
-  return props.modelId
-    ? requestPatchService.explainModelRequestPatchVariants(props.providerId, props.modelId, contract, suffix)
-    : requestPatchService.explainProviderRequestPatchVariants(props.providerId, contract, suffix);
-}
-
 async function refresh() {
-  isLoading.value = true;
-  loadError.value = null;
+  const serial = ++readSerial, identity = scopeIdentity();
+  const providerId = props.providerId, modelId = props.modelId;
+  readController?.abort();
+  const controller = new AbortController(); readController = controller;
+  const current = () => !disposed && serial === readSerial && identity === scopeIdentity();
+  isLoading.value = true; loadError.value = null;
   try {
     await definitionStore.fetchDefinitions();
+    if (!current()) return;
     const [providerList, modelList] = await Promise.all([
-      requestPatchService.listProviderRequestPatchVariants(props.providerId),
-      props.modelId
-        ? requestPatchService.listModelRequestPatchVariants(props.providerId, props.modelId)
-        : Promise.resolve(null),
+      requestPatchService.listProviderRequestPatchVariants(providerId, controller.signal),
+      modelId ? requestPatchService.listModelRequestPatchVariants(providerId, modelId, controller.signal) : Promise.resolve(null),
     ]);
-    providerVariants.value = providerList.variants;
-    modelVariants.value = modelList?.variants ?? [];
-
+    if (!current()) return;
+    const providers = providerList.variants, models = modelList?.variants ?? [];
     const scopes = new Map<string, { contract: ApiRequestContractId; suffix: string | null }>();
-    for (const contract of supportedContracts.value) {
-      scopes.set(evaluationKey(contract, null), { contract, suffix: null });
-    }
-    for (const item of [...providerVariants.value, ...modelVariants.value]) {
-      const contract = item.variant.request_contract;
-      const suffix = item.variant.current_suffix;
+    for (const contract of supportedContracts.value) scopes.set(evaluationKey(contract, null), { contract, suffix: null });
+    for (const item of [...providers, ...models]) {
+      const contract = item.variant.request_contract, suffix = item.variant.current_suffix;
       scopes.set(evaluationKey(contract, suffix), { contract, suffix });
     }
-    const results = await Promise.all(
-      [...scopes.values()].map(async (scope) => [
-        evaluationKey(scope.contract, scope.suffix),
-        (await explain(scope.contract, scope.suffix)).evaluation,
-      ] as const),
-    );
-    evaluations.value = new Map(results);
+    const results = await Promise.all([...scopes.values()].map(async scope => {
+      const response = modelId
+        ? await requestPatchService.explainModelRequestPatchVariants(providerId, modelId, scope.contract, scope.suffix, controller.signal)
+        : await requestPatchService.explainProviderRequestPatchVariants(providerId, scope.contract, scope.suffix, controller.signal);
+      return [evaluationKey(scope.contract, scope.suffix), response.evaluation] as const;
+    }));
+    if (!current()) return;
+    providerVariants.value = providers; modelVariants.value = models; evaluations.value = new Map(results);
   } catch (caught) {
-    loadError.value = normalizeError(caught, t("common.unknownError")).message;
+    if (current()) loadError.value = normalizeError(caught, t("common.unknownError")).message;
   } finally {
-    isLoading.value = false;
+    if (current()) { isLoading.value = false; readController = null; }
   }
 }
 
@@ -329,128 +307,80 @@ function openEditor(
   isEditorOpen.value = true;
 }
 
-function mutationIntent(payload: RequestPatchVariantInput): RequestPatchMutationPreviewPayload {
-  return editingVariant.value
-    ? { operation: "REPLACE", variant_id: editingVariant.value.variant.id, input: payload }
-    : { operation: "CREATE", input: payload };
-}
-
-function previewMutation(payload: RequestPatchMutationPreviewPayload) {
-  return props.modelId
-    ? requestPatchService.previewModelRequestPatchMutation(props.providerId, props.modelId, payload)
-    : requestPatchService.previewProviderRequestPatchMutation(props.providerId, payload);
-}
-
-function toApplyPayload(
-  intent: RequestPatchMutationPreviewPayload,
-  preview: RequestPatchMutationPreview,
-): RequestPatchMutationApplyPayload {
-  const common = {
-    contract_version: preview.impact.contract_version,
-    state_fingerprint: preview.state_fingerprint,
-  } as const;
-  if (intent.operation === "DELETE") return { ...intent, ...common };
-  return {
-    ...intent,
-    variant_id: intent.operation === "CREATE" ? preview.impact.root.id : intent.variant_id,
-    ...common,
-  };
-}
-
-async function applyMutation(payload: RequestPatchMutationApplyPayload) {
-  return props.modelId
-    ? requestPatchService.applyModelRequestPatchMutation(props.providerId, props.modelId, payload)
-    : requestPatchService.applyProviderRequestPatchMutation(props.providerId, payload);
-}
-
-const publicNameMutation = usePublicNameDialog(refresh);
-
-async function showImpact(
-  intent: RequestPatchMutationPreviewPayload,
-  preview: RequestPatchMutationPreview,
-  successKey: string,
-) {
-  await publicNameMutation.show({
-    title: t("requestPatchVariant.impact.title"),
-    description: t("requestPatchVariant.impact.description"),
-    confirmLabel: t(intent.operation === "DELETE" ? "common.delete" : "requestPatchVariant.impact.confirm"),
-    classification: preview.classification,
-    preview: () => previewMutation(intent),
-    apply: (accepted) => applyMutation(toApplyPayload(intent, {
-      operation: intent.operation,
-      classification: preview.classification,
-      impact: accepted.impact,
-      state_fingerprint: accepted.state_fingerprint,
-    })),
-    onApplied: () => {
-      isEditorOpen.value = false;
-      toastController.success(t(successKey));
-    },
-    onCommitted: () => {
-      isEditorOpen.value = false;
-      toastController.warn(t("publicNameImpact.committedTitle"), t("publicNameImpact.committedDescription"));
-    },
-  });
-}
-
-function previewEditingVariant(payload: RequestPatchVariantInput) {
-  return previewMutation(mutationIntent(payload));
-}
-
-async function saveEditingVariant(
-  payload: RequestPatchVariantInput,
-  preview: RequestPatchMutationPreview,
-) {
-  const intent = mutationIntent(payload);
-  if (preview.classification === "DESTRUCTIVE") {
-    await showImpact(intent, preview, editingVariant.value ? "requestPatchVariant.alert.updated" : "requestPatchVariant.alert.created");
-    return false;
-  }
+async function commit(action: () => Promise<unknown>, successKey: string, identity: string) {
   try {
-    await applyMutation(toApplyPayload(intent, preview));
-    toastController.success(t(editingVariant.value ? "requestPatchVariant.alert.updated" : "requestPatchVariant.alert.created"));
-    await refresh();
-    return true;
+    await action();
+    if (disposed || identity !== scopeIdentity()) return false;
+    toastController.success(t(successKey));
   } catch (caught) {
+    if (disposed || identity !== scopeIdentity()) return false;
     const error = normalizeMutationError(caught);
-    if (error.committedRuntimeFailure) {
-      await refresh();
-      toastController.warn(t("publicNameImpact.committedTitle"), t("publicNameImpact.committedDescription"));
-      return true;
-    }
-    toastController.error(t("requestPatchVariant.alert.saveFailed", {
-      error: normalizeError(caught, t("common.unknownError")).message,
-    }));
-    return false;
+    if (!error.committedRuntimeFailure) throw caught;
+    toastController.warn(t("requestPatchVariant.alert.committedTitle"), t("requestPatchVariant.alert.committedDescription"));
+  }
+  await refresh();
+  return !disposed && identity === scopeIdentity();
+}
+
+async function saveEditingVariant(payload: RequestPatchVariantInput) {
+  const providerId = props.providerId, modelId = props.modelId, variantId = editingVariant.value?.variant.id;
+  const identity = scopeIdentity();
+  return commit(() => modelId
+    ? variantId ? requestPatchService.replaceModelRequestPatchVariant(providerId, modelId, variantId, payload) : requestPatchService.createModelRequestPatchVariant(providerId, modelId, payload)
+    : variantId ? requestPatchService.replaceProviderRequestPatchVariant(providerId, variantId, payload) : requestPatchService.createProviderRequestPatchVariant(providerId, payload),
+    variantId ? "requestPatchVariant.alert.updated" : "requestPatchVariant.alert.created", identity);
+}
+
+async function reenableVariant(aggregate: RequestPatchVariantAggregate) {
+  const id = aggregate.variant.id;
+  if (busyIds.value.has(id)) return;
+  const source = findVariant(providerVariants.value, aggregate.variant.request_contract, aggregate.variant.current_suffix);
+  const state = variantEditorStateFromAggregate(aggregate); state.enabled = true;
+  const built = buildRequestPatchVariantPayload(state, Boolean(source?.variant.is_enabled && source.rules.length));
+  if (!built.payload || built.error) { toastController.error(t(`requestPatchVariant.errors.${built.error ?? "invalid"}`)); return; }
+  busyIds.value = new Set(busyIds.value).add(id);
+  const identity = scopeIdentity(), providerId = props.providerId, modelId = props.modelId, payload = built.payload;
+  try {
+    await commit(() => modelId
+      ? requestPatchService.replaceModelRequestPatchVariant(providerId, modelId, id, payload)
+      : requestPatchService.replaceProviderRequestPatchVariant(providerId, id, payload), "requestPatchVariant.alert.reenabled", identity);
+  } catch (caught) {
+    if (identity === scopeIdentity()) toastController.error(normalizeMutationError(caught, t("common.unknownError")).message);
+  } finally {
+    if (identity === scopeIdentity()) { const next = new Set(busyIds.value); next.delete(id); busyIds.value = next; }
   }
 }
 
-async function deleteVariant(variant: RequestPatchVariantAggregate) {
-  const id = variant.variant.id;
+async function deleteVariant(aggregate: RequestPatchVariantAggregate) {
+  const id = aggregate.variant.id;
   if (busyIds.value.has(id)) return;
   busyIds.value = new Set(busyIds.value).add(id);
+  const identity = scopeIdentity(), providerId = props.providerId, modelId = props.modelId;
   try {
-    const intent: RequestPatchMutationPreviewPayload = { operation: "DELETE", variant_id: id };
-    const preview = await previewMutation(intent);
-    await showImpact(
-      intent,
-      preview,
-      variant.variant.is_enabled ? "requestPatchVariant.alert.deleted" : "requestPatchVariant.alert.restored",
-    );
+    if (!await confirm({ title: t("requestPatchVariant.actions.deleteConfiguration"), description: t(modelId ? "requestPatchVariant.deleteModelDescription" : "requestPatchVariant.deleteDescription"), confirmText: t("common.delete") })) return;
+    if (disposed || identity !== scopeIdentity()) return;
+    await commit(() => modelId
+      ? requestPatchService.deleteModelRequestPatchVariant(providerId, modelId, id)
+      : requestPatchService.deleteProviderRequestPatchVariant(providerId, id), "requestPatchVariant.alert.deleted", identity);
   } catch (caught) {
-    toastController.error(t("requestPatchVariant.alert.saveFailed", {
-      error: normalizeError(caught, t("common.unknownError")).message,
-    }));
+    if (identity === scopeIdentity()) toastController.error(normalizeMutationError(caught, t("common.unknownError")).message);
   } finally {
-    const next = new Set(busyIds.value);
-    next.delete(id);
-    busyIds.value = next;
+    if (identity === scopeIdentity()) { const next = new Set(busyIds.value); next.delete(id); busyIds.value = next; }
   }
 }
+
+function resetScope() {
+  ++readSerial; readController?.abort(); readController = null;
+  isEditorOpen.value = false; editingVariant.value = null; busyIds.value = new Set();
+  providerVariants.value = []; modelVariants.value = []; evaluations.value = new Map();
+  isLoading.value = false; loadError.value = null;
+}
+const unsubscribe = onAccountScopeChange(resetScope);
+onBeforeUnmount(() => { disposed = true; resetScope(); unsubscribe(); });
 
 watch(
   () => [props.providerId, props.modelId, props.channelType],
-  () => void refresh(),
+  () => { resetScope(); void refresh(); },
 );
 onMounted(() => void refresh());
 </script>

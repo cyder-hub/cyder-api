@@ -156,16 +156,10 @@ fn items(backend: DatabaseBackendKind, value: &str) -> String {
     }
 }
 fn summary(backend: DatabaseBackendKind) -> String {
-    let mut fields = vec![
-        format!(
-            "'schema',CAST({} AS BIGINT)",
-            path(backend, "d.detail_json", &["schema_version"])
-        ),
-        format!(
-            "'kind',{}",
-            path(backend, "d.detail_json", &["content", "kind"])
-        ),
-    ];
+    let mut fields = vec![format!(
+        "'kind',{}",
+        path(backend, "d.detail_json", &["content", "kind"])
+    )];
     fields.push(format!(
         "'count',(SELECT COUNT(*) FROM {})",
         items(backend, "d.detail_json")
@@ -179,7 +173,7 @@ fn summary(backend: DatabaseBackendKind) -> String {
         fields.push(format!(
             "'{key}',(SELECT COUNT(*) FROM {} WHERE {}='{outcome}')",
             items(backend, "d.detail_json"),
-            path(backend, "j.value", &["outcome", "outcome"])
+            path(backend, "j.value", &["outcome", "kind"])
         ));
     }
     fields.push(format!("'post',CASE WHEN {} IS NOT NULL THEN 1 ELSE 0 END+(SELECT COUNT(*) FROM {} WHERE {} IS NOT NULL)",path(backend,"d.detail_json",&["content","post_commit_failure"]),items(backend,"d.detail_json"),path(backend,"j.value",&["outcome","post_commit_failure"])));
@@ -217,7 +211,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let values=(1..=1000).map(|i|format!("({},{},{},'PROVIDER_UPDATE','FAILED','PROVIDER',{},'{{\"schema_version\":1,\"content\":{{\"kind\":\"FAILED\",\"reason\":\"CONFLICT\"}}}}')",500000+i,100+i,i%100+1,i%100+1)).collect::<Vec<_>>().join(",");
+        let values=(1..=1000).map(|i|format!("({},{},{},'PROVIDER_UPDATE','FAILED','PROVIDER',{},'{{\"content\":{{\"kind\":\"FAILED\",\"reason\":\"CONFLICT\"}}}}')",500000+i,100+i,i%100+1,i%100+1)).collect::<Vec<_>>().join(",");
         db.execute_batch(format!("INSERT INTO operation_audit(id,occurred_at,actor_user_id,operation_kind,result,target_kind,target_id,detail_json) VALUES {values}")).await.unwrap();
         db.execute_batch("ANALYZE operation_audit").await.unwrap();
         for (name, filters, index) in [
@@ -306,15 +300,10 @@ mod tests {
         plans(TestDatabase::new_sqlite_default("operation-read-plans.sqlite").await).await;
     }
     #[tokio::test]
-    #[ignore = "dedicated phase3 PostgreSQL17 query plans"]
+    #[ignore = "dedicated PostgreSQL17 query plans"]
     async fn postgres_actual_metadata_and_candidate_query_plans() {
-        let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-        crate::test_support::source29::postgres::validate_url(&url).unwrap();
-        TestDatabase::reset_dedicated_postgres17_schema(
-            &url,
-            crate::test_support::source29::postgres::DATABASE,
-            "postgres",
-        );
+        let resource = crate::test_support::fresh::OwnedPostgres::new();
+        let url = resource.url().to_owned();
         plans(TestDatabase::new_postgres(&url).await).await;
     }
 }

@@ -5,7 +5,6 @@ import type {
 } from "../../../services/types/records.ts";
 import type { PayloadAnalysisResultSlot } from "../composables/useRecordPayloadAnalysis.ts";
 
-export const PAYLOAD_EXPORT_SCHEMA_VERSION = 1 as const;
 const REQUEST_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const artifactPaths: Record<RequestArtifactKind, string> = {
@@ -161,7 +160,6 @@ export function buildPayloadAnalysisExport(input: {
   });
   const ranges = rangeEvidence(result);
   return {
-    schema_version: PAYLOAD_EXPORT_SCHEMA_VERSION,
     client_derived: true,
     result_kind: resultKind,
     generated_at: input.generatedAt,

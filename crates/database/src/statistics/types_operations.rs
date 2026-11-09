@@ -4,7 +4,7 @@ fn invalid(message: &str) -> PersistenceError {
 use crate::error::PersistenceError;
 use cyder_domain::statistics::{
     MAX_STATISTICS_POINTS, MAX_STATISTICS_RANGE_DAYS, StatisticsRange, buckets::StatisticsBucket,
-    comparison::OperationsComparisonPlan, operations::*, quality::OperationsQualityTotals,
+    comparison::OperationsComparisonPlan, operations::*,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

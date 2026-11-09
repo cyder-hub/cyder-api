@@ -4,7 +4,6 @@ import type {
   ImageSpecDimensions,
   PriceBand,
   PriceItem,
-  PriceProfile,
   PriceSelector,
   UnitPrice,
   UsageQuantityKey,
@@ -16,6 +15,12 @@ import {
   parseI64Quantity,
   RateCardNumberError,
 } from "./rateCardNumbers.ts";
+
+interface BuiltPriceProfile {
+  tier_basis: UsageQuantityKey | null;
+  base: PriceBand;
+  tiers: PriceBand[];
+}
 
 export type PricingMode = "STANDARD" | "SCHEDULED";
 export type UnitPriceMode = "FLAT" | "SPEC_TABLE";
@@ -658,7 +663,7 @@ export function buildProfile(
   scene: BillingScene,
   alternate: boolean,
   issues: PricingEditorIssue[],
-): PriceProfile {
+): BuiltPriceProfile {
   const scheduled = state.mode === "SCHEDULED";
   const base = buildBand(
     state.base,

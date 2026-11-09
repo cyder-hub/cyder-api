@@ -68,20 +68,6 @@ impl CatalogService {
                     provider_id_to_key.insert(provider.root.id, provider.root.provider_key.clone());
                     let cache_item = CacheProvider::from(&provider);
                     catalog_providers.push(cache_item.clone());
-                    let _ = self
-                        .provider_cache
-                        .set_positive(
-                            &CacheKey::ProviderById(cache_item.id).to_compact_string(),
-                            &cache_item,
-                        )
-                        .await;
-                    let _ = self
-                        .provider_cache
-                        .set_positive(
-                            &CacheKey::ProviderByKey(&cache_item.provider_key).to_compact_string(),
-                            &cache_item,
-                        )
-                        .await;
                 }
             }
             Err(_) => {
@@ -99,7 +85,7 @@ impl CatalogService {
             }
         };
 
-        match CatalogV2Repository::list_models(&self.database, false).await {
+        match CatalogRepository::list_models(&self.database, false).await {
             Ok(models) => {
                 model_count = models.len();
                 for model in models {
@@ -110,23 +96,6 @@ impl CatalogService {
                             .unwrap_or_default(),
                     );
                     catalog_models.push(cache_item.clone());
-                    let _ = self
-                        .model_cache
-                        .set_positive(
-                            &CacheKey::ModelById(cache_item.id).to_compact_string(),
-                            &cache_item,
-                        )
-                        .await;
-                    if let Some(provider_key) = provider_id_to_key.get(&cache_item.provider_id) {
-                        let _ = self
-                            .model_cache
-                            .set_positive(
-                                &CacheKey::ModelByName(provider_key, &cache_item.model_name)
-                                    .to_compact_string(),
-                                &cache_item,
-                            )
-                            .await;
-                    }
                 }
             }
             Err(_) => {
@@ -160,7 +129,7 @@ impl CatalogService {
             }
         }
 
-        match CatalogV2Repository::list_logical_models(&self.database, false).await {
+        match CatalogRepository::list_logical_models(&self.database, false).await {
             Ok(logical_models) => {
                 catalog_logical_models =
                     logical_models.iter().map(CacheLogicalModel::from).collect();
@@ -186,30 +155,13 @@ impl CatalogService {
             logical_public_names: catalog_logical_public_names,
             request_patch_variants: catalog_request_patch_variants.clone(),
         };
-        let cache_key = CacheKey::ModelsCatalog.to_compact_string();
-        let catalog_invalidate_succeeded =
-            self.models_catalog_cache.delete(&cache_key).await.is_ok();
-        if !catalog_invalidate_succeeded {
-            increment_failure_counter(&mut failure_counts, "models_catalog_invalidate");
-        }
-        let catalog_publish_succeeded = models_catalog_load_succeeded
-            && catalog_invalidate_succeeded
-            && self
-                .models_catalog_cache
-                .set_positive(&cache_key, &models_catalog)
-                .await
-                .is_ok();
-        if !catalog_publish_succeeded {
-            increment_failure_counter(&mut failure_counts, "models_catalog_publish");
-        }
-        *self.models_catalog_runtime_state.write().await =
-            if models_catalog_load_succeeded && catalog_publish_succeeded {
-                ModelsCatalogRuntimeState::Trusted(Arc::new(models_catalog))
-            } else {
-                ModelsCatalogRuntimeState::Stale {
-                    committed_resource: None,
-                }
-            };
+        *self.models_catalog_runtime_state.write().await = if models_catalog_load_succeeded {
+            ModelsCatalogRuntimeState::Trusted(Arc::new(models_catalog))
+        } else {
+            ModelsCatalogRuntimeState::Stale {
+                committed_resource: None,
+            }
+        };
 
         match ProviderApiKeyRepository::list_all_selections(&self.database).await {
             Ok(keys) => {
@@ -236,13 +188,6 @@ impl CatalogService {
                         provider_id,
                         ProviderApiKeyRuntimeSnapshot::Trusted(Arc::new(provider_keys.clone())),
                     );
-                    let _ = self
-                        .provider_api_keys_cache
-                        .set_positive(
-                            &CacheKey::ProviderApiKeys(provider_id).to_compact_string(),
-                            &provider_keys,
-                        )
-                        .await;
                 }
                 *self.provider_api_key_runtime_snapshots.write().await = snapshots;
             }
@@ -306,15 +251,6 @@ impl CatalogService {
         if self.api_key_cache.clear().await.is_err() {
             failed_repos.push("api_key_cache");
         }
-        if self.models_catalog_cache.clear().await.is_err() {
-            failed_repos.push("models_catalog_cache");
-        }
-        if self.provider_cache.clear().await.is_err() {
-            failed_repos.push("provider_cache");
-        }
-        if self.model_cache.clear().await.is_err() {
-            failed_repos.push("model_cache");
-        }
         if self
             .pricing_adjustment_timeline_cache
             .clear()
@@ -334,10 +270,7 @@ impl CatalogService {
         {
             failed_repos.push("published_rate_card_version_cache");
         }
-        if self.provider_api_keys_cache.clear().await.is_err() {
-            failed_repos.push("provider_api_keys_cache");
-        }
-        let total_repo_count = 8usize;
+        let total_repo_count = 4usize;
         let failed_repo_count = failed_repos.len();
         let failed_repo_summary = summarize_repo_names(&failed_repos);
 

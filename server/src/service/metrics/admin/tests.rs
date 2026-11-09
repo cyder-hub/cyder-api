@@ -5,8 +5,8 @@ use crate::{
 };
 use std::time::Duration;
 #[tokio::test]
-async fn legacy_management_reads_share_fact_admission_and_never_reuse_results() {
-    let database = current_test_database("legacy-management-admission.sqlite").await;
+async fn management_reads_share_fact_admission_and_never_reuse_results() {
+    let database = current_test_database("management-admission.sqlite").await;
     let metrics = Arc::new(MetricsService::new(
         database.runtime(),
         MetricsConfig::default(),
@@ -146,7 +146,7 @@ async fn every_block_uses_one_fresh_shared_admission_slot() {
 }
 
 #[test]
-fn block_inputs_are_closed_and_definition_conflicts_precede_admission() {
+fn block_inputs_are_closed_and_retired_definition_fields_are_unknown() {
     let zone = StatisticsTimezone::parse("UTC").unwrap();
     let now = 1_793_361_600_000;
     for (block, body) in [
@@ -179,15 +179,13 @@ fn block_inputs_are_closed_and_definition_conflicts_precede_admission() {
     ] {
         assert!(serde_json::from_value::<AdminFactsInput>(body).is_err());
     }
-    let mut input = AdminFactsInput::default();
-    input.expected_definition = Some(AdminStatisticsDefinition {
-        statistics_epoch: 3,
-        ..AdminStatisticsDefinition::CURRENT
-    });
-    assert!(matches!(
-        input.scope(AdminBlock::Current, zone, now),
-        Err(AdminStatisticsError::DefinitionConflict(_))
-    ));
+    for body in [
+        serde_json::json!({"future_dimension":true}),
+        serde_json::json!({"definition":{}}),
+    ] {
+        assert!(serde_json::from_value::<AdminFactsInput>(body.clone()).is_err());
+        assert!(serde_json::from_value::<AdminHomeInput>(body).is_err());
+    }
 }
 
 #[tokio::test]

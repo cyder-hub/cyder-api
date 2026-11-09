@@ -13,28 +13,21 @@ use cyder_database::{
         RequestPatchVariantRepository,
     },
 };
-use cyder_domain::{
-    channel::ChannelType, logical_model::LogicalPublicNameImpactFingerprint,
-    request_patch::RequestPatchVariantInput,
-};
+use cyder_domain::{channel::ChannelType, request_patch::RequestPatchVariantInput};
 
 use crate::service::catalog::ModelsCatalogCommittedResource;
 
 use super::{
     event::{AdminMutationEvent, AdminMutationEventField},
     mutation::{
-        AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelsCatalogWriter,
-        AdminMutationEffect, AdminMutationRunner,
+        AdminCatalogWriteError, AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
     },
 };
 
 mod record;
 mod view;
 
-pub use view::{
-    RequestPatchAdminPublicNameMutationPreview, RequestPatchAdminVariantAggregate,
-    RequestPatchAdminVariantPreview,
-};
+pub use view::RequestPatchAdminVariantAggregate;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RequestPatchAdminCommitReceipt {
@@ -79,15 +72,6 @@ impl RequestPatchAdminOwner {
         Self {
             provider_id,
             model_id: Some(model_id),
-        }
-    }
-
-    fn invalidation(self) -> AdminCatalogInvalidation {
-        match self.model_id {
-            Some(model_id) => AdminCatalogInvalidation::RequestPatchModel { model_id },
-            None => AdminCatalogInvalidation::RequestPatchProvider {
-                provider_id: self.provider_id,
-            },
         }
     }
 
@@ -206,28 +190,6 @@ impl RequestPatchAdminService {
                 RequestPatchAdminVariantAggregate::from_persisted(aggregate, channel_type)
             })
             .collect())
-    }
-
-    pub async fn preview_variant(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        input: RequestPatchVariantInput,
-        exclude_variant_id: Option<i64>,
-    ) -> Result<RequestPatchAdminVariantPreview, RequestPatchAdminError> {
-        let owner = RequestPatchAdminOwner {
-            provider_id,
-            model_id,
-        };
-        self.validate_owner_route(owner).await?;
-        validate_owner_input(owner, &input)?;
-        Ok(RequestPatchVariantRepository::preview(
-            &self.mutation_runner.database(),
-            &input,
-            exclude_variant_id,
-        )
-        .await?
-        .into())
     }
 
     #[cfg(test)]
@@ -398,323 +360,29 @@ impl RequestPatchAdminService {
         ))
     }
 
-    pub async fn preview_create_public_names(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        input: RequestPatchVariantInput,
-    ) -> Result<RequestPatchAdminPublicNameMutationPreview, RequestPatchAdminError> {
-        let owner = RequestPatchAdminOwner {
-            provider_id,
-            model_id,
-        };
-        self.validate_owner_route(owner).await?;
-        validate_owner_input(owner, &input)?;
-        Ok(RequestPatchVariantRepository::preview_create_public_names(
-            &self.mutation_runner.database(),
-            &input,
-        )
-        .await?
-        .into())
-    }
-
-    pub async fn preview_replace_public_names(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-    ) -> Result<RequestPatchAdminPublicNameMutationPreview, RequestPatchAdminError> {
-        let owner = RequestPatchAdminOwner {
-            provider_id,
-            model_id,
-        };
-        self.validate_owner_route(owner).await?;
-        validate_owner_input(owner, &input)?;
-        self.validate_variant_owner(owner, variant_id).await?;
-        Ok(RequestPatchVariantRepository::preview_replace_public_names(
-            &self.mutation_runner.database(),
-            variant_id,
-            &input,
-        )
-        .await?
-        .into())
-    }
-
-    pub async fn preview_delete_public_names(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-    ) -> Result<RequestPatchAdminPublicNameMutationPreview, RequestPatchAdminError> {
-        let owner = RequestPatchAdminOwner {
-            provider_id,
-            model_id,
-        };
-        self.validate_owner_route(owner).await?;
-        self.validate_variant_owner(owner, variant_id).await?;
-        Ok(RequestPatchVariantRepository::preview_delete_public_names(
-            &self.mutation_runner.database(),
-            variant_id,
-        )
-        .await?
-        .into())
-    }
-
     #[cfg(test)]
-    pub async fn apply_create(
+    pub async fn delete_variant(
         &self,
         provider_id: i64,
         model_id: Option<i64>,
         variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
     ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
         let service = self.clone();
         super::await_cancellation_safe(async move {
             service
-                .apply_create_owned(
-                    provider_id,
-                    model_id,
-                    variant_id,
-                    input,
-                    contract_version,
-                    state_fingerprint,
-                )
+                .delete_variant_owned(provider_id, model_id, variant_id)
                 .await
         })
         .await
         .map_err(|_| RequestPatchAdminError::Internal)?
     }
 
-    pub(crate) async fn apply_create_audited(
+    pub(crate) async fn delete_variant_audited(
         &self,
         actor: &VerifiedOperationActor,
         provider_id: i64,
         model_id: Option<i64>,
         variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
-        if actor.permission() != cyder_domain::user::UserOperation::RequestPatchManagement {
-            return Err(RequestPatchAdminError::PermissionDenied);
-        }
-        self.recorded(
-            actor,
-            OperationKind::RequestPatchCreate,
-            Some(variant_id),
-            move |service| async move {
-                service
-                    .apply_create_owned(
-                        provider_id,
-                        model_id,
-                        variant_id,
-                        input,
-                        contract_version,
-                        state_fingerprint,
-                    )
-                    .await
-            },
-        )
-        .await
-    }
-
-    async fn apply_create_owned(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
-        let owner = RequestPatchAdminOwner {
-            provider_id,
-            model_id,
-        };
-        let channel_type = self.validate_owner_route(owner).await?;
-        validate_owner_input(owner, &input)?;
-        let database = self.mutation_runner.database();
-        let service = self.clone();
-        let (aggregate, changed) = self
-            .run_variant_write(owner, async move {
-                let previous = service.previous_variant(variant_id, true).await?;
-                let aggregate = RequestPatchVariantRepository::apply_create(
-                    &database,
-                    variant_id,
-                    &input,
-                    contract_version,
-                    state_fingerprint,
-                )
-                .await?;
-                let changed = previous.as_ref().map(|row| row.variant.revision)
-                    != Some(aggregate.variant.revision);
-                if let Some(record) = &service.record {
-                    if changed {
-                        record.applied(Some(aggregate.variant.id), || {
-                            record::changes(previous.as_ref(), &aggregate)
-                        });
-                    } else {
-                        record.noop();
-                    }
-                }
-                Ok((aggregate, changed))
-            })
-            .await?;
-        self.finish_saved_effects(owner, "create", &aggregate, changed)
-            .await?;
-        Ok(RequestPatchAdminVariantAggregate::from_persisted(
-            aggregate,
-            channel_type,
-        ))
-    }
-
-    #[cfg(test)]
-    pub async fn apply_replace(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            service
-                .apply_replace_owned(
-                    provider_id,
-                    model_id,
-                    variant_id,
-                    input,
-                    contract_version,
-                    state_fingerprint,
-                )
-                .await
-        })
-        .await
-        .map_err(|_| RequestPatchAdminError::Internal)?
-    }
-
-    pub(crate) async fn apply_replace_audited(
-        &self,
-        actor: &VerifiedOperationActor,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
-        if actor.permission() != cyder_domain::user::UserOperation::RequestPatchManagement {
-            return Err(RequestPatchAdminError::PermissionDenied);
-        }
-        self.recorded(
-            actor,
-            OperationKind::RequestPatchReplace,
-            Some(variant_id),
-            move |service| async move {
-                service
-                    .apply_replace_owned(
-                        provider_id,
-                        model_id,
-                        variant_id,
-                        input,
-                        contract_version,
-                        state_fingerprint,
-                    )
-                    .await
-            },
-        )
-        .await
-    }
-
-    async fn apply_replace_owned(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
-        let owner = RequestPatchAdminOwner {
-            provider_id,
-            model_id,
-        };
-        let channel_type = self.validate_owner_route(owner).await?;
-        validate_owner_input(owner, &input)?;
-        self.validate_variant_owner(owner, variant_id).await?;
-        let database = self.mutation_runner.database();
-        let service = self.clone();
-        let (aggregate, changed) = self
-            .run_variant_write(owner, async move {
-                let previous = service.previous_variant(variant_id, false).await?;
-                let aggregate = RequestPatchVariantRepository::apply_replace(
-                    &database,
-                    variant_id,
-                    &input,
-                    contract_version,
-                    state_fingerprint,
-                )
-                .await?;
-                let changed = previous.as_ref().map(|row| row.variant.revision)
-                    != Some(aggregate.variant.revision);
-                if let Some(record) = &service.record {
-                    if changed {
-                        record.applied(Some(aggregate.variant.id), || {
-                            record::changes(previous.as_ref(), &aggregate)
-                        });
-                    } else {
-                        record.noop();
-                    }
-                }
-                Ok((aggregate, changed))
-            })
-            .await?;
-        self.finish_saved_effects(owner, "update", &aggregate, changed)
-            .await?;
-        Ok(RequestPatchAdminVariantAggregate::from_persisted(
-            aggregate,
-            channel_type,
-        ))
-    }
-
-    #[cfg(test)]
-    pub async fn apply_delete(
-        &self,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
-        let service = self.clone();
-        super::await_cancellation_safe(async move {
-            service
-                .apply_delete_owned(
-                    provider_id,
-                    model_id,
-                    variant_id,
-                    contract_version,
-                    state_fingerprint,
-                )
-                .await
-        })
-        .await
-        .map_err(|_| RequestPatchAdminError::Internal)?
-    }
-
-    pub(crate) async fn apply_delete_audited(
-        &self,
-        actor: &VerifiedOperationActor,
-        provider_id: i64,
-        model_id: Option<i64>,
-        variant_id: i64,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
     ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
         if actor.permission() != cyder_domain::user::UserOperation::RequestPatchManagement {
             return Err(RequestPatchAdminError::PermissionDenied);
@@ -725,26 +393,18 @@ impl RequestPatchAdminService {
             Some(variant_id),
             move |service| async move {
                 service
-                    .apply_delete_owned(
-                        provider_id,
-                        model_id,
-                        variant_id,
-                        contract_version,
-                        state_fingerprint,
-                    )
+                    .delete_variant_owned(provider_id, model_id, variant_id)
                     .await
             },
         )
         .await
     }
 
-    async fn apply_delete_owned(
+    async fn delete_variant_owned(
         &self,
         provider_id: i64,
         model_id: Option<i64>,
         variant_id: i64,
-        contract_version: u16,
-        state_fingerprint: LogicalPublicNameImpactFingerprint,
     ) -> Result<RequestPatchAdminVariantAggregate, RequestPatchAdminError> {
         let owner = RequestPatchAdminOwner {
             provider_id,
@@ -757,13 +417,8 @@ impl RequestPatchAdminService {
         let (aggregate, changed) = self
             .run_variant_write(owner, async move {
                 let previous = service.previous_variant(variant_id, false).await?;
-                let aggregate = RequestPatchVariantRepository::apply_soft_delete(
-                    &database,
-                    variant_id,
-                    contract_version,
-                    state_fingerprint,
-                )
-                .await?;
+                let aggregate =
+                    RequestPatchVariantRepository::soft_delete(&database, variant_id).await?;
                 let changed = previous.as_ref().map(|row| row.variant.revision)
                     != Some(aggregate.variant.revision);
                 if let Some(record) = &service.record {
@@ -795,12 +450,9 @@ impl RequestPatchAdminService {
             cyder_database::provider::ProviderRepository::get_by_id(&database, owner.provider_id)
                 .await?;
         if let Some(model_id) = owner.model_id {
-            let model =
-                cyder_database::catalog_v2::CatalogV2Repository::get_model(&database, model_id)
-                    .await
-                    .map_err(|error| {
-                        RequestPatchAdminError::InvalidInput(Some(error.to_string()))
-                    })?;
+            let model = cyder_database::catalog::CatalogRepository::get_model(&database, model_id)
+                .await
+                .map_err(|error| RequestPatchAdminError::InvalidInput(Some(error.to_string())))?;
             if model.root.provider_id != owner.provider_id {
                 return Err(RequestPatchAdminError::InvalidInput(Some(format!(
                     "Model {model_id} does not belong to Provider {}",
@@ -885,13 +537,9 @@ impl RequestPatchAdminService {
             "rule_count",
             aggregate.rules.len(),
         ));
-        self.run_post_commit_effects(vec![
-            AdminMutationEffect::catalog_invalidation(owner.invalidation()),
-            AdminMutationEffect::event(AdminMutationEvent::with_fields(
-                request_patch_event_name(owner, action),
-                fields,
-            )),
-        ])
+        self.run_post_commit_effects(vec![AdminMutationEffect::event(
+            AdminMutationEvent::with_fields(request_patch_event_name(owner, action), fields),
+        )])
         .await
     }
 

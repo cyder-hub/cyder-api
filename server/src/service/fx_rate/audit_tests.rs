@@ -12,9 +12,9 @@ use crate::service::{
 };
 use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
-use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Repository;
+use cyder_database::fx_rate::FxRateRepository as Repository;
 use cyder_domain::{
-    fx::{FxRatio, v2::FxFactCandidateV2},
+    fx::{FxFactCandidate, FxRatio},
     user::UserOperation,
 };
 use diesel::{QueryableByName, sql_types::BigInt};
@@ -29,11 +29,11 @@ struct BlockingFetcher {
     entered: Notify,
     release: Semaphore,
     calls: AtomicUsize,
-    response: Result<FxFactCandidateV2, FxProviderError>,
+    response: Result<FxFactCandidate, FxProviderError>,
 }
 #[async_trait]
 impl FxRateFetcher for BlockingFetcher {
-    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidateV2, FxProviderError> {
+    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidate, FxProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.entered.notify_one();
         self.release.acquire().await.unwrap().forget();
@@ -64,7 +64,7 @@ fn fetcher(fail: bool) -> Arc<BlockingFetcher> {
         response: if fail {
             Err(FxProviderError::Transport)
         } else {
-            Ok(FxFactCandidateV2::ecb(
+            Ok(FxFactCandidate::ecb(
                 d,
                 FxRatio::try_new(1, 1).unwrap(),
                 d,
@@ -92,9 +92,9 @@ async fn wait_finished(fx: &FxRateService) {
 
 async fn contract(cancel: bool) {
     let db = current_database(if cancel {
-        "phase2-fx-audit-cancel.sqlite"
+        "native-fx-audit-cancel.sqlite"
     } else {
-        "phase2-fx-audit-followup.sqlite"
+        "native-fx-audit-followup.sqlite"
     })
     .await;
     fail_log(&db).await;
@@ -204,7 +204,7 @@ async fn cancelled_fx_configuration_finishes_its_owned_followup_and_preserves_sa
 
 #[tokio::test]
 async fn unavailable_operation_log_does_not_block_fx_fetch_or_change_success() {
-    let db = current_database("phase3-fx-log-independent.sqlite").await;
+    let db = current_database("native-fx-log-independent.sqlite").await;
     fail_log(&db).await;
     let provider = fetcher(false);
     provider.release.add_permits(1);
@@ -240,7 +240,7 @@ async fn unavailable_operation_log_does_not_block_fx_fetch_or_change_success() {
     assert_eq!(saved.control.pair().revision(), 2);
     assert_eq!(
         saved.control.current().unwrap().candidate().source(),
-        cyder_domain::fx::v2::FxSourceV2::Ecb
+        cyder_domain::fx::FxSource::Ecb
     );
     assert!(saved.refresh.last_success_at().is_some());
     assert!(saved.refresh.last_error_code().is_none());

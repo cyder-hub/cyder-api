@@ -278,7 +278,7 @@ mod tests {
                         "https://private-endpoint.example",
                         "private-bucket",
                         "private/prefix",
-                        "objects/v1/private-key",
+                        "objects/private-key",
                         "/srv/private-root",
                         "private-request",
                         "private-payload",

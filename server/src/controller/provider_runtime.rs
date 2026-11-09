@@ -5,7 +5,7 @@ use axum::{
     routing::get,
 };
 use chrono::Utc;
-use cyder_database::query_v2::ProviderRuntimeV2;
+use cyder_database::query::ProviderRuntime;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -24,7 +24,7 @@ struct ProviderRuntimeParams {
 
 #[derive(Debug, Serialize)]
 struct ProviderRuntimeSnapshotResponse {
-    items: Vec<ProviderRuntimeV2>,
+    items: Vec<ProviderRuntime>,
     window: ProviderRuntimeWindow,
     generated_at: i64,
 }

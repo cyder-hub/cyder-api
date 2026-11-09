@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(json.exit_code, 0);
         assert!(json.stderr.is_empty());
         let document: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
-        assert_eq!(document["schema_version"], 1);
+
         assert_eq!(document["status"], "valid");
     }
 
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(result.exit_code, 1);
         assert!(result.stderr.is_empty());
         let document: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
-        assert_eq!(document["schema_version"], 1);
+
         assert_eq!(document["status"], "invalid");
         assert!(document["effective_config"].is_null());
     }

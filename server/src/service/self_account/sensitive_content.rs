@@ -2,8 +2,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use cyder_domain::sensitive_content::{
-    CATALOG_VERSION, DigestLength, PolicyDraft, PolicyWarning, SensitivePolicy, SensitiveText,
-    limits::*, preset_catalog, presets::PresetDescriptor,
+    DigestLength, PolicyDraft, PolicyWarning, SensitivePolicy, SensitiveText, limits::*,
+    preset_catalog, presets::PresetDescriptor,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -63,7 +63,6 @@ impl Default for SensitiveLimits {
 pub(crate) struct SelfSensitiveContentView {
     pub(crate) revision: i64,
     policy: SensitivePolicy,
-    catalog_version: u32,
     catalog: &'static [PresetDescriptor; 7],
     providers: Vec<SelfProviderOption>,
     limits: SensitiveLimits,
@@ -90,7 +89,6 @@ impl SelfAccountService {
         Ok(SelfSensitiveContentView {
             revision: snapshot.revision,
             policy: snapshot.compiled.policy().clone(),
-            catalog_version: CATALOG_VERSION,
             catalog: preset_catalog(),
             providers: providers.into_values().collect(),
             limits: SensitiveLimits::default(),

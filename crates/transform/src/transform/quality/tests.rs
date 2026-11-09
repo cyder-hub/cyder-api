@@ -263,86 +263,38 @@ fn test_provider_native_schema_validation_rejects_legacy_wrapped_responses_frame
 }
 
 #[test]
-fn test_benchmark_threshold_evaluation_reports_regressions() {
+fn measured_performance_does_not_decide_correctness_and_report_roundtrips() {
     let summary = BenchmarkSummary {
-        format_version: 1,
         quick: true,
         warmup_rounds: 2,
         sample_rounds: 8,
         scenarios: vec![BenchmarkScenarioMetrics {
-            kind: "stream".to_string(),
-            name: "responses_to_anthropic_long_session".to_string(),
-            throughput_ops_per_sec: 2400.0,
-            throughput_mib_per_sec: 64.0,
-            p50_ms: 0.40,
-            p95_ms: 0.48,
-            avg_allocations: 5000.0,
-            avg_reallocations: 330.0,
-            avg_allocated_bytes: 0.60 * 1024.0 * 1024.0,
-            avg_peak_bytes: 15.5 * 1024.0,
+            kind: "stream".into(),
+            name: "slow-but-correct".into(),
+            throughput_ops_per_sec: 0.00001,
+            throughput_mib_per_sec: 0.00001,
+            p50_ms: 1_000_000.0,
+            p95_ms: 10_000_000.0,
+            avg_allocations: 1_000_000_000.0,
+            avg_reallocations: 1_000_000_000.0,
+            avg_allocated_bytes: 1_000_000_000.0,
+            avg_peak_bytes: 1_000_000_000.0,
         }],
     };
-    let thresholds = BenchmarkThresholds {
-        format_version: 1,
-        quick: true,
-        require_native_schema_conformance: true,
-        checks: vec![BenchmarkThresholdRule {
-            kind: "stream".to_string(),
-            scenario: "responses_to_anthropic_long_session".to_string(),
-            min_ops_per_sec: Some(2600.0),
-            max_p95_ms: Some(0.40),
-            max_allocs_per_op: Some(4600.0),
-            max_reallocs_per_op: Some(320.0),
-            max_alloc_mib_per_op: Some(0.52),
-            max_peak_kib_per_op: Some(15.0),
-        }],
-    };
-
-    let checks = evaluate_benchmark_thresholds(&summary, &thresholds);
-
-    assert_eq!(checks.len(), 1);
-    assert!(!checks[0].passed);
-    assert_eq!(checks[0].failures.len(), 6);
-}
-
-#[test]
-fn test_quality_report_file_helpers_round_trip_gate_artifacts() {
-    let temp_dir = tempfile::tempdir().expect("quality gate temp dir");
-    let thresholds_path = temp_dir.path().join("thresholds.json");
-    let report_path = temp_dir.path().join("artifacts/quality-report.json");
-    let thresholds = BenchmarkThresholds {
-        format_version: 1,
-        quick: true,
-        require_native_schema_conformance: true,
-        checks: Vec::new(),
-    };
-    std::fs::write(
-        &thresholds_path,
-        serde_json::to_vec_pretty(&thresholds).expect("serialize thresholds"),
-    )
-    .expect("write thresholds");
-
-    let loaded = load_benchmark_thresholds(&thresholds_path).expect("load thresholds");
-    assert_eq!(loaded, thresholds);
-
-    let report = build_transform_quality_report(
-        &crate::test_transform_context(),
-        BenchmarkSummary {
-            format_version: 1,
-            quick: true,
-            warmup_rounds: 2,
-            sample_rounds: 8,
-            scenarios: Vec::new(),
-        },
-        &loaded,
-    );
+    let report = build_transform_quality_report(&crate::test_transform_context(), summary.clone());
+    assert_eq!(report.benchmark_summary, summary);
     assert!(report.passed, "{:#?}", report.contract_summary.cases);
-    assert_eq!(report.format_version, 2);
+    assert_eq!(
+        report.passed,
+        report.replay_summary.passed && report.contract_summary.passed
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("artifacts/quality-report.json");
+    write_transform_quality_report(&path, &report).unwrap();
+    let bytes = std::fs::read(path).unwrap();
 
-    write_transform_quality_report(&report_path, &report).expect("write quality report");
-    let persisted: TransformQualityReport = serde_json::from_slice(
-        &std::fs::read(&report_path).expect("read persisted quality report"),
-    )
-    .expect("parse persisted quality report");
-    assert_eq!(persisted, report);
+    assert_eq!(
+        serde_json::from_slice::<TransformQualityReport>(&bytes).unwrap(),
+        report
+    );
 }

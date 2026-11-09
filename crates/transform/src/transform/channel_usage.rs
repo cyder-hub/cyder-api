@@ -15,10 +15,10 @@ mod go_command_tests;
 pub(in crate::transform) mod newapi;
 pub(in crate::transform) mod opencode_zen;
 pub(in crate::transform) mod openrouter;
-#[cfg(test)]
-mod r104_r107;
 pub(in crate::transform) mod siliconflow;
 pub(in crate::transform) mod xai;
+#[cfg(test)]
+mod zen_sources;
 
 #[derive(Debug, Error)]
 pub enum ChannelUsageError {

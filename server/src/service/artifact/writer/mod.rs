@@ -13,11 +13,11 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 #[cfg(test)]
-use super::ArtifactStreamFinalOutcomeV4;
+use super::ArtifactStreamFinalOutcome;
 use super::{
-    ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactDrainReport, ArtifactFailureCodeV4,
+    ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactDrainReport, ArtifactFailureCode,
     ArtifactManifestMetadata, ArtifactObjectBackend, ArtifactRuntimeSnapshot, ArtifactStore,
-    ArtifactStreamCapture, ArtifactStreamCaptureRequestV4, ArtifactStreamSession,
+    ArtifactStreamCapture, ArtifactStreamCaptureRequest, ArtifactStreamSession,
     classify_object_store_error, log_object_store_error,
 };
 use crate::service::lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard};
@@ -82,7 +82,7 @@ impl ArtifactWriterBackendInput for Arc<cyder_object_store::ObjectStore> {
 }
 
 impl ArtifactWriter {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn start(
         backend: impl ArtifactWriterBackendInput,
         config: RequestArtifactConfig,
@@ -166,7 +166,7 @@ impl ArtifactWriter {
     }
 
     pub(crate) async fn probe_and_recover(&self) {
-        if self.backend.storage_backend() == super::ArtifactStorageBackendV4::S3 {
+        if self.backend.storage_backend() == super::ArtifactStorageBackend::S3 {
             match self.backend.probe_and_recover_s3().await {
                 Ok(observation_degraded) => {
                     self.shared.apply_probe(Ok(None), false);
@@ -187,8 +187,8 @@ impl ArtifactWriter {
         self.shared.apply_probe(result, false);
     }
 
-    #[cfg(test)]
-    pub(crate) fn capture(&self, request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn capture(&self, request: ArtifactCaptureRequest) -> ArtifactCaptureHandle {
         self.capture_inner(request, None)
     }
 
@@ -196,7 +196,7 @@ impl ArtifactWriter {
     pub(crate) fn try_reserve_plaintext(
         &self,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCode> {
         match self.shared.try_reserve_plaintext(plaintext_bytes) {
             Ok(reservation) => Ok(reservation),
             Err(code) => {
@@ -209,7 +209,7 @@ impl ArtifactWriter {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn capture_with_plaintext_reservation(
         &self,
-        request: ArtifactCaptureRequestV4,
+        request: ArtifactCaptureRequest,
         reservation: ArtifactPlaintextReservation,
     ) -> ArtifactCaptureHandle {
         self.capture_inner(request, Some(reservation))
@@ -227,14 +227,14 @@ impl ArtifactWriter {
             .expect("test writer admission should remain open")
     }
 
-    pub(crate) fn storage_backend(&self) -> super::ArtifactStorageBackendV4 {
+    pub(crate) fn storage_backend(&self) -> super::ArtifactStorageBackend {
         self.backend.storage_backend()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn start_stream(
         &self,
-        request: ArtifactStreamCaptureRequestV4,
+        request: ArtifactStreamCaptureRequest,
     ) -> ArtifactStreamCapture {
         self.start_stream_inner(request)
     }
@@ -242,7 +242,7 @@ impl ArtifactWriter {
     pub(crate) fn owns_artifact(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::ArtifactKindV4,
+        artifact_kind: super::ArtifactKind,
     ) -> bool {
         self.shared.owns_artifact(request_id, artifact_kind)
     }
@@ -269,7 +269,7 @@ impl ArtifactWriter {
         self.shared.record_backend_error(class);
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn close_and_drain(&self) -> ArtifactDrainReport {
         self.close_and_drain_until(tokio::time::Instant::now() + self.shutdown_drain_timeout)
             .await
@@ -325,7 +325,7 @@ impl ArtifactWriter {
                 terminal_guard.report_stopped();
             }
         }
-        self.force_stream_sessions(ArtifactFailureCodeV4::ShutdownInterrupted);
+        self.force_stream_sessions(ArtifactFailureCode::ShutdownInterrupted);
         self.blocking_executor.close();
         let snapshot = self.shared.snapshot();
         let unfinished = snapshot
@@ -373,7 +373,7 @@ impl ArtifactWriter {
 
     fn capture_inner(
         &self,
-        request: ArtifactCaptureRequestV4,
+        request: ArtifactCaptureRequest,
         plaintext_reservation: Option<ArtifactPlaintextReservation>,
     ) -> ArtifactCaptureHandle {
         let parts = request.into_parts();
@@ -385,17 +385,17 @@ impl ArtifactWriter {
             .as_ref()
             .cloned()
         else {
-            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
         };
 
         if !self.shared.is_accepting() {
-            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
         }
 
         let item_permit = match Arc::clone(&self.shared.item_capacity).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV4::ItemCapacityExhausted);
+                return self.ready_failure(metadata, ArtifactFailureCode::ItemCapacityExhausted);
             }
         };
         self.capture_admitted(
@@ -410,7 +410,7 @@ impl ArtifactWriter {
 
     async fn capture_when_available_inner(
         &self,
-        request: ArtifactCaptureRequestV4,
+        request: ArtifactCaptureRequest,
         plaintext_reservation: Option<ArtifactPlaintextReservation>,
     ) -> ArtifactCaptureHandle {
         let parts = request.into_parts();
@@ -422,10 +422,10 @@ impl ArtifactWriter {
             .as_ref()
             .cloned();
         let Some(sender) = sender else {
-            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
         };
         if !self.shared.is_accepting() {
-            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
         }
 
         // Waiting bodies count against the same plaintext budget as queued work.
@@ -433,7 +433,7 @@ impl ArtifactWriter {
         let _waiter = match self.admission_waiters.try_acquire() {
             Ok(permit) => permit,
             Err(_) => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV4::ItemCapacityExhausted);
+                return self.ready_failure(metadata, ArtifactFailureCode::ItemCapacityExhausted);
             }
         };
         let plaintext_reservation = match plaintext_reservation {
@@ -448,24 +448,24 @@ impl ArtifactWriter {
             .as_ref()
             .is_some_and(|shared| Arc::ptr_eq(shared, &self.shared))
         {
-            return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            return self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
         }
         if plaintext_reservation.reserved_bytes() < parts.body.len() {
-            return self.ready_failure(metadata, ArtifactFailureCodeV4::ByteCapacityExhausted);
+            return self.ready_failure(metadata, ArtifactFailureCode::ByteCapacityExhausted);
         }
         let deadline = tokio::time::Instant::now() + self.completion_timeout;
         let permit = tokio::select! {
             biased;
-            () = self.force_shutdown.cancelled() => Err(ArtifactFailureCodeV4::ShutdownInterrupted),
-            () = tokio::time::sleep_until(deadline) => Err(ArtifactFailureCodeV4::CompletionTimeout),
+            () = self.force_shutdown.cancelled() => Err(ArtifactFailureCode::ShutdownInterrupted),
+            () = tokio::time::sleep_until(deadline) => Err(ArtifactFailureCode::CompletionTimeout),
             permit = Arc::clone(&self.shared.item_capacity).acquire_owned() => {
-                permit.map_err(|_| ArtifactFailureCodeV4::WriterUnavailable)
+                permit.map_err(|_| ArtifactFailureCode::WriterUnavailable)
             }
         };
         let item_permit = match permit {
             Ok(permit) if self.shared.is_accepting() => permit,
             Ok(_) => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+                return self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
             }
             Err(code) => {
                 return self.ready_failure(metadata, code);
@@ -483,7 +483,7 @@ impl ArtifactWriter {
 
     fn capture_admitted(
         &self,
-        parts: super::ArtifactCaptureRequestPartsV4,
+        parts: super::ArtifactCaptureRequestParts,
         metadata: ArtifactManifestMetadata,
         plaintext_reservation: Option<ArtifactPlaintextReservation>,
         sender: mpsc::Sender<ArtifactWriterCommand>,
@@ -493,7 +493,7 @@ impl ArtifactWriter {
         let disk_reservation = match gzip_worst_case_reservation(parts.body.len()) {
             Some(value) => value,
             None => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV4::DiskReserveExhausted);
+                return self.ready_failure(metadata, ArtifactFailureCode::DiskReserveExhausted);
             }
         };
         let mut plaintext_reservation = match plaintext_reservation {
@@ -506,11 +506,11 @@ impl ArtifactWriter {
         if let Err(error) = plaintext_reservation.shrink_to(parts.body.len()) {
             let code = match error {
                 ArtifactPlaintextReservationError::CannotGrow => {
-                    ArtifactFailureCodeV4::ByteCapacityExhausted
+                    ArtifactFailureCode::ByteCapacityExhausted
                 }
                 ArtifactPlaintextReservationError::AlreadyTransferred
                 | ArtifactPlaintextReservationError::DifferentWriter => {
-                    ArtifactFailureCodeV4::WriterUnavailable
+                    ArtifactFailureCode::WriterUnavailable
                 }
             };
             return self.ready_failure(metadata, code);
@@ -518,7 +518,7 @@ impl ArtifactWriter {
         let plaintext_reservation = match plaintext_reservation.transfer_to(&self.shared) {
             Ok(reservation) => reservation,
             Err(_) => {
-                return self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+                return self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
             }
         };
         let disk_reservation = match self.shared.try_reserve_disk(disk_reservation) {
@@ -531,7 +531,7 @@ impl ArtifactWriter {
             metadata.request_id.clone(),
             metadata.artifact_kind,
         );
-        let fallback = metadata.failed_manifest(ArtifactFailureCodeV4::WriterUnavailable);
+        let fallback = metadata.failed_manifest(ArtifactFailureCode::WriterUnavailable);
         let (completion, handle) = ArtifactCaptureHandle::pending_owned(
             fallback,
             ownership.clone(),
@@ -554,9 +554,9 @@ impl ArtifactWriter {
                 let (code, submission) = match error {
                     mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Finite(
                         submission,
-                    )) => (ArtifactFailureCodeV4::WriterUnavailable, submission),
+                    )) => (ArtifactFailureCode::WriterUnavailable, submission),
                     mpsc::error::TrySendError::Full(ArtifactWriterCommand::Finite(submission)) => {
-                        (ArtifactFailureCodeV4::ItemCapacityExhausted, submission)
+                        (ArtifactFailureCode::ItemCapacityExhausted, submission)
                     }
                     mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Stream(_))
                     | mpsc::error::TrySendError::Full(ArtifactWriterCommand::Stream(_)) => {
@@ -570,7 +570,7 @@ impl ArtifactWriter {
         }
     }
 
-    fn start_stream_inner(&self, request: ArtifactStreamCaptureRequestV4) -> ArtifactStreamCapture {
+    fn start_stream_inner(&self, request: ArtifactStreamCaptureRequest) -> ArtifactStreamCapture {
         let parts = request.into_parts();
         let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
         let Some(sender) = self
@@ -580,18 +580,18 @@ impl ArtifactWriter {
             .as_ref()
             .cloned()
         else {
-            let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            let handle = self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
             return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
         };
         if !self.shared.is_accepting() {
-            let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            let handle = self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
             return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
         }
         let item_permit = match Arc::clone(&self.shared.item_capacity).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
                 let handle =
-                    self.ready_failure(metadata, ArtifactFailureCodeV4::ItemCapacityExhausted);
+                    self.ready_failure(metadata, ArtifactFailureCode::ItemCapacityExhausted);
                 return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
             }
         };
@@ -600,7 +600,7 @@ impl ArtifactWriter {
 
     async fn start_stream_when_available_inner(
         &self,
-        request: ArtifactStreamCaptureRequestV4,
+        request: ArtifactStreamCaptureRequest,
     ) -> ArtifactStreamCapture {
         let sender = self
             .sender
@@ -611,23 +611,23 @@ impl ArtifactWriter {
         let Some(sender) = sender else {
             let parts = request.into_parts();
             let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
-            let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            let handle = self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
             return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
         };
         if !self.shared.is_accepting() {
             let parts = request.into_parts();
             let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
-            let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+            let handle = self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
             return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
         }
 
         let deadline = tokio::time::Instant::now() + self.completion_timeout;
         let permit = tokio::select! {
             biased;
-            () = self.force_shutdown.cancelled() => Err(ArtifactFailureCodeV4::ShutdownInterrupted),
-            () = tokio::time::sleep_until(deadline) => Err(ArtifactFailureCodeV4::CompletionTimeout),
+            () = self.force_shutdown.cancelled() => Err(ArtifactFailureCode::ShutdownInterrupted),
+            () = tokio::time::sleep_until(deadline) => Err(ArtifactFailureCode::CompletionTimeout),
             permit = Arc::clone(&self.shared.item_capacity).acquire_owned() => {
-                permit.map_err(|_| ArtifactFailureCodeV4::WriterUnavailable)
+                permit.map_err(|_| ArtifactFailureCode::WriterUnavailable)
             }
         };
         let item_permit = match permit {
@@ -635,7 +635,7 @@ impl ArtifactWriter {
             Ok(_) => {
                 let parts = request.into_parts();
                 let metadata = ArtifactManifestMetadata::from_stream_parts(&parts);
-                let handle = self.ready_failure(metadata, ArtifactFailureCodeV4::WriterUnavailable);
+                let handle = self.ready_failure(metadata, ArtifactFailureCode::WriterUnavailable);
                 return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
             }
             Err(code) => {
@@ -660,7 +660,7 @@ impl ArtifactWriter {
             Some(bytes) => bytes,
             None => {
                 let handle =
-                    self.ready_failure(metadata, ArtifactFailureCodeV4::DiskReserveExhausted);
+                    self.ready_failure(metadata, ArtifactFailureCode::DiskReserveExhausted);
                 return ArtifactStreamCapture::new(ArtifactStreamSession::disabled(), handle);
             }
         };
@@ -676,7 +676,7 @@ impl ArtifactWriter {
             metadata.request_id.clone(),
             metadata.artifact_kind,
         );
-        let fallback = metadata.failed_manifest(ArtifactFailureCodeV4::WriterUnavailable);
+        let fallback = metadata.failed_manifest(ArtifactFailureCode::WriterUnavailable);
         let (completion, handle) = ArtifactCaptureHandle::pending_owned(
             fallback,
             ownership.clone(),
@@ -725,10 +725,10 @@ impl ArtifactWriter {
             Err(error) => {
                 let code = match error {
                     mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Stream(_)) => {
-                        ArtifactFailureCodeV4::WriterUnavailable
+                        ArtifactFailureCode::WriterUnavailable
                     }
                     mpsc::error::TrySendError::Full(ArtifactWriterCommand::Stream(_)) => {
-                        ArtifactFailureCodeV4::ItemCapacityExhausted
+                        ArtifactFailureCode::ItemCapacityExhausted
                     }
                     mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Finite(_))
                     | mpsc::error::TrySendError::Full(ArtifactWriterCommand::Finite(_)) => {
@@ -745,13 +745,13 @@ impl ArtifactWriter {
     fn ready_failure(
         &self,
         metadata: ArtifactManifestMetadata,
-        code: ArtifactFailureCodeV4,
+        code: ArtifactFailureCode,
     ) -> ArtifactCaptureHandle {
         self.shared.record_failure(code);
         ArtifactCaptureHandle::ready(metadata.failed_manifest(code))
     }
 
-    fn force_stream_sessions(&self, code: ArtifactFailureCodeV4) {
+    fn force_stream_sessions(&self, code: ArtifactFailureCode) {
         let mut cores = self
             .stream_cores
             .lock()
@@ -801,17 +801,17 @@ impl ArtifactStore for ArtifactWriter {
     fn try_reserve_plaintext(
         &self,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCode> {
         ArtifactWriter::try_reserve_plaintext(self, plaintext_bytes)
     }
 
-    fn capture(&self, request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle {
+    fn capture(&self, request: ArtifactCaptureRequest) -> ArtifactCaptureHandle {
         self.capture_inner(request, None)
     }
 
     fn capture_when_available(
         &self,
-        request: ArtifactCaptureRequestV4,
+        request: ArtifactCaptureRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ArtifactCaptureHandle> + Send + '_>>
     {
         Box::pin(self.capture_when_available_inner(request, None))
@@ -819,7 +819,7 @@ impl ArtifactStore for ArtifactWriter {
 
     fn capture_with_plaintext_reservation(
         &self,
-        request: ArtifactCaptureRequestV4,
+        request: ArtifactCaptureRequest,
         reservation: ArtifactPlaintextReservation,
     ) -> ArtifactCaptureHandle {
         ArtifactWriter::capture_with_plaintext_reservation(self, request, reservation)
@@ -827,20 +827,20 @@ impl ArtifactStore for ArtifactWriter {
 
     fn capture_with_plaintext_reservation_when_available(
         &self,
-        request: ArtifactCaptureRequestV4,
+        request: ArtifactCaptureRequest,
         reservation: ArtifactPlaintextReservation,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ArtifactCaptureHandle> + Send + '_>>
     {
         Box::pin(self.capture_when_available_inner(request, Some(reservation)))
     }
 
-    fn start_stream(&self, request: ArtifactStreamCaptureRequestV4) -> ArtifactStreamCapture {
+    fn start_stream(&self, request: ArtifactStreamCaptureRequest) -> ArtifactStreamCapture {
         self.start_stream_inner(request)
     }
 
     fn start_stream_when_available(
         &self,
-        request: ArtifactStreamCaptureRequestV4,
+        request: ArtifactStreamCaptureRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ArtifactStreamCapture> + Send + '_>>
     {
         Box::pin(self.start_stream_when_available_inner(request))
@@ -864,7 +864,7 @@ impl Drop for ArtifactWriter {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
         self.force_shutdown.cancel();
-        self.force_stream_sessions(ArtifactFailureCodeV4::ShutdownInterrupted);
+        self.force_stream_sessions(ArtifactFailureCode::ShutdownInterrupted);
         self.blocking_executor.close();
     }
 }

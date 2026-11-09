@@ -1,18 +1,18 @@
 use super::*;
 
 #[tokio::test]
-async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logging_unavailable() {
-    use crate::service::artifact::ArtifactCaptureRequestV4;
+async fn native_artifact_service_retains_identity_and_verified_restore_with_logging_unavailable() {
+    use crate::service::artifact::ArtifactCaptureRequest;
     use cyder_database::test_support::SqliteFixtureConnection;
     use cyder_database::{
         DatabaseIoConfig, TestDatabase,
-        terminal_v22::{TerminalRequestInputV22, TerminalStoreV22},
-        test_support::phase2_terminal,
+        terminal::{TerminalRequestInput, TerminalStore},
+        test_support::terminal,
     };
     use cyder_domain::{
         cost::accounting::AccountingMode,
         id::IdGenerator,
-        request_evidence::v22::{RequestArtifactV22, TerminalRecordV22},
+        request_evidence::facts::{RequestArtifactFact, TerminalRecord},
     };
     use cyder_object_store::{ObjectKey, ObjectWriteCondition, ObjectWriteSpec};
     use std::time::Duration;
@@ -22,11 +22,9 @@ async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logg
         value: i64,
     }
 
-    let source =
-        cyder_database::test_support::source29::empty_sqlite("phase3-artifact-source29.sqlite")
-            .await;
-    phase2_terminal::seed(&source, AccountingMode::CostOnly, false).await;
-    let value = phase2_terminal::input(1001, AccountingMode::CostOnly, None);
+    let source = TestDatabase::new_sqlite_default("native-artifact-restore.sqlite").await;
+    terminal::seed(&source, AccountingMode::CostOnly, false).await;
+    let value = terminal::input(1001, AccountingMode::CostOnly, None);
     let id = value.terminal().input().record.request_id.clone();
     let objects = Arc::new(cyder_object_store::test_support::InMemoryObjectStore::default());
     let backend = Arc::new(ArtifactObjectBackend::in_memory_s3(
@@ -39,11 +37,11 @@ async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logg
     let original = Bytes::from_static(b"{\"restore\":\"independent object\",\"counter\":7}");
     let (manifest, ownership) = writer
         .capture(
-            ArtifactCaptureRequestV4::try_new(
+            ArtifactCaptureRequest::try_new(
                 id.as_str(),
-                ArtifactKindV4::DownstreamResponse,
-                ArtifactContentTypeV4::Json,
-                ArtifactContentEncodingV4::Identity,
+                ArtifactKind::DownstreamResponse,
+                ArtifactContentType::Json,
+                ArtifactContentEncoding::Identity,
                 original.clone(),
                 105,
             )
@@ -54,24 +52,25 @@ async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logg
         .into_parts();
     let mut graph = value.terminal().input().clone();
     graph.artifacts =
-        vec![RequestArtifactV22::from_capture(graph.record.record_id, &id, &manifest).unwrap()];
-    TerminalStoreV22::persist(
+        vec![RequestArtifactFact::from_capture(graph.record.record_id, &id, &manifest).unwrap()];
+    TerminalStore::persist(
         &source,
-        TerminalRequestInputV22::new(
-            TerminalRecordV22::try_new(graph).unwrap(),
-            value.usage().clone(),
+        TerminalRequestInput::new(
+            TerminalRecord::try_new(graph).unwrap(),
+            value.rated().clone(),
             value.pricing().cloned().map(Box::new),
-            None,
             None,
         ),
     )
     .await
     .unwrap();
-    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
-        source.database_url(), Duration::from_secs(5), source.runtime().id_generator().as_ref(),
-        cyder_domain::credit::AccountCurrency::Usd,
-    ).unwrap());
-    source.refresh_statistics_schema_boundary();
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish(
+            source.database_url(),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
     drop(ownership);
     assert!(writer.close_and_drain().await.completed);
     assert!(source.runtime().close_and_drain().await.completed);
@@ -129,7 +128,7 @@ async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logg
         reader
             .open(
                 id.clone(),
-                ArtifactKindV4::DownstreamResponse,
+                ArtifactKind::DownstreamResponse,
                 ArtifactReadEncoding::Identity
             )
             .await,
@@ -148,7 +147,7 @@ async fn phase3_artifact_service_retains_identity_and_verified_restore_with_logg
     .unwrap();
     let service =
         crate::service::admin::request_record::RequestRecordReadService::new(database.clone());
-    let metadata = RequestArtifactRepositoryV24::get_record_context(&database, id.as_str())
+    let metadata = RequestArtifactRepository::get_record_context(&database, id.as_str())
         .await
         .unwrap()
         .artifacts
@@ -207,8 +206,8 @@ fn artifact_read_stream_debug_does_not_expose_content() {
         verified: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         content_length: 17,
         encoding: ArtifactReadEncoding::Identity,
-        content_type: ArtifactContentTypeV4::Json,
-        source_content_encoding: ArtifactContentEncodingV4::Identity,
+        content_type: ArtifactContentType::Json,
+        source_content_encoding: ArtifactContentEncoding::Identity,
     };
     let debug = format!("{stream:?}");
     assert!(debug.contains("content_length: 17"));

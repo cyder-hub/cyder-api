@@ -7,38 +7,27 @@ use futures::FutureExt;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
-use crate::service::{
-    artifact::ArtifactCaptureHandle, metrics::process::ProcessMetrics,
-    runtime::credit::CreditRuntimeLease,
-};
+use crate::service::{artifact::ArtifactCaptureHandle, metrics::process::ProcessMetrics};
 
 use super::{
-    DiagnosticEventV5, EvidenceAdmissionResult, EvidenceErrorCategory, EvidenceGapReason,
+    DiagnosticEvent, EvidenceAdmissionResult, EvidenceErrorCategory, EvidenceGapReason,
     EvidenceSubmission, EvidenceWriter, RequestCompletionNotifier, RequestCompletionPersistence,
-    RequestEvidenceFinish, RequestRecord, RequestRecordId,
+    RequestEvidenceFinish, RequestRecordId,
 };
 
 pub(crate) struct FrozenRequestEvidence {
+    pub(crate) reservation: Option<super::writer::EvidenceReservation>,
     pub(crate) request_id: RequestRecordId,
     pub(crate) request_record: super::RequestRecordInput,
-    pub(crate) native: Option<super::terminal_v24::NativeCaptureV24>,
-    #[cfg(test)]
-    pub(crate) source_api_key_version_id: Option<i64>,
-    pub(crate) user_identity: Option<cyder_domain::user::UserIdentity>,
-    #[cfg(test)]
-    pub(crate) usage_fact: cyder_domain::usage::v2::RequestUsageFact,
-    pub(crate) diagnostic_events: Vec<DiagnosticEventV5>,
+    pub(crate) capture: super::terminal::TerminalCapture,
+    pub(crate) user_identity: cyder_domain::user::UserIdentity,
+    pub(crate) diagnostic_events: Vec<DiagnosticEvent>,
     pub(crate) artifact_captures: Vec<ArtifactCaptureHandle>,
-    pub(crate) credit_lease: Option<CreditRuntimeLease>,
-    pub(crate) dispatch_pricing: Option<super::dispatch_pricing::FrozenEvidencePricing>,
-    #[cfg(test)]
-    pub(crate) billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
-    #[cfg(test)]
-    pub(crate) diagnostic_context:
-        Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
+    pub(crate) dispatch_pricing:
+        Option<crate::service::billing_context::accounting::FrozenDispatchPricing>,
     pub(crate) completion: Option<RequestCompletionNotifier>,
     pub(crate) sensitive_content_summary:
-        Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
+        Option<cyder_domain::sensitive_content::SensitiveContentSummary>,
 }
 
 impl FrozenRequestEvidence {
@@ -51,85 +40,66 @@ impl FrozenRequestEvidence {
         #[cfg(test)]
         let started = std::time::Instant::now();
         let FrozenRequestEvidence {
+            mut reservation,
             request_id,
             request_record,
-            #[cfg(test)]
-            source_api_key_version_id,
             user_identity,
-            #[cfg(test)]
-            usage_fact,
-            native,
+            capture,
             diagnostic_events,
             artifact_captures,
-            credit_lease,
             dispatch_pricing,
-            #[cfg(test)]
-            billing_profiles,
-            #[cfg(test)]
-            diagnostic_context,
             sensitive_content_summary,
             mut completion,
         } = self;
+        use crate::service::performance_log::{Stage, StageTiming};
+        let mut timings = reservation
+            .as_mut()
+            .map(|reservation| reservation.take_stages())
+            .unwrap_or_default();
         let mut artifact_initial_manifests = Vec::with_capacity(artifact_captures.len());
         let mut artifact_ownership = Vec::with_capacity(artifact_captures.len());
+        let artifact_started = std::time::Instant::now();
         for capture in artifact_captures {
             let resolved = capture.resolve_for_finalization(shutdown).await;
             let (manifest, ownership) = resolved.into_parts();
             artifact_initial_manifests.push(manifest);
             artifact_ownership.extend(ownership);
         }
+        timings.push(StageTiming::elapsed(Stage::ArtifactWait, artifact_started));
         #[cfg(test)]
         let capture_elapsed = started.elapsed();
 
         let sequence = writer.allocate_submission_sequence();
         let record_id = writer.allocate_record_id();
-        let prepared = (|| -> Result<super::writer::TerminalRequestInput, super::terminal_v24::NativeTerminalErrorV24> {
-            #[cfg(test)]
-            if let Some(source_version) = source_api_key_version_id {
-                let input = super::source16_finalizer::build_terminal_input_v19(
-                    record_id,
-                    source_version,
-                    RequestRecord::try_new(request_record)
-                        .map_err(|_| "invalid historical request facts")?,
-                    usage_fact,
-                    dispatch_pricing,
-                    billing_profiles,
-                    artifact_initial_manifests,
-                    diagnostic_context,
-                )?;
-                if let Some(completion) = completion.as_mut() {
-                    completion.set_envelope_v19(&input.envelope);
-                }
-                process_metrics.record_terminal_graph_v19(&input.envelope, &diagnostic_events);
-                return match user_identity {
-                    Some(identity) => {
-                        Ok(
-                            super::source16_finalizer::build_terminal_input_v20(input, identity, sensitive_content_summary)?
-                                .into(),
-                        )
-                    }
-                    None => Ok(input.into()),
-                };
-            }
-            let identity = user_identity.ok_or("authenticated User identity missing")?;
-            let input = super::terminal_v24::build_terminal_input_v24(
+        // Only one prepared native input can wait outside the admitted byte
+        // budget; the other reserved requests retain their bounded live facts.
+        let preparation_started = std::time::Instant::now();
+        let _preparation = writer.prepare_input().await;
+        timings.push(StageTiming::elapsed(
+            Stage::TerminalPreparationWait,
+            preparation_started,
+        ));
+        let build_started = std::time::Instant::now();
+        let prepared = (|| -> Result<super::writer::TerminalRequestInput, super::terminal::TerminalBuildError> {
+            let input = super::terminal::build_terminal_input(
                 record_id,
                 chrono::Utc::now().timestamp_millis(),
-                identity,
+                user_identity,
                 request_record,
-                native.ok_or("native capture is missing")?,
+                capture,
                 dispatch_pricing,
                 artifact_initial_manifests,
                 sensitive_content_summary,
             )?;
             if let Some(completion) = completion.as_mut() {
-                completion.set_terminal_v24(&input.terminal());
+                completion.set_terminal(&input.terminal());
             }
-            process_metrics.record_terminal_v24(&input.terminal(), &diagnostic_events);
+            process_metrics.record_terminal(&input.terminal(), &diagnostic_events);
             #[cfg(test)]
             writer.capture_native_input_for_test(&input);
-            Ok(input.into())
+            Ok(input)
         })();
+        timings.push(StageTiming::elapsed(Stage::TerminalBuild, build_started));
         let input = match prepared {
             Ok(input) => input,
             Err(error) => {
@@ -157,13 +127,10 @@ impl FrozenRequestEvidence {
                 return RequestEvidenceFinish::InvalidSnapshot;
             }
         };
-        let submission = EvidenceSubmission::with_resources(
-            sequence,
-            input,
-            artifact_ownership,
-            credit_lease,
-            completion,
-        );
+        let submission =
+            EvidenceSubmission::with_resources(sequence, input, artifact_ownership, completion)
+                .with_reservation(reservation)
+                .with_stages(timings);
 
         let finish = match writer.admit_submission(submission).await {
             EvidenceAdmissionResult::Accepted(_) => RequestEvidenceFinish::Submitted,
@@ -233,6 +200,22 @@ pub(crate) struct EvidenceFinalizerDrainReport {
 }
 
 impl EvidenceFinalizer {
+    pub(crate) async fn reserve_request(
+        &self,
+    ) -> Result<super::writer::EvidenceReservation, EvidenceGapReason> {
+        if !self
+            .state
+            .lock()
+            .expect("Evidence finalization state lock poisoned")
+            .accepting
+        {
+            return Err(EvidenceGapReason::WriterNotAccepting);
+        }
+        let permit = Arc::clone(&self.slots)
+            .try_acquire_owned()
+            .map_err(|_| EvidenceGapReason::AdmissionTaskUnavailable)?;
+        self.writer.reserve_request(permit).await
+    }
     #[cfg(test)]
     pub(crate) fn new(writer: Arc<EvidenceWriter>, capacity: usize) -> Self {
         Self::new_with_process_metrics(writer, capacity, Arc::new(ProcessMetrics::new(false)))
@@ -272,7 +255,11 @@ impl EvidenceFinalizer {
             Ok(runtime) => runtime,
             Err(_) => return self.reject(frozen, request_id),
         };
-        let permit = match Arc::clone(&self.slots).try_acquire_owned() {
+        let permit = match if frozen.reservation.is_some() {
+            Ok(None)
+        } else {
+            Arc::clone(&self.slots).try_acquire_owned().map(Some)
+        } {
             Ok(permit) => permit,
             Err(_) => return self.reject(frozen, request_id),
         };
@@ -385,12 +372,6 @@ impl EvidenceFinalizer {
         self.wait_until_idle().await;
     }
 
-    #[cfg(test)]
-    pub(crate) async fn close_and_drain(&self) -> EvidenceFinalizerDrainReport {
-        self.close_and_drain_until(tokio::time::Instant::now() + self.writer.drain_overdue_after())
-            .await
-    }
-
     pub(crate) async fn close_and_drain_until(
         &self,
         deadline: tokio::time::Instant,
@@ -468,7 +449,7 @@ impl EvidenceFinalizer {
         self.writer.mark_finalization_started();
         let registry = Arc::clone(self);
         tasks.push(tokio::spawn(async move {
-            let _guard = FinalizationGuard::new(registry, permit);
+            let _guard = FinalizationGuard::new(registry, Some(permit));
             started.notify_one();
             std::future::pending::<()>().await;
         }));
@@ -512,11 +493,11 @@ impl EvidenceFinalizer {
 
 struct FinalizationGuard {
     registry: Arc<EvidenceFinalizer>,
-    _permit: OwnedSemaphorePermit,
+    _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl FinalizationGuard {
-    fn new(registry: Arc<EvidenceFinalizer>, permit: OwnedSemaphorePermit) -> Self {
+    fn new(registry: Arc<EvidenceFinalizer>, permit: Option<OwnedSemaphorePermit>) -> Self {
         Self {
             registry,
             _permit: permit,

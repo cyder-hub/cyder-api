@@ -141,9 +141,9 @@ fn transform_request_data_profile(
                 profile,
             )
             .map(|mut success| {
-                success.summary.record_run_fact_v23(
-                    crate::TransformSideV23::Request,
-                    crate::TransformRunFactV23::ConversionCompleted,
+                success.summary.record_run_fact(
+                    crate::TransformSide::Request,
+                    crate::TransformRunFact::ConversionCompleted,
                 );
                 success
             })

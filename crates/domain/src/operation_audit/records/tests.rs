@@ -72,7 +72,6 @@ fn unknown_item(target: i64) -> BatchItem {
     let mut item = noop_item(target);
     item.outcome = BatchItemOutcome::Unknown {
         reason: UnknownReason::CommitUnconfirmed,
-        known_changes: None,
     };
     item
 }
@@ -97,7 +96,6 @@ fn eight_columns_have_no_phase_actor_snapshot_parent_or_request_revision() {
             .collect()
     );
     assert_eq!(value["id"], "9007199254740993");
-    assert_eq!(value["detail_json"]["schema_version"], 1);
     assert_eq!(
         value["detail_json"]
             .as_object()
@@ -105,7 +103,7 @@ fn eight_columns_have_no_phase_actor_snapshot_parent_or_request_revision() {
             .keys()
             .map(String::as_str)
             .collect::<BTreeSet<_>>(),
-        ["schema_version", "content"].into_iter().collect()
+        ["content"].into_iter().collect()
     );
     let forbidden = [
         "phase",
@@ -363,7 +361,6 @@ fn committed_follow_up_failure_keeps_real_changes_and_success_without_http_infer
     let unknown = context(OperationKind::ProviderUpdate)
         .finish(SingleOutcome::Unknown {
             reason: UnknownReason::CompletionLost,
-            known_changes: Some(name(Some("old"), Some("known"))),
         })
         .unwrap()
         .unwrap();
@@ -455,7 +452,7 @@ fn typed_secret_actions_and_reveal_results_have_no_secret_or_body_value_slot() {
         assert_eq!(reveal.input().result, OperationResult::Success);
         assert_eq!(
             serde_json::to_value(&reveal.input().detail_json).unwrap(),
-            json!({"schema_version":1,"content":{"kind":"SECRET_RELEASED"}})
+            json!({"content":{"kind":"SECRET_RELEASED"}})
         );
         assert!(context(kind).finish(SingleOutcome::Noop).is_err());
     }
@@ -631,12 +628,12 @@ fn group_rule_projection_preserves_full_width_ids_and_rejects_non_model_targets(
 }
 
 #[test]
-fn strict_decode_rejects_bad_format_duplicate_keys_legacy_stages_and_positional_shapes() {
+fn strict_decode_rejects_unknown_fields_duplicate_keys_unknown_kinds_and_positional_shapes() {
     for raw in [
-        r#"{"schema_version":1,"schema_version":1,"content":{"kind":"SECRET_RELEASED"}}"#,
-        r#"{"schema_version":1,"content":{"kind":"STARTED"}}"#,
-        r#"{"schema_version":2,"content":{"kind":"SECRET_RELEASED"}}"#,
-        r#"{"schema_version":1,"content":{"kind":"SECRET_RELEASED"},"phase":"SUCCEEDED"}"#,
+        r#"{"content":{"kind":"SECRET_RELEASED"},"content":{"kind":"SECRET_RELEASED"}}"#,
+        r#"{"content":{"kind":"UNKNOWN_KIND"}}"#,
+        r#"{"unexpected_property":2,"content":{"kind":"SECRET_RELEASED"}}"#,
+        r#"{"content":{"kind":"SECRET_RELEASED"},"unexpected_property":"value"}"#,
         r#"[1,{"kind":"SECRET_RELEASED"}]"#,
     ] {
         assert!(RecordDetail::decode(raw.as_bytes()).is_err(), "{raw}");
@@ -728,4 +725,106 @@ fn current_read_scope_uses_current_permission_and_never_historical_actor_role() 
     assert!(!scope(UserRole::Manager).allows_record_kind(OperationKind::UserKeyReveal));
     assert!(!scope(UserRole::Manager).allows_record_kind(OperationKind::UserWalletAdjust));
     assert!(!TargetKind::User.allows_link(UserRole::Manager));
+}
+
+#[test]
+fn native_detail_keeps_content_and_nested_outcome_kind_without_unknown_changes() {
+    let record = context(OperationKind::ModelBatchUpdate)
+        .finish_batch(vec![unknown_item(7), noop_item(8)])
+        .unwrap();
+    let mut value = serde_json::to_value(&record.input().detail_json).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 1);
+    assert_eq!(value["content"]["kind"], "BATCH");
+    assert_eq!(
+        value["content"]["items"][0]["outcome"],
+        json!({"kind":"UNKNOWN","reason":"COMMIT_UNCONFIRMED"})
+    );
+    assert_eq!(
+        value["content"]["items"][1]["outcome"],
+        json!({"kind":"NOOP"})
+    );
+    assert_eq!(
+        RecordDetail::decode(&serde_json::to_vec(&value).unwrap()).unwrap(),
+        record.input().detail_json
+    );
+    value["content"]["items"][0]["outcome"]["known_changes"] = Value::Null;
+    assert!(RecordDetail::decode(&serde_json::to_vec(&value).unwrap()).is_err());
+    assert!(
+        RecordDetail::decode(
+            br#"{"content":{"kind":"UNKNOWN","reason":"RESULT_UNAVAILABLE","known_changes":null}}"#
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_value::<BatchItemOutcome>(json!({"outcome":"NOOP"})).is_err());
+}
+
+#[test]
+fn plan_grant_requires_its_real_transaction_but_zero_wallet_adjustment_keeps_null() {
+    let reference = FinancialReference::PlanGrant {
+        cycle_id: id(4),
+        transaction_id: id(i64::MAX),
+    };
+    let record = context(OperationKind::UserPlanReplace)
+        .finish(applied(Changes {
+            financial: vec![reference],
+            ..Default::default()
+        }))
+        .unwrap()
+        .unwrap();
+    let value = serde_json::to_value(&record.input().detail_json).unwrap();
+    assert_eq!(
+        value["content"]["changes"]["financial"][0]["transaction_id"],
+        i64::MAX.to_string()
+    );
+    for value in [
+        json!({"kind":"PLAN_GRANT","cycle_id":"4"}),
+        json!({"kind":"PLAN_GRANT","cycle_id":"4","transaction_id":null}),
+        json!({"kind":"PLAN_GRANT","cycle_id":"4","transaction_id":"0"}),
+    ] {
+        assert!(serde_json::from_value::<FinancialReference>(value).is_err());
+    }
+    let zero = FinancialReference::WalletAdjustment {
+        adjustment_receipt_id: uuid::Uuid::from_u128(1),
+        transaction_id: None,
+    };
+    assert!(serde_json::to_value(zero).unwrap()["transaction_id"].is_null());
+}
+
+#[test]
+fn archive_is_schedule_only_and_permille_boundaries_match_the_financial_contract() {
+    let archive = || Changes {
+        lifecycle: vec![LifecycleChange::Archived],
+        ..Default::default()
+    };
+    assert!(
+        context(OperationKind::PricingScheduleUpdate)
+            .finish(applied(archive()))
+            .is_ok()
+    );
+    assert!(
+        context(OperationKind::RateCardCreate)
+            .finish(applied(archive()))
+            .is_err()
+    );
+    for factor in [0, 1000, 1_000_000, 1_000_001] {
+        let result = context(OperationKind::PricingAdjustmentCreate).finish(applied(Changes {
+            fields: vec![FieldChange::AdjustmentFactorPermille(ValueChange {
+                before: None,
+                after: Some(factor),
+            })],
+            ..Default::default()
+        }));
+        assert_eq!(result.is_ok(), factor <= 1_000_000);
+        if let Ok(Some(record)) = result {
+            let value = serde_json::to_value(&record.input().detail_json).unwrap();
+            assert_eq!(
+                value["content"]["changes"]["fields"][0]["field"],
+                "ADJUSTMENT_FACTOR_PERMILLE"
+            );
+            assert_eq!(
+                value["content"]["changes"]["fields"][0]["change"]["after"],
+                factor
+            );
+        }
+    }
 }

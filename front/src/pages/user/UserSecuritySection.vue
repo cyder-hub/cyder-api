@@ -4,7 +4,7 @@ import { useAppI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuthStore } from "@/store/authStore";
 import { changeUserRole, clearUserTotp } from "@/services/users";
 import { isManagerReauthCancelled } from "@/services/managerReauth";
@@ -37,8 +37,7 @@ onBeforeUnmount(dispose);
     <p class="text-sm text-muted-foreground">{{ t(user.role === 'admin' ? 'userSecurity.adminImmutable' : 'userSecurity.help') }}</p>
     <div v-if="canChange" class="flex flex-col gap-4 sm:flex-row sm:items-end">
       <div class="flex min-w-0 flex-1 flex-col gap-2"><Label for="user-security-role">{{ t("account.role") }}</Label>
-        <Select v-model="selectedRole" :disabled="busy || inspectionRequired"><SelectTrigger id="user-security-role" class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="user">{{ t("account.userRole") }}</SelectItem><SelectItem value="manager" :disabled="!user.has_password">{{ t("account.managerRole") }}</SelectItem></SelectContent></Select>
-        <p v-if="!user.has_password" class="text-xs text-muted-foreground">{{ t("userSecurity.results.passwordRequired") }}</p>
+        <Select v-model="selectedRole" :disabled="busy || inspectionRequired"><SelectTrigger id="user-security-role" class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem value="user">{{ t("account.userRole") }}</SelectItem><SelectItem value="manager">{{ t("account.managerRole") }}</SelectItem></SelectGroup></SelectContent></Select>
       </div>
       <div class="flex flex-wrap gap-2">
         <Button variant="outline" :disabled="busy || inspectionRequired || selectedRole === user.role" @click="execute('role', selectedRole)">{{ t("userSecurity.changeRole") }}</Button>

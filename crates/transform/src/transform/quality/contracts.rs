@@ -12,8 +12,6 @@ use super::super::{
 use crate::{SseEvent, TransformContext};
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
-const CONTRACT_FORMAT_VERSION: u32 = 1;
-
 const REQUIRED_CONTRACTS: [&str; 11] = [
     "request_decode_failure",
     "request_encode_failure",
@@ -57,7 +55,6 @@ pub struct TransformContractCaseReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransformContractSummary {
-    pub format_version: u32,
     pub required_case_count: usize,
     pub case_count: usize,
     pub passed_case_count: usize,
@@ -564,7 +561,6 @@ pub(super) fn summarize_contract_cases(
         && accounting_closed;
 
     TransformContractSummary {
-        format_version: CONTRACT_FORMAT_VERSION,
         required_case_count: REQUIRED_CONTRACTS.len(),
         case_count,
         passed_case_count,

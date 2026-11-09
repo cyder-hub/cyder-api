@@ -34,8 +34,8 @@ import {
   type EditablePriceBand,
   type EditablePriceItem,
 } from "../composables/pricingProfileEditor";
-import type { PricingProfileV5EditorState } from "../composables/pricingProfileV5Editor";
-import { addPricingTier as addTier } from "../composables/pricingProfileV5Editor";
+import type { PricingEditorState } from "../composables/pricingEditor";
+import { addPricingTier as addTier } from "../composables/pricingEditor";
 import { usePricingQuantityText } from "../composables/pricingQuantity";
 import RateCardSchedulePicker from "./RateCardSchedulePicker.vue";
 import RateCardSpecPriceEditor from "./RateCardSpecPriceEditor.vue";
@@ -45,7 +45,7 @@ const props = defineProps<{
   currency: string;
   disabled?: boolean;
 }>();
-const editor = defineModel<PricingProfileV5EditorState>({ required: true });
+const editor = defineModel<PricingEditorState>({ required: true });
 const selectorToAdd = ref("");
 const expandedSpec = ref<string[]>([]);
 const quantityText = usePricingQuantityText();
@@ -189,16 +189,16 @@ function toggleSpec(selectorId: string): void {
     </div>
 
     <p class="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600">
-      {{ $t("rateCardV2.currencyAlways", { currency }) }}
+      {{ $t("rateCard.currencyAlways", { currency }) }}
     </p>
 
     <div class="space-y-4 border-t border-gray-100 pt-5">
       <div class="flex flex-col gap-3 lg:flex-row lg:items-end">
         <div class="mr-auto">
           <h3 class="text-sm font-semibold text-gray-900">
-            {{ $t("rateCardV2.selectorTitle") }}
+            {{ $t("rateCard.selectorTitle") }}
           </h3>
-          <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.matrixHint')" />
+          <HelpHint :label="$t('common.details')" :content="$t('rateCard.matrixHint')" />
         </div>
         <div class="flex w-full gap-2 sm:w-auto">
           <Select
@@ -206,7 +206,7 @@ function toggleSpec(selectorId: string): void {
             :disabled="disabled || !availableSelectors.length"
           >
             <SelectTrigger class="min-w-0 flex-1 sm:w-64">
-              <SelectValue :placeholder="$t('rateCardV2.addSelector')" />
+              <SelectValue :placeholder="$t('rateCard.addSelector')" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem
@@ -214,7 +214,7 @@ function toggleSpec(selectorId: string): void {
                 :key="option.id"
                 :value="option.id"
               >
-                {{ $t(`rateCardV2.selectors.${option.id}`) }}
+                {{ $t(`rateCard.selectors.${option.id}`) }}
               </SelectItem>
             </SelectContent>
           </Select>
@@ -241,15 +241,15 @@ function toggleSpec(selectorId: string): void {
 
       <div v-if="editor.tiers.length" class="lg:max-w-lg">
         <Label for="rate-card-tier-basis">
-          {{ $t("rateCardV2.tierBasis") }}
+          {{ $t("rateCard.tierBasis") }}
         </Label>
         <Input
           id="rate-card-tier-basis"
-          :model-value="$t('rateCardV2.tierBasisAllInput')"
+          :model-value="$t('rateCard.tierBasisAllInput')"
           class="mt-1.5"
           readonly
         />
-        <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.tierBasisAllInputHint')" />
+        <HelpHint :label="$t('common.details')" :content="$t('rateCard.tierBasisAllInputHint')" />
       </div>
 
       <div
@@ -315,7 +315,7 @@ function toggleSpec(selectorId: string): void {
                   <Input
                     v-model="band.threshold"
                     inputmode="numeric"
-                    :aria-label="$t('rateCardV2.minimumBasis')"
+                    :aria-label="$t('rateCard.minimumBasis')"
                     :disabled="disabled"
                   />
                   <Button
@@ -333,7 +333,7 @@ function toggleSpec(selectorId: string): void {
               </div>
             </TableHead>
             <TableHead class="min-w-64 align-top">
-              <span class="block py-2">{{ $t("rateCardV2.otherSettings") }}</span>
+              <span class="block py-2">{{ $t("rateCard.otherSettings") }}</span>
             </TableHead>
           </TableRow>
         </TableHeader>
@@ -346,7 +346,7 @@ function toggleSpec(selectorId: string): void {
               <TableCell class="whitespace-normal align-top">
                 <div class="pt-1.5">
                   <p class="font-medium text-gray-900">
-                    {{ $t(`rateCardV2.selectors.${baseItem.selectorId}`) }}
+                    {{ $t(`rateCard.selectors.${baseItem.selectorId}`) }}
                   </p>
                   <p class="mt-1 text-[11px] text-gray-500">
                     {{ quantityLabel(baseItem) }}
@@ -365,7 +365,7 @@ function toggleSpec(selectorId: string): void {
                   "
                   inputmode="decimal"
                   :aria-label="
-                    $t('rateCardV2.amountForBand', {
+                    $t('rateCard.amountForBand', {
                       band:
                         bandIndex === 0
                           ? $t(bandLabel(bandIndex))
@@ -392,7 +392,7 @@ function toggleSpec(selectorId: string): void {
                   @click="toggleSpec(baseItem.selectorId)"
                 >
                   {{
-                    $t("rateCardV2.specRowCount", {
+                    $t("rateCard.specRowCount", {
                       count:
                         itemFor(band, baseItem.selectorId)?.specRows.length ?? 0,
                     })
@@ -405,7 +405,7 @@ function toggleSpec(selectorId: string): void {
                     v-if="selectorOption(baseItem.selectorId)?.specTableAllowed"
                   >
                     <span class="mb-1 block text-[11px] text-gray-500">
-                      {{ $t("rateCardV2.unitMode") }}
+                      {{ $t("rateCard.unitMode") }}
                     </span>
                     <Select
                       :model-value="baseItem.mode"
@@ -417,10 +417,10 @@ function toggleSpec(selectorId: string): void {
                       <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="FLAT">
-                          {{ $t("rateCardV2.flat") }}
+                          {{ $t("rateCard.flat") }}
                         </SelectItem>
                         <SelectItem value="SPEC_TABLE">
-                          {{ $t("rateCardV2.specTable") }}
+                          {{ $t("rateCard.specTable") }}
                         </SelectItem>
                       </SelectContent>
                     </Select>
@@ -460,7 +460,7 @@ function toggleSpec(selectorId: string): void {
                         class="h-4 w-4"
                       />
                       <ChevronRight v-else class="h-4 w-4" />
-                      {{ $t("rateCardV2.editSpecifications") }}
+                      {{ $t("rateCard.editSpecifications") }}
                     </Button>
                     <span v-else />
                     <Button
@@ -471,7 +471,7 @@ function toggleSpec(selectorId: string): void {
                       :aria-label="
                         $t('rateCardEditPage.editor.removeMeter', {
                           meter: $t(
-                            `rateCardV2.selectors.${baseItem.selectorId}`,
+                            `rateCard.selectors.${baseItem.selectorId}`,
                           ),
                         })
                       "
@@ -504,7 +504,7 @@ function toggleSpec(selectorId: string): void {
                     itemFor(band, baseItem.selectorId)?.flatPrimaryAmount
                   "
                   inputmode="decimal"
-                  :aria-label="$t('rateCardV2.alternateAmount', { currency })"
+                  :aria-label="$t('rateCard.alternateAmount', { currency })"
                   :disabled="disabled"
                   @update:model-value="
                     setFlatAmount(
@@ -552,7 +552,7 @@ function toggleSpec(selectorId: string): void {
         <div class="flex items-start justify-between gap-3">
           <div>
             <p class="text-sm font-medium text-gray-900">
-              {{ $t(`rateCardV2.selectors.${baseItem.selectorId}`) }}
+              {{ $t(`rateCard.selectors.${baseItem.selectorId}`) }}
             </p>
             <p class="mt-1 text-xs text-gray-500">
               {{ quantityLabel(baseItem) }}
@@ -575,7 +575,7 @@ function toggleSpec(selectorId: string): void {
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div v-if="selectorOption(baseItem.selectorId)?.specTableAllowed">
-            <Label>{{ $t("rateCardV2.unitMode") }}</Label>
+            <Label>{{ $t("rateCard.unitMode") }}</Label>
             <Select
               :model-value="baseItem.mode"
               :disabled="disabled"
@@ -583,9 +583,9 @@ function toggleSpec(selectorId: string): void {
             >
               <SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem value="FLAT">{{ $t("rateCardV2.flat") }}</SelectItem>
+                <SelectItem value="FLAT">{{ $t("rateCard.flat") }}</SelectItem>
                 <SelectItem value="SPEC_TABLE">
-                  {{ $t("rateCardV2.specTable") }}
+                  {{ $t("rateCard.specTable") }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -677,7 +677,7 @@ function toggleSpec(selectorId: string): void {
               class="h-4 w-4"
             />
             <ChevronRight v-else class="h-4 w-4" />
-            {{ $t("rateCardV2.editSpecifications") }}
+            {{ $t("rateCard.editSpecifications") }}
           </Button>
           <RateCardSpecPriceEditor
             v-if="expandedSpec.includes(baseItem.selectorId)"
@@ -692,7 +692,7 @@ function toggleSpec(selectorId: string): void {
 
     <div v-if="editor.mode === 'SCHEDULED'" class="space-y-3 border-t border-gray-100 pt-5">
       <RateCardSchedulePicker v-model="editor.scheduleId" :disabled="disabled" />
-      <p v-if="editor.scheduleId === null" class="text-sm text-amber-800">{{ $t("rateCardV3.scheduleRequired") }}</p>
+      <p v-if="editor.scheduleId === null" class="text-sm text-amber-800">{{ $t("rateCardSchedule.scheduleRequired") }}</p>
     </div>
   </section>
 </template>

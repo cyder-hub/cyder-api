@@ -167,16 +167,6 @@ pub struct ChannelApiIdentity {
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
 )]
-#[serde(transparent)]
-pub struct ChannelRulesVersion(pub u32);
-
-/// R10.5/R10.9 add two direct channels. Historical V1--V5 evidence is
-/// interpreted by its own frozen registry and never by these live defaults.
-pub const CHANNEL_RULES_VERSION: ChannelRulesVersion = ChannelRulesVersion(7);
-
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, bincode::Encode, bincode::Decode,
-)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ChannelCredentialForm {
     ApiKey,
@@ -338,7 +328,6 @@ pub struct ModelDiscoveryCapability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ChannelDefinition {
     pub channel_type: ChannelType,
-    pub rules_version: ChannelRulesVersion,
     pub credential_form: ChannelCredentialForm,
     pub config_shape: ChannelConfigShape,
     pub options_shape: ChannelOptionsShape,
@@ -561,7 +550,6 @@ impl ChannelDefinition {
                     .find(|api| api.is_default_generation)
                     .map(|api| api.id)
             || defaults != 1
-            || self.rules_version != CHANNEL_RULES_VERSION
             || *self != self.channel_type.definition()
         {
             return Err(ChannelContractError::InvalidDefinition);
@@ -1383,7 +1371,6 @@ impl ChannelType {
         };
         ChannelDefinition {
             channel_type: self,
-            rules_version: CHANNEL_RULES_VERSION,
             credential_form,
             config_shape,
             options_shape: self.options_shape(),

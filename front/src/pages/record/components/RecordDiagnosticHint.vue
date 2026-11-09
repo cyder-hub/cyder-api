@@ -9,9 +9,9 @@ const label = (value: string | null) => value && te(`recordPage.diagnostics.enum
 </script>
 <template>
   <span class="flex shrink-0" @click.stop @keydown.stop>
-    <HelpHint :label="t('recordV2.adminDiagnostic')" side="right" align="start" content-class="w-64">
+    <HelpHint :label="t('recordUsageLabels.adminDiagnostic')" side="right" align="start" content-class="w-64">
       <template #icon><Activity class="size-4" aria-hidden="true" /></template>
-      <dl><dt class="text-xs text-muted-foreground">{{ t('recordV2.selectedChannelApi') }}</dt><dd class="text-xs">{{ label(record.channel_type) }} · {{ label(record.api_id) }}</dd></dl>
+      <dl><dt class="text-xs text-muted-foreground">{{ t('recordUsageLabels.selectedChannelApi') }}</dt><dd class="text-xs">{{ label(record.channel_type) }} · {{ label(record.api_id) }}</dd></dl>
     </HelpHint>
   </span>
 </template>

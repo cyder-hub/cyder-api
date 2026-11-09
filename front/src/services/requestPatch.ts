@@ -2,9 +2,7 @@ import { request } from "./http";
 import type {
   ApiRequestContractId,
   RequestPatchExplainResponse,
-  RequestPatchMutationApplyPayload,
-  RequestPatchMutationPreview,
-  RequestPatchMutationPreviewPayload,
+  RequestPatchVariantInput,
   RequestPatchVariantAggregate,
   RequestPatchVariantListResponse,
 } from "./types";
@@ -16,49 +14,69 @@ const modelBase = (providerId: number, modelId: number) =>
 
 export function listProviderRequestPatchVariants(
   providerId: number,
+  signal?: AbortSignal,
 ): Promise<RequestPatchVariantListResponse> {
-  return request.get(providerBase(providerId));
+  return request.get(providerBase(providerId), { signal });
 }
 
 export function listModelRequestPatchVariants(
   providerId: number,
   modelId: number,
+  signal?: AbortSignal,
 ): Promise<RequestPatchVariantListResponse> {
-  return request.get(modelBase(providerId, modelId));
+  return request.get(modelBase(providerId, modelId), { signal });
 }
 
-export function previewProviderRequestPatchMutation(
+export function createProviderRequestPatchVariant(
   providerId: number,
-  payload: RequestPatchMutationPreviewPayload,
-): Promise<RequestPatchMutationPreview> {
-  return request.post(`${providerBase(providerId)}/preview`, payload);
+  payload: RequestPatchVariantInput,
+): Promise<RequestPatchVariantAggregate> {
+  return request.post(providerBase(providerId), payload);
 }
 
-export function previewModelRequestPatchMutation(
+export function replaceProviderRequestPatchVariant(
+  providerId: number,
+  variantId: number,
+  payload: RequestPatchVariantInput,
+): Promise<RequestPatchVariantAggregate> {
+  return request.put(`${providerBase(providerId)}/${variantId}`, payload);
+}
+
+export function deleteProviderRequestPatchVariant(
+  providerId: number,
+  variantId: number,
+): Promise<RequestPatchVariantAggregate> {
+  return request.delete(`${providerBase(providerId)}/${variantId}`);
+}
+
+export function createModelRequestPatchVariant(
   providerId: number,
   modelId: number,
-  payload: RequestPatchMutationPreviewPayload,
-): Promise<RequestPatchMutationPreview> {
-  return request.post(`${modelBase(providerId, modelId)}/preview`, payload);
-}
-
-export function applyProviderRequestPatchMutation(
-  providerId: number,
-  payload: RequestPatchMutationApplyPayload,
+  payload: RequestPatchVariantInput,
 ): Promise<RequestPatchVariantAggregate> {
-  return request.post(`${providerBase(providerId)}/apply`, payload);
+  return request.post(modelBase(providerId, modelId), payload);
 }
 
-export function applyModelRequestPatchMutation(
+export function replaceModelRequestPatchVariant(
   providerId: number,
   modelId: number,
-  payload: RequestPatchMutationApplyPayload,
+  variantId: number,
+  payload: RequestPatchVariantInput,
 ): Promise<RequestPatchVariantAggregate> {
-  return request.post(`${modelBase(providerId, modelId)}/apply`, payload);
+  return request.put(`${modelBase(providerId, modelId)}/${variantId}`, payload);
 }
 
-function explainParams(requestContract: ApiRequestContractId, suffix?: string | null) {
+export function deleteModelRequestPatchVariant(
+  providerId: number,
+  modelId: number,
+  variantId: number,
+): Promise<RequestPatchVariantAggregate> {
+  return request.delete(`${modelBase(providerId, modelId)}/${variantId}`);
+}
+
+function explainParams(requestContract: ApiRequestContractId, suffix?: string | null, signal?: AbortSignal) {
   return {
+    signal,
     params: {
       request_contract: requestContract,
       ...(suffix ? { suffix } : {}),
@@ -70,10 +88,11 @@ export function explainProviderRequestPatchVariants(
   providerId: number,
   requestContract: ApiRequestContractId,
   suffix?: string | null,
+  signal?: AbortSignal,
 ): Promise<RequestPatchExplainResponse> {
   return request.get(
     `${providerBase(providerId)}/explain`,
-    explainParams(requestContract, suffix),
+    explainParams(requestContract, suffix, signal),
   );
 }
 
@@ -82,9 +101,10 @@ export function explainModelRequestPatchVariants(
   modelId: number,
   requestContract: ApiRequestContractId,
   suffix?: string | null,
+  signal?: AbortSignal,
 ): Promise<RequestPatchExplainResponse> {
   return request.get(
     `${modelBase(providerId, modelId)}/explain`,
-    explainParams(requestContract, suffix),
+    explainParams(requestContract, suffix, signal),
   );
 }

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,10 +70,8 @@ impl CacheCatalogConfig {
     }
 }
 
-/// Overall cache configuration. Legacy `cache.backend` / `ttl` / `negative_ttl`
-/// / `redis` are accepted as shorthand for `cache.catalog.*` during
-/// deserialization, but serialization emits only the domain-based shape.
-#[derive(Debug, Clone, Serialize)]
+/// Catalog cache configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheConfig {
     #[serde(default)]
     pub catalog: CacheCatalogConfig,
@@ -84,43 +82,6 @@ impl Default for CacheConfig {
         Self {
             catalog: CacheCatalogConfig::default(),
         }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct RawCacheConfig {
-    #[serde(default)]
-    backend: Option<CacheBackendType>,
-    #[serde(default)]
-    ttl: Option<u64>,
-    #[serde(default)]
-    negative_ttl: Option<u64>,
-    #[serde(default)]
-    redis: Option<CacheRedisConfig>,
-    #[serde(default)]
-    catalog: Option<CacheCatalogConfig>,
-}
-
-impl<'de> Deserialize<'de> for CacheConfig {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawCacheConfig::deserialize(deserializer)?;
-        if let Some(catalog) = raw.catalog {
-            return Ok(Self { catalog });
-        }
-
-        Ok(Self {
-            catalog: CacheCatalogConfig {
-                backend: raw.backend.unwrap_or_default(),
-                ttl: raw.ttl.unwrap_or_else(default_ttl_seconds),
-                negative_ttl: raw
-                    .negative_ttl
-                    .unwrap_or_else(default_negative_ttl_seconds),
-                redis: raw.redis.unwrap_or_default(),
-            },
-        })
     }
 }
 
@@ -152,4 +113,35 @@ fn default_negative_ttl_seconds() -> u64 {
 
 fn default_cache_redis_key_prefix() -> String {
     "cache:".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_cache_fields_have_no_deserialization_or_serialization_effect() {
+        let value: CacheConfig = serde_yaml::from_str(
+            "backend: redis\nttl: 1\nnegative_ttl: 1\nredis:\n  key_prefix: ignored\n",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(value).unwrap(),
+            serde_json::to_value(CacheConfig::default()).unwrap()
+        );
+        let value: CacheConfig = serde_yaml::from_str(
+            "backend: [invalid, old]\nttl: ignored\ncatalog:\n  ttl: 17\n  negative_ttl: 5\n",
+        )
+        .unwrap();
+        assert_eq!(value.catalog.backend, CacheBackendType::Memory);
+        assert_eq!(value.catalog.ttl, 17);
+        assert_eq!(value.catalog.negative_ttl, 5);
+        assert_eq!(
+            serde_json::to_value(value)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 }

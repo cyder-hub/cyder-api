@@ -85,14 +85,14 @@ impl StreamResponseArtifactCapture {
     }
 
     pub(super) fn finish_complete(&mut self) {
-        self.finish(ArtifactStreamFinalOutcomeV4::Complete);
+        self.finish(ArtifactStreamFinalOutcome::Complete);
     }
 
-    pub(super) fn finish_partial(&mut self, reason: ArtifactPartialReasonV4) {
-        self.finish(ArtifactStreamFinalOutcomeV4::Partial(reason));
+    pub(super) fn finish_partial(&mut self, reason: ArtifactPartialReason) {
+        self.finish(ArtifactStreamFinalOutcome::Partial(reason));
     }
 
-    pub(super) fn finish(&mut self, outcome: ArtifactStreamFinalOutcomeV4) {
+    pub(super) fn finish(&mut self, outcome: ArtifactStreamFinalOutcome) {
         if let Some(session) = self.session.take() {
             session.finish(outcome);
         }
@@ -101,7 +101,7 @@ impl StreamResponseArtifactCapture {
 
 impl Drop for StreamResponseArtifactCapture {
     fn drop(&mut self) {
-        self.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+        self.finish_partial(ArtifactPartialReason::ExecutionInterrupted);
     }
 }
 
@@ -127,7 +127,7 @@ impl DownstreamResponseArtifactCapture {
     ) -> Result<(), ProxyError> {
         if !self.body_limit.try_accept_unit(bytes.len()) {
             self.capture
-                .finish_partial(ArtifactPartialReasonV4::BodyLimitExceeded);
+                .finish_partial(ArtifactPartialReason::BodyLimitExceeded);
             return Err(downstream_body_limit_error(
                 visibility,
                 self.body_limit.limit_bytes(),
@@ -146,42 +146,42 @@ impl DownstreamResponseArtifactCapture {
         self.capture.finish_complete();
     }
 
-    pub(super) fn finish_partial(&mut self, reason: ArtifactPartialReasonV4) {
+    pub(super) fn finish_partial(&mut self, reason: ArtifactPartialReason) {
         self.capture.finish_partial(reason);
     }
 }
 
-pub(super) fn partial_reason_for_proxy_error(error: &ProxyError) -> ArtifactPartialReasonV4 {
+pub(super) fn partial_reason_for_proxy_error(error: &ProxyError) -> ArtifactPartialReason {
     match error.code() {
-        ProxyErrorCode::ClientCancelledError => ArtifactPartialReasonV4::ClientCancelled,
-        ProxyErrorCode::GatewayShutdownError => ArtifactPartialReasonV4::ShutdownInterrupted,
-        ProxyErrorCode::UpstreamTimeoutError => ArtifactPartialReasonV4::Timeout,
-        _ => ArtifactPartialReasonV4::ExecutionInterrupted,
+        ProxyErrorCode::ClientCancelledError => ArtifactPartialReason::ClientCancelled,
+        ProxyErrorCode::GatewayShutdownError => ArtifactPartialReason::ShutdownInterrupted,
+        ProxyErrorCode::UpstreamTimeoutError => ArtifactPartialReason::Timeout,
+        _ => ArtifactPartialReason::ExecutionInterrupted,
     }
 }
 
 pub(super) fn partial_reason_for_delivery_error(
     error: FrameDeliveryError,
-) -> ArtifactPartialReasonV4 {
+) -> ArtifactPartialReason {
     match error {
         FrameDeliveryError::ClientCancelled | FrameDeliveryError::DownstreamDropped => {
-            ArtifactPartialReasonV4::ClientCancelled
+            ArtifactPartialReason::ClientCancelled
         }
-        FrameDeliveryError::GatewayShutdown => ArtifactPartialReasonV4::ShutdownInterrupted,
-        FrameDeliveryError::Timeout { .. } => ArtifactPartialReasonV4::Timeout,
+        FrameDeliveryError::GatewayShutdown => ArtifactPartialReason::ShutdownInterrupted,
+        FrameDeliveryError::Timeout { .. } => ArtifactPartialReason::Timeout,
     }
 }
 
 pub(super) fn partial_reason_for_termination(
     cause: ProxyTerminationCause,
-) -> ArtifactPartialReasonV4 {
+) -> ArtifactPartialReason {
     match cause {
-        ProxyTerminationCause::ClientCancelled => ArtifactPartialReasonV4::ClientCancelled,
-        ProxyTerminationCause::GatewayShutdown => ArtifactPartialReasonV4::ShutdownInterrupted,
-        ProxyTerminationCause::Timeout { .. } => ArtifactPartialReasonV4::Timeout,
+        ProxyTerminationCause::ClientCancelled => ArtifactPartialReason::ClientCancelled,
+        ProxyTerminationCause::GatewayShutdown => ArtifactPartialReason::ShutdownInterrupted,
+        ProxyTerminationCause::Timeout { .. } => ArtifactPartialReason::Timeout,
         ProxyTerminationCause::UpstreamError
         | ProxyTerminationCause::DownstreamError
-        | ProxyTerminationCause::Success => ArtifactPartialReasonV4::ExecutionInterrupted,
+        | ProxyTerminationCause::Success => ArtifactPartialReason::ExecutionInterrupted,
     }
 }
 
@@ -190,19 +190,19 @@ pub(super) async fn start_streaming_response_captures(
     request_id: &RequestId,
     captured_at: i64,
 ) -> PendingStreamingResponseCaptures {
-    let upstream_request = ArtifactStreamCaptureRequestV4::try_new(
+    let upstream_request = ArtifactStreamCaptureRequest::try_new(
         request_id.as_str(),
-        ArtifactKindV4::UpstreamResponse,
-        ArtifactContentTypeV4::Text,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::UpstreamResponse,
+        ArtifactContentType::Text,
+        ArtifactContentEncoding::Identity,
         captured_at,
     )
     .expect("authenticated proxy request id and stream Artifact metadata must be valid");
-    let downstream_request = ArtifactStreamCaptureRequestV4::try_new(
+    let downstream_request = ArtifactStreamCaptureRequest::try_new(
         request_id.as_str(),
-        ArtifactKindV4::DownstreamResponse,
-        ArtifactContentTypeV4::Text,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::DownstreamResponse,
+        ArtifactContentType::Text,
+        ArtifactContentEncoding::Identity,
         captured_at,
     )
     .expect("authenticated proxy request id and stream Artifact metadata must be valid");
@@ -264,14 +264,14 @@ mod tests {
     async fn saturated_append_cancellation_and_deadline_preserve_the_accepted_prefix() {
         use crate::service::artifact::{ArtifactWriter, local::test_object_store};
         use crate::service::lifecycle::RequestCancellation;
-        use cyder_domain::request_evidence::ArtifactCaptureOutcomeV4;
+        use cyder_domain::request_evidence::ArtifactCaptureOutcome;
         use std::time::Duration;
 
         for downstream in [false, true] {
             for reason in [
-                ArtifactPartialReasonV4::ClientCancelled,
-                ArtifactPartialReasonV4::ShutdownInterrupted,
-                ArtifactPartialReasonV4::Timeout,
+                ArtifactPartialReason::ClientCancelled,
+                ArtifactPartialReason::ShutdownInterrupted,
+                ArtifactPartialReason::Timeout,
             ] {
                 let temp = tempfile::tempdir().unwrap();
                 let writer = ArtifactWriter::start(
@@ -289,15 +289,15 @@ mod tests {
                     },
                 )
                 .await;
-                let request = ArtifactStreamCaptureRequestV4::try_new(
+                let request = ArtifactStreamCaptureRequest::try_new(
                     RequestId::new().as_str(),
                     if downstream {
-                        ArtifactKindV4::DownstreamResponse
+                        ArtifactKind::DownstreamResponse
                     } else {
-                        ArtifactKindV4::UpstreamResponse
+                        ArtifactKind::UpstreamResponse
                     },
-                    ArtifactContentTypeV4::Text,
-                    ArtifactContentEncodingV4::Identity,
+                    ArtifactContentType::Text,
+                    ArtifactContentEncoding::Identity,
                     1,
                 )
                 .unwrap();
@@ -312,7 +312,7 @@ mod tests {
                 );
                 cancellation.set_total_deadline(
                     Instant::now()
-                        + if reason == ArtifactPartialReasonV4::Timeout {
+                        + if reason == ArtifactPartialReason::Timeout {
                             Duration::from_millis(50)
                         } else {
                             Duration::from_secs(60)
@@ -335,13 +335,13 @@ mod tests {
                 });
                 assert!(futures::poll!(&mut append).is_pending());
                 match reason {
-                    ArtifactPartialReasonV4::ClientCancelled => {
+                    ArtifactPartialReason::ClientCancelled => {
                         request_cancellation.cancel_client();
                     }
-                    ArtifactPartialReasonV4::ShutdownInterrupted => {
+                    ArtifactPartialReason::ShutdownInterrupted => {
                         request_cancellation.cancel_gateway();
                     }
-                    ArtifactPartialReasonV4::Timeout => {}
+                    ArtifactPartialReason::Timeout => {}
                     _ => unreachable!(),
                 }
                 let error = tokio::time::timeout(Duration::from_secs(1), append)
@@ -351,10 +351,7 @@ mod tests {
                 assert_eq!(partial_reason_for_proxy_error(&error), reason);
                 drop(capacity);
                 let manifest = handle.resolve().await.unwrap();
-                assert_eq!(
-                    manifest.capture_outcome(),
-                    ArtifactCaptureOutcomeV4::Partial
-                );
+                assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Partial);
                 assert_eq!(manifest.partial_reason(), Some(reason));
                 assert_eq!(manifest.original_size_bytes(), Some(prefix.len() as i64));
                 assert!(writer.close_and_drain().await.completed);
@@ -383,35 +380,35 @@ mod tests {
         );
         assert_eq!(
             partial_reason_for_proxy_error(&client_error),
-            ArtifactPartialReasonV4::ClientCancelled
+            ArtifactPartialReason::ClientCancelled
         );
         assert_eq!(
             partial_reason_for_proxy_error(&shutdown_error),
-            ArtifactPartialReasonV4::ShutdownInterrupted
+            ArtifactPartialReason::ShutdownInterrupted
         );
         assert_eq!(
             partial_reason_for_proxy_error(&timeout_error),
-            ArtifactPartialReasonV4::Timeout
+            ArtifactPartialReason::Timeout
         );
 
         for (error, expected) in [
             (
                 FrameDeliveryError::ClientCancelled,
-                ArtifactPartialReasonV4::ClientCancelled,
+                ArtifactPartialReason::ClientCancelled,
             ),
             (
                 FrameDeliveryError::GatewayShutdown,
-                ArtifactPartialReasonV4::ShutdownInterrupted,
+                ArtifactPartialReason::ShutdownInterrupted,
             ),
             (
                 FrameDeliveryError::Timeout {
                     phase: TimeoutPhase::Total,
                 },
-                ArtifactPartialReasonV4::Timeout,
+                ArtifactPartialReason::Timeout,
             ),
             (
                 FrameDeliveryError::DownstreamDropped,
-                ArtifactPartialReasonV4::ClientCancelled,
+                ArtifactPartialReason::ClientCancelled,
             ),
         ] {
             assert_eq!(partial_reason_for_delivery_error(error), expected);
@@ -420,21 +417,21 @@ mod tests {
         for (cause, expected) in [
             (
                 ProxyTerminationCause::ClientCancelled,
-                ArtifactPartialReasonV4::ClientCancelled,
+                ArtifactPartialReason::ClientCancelled,
             ),
             (
                 ProxyTerminationCause::GatewayShutdown,
-                ArtifactPartialReasonV4::ShutdownInterrupted,
+                ArtifactPartialReason::ShutdownInterrupted,
             ),
             (
                 ProxyTerminationCause::Timeout {
                     phase: TimeoutPhase::Total,
                 },
-                ArtifactPartialReasonV4::Timeout,
+                ArtifactPartialReason::Timeout,
             ),
             (
                 ProxyTerminationCause::DownstreamError,
-                ArtifactPartialReasonV4::ExecutionInterrupted,
+                ArtifactPartialReason::ExecutionInterrupted,
             ),
         ] {
             assert_eq!(partial_reason_for_termination(cause), expected);

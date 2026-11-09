@@ -47,9 +47,9 @@ async fn current_accounting_http_keeps_defaults_four_modes_noop_and_model_state_
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode, header},
     };
-    use cyder_database::catalog_v2::CatalogV2Repository as Repo;
+    use cyder_database::catalog::CatalogRepository as Repo;
     use cyder_domain::{
-        cost::{accounting::AccountingMode, rate_card::v5::PricingPayloadV5},
+        cost::{accounting::AccountingMode, rate_card::PricingPayload},
         user::UserOperation,
     };
     use serde_json::{Value, json};
@@ -110,8 +110,8 @@ async fn current_accounting_http_keeps_defaults_four_modes_noop_and_model_state_
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
     }
-    let pricing:PricingPayloadV5=serde_json::from_value(json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":10},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap();
-    let make_card = |name: &str, scene| crate::service::admin::rate_card::CreateRateCardV5Input {
+    let pricing:PricingPayload=serde_json::from_value(json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":10},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap();
+    let make_card = |name: &str, scene| crate::service::admin::rate_card::CreateRateCardInput {
         name: name.into(),
         description: None,
         scene,
@@ -123,13 +123,13 @@ async fn current_accounting_http_keeps_defaults_four_modes_noop_and_model_state_
     let valid = state
         .admin()
         .rate_card
-        .create_v5(make_card("Conversation card", BillingScene::Conversation))
+        .create(make_card("Conversation card", BillingScene::Conversation))
         .await
         .unwrap();
     let wrong = state
         .admin()
         .rate_card
-        .create_v5(make_card("Image card", BillingScene::ImageGeneration))
+        .create(make_card("Image card", BillingScene::ImageGeneration))
         .await
         .unwrap();
     let (status, error) = send(

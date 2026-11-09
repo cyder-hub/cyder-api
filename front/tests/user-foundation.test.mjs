@@ -56,7 +56,7 @@ test("User credential commands use their own approval scopes, body tickets, CAS 
   assert.match(types, /interface ExpectedUserSecurityRevisions[\s\S]*expected_revision: number;[\s\S]*expected_credential_revision: number;/);
   assert.match(types, /interface UserSecurityMutationResult[\s\S]*role: "manager" \| "user";[\s\S]*changed: boolean;/);
   assert.match(service, /getUserDefaults[\s\S]*\/defaults/);
-  assert.match(types, /role: "admin" \| "manager" \| "user";[\s\S]*has_password: boolean;[\s\S]*credential_revision: number/);
+  assert.match(types, /role: "admin" \| "manager" \| "user";[\s\S]*credential_revision: number/);
   assert.match(page, /validatedDefaultCurrency\(\(await getUserDefaults\(\)\)\.default_currency\)/);
   assert.match(page, /createUncertain\.value = true;[\s\S]*await checkCreateOutcome\(\)/);
   assert.match(page, /:disabled="saving \|\| !currency \|\| createUncertain"/);
@@ -77,14 +77,15 @@ test("current User management surfaces use owner-scoped endpoints and omit Key c
   assert.match(service, /\$\{keyPath\(userId, keyId\)\}\/revoke/);
   assert.match(service, /runWithSecretGovernanceReauth/);
   assert.match(service, /_skipAuthRetry: true/);
-  assert.match(service, /\/keys\/\$\{keyId\}\/owner/);
-  assert.match(page, /getUserKeyOwner/);
+  assert.doesNotMatch(service, /getUserKeyOwner|\/owner/);
+  assert.doesNotMatch(page, /getUserKeyOwner|route\.query\.api_key_id/);
   assert.match(detail, /newCreditOperationId/);
   assert.match(detail, /onBeforeRouteLeave/);
   assert.match(detail, /getUserPlan/);
   assert.match(detail, /UserKeyDialog/);
   assert.doesNotMatch(detail + keyDialog, /apiKeyConsumption|ApiKeyConsumptionPanel|quota_daily|quota_monthly|KeyRuntimeSnapshot/);
-  assert.match(router, /path: "api_key",\s*redirect: \(to\) => \(\{ name: RouteName.User, query: to.query \}\)/);
+  assert.doesNotMatch(router, /path: "api_key"/);
+  assert.match(router, /name: RouteName\.NotFound/);
 });
 
 test("saved User receipt requires the complete server contract and valid stable identity", () => {

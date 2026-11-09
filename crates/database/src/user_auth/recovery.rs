@@ -1,6 +1,4 @@
-use cyder_domain::auth::{
-    validate_manager_credential_epoch, validate_manager_recovery_code_record,
-};
+use cyder_domain::auth::{validate_credential_epoch, validate_recovery_code_record};
 use diesel::{
     QueryableByName,
     result::Error as DieselError,
@@ -48,8 +46,6 @@ struct RecoveryOwnerRow {
     is_enabled: bool,
     #[diesel(sql_type = Text)]
     credential_epoch: String,
-    #[diesel(sql_type = BigInt)]
-    credential_revision: i64,
 }
 
 #[derive(QueryableByName)]
@@ -112,8 +108,8 @@ impl UserRecoveryRepository {
     ) -> Result<usize, UserRecoveryRepositoryError> {
         if user_id <= 0
             || now_ms < 0
-            || validate_manager_credential_epoch(expected_epoch).is_err()
-            || validate_manager_recovery_code_record(code_id, expected_verifier, now_ms).is_err()
+            || validate_credential_epoch(expected_epoch).is_err()
+            || validate_recovery_code_record(code_id, expected_verifier).is_err()
         {
             return Err(UserRecoveryRepositoryError::InvalidInput);
         }
@@ -121,11 +117,11 @@ impl UserRecoveryRepository {
         let code_id = code_id.to_owned();
         let expected_verifier = expected_verifier.to_owned();
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserRecoveryRepositoryError), async move |conn| {
                 let query=if backend==DatabaseBackendKind::Postgres {
-                    "SELECT role,is_enabled,credential_epoch,credential_revision FROM users WHERE id=$1 FOR UPDATE"
-                } else { "SELECT role,is_enabled,credential_epoch,credential_revision FROM users WHERE id=$1" };
+                    "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1 FOR UPDATE"
+                } else { "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1" };
                 let owner=diesel_async::RunQueryDsl::get_result::<RecoveryOwnerRow>(
                     diesel::sql_query(query).bind::<BigInt,_>(user_id), &mut *conn,
                 ).await.optional()?;

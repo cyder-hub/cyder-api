@@ -35,7 +35,7 @@ Choose **More → Advanced diagnostic** on a saved model in the Provider editor 
 
 The result page groups cases by API. Each row reports the diagnostic assertion separately from the underlying request transport status, input/output Token observations, case elapsed time, exact currency+pico costs, Evidence persistence status, billing confirmation, incomplete/unknown cost counts, and links to the ordinary Request Record. `billing_confirmed=true` means every request receipt was inserted or already persisted; a failed or unavailable receipt makes the case fail and keeps billing unconfirmed. Hosted image execution may contain both host and tool billing components but is still one upstream request. Different currencies remain separate.
 
-Conversation template V3 uses a bounded native output control where the
+The conversation probe uses a bounded native output control where the
 selected API defines one. xAI Chat's `max_tokens` limits visible output,
 whereas xAI Responses' `max_output_tokens` includes reasoning; a budget is
 not carried across those meanings. Text, vision, multi-turn, and tool probes
@@ -45,8 +45,8 @@ call with `left=2` and `right=3`, without forced `tool_choice` or Gemini `ANY`.
 They assert the returned call count, name, and arguments before returning the
 tool result. Both steps retain tool definitions, and the second step carries
 the complete native assistant history. Output-limit truncation is reported
-separately from a missing call or answer. V1/V2 contexts retain
-their historical template meaning only in frozen Source verification; Current31 does not retain old diagnostic context rows. A PREPARE credential signed for an older template is rejected under V3.
+separately from a missing call or answer. Prepared credentials bind the current
+case and preview fingerprint; stale selections are rejected.
 
 xAI and New API use saved Provider roots and the same consumer API Key,
 upstream credential, three execution permits, receipts, and cancellation
@@ -82,7 +82,7 @@ An omitted per-request price is optional. A usage selector observed with a known
 
 ## Evidence and troubleshooting
 
-Every dispatched formal step has one normal native Evidence V24 graph, saved usage/pricing facts, applicable cost and settlement result. The root source `ADMIN_DIAGNOSTIC` permits request filtering. Plans, templates/case selections, proofs, queue, progress, assertions and results stay in frontend/backend memory, including when ordinary runtime governance uses Redis. They are not stored in database, Redis or browser persistence. There is no persistent diagnostic report/context table or recovery handle. Normal request links, safe two-sided transform events, usage, cost, credit and runtime evidence remain available without high-cardinality Prometheus labels.
+Every dispatched formal step has one normal request evidence graph, saved usage/pricing facts, applicable cost and settlement result. The root source `ADMIN_DIAGNOSTIC` permits request filtering. Plans, templates/case selections, proofs, queue, progress, assertions and results stay in frontend/backend memory, including when ordinary runtime governance uses Redis. They are not stored in database, Redis or browser persistence. There is no persistent diagnostic report/context table or recovery handle. Normal request links, safe two-sided transform events, usage, cost, credit and runtime evidence remain available without high-cardinality Prometheus labels.
 
 Use the failure code and linked Request Record to distinguish target/plan staleness, consumer governance rejection, upstream transport/application failure, semantic assertion failure, cancellation, and Evidence persistence uncertainty. A successful upstream request whose diagnostic assertion fails remains a successful RequestRecord and is still charged according to its facts.
 
@@ -90,16 +90,16 @@ Request failures in diagnostics also identify the step and execution stage.
 Upstream failures include the HTTP status and a bounded provider error message;
 local final-request validation retains its static field path and reason.
 
-The legacy `POST /api/admin/provider/{id}/check` route has two intentionally different modes: saved-object input delegates to this formal path; `draft_channel` input remains a temporary, non-wallet connection probe for unsaved configuration.
+The `POST /api/admin/provider/{id}/check` route has two intentionally different modes: saved-object input delegates to this formal path; `draft_channel` input remains a temporary, non-wallet connection probe for unsaved configuration.
 
-## Current settings and upgrade boundary
+## Consumer setting
 
 Prepared execution credentials bind the selected Key Root revision and current
 preview fingerprint for at most 15 minutes; no Key metadata-version identity is
 restored. The sole persistent selection is `system_setting` key
 `diagnostic.consumer_key_id`, a positive Key ID or null with normal revision CAS.
-Frozen step30 initializes null/revision0; step31 preserves that selection rather than inheriting the removed settings
-row. Admin must explicitly reselect; this does not modify the Key. Manager can
+A fresh installation initializes null/revision0. Admin must explicitly select
+a consumer before execution; this does not modify the Key. Manager can
 read and execute but cannot select a different consumer.
 
 Formal diagnostics and Provider checks create no management operation record.
@@ -108,8 +108,4 @@ best-effort result after the business result; its logging cannot block dispatch,
 change a committed setting or gate Evidence persistence. Current Key/User
 lifecycle, permissions, governance and wallet checks remain authoritative.
 
-See [phase-three upgrade/recovery](database-refactor-phase3-upgrade.md).
-Historical steps 28/29 retain their separate request/financial resets; Source 29
-requests, money, enabled plans and sessions survive step 30. Old V22 JSON may
-mention diagnostics while its initialized root source is STANDARD; it is not
-rewritten or presented as a persisted diagnostic report.
+See [Deployment](deployment.md) for installation and storage requirements.

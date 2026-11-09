@@ -100,7 +100,7 @@ interface FieldValues {
   ADMISSION_RPM: number | null; ADMISSION_CONCURRENCY: number | null; KEY_EXPIRES_AT: number | null;
   DEFAULT_GROUP: AuditEntityId | null; MAX_KEYS: number | null; DIAGNOSTIC_CONSUMER_KEY: AuditEntityId | null;
   FX_AUTOMATIC_ENABLED: boolean | null; GROUP_DEFAULT_ACTION: "ALLOW" | "DENY" | null;
-  ADJUSTMENT_FACTOR_PPM: number | null; STARTS_AT: number | null; ENDS_AT: number | null;
+  ADJUSTMENT_FACTOR_PERMILLE: number | null; STARTS_AT: number | null; ENDS_AT: number | null;
 }
 export type FieldChange = { [K in keyof FieldValues]: { field: K; change: ValueChange<FieldValues[K]> } }[keyof FieldValues] | { field: "DESCRIPTION_EDITED" };
 export interface SetChange<T> { added: T[]; removed: T[] }
@@ -118,7 +118,7 @@ export type VersionReference =
 export type FinancialReference =
   | { kind: "WALLET_ADJUSTMENT"; adjustment_receipt_id: string; transaction_id: AuditEntityId | null }
   | { kind: "MANUAL_FX"; fact_id: AuditEntityId }
-  | { kind: "PLAN_GRANT"; cycle_id: AuditEntityId; transaction_id: AuditEntityId | null };
+  | { kind: "PLAN_GRANT"; cycle_id: AuditEntityId; transaction_id: AuditEntityId };
 export const LIFECYCLE_CHANGES = ["CREATED", "DELETED", "REVOKED", "ARCHIVED", "STOPPED", "VERSION_CANCELLED", "SESSIONS_INVALIDATED"] as const;
 export const SECRET_FIELDS = ["PROVIDER_CREDENTIAL", "USER_PASSWORD", "USER_TOTP", "USER_KEY"] as const;
 export const SECRET_ACTIONS = ["SET", "REPLACED", "CLEARED"] as const;
@@ -130,16 +130,16 @@ export interface Changes {
   financial?: FinancialReference[];
 }
 export type BatchItemOutcome =
-  | { outcome: "APPLIED"; changes: Changes; post_commit_failure?: PostCommitFailure }
-  | { outcome: "NOOP" }
-  | { outcome: "FAILED"; reason: FailureReason }
-  | { outcome: "UNKNOWN"; reason: UnknownReason; known_changes?: Changes };
-export interface BatchItem { target: OperationTarget; unresolved_public_name?: string; outcome: BatchItemOutcome }
+  | { kind: "APPLIED"; changes: Changes; post_commit_failure?: PostCommitFailure }
+  | { kind: "NOOP" }
+  | { kind: "FAILED"; reason: FailureReason }
+  | { kind: "UNKNOWN"; reason: UnknownReason };
+export interface BatchItem { target: { kind: "PHYSICAL_MODEL"; id: AuditEntityId | null }; unresolved_public_name?: string; outcome: BatchItemOutcome }
 export interface BatchCounts { modified: number; noop: number; failed: number; unknown: number }
 export type RecordContent =
   | { kind: "APPLIED"; changes: Changes; post_commit_failure?: PostCommitFailure }
   | { kind: "FAILED"; reason: FailureReason }
-  | { kind: "UNKNOWN"; reason: UnknownReason; known_changes?: Changes }
+  | { kind: "UNKNOWN"; reason: UnknownReason }
   | { kind: "SECRET_RELEASED" }
   | { kind: "BATCH"; items: BatchItem[] };
 export type AssociationReference =
@@ -155,7 +155,7 @@ export interface OperationAuditItem {
   target: OperationAssociation; batch_counts: BatchCounts | null; post_commit_failure_count: number;
 }
 export interface OperationAuditPage { items: OperationAuditItem[]; total: number; next_cursor: string | null }
-export interface OperationAuditDetail { record: OperationAuditItem & { detail_json: { schema_version: 1; content: RecordContent } }; associations: OperationAssociation[] }
+export interface OperationAuditDetail { record: OperationAuditItem & { detail_json: { content: RecordContent } }; associations: OperationAssociation[] }
 export interface OperationAuditOptions {
   actors: Array<{ user_id: AuditEntityId; username: string | null }>; actors_truncated: boolean;
   targets: Array<{ value: string; target: OperationTarget; association: OperationAssociation }>; targets_truncated: boolean;

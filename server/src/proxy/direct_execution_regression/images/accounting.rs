@@ -1,11 +1,7 @@
 use super::*;
 use crate::service::admin::rate_card::CreatePricingAdjustmentInput;
-use crate::service::request_evidence::{
-    RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
-};
-use cyder_database::{credit_account::CreditAccountRepository, statistics::StatisticsRepository};
 use cyder_domain::cost::rate_card::ChargeTrigger;
-use cyder_domain::cost::rate_card::v5::ScheduledPricingV5;
+use cyder_domain::cost::rate_card::ScheduledPricing;
 
 pub(super) async fn native_debits(fixture: &ImageRouterFixture, request_id: &str) -> Vec<i64> {
     let page = cyder_database::user::self_credit::UserSelfCreditRepository::transactions(
@@ -87,11 +83,6 @@ async fn manager_usage_view(
     filters: Value,
     view: &str,
 ) -> Value {
-    assert_eq!(
-        fixture.database.statistics_schema_epoch(),
-        0,
-        "Current facts do not install historical projection adjuncts"
-    );
     // Native custom time is second-precise. Let the final seeded second close.
     let end_ms = (end_ms + 999) / 1000 * 1000;
     let wait = end_ms - chrono::Utc::now().timestamp_millis();
@@ -170,18 +161,6 @@ async fn manager_usage_view(
     json!({"selected_money":current["summary"]["money"][field],"current":current,"models":models["data"]})
 }
 
-struct FailingStatisticsSink;
-
-#[async_trait::async_trait]
-impl RequestRecordPersistedSink for FailingStatisticsSink {
-    async fn on_request_record_persisted(
-        &self,
-        _context: RequestRecordPersistedContext,
-    ) -> Result<(), RequestRecordPersistedSinkError> {
-        Err(RequestRecordPersistedSinkError::StateSyncFailed)
-    }
-}
-
 #[tokio::test]
 async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_modes() {
     let upstream = MockUpstream::spawn(json!({"created": 1, "data": [{"b64_json":"AA=="}]})).await;
@@ -256,10 +235,10 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+            .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
             .await;
         let request = fixture.request_summary(&request_id).await;
-        let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
+        let saved = cyder_database::query::RequestQueryRepository::get_detail(
             fixture.database(),
             request_id.clone(),
         )
@@ -287,7 +266,6 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(detail["record_format_version"], 24);
         assert_eq!(detail["primary_amount_picos"], "7");
         assert_eq!(
             detail["totals"]["money"]["cost"],
@@ -341,10 +319,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
             after.amounts().consumed(),
             before.amounts().consumed() + debited
         );
-        assert_eq!(
-            after.amounts().unknown_exposure_count(),
-            before.amounts().unknown_exposure_count()
-        );
+        assert_eq!(after.revision(), before.revision() + debited / 7);
         assert_eq!(upstream.requests().await.len(), index + 1);
     }
     assert_eq!(debited, 14);
@@ -407,7 +382,7 @@ async fn four_accounting_policies_keep_valuation_equal_and_debit_only_wallet_mod
 }
 
 #[tokio::test]
-async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics() {
+async fn adjusted_rate_card_flows_through_wallet_cost_and_manager_statistics() {
     let upstream = MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"AA=="}]})).await;
     let fixture = ImageRouterFixture::new(
         "accounting-adjusted-v2-proxy.sqlite",
@@ -426,7 +401,7 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
             model_id: fixture.physical_model_id,
             name: "half-price accounting matrix".into(),
             description: None,
-            factor_ppm: 500_000,
+            factor_permille: 500,
             starts_at,
             ends_at: starts_at + 60_000,
         })
@@ -453,10 +428,10 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
-    let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
+    let saved = cyder_database::query::RequestQueryRepository::get_detail(
         fixture.database(),
         request_id.clone(),
     )
@@ -464,15 +439,14 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
     .unwrap();
     assert_eq!(saved.summary, record);
     assert!(saved.tools.is_empty());
-    let (_, version) =
-        cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_version(
-            fixture.database(),
-            saved.billing.rate_card_version_id.unwrap().get(),
-            chrono::Utc::now().timestamp_millis(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(version.pricing_schema_version, 5);
+    let (_, _) = cyder_database::catalog::rate_card::RateCardPricingRepository::get_version(
+        fixture.database(),
+        saved.billing.rate_card_version_id.unwrap().get(),
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .unwrap();
+
     assert_eq!(record.data.primary_amount_picos, 5);
     assert!(
         saved
@@ -492,7 +466,7 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
             .accounting_mode
             .includes_cost()
     );
-    assert_eq!(saved.billing.adjustment_factor_ppm, Some(500_000));
+    assert_eq!(saved.billing.adjustment_factor_permille, Some(500));
     assert_eq!(
         saved
             .billing
@@ -541,7 +515,7 @@ async fn adjusted_v4_rate_card_flows_through_wallet_cost_and_manager_statistics(
 }
 
 #[tokio::test]
-async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
+async fn calendar_card_executes_under_all_accounting_modes() {
     let upstream = MockUpstream::spawn(json!({
         "id":"chat-v2", "object":"chat.completion", "created":1,
         "model":"upstream-image-model",
@@ -556,13 +530,13 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
     )
     .await;
     let (schedule_id, _, _) = super::r_periodic_boundary::install_periodic_card(&fixture).await;
-    let profile = |amount_picos| PriceProfileV5 {
-        tier_mode: TierModeV5::None,
-        base: PriceBandV5 {
+    let profile = |amount_picos| PriceProfile {
+        tier_mode: TierMode::None,
+        base: PriceBand {
             min_basis_quantity: 0,
-            items: vec![PriceItemV5 {
-                selector: PriceSelectorV2::RequestCount,
-                unit_price: UnitPriceV5::Flat { amount_picos },
+            items: vec![PriceItem {
+                selector: PriceSelector::RequestCount,
+                unit_price: UnitPrice::Flat { amount_picos },
                 charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
             }],
         },
@@ -573,16 +547,16 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
         .app_state
         .admin()
         .rate_card
-        .create_v5(CreateRateCardV5Input {
+        .create(CreateRateCardInput {
             name: "current V4 separate calendar".into(),
             description: None,
             scene: BillingScene::Conversation,
             currency_code: "USD".into(),
             effective_from,
             schedule_id: Some(schedule_id),
-            pricing: PricingPayloadV5 {
+            pricing: PricingPayload {
                 standard: None,
-                scheduled: Some(ScheduledPricingV5 {
+                scheduled: Some(ScheduledPricing {
                     default_profile: profile(10),
                     alternate_profile: profile(20),
                 }),
@@ -659,10 +633,10 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{mode:?}: {body}");
         fixture
-            .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_native_terminal(&request_id, "CONVERSATION", "SUCCESS", true)
             .await;
         let record = fixture.request_summary(&request_id).await;
-        let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
+        let saved = cyder_database::query::RequestQueryRepository::get_detail(
             fixture.database(),
             request_id.clone(),
         )
@@ -670,9 +644,16 @@ async fn current_v4_calendar_card_executes_under_all_accounting_modes() {
         .unwrap();
         assert_eq!(saved.summary, record);
         assert!(saved.tools.is_empty());
-        let (card_root,card_version)=cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_version(fixture.database(),saved.billing.rate_card_version_id.unwrap().get(),chrono::Utc::now().timestamp_millis()).await.unwrap();
+        let (card_root, card_version) =
+            cyder_database::catalog::rate_card::RateCardPricingRepository::get_version(
+                fixture.database(),
+                saved.billing.rate_card_version_id.unwrap().get(),
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+            .unwrap();
         assert_eq!(card_root.id, card.id);
-        assert_eq!(card_version.pricing_schema_version, 5);
+
         assert_eq!(card_version.schedule_id, Some(schedule_id));
         let schedule = saved.billing.schedule.as_ref().unwrap();
         let (schedule_root, _) =
@@ -754,10 +735,10 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let record = fixture.request_summary(&request_id).await;
-    let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
+    let saved = cyder_database::query::RequestQueryRepository::get_detail(
         fixture.database(),
         request_id.clone(),
     )
@@ -777,10 +758,8 @@ async fn cost_only_without_rate_card_dispatches_and_keeps_amount_unknown() {
         .unwrap();
     assert_eq!(after.amounts().available(), before.amounts().available());
     assert_eq!(after.amounts().consumed(), before.amounts().consumed());
-    assert_eq!(
-        after.amounts().unknown_exposure_count(),
-        before.amounts().unknown_exposure_count()
-    );
+    assert_eq!(after.revision(), before.revision());
+    assert_eq!(after.amounts().consumed(), before.amounts().consumed());
     assert_eq!(upstream.requests().await.len(), 1);
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture
@@ -840,23 +819,23 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
         .app_state
         .admin()
         .rate_card
-        .create_v5(CreateRateCardV5Input {
+        .create(CreateRateCardInput {
             name: "future wallet rate card".into(),
             description: None,
             scene: BillingScene::ImageGeneration,
             currency_code: "USD".into(),
             effective_from: chrono::Utc::now().timestamp_millis() + 60_000,
             schedule_id: None,
-            pricing: PricingPayloadV5 {
-                standard: Some(PriceProfileV5 {
-                    tier_mode: TierModeV5::None,
-                    base: PriceBandV5 {
+            pricing: PricingPayload {
+                standard: Some(PriceProfile {
+                    tier_mode: TierMode::None,
+                    base: PriceBand {
                         min_basis_quantity: 0,
-                        items: vec![PriceItemV5 {
-                            selector: PriceSelectorV2::Usage {
+                        items: vec![PriceItem {
+                            selector: PriceSelector::Usage {
                                 key: IMAGE_OUTPUT_FINAL,
                             },
-                            unit_price: UnitPriceV5::Flat { amount_picos: 7 },
+                            unit_price: UnitPrice::Flat { amount_picos: 7 },
                             charge_trigger: None,
                         }],
                     },
@@ -913,7 +892,7 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
     let (status, _) = consume(response).await;
     assert!(status.is_server_error(), "{status}");
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "ERROR", false)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "ERROR", false)
         .await;
     let record = fixture.request_summary(&request_id).await;
     assert_eq!(
@@ -945,7 +924,7 @@ async fn wallet_only_without_effective_rate_card_rejects_before_upstream_dispatc
 }
 
 #[tokio::test]
-async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit() {
+async fn native_commit_keeps_one_wallet_debit_and_direct_fact_statistics() {
     let upstream = MockUpstream::spawn(json!({"created":1,"data":[{"b64_json":"AA=="}]})).await;
     let fixture = ImageRouterFixture::new(
         "accounting-sink-failure.sqlite",
@@ -955,10 +934,6 @@ async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit()
     )
     .await;
     fixture.make_image_generation_metered(7).await;
-    fixture
-        .app_state
-        .test_persisted_sink()
-        .install_observer(Arc::new(FailingStatisticsSink));
     let before = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await
         .unwrap()
@@ -973,28 +948,20 @@ async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit()
     let (status, body) = consume(response).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     fixture
-        .assert_v24(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let graph = fixture.committed_terminal(&request_id).await;
-    assert_eq!(graph.input().data.record_format_version, 24);
+    assert_eq!(graph.input().record.request_id.as_str(), request_id);
     assert!(
         graph
             .input()
             .data
             .accounting_flags
-            .contains(cyder_domain::request_evidence::v24::AccountingFlagsV24::COST_INCLUDED)
+            .contains(cyder_domain::request_evidence::facts::AccountingFlags::COST_INCLUDED)
     );
     assert_eq!(graph.input().data.primary_amount_picos.get(), 7);
     assert_eq!(graph.input().data.primary_wallet_amount_picos.get(), 7);
-    let audit = cyder_database::credit_account::v2::WalletRepositoryV2::audit(
-        fixture.database(),
-        before.user_id(),
-        chrono::Utc::now().timestamp_millis(),
-    )
-    .await
-    .unwrap();
-    assert!(!audit.changed);
-    assert_eq!(audit.request_count, 1);
+    assert_eq!(native_debits(&fixture, &request_id).await, vec![-7]);
     let after = super::user_wallet_for_key(fixture.database(), fixture.downstream_key_id)
         .await
         .unwrap()
@@ -1004,14 +971,6 @@ async fn failed_statistics_sink_does_not_rollback_v21_evidence_or_wallet_debit()
         before.amounts().available() - 7
     );
     assert_eq!(after.amounts().consumed(), before.amounts().consumed() + 7);
-    assert_eq!(
-        fixture
-            .app_state
-            .evidence_writer()
-            .snapshot()
-            .notification_failed,
-        1
-    );
     assert_eq!(upstream.requests().await.len(), 1);
     let end_ms = chrono::Utc::now().timestamp_millis();
     let tokens = fixture

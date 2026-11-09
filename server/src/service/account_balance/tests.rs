@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use cyder_database::TestDatabase;
-use cyder_domain::{credit::AccountCurrency, enums::Action, user::UserKeyOwnership};
+use cyder_domain::{credit::AccountCurrency, user::UserKeyOwnership};
 
 use super::*;
 use crate::service::{
@@ -11,19 +11,10 @@ use crate::service::{
     app_state::{AppState, create_test_app_state},
 };
 
-#[path = "../../../../crates/database/tests/fixtures/user_foundation_baseline/mod.rs"]
-#[allow(dead_code)]
-mod baseline;
-#[path = "../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod transition;
-
 async fn candidate_state(file_name: &str) -> (TestDatabase, Arc<AppState>) {
-    let database = TestDatabase::new_sqlite_source16_default(file_name).await;
-    baseline::seed_current_upgrade_source(&database).await;
-    assert!(transition::apply(&database, false).unwrap());
-    transition::upgrade_current_for_key_tests(&database).await;
-    transition::install_current_key_policy_for_test(&database, 100).await;
+    let database = TestDatabase::new_sqlite_default(file_name).await;
+
+    crate::native_test_support::set_key_limit(&database, 100).await;
     let state = create_test_app_state(database.clone()).await;
     (database, state)
 }
@@ -91,7 +82,7 @@ async fn exact_user_wallet_balance_is_shared_across_keys_and_ignores_generation_
         "UPDATE credit_account SET revision=revision+1,available_amount_picos=29050000000001,updated_at=updated_at+1 WHERE user_id={}",
         user.id,
     )).await.unwrap();
-    let before = baseline::accounting::snapshot::rows(
+    let before = cyder_database::test_support::fresh::rows(
         &database,
         &format!(
             "SELECT CAST(revision AS TEXT)||':'||CAST(available_amount_picos AS TEXT) AS value FROM credit_account WHERE user_id={}",
@@ -137,7 +128,7 @@ async fn exact_user_wallet_balance_is_shared_across_keys_and_ignores_generation_
         );
     }
     guard.finish().await.unwrap();
-    let after = baseline::accounting::snapshot::rows(
+    let after = cyder_database::test_support::fresh::rows(
         &database,
         &format!(
             "SELECT CAST(revision AS TEXT)||':'||CAST(available_amount_picos AS TEXT) AS value FROM credit_account WHERE user_id={}",

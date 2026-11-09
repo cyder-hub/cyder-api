@@ -50,7 +50,7 @@ impl OperationRecordRepository {
             serde_json::to_value(record.target_kind)
                 .map_err(|_| OperationRecordWriteError::Serialization)?,
         )?;
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("INSERT INTO operation_audit(id,occurred_at,actor_user_id,operation_kind,result,target_kind,target_id,detail_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")

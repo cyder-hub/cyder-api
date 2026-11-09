@@ -1,9 +1,9 @@
 //! Bounded parent accumulators and independent streaming tool batches.
 use super::*;
 use crate::{
-    query_v2::v24::RequestToolSummaryV24,
+    query::RequestToolSummary,
     runtime::DatabaseRuntime,
-    statistics::facts::native24::{self, ParentV24},
+    statistics::facts::native::{self, ParentFacts},
 };
 use diesel::{
     backend::DieselReserveSpecialization,
@@ -24,10 +24,10 @@ where
     C::Backend: 'static + DieselReserveSpecialization + HasSqlType<BigInt> + HasSqlType<Text>,
     i64: ToSql<BigInt, C::Backend>,
     String: ToSql<Text, C::Backend>,
-    ParentV24: FromSqlRow<Untyped, C::Backend>,
-    RequestToolSummaryV24: FromSqlRow<Untyped, C::Backend>,
+    ParentFacts: FromSqlRow<Untyped, C::Backend>,
+    RequestToolSummary: FromSqlRow<Untyped, C::Backend>,
 {
-    let mut parents = native24::load_parents(conn, database, ids, plan.owner.is_some())
+    let mut parents = native::load_parents(conn, database, ids, plan.owner.is_some())
         .await?
         .into_iter()
         .map(|parent| {
@@ -37,7 +37,7 @@ where
             ))
         })
         .collect::<Result<BTreeMap<_, _>, PersistenceError>>()?;
-    native24::scan_tools(
+    native::scan_tools(
         conn,
         database,
         ids,

@@ -97,8 +97,8 @@ test("Web CSP, security documentation, and frontend CI share the Worker contract
     workflow.indexOf("\n  docker-smoke:"),
   );
   const commands = [
-    "run: npm test",
     "run: npm run i18n:check",
+    "run: npm test",
     "run: npm run build",
     "run: npm run security:check",
   ];

@@ -35,7 +35,7 @@ async fn context(
     payload.map_err(|e| ManagerApiError::ParamInvalid(Some(e.to_string())))?;
     let timezone = configured_timezone(&app)?;
     Ok(HttpResult::new(
-        json!({"definition":AdminStatisticsDefinition::CURRENT,"timezone":timezone.name(),"server_time_ms":Utc::now().timestamp_millis().max(0)/1000*1000,"max_range_days":1827,"max_points":1000,"presets":AdminStatisticsPreset::ALL,"granularities":["MINUTE","FIVE_MINUTE","HOUR","DAY","MONTH"],"model_page_sizes":[20,50,100]}),
+        json!({"timezone":timezone.name(),"server_time_ms":Utc::now().timestamp_millis().max(0)/1000*1000,"max_range_days":1827,"max_points":1000,"presets":AdminStatisticsPreset::ALL,"granularities":["MINUTE","FIVE_MINUTE","HOUR","DAY","MONTH"],"model_page_sizes":[20,50,100]}),
     ))
 }
 #[derive(Debug, Serialize)]
@@ -113,7 +113,6 @@ fn statistics_error(error: AdminStatisticsError) -> Response {
         AdminStatisticsError::Invalid(message)=>ManagerApiError::ParamInvalid(Some(message)).into_response(),
         AdminStatisticsError::Time(AdminStatisticsTimeError::Time(error))=>(StatusCode::BAD_REQUEST,Json(json!({"code":1001,"message":"invalid statistics range","fields":[range_field_error(error)]}))).into_response(),
         AdminStatisticsError::Time(error)=>ManagerApiError::ParamInvalid(Some(error.to_string())).into_response(),
-        AdminStatisticsError::DefinitionConflict(definition)=>(StatusCode::CONFLICT,Json(json!({"code":1260,"symbol":"STATISTICS_DEFINITION_CONFLICT","msg":"statistics definition changed; refresh the query context","definition":definition}))).into_response(),
         AdminStatisticsError::Read(QueryReadError::Timeout)=>ManagerApiError::DatabaseFatal(Some("statistics query timed out".into())).into_response(),
         AdminStatisticsError::Read(QueryReadError::Busy)=>(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"code":1002,"message":"statistics query capacity exceeded"}))).into_response(),
         AdminStatisticsError::Read(QueryReadError::Backend(message))=>ManagerApiError::DatabaseFatal(Some(message)).into_response(),

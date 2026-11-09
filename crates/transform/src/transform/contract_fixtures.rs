@@ -1,6 +1,6 @@
-//! R10.4 / R10.7 contract fixture inventory.
+//! / contract fixture inventory.
 //!
-//! Every payload under `testdata/r104_r107/` is synthetic and derived from the
+//! Every payload under `testdata/zen_sources/` is synthetic and derived from the
 //! first-party contracts listed in that directory's README. These checks keep
 //! the fixture baseline honest: they assert the inventory exists, that the
 //! recorded facts are actually present in the bytes, and that the mode map and
@@ -16,7 +16,7 @@ macro_rules! fixture {
     ($name:literal) => {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/transform/testdata/r104_r107/",
+            "/src/transform/testdata/zen_sources/",
             $name
         ))
     };

@@ -52,7 +52,7 @@ export interface SelfScenePrice {
   schedule_name: string | null;
   schedule_description: string | null;
   selected_profile: string | null;
-  adjustment_factor_ppm: number | null;
+  adjustment_factor_permille: number | null;
   valid_until: number | null;
   tier_basis: UsageQuantityKey | null;
   bands: Array<{ min_basis_quantity: string; items: SelfPriceItem[] }>;

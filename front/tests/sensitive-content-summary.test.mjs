@@ -5,12 +5,10 @@ import { sensitiveSummaryView } from "../src/components/sensitive-content/summar
 
 const id = "e9e8a82b-e4e4-4e4e-8a8a-e9e8a82be4e4";
 const summary = (overrides = {}) => ({
-  schema_version: 1,
   request_id: id,
   user_id: 2,
   provider_id: 3,
   policy_revision: 5,
-  catalog_version: 1,
   status: "EVALUATED",
   candidates: 0,
   replacements: 0,
@@ -95,9 +93,9 @@ test("closed summary projection drops all secret-shaped extensions and free text
   assert.equal(view.rules[0].presetId, "private_key");
 });
 
-test("unknown schemas, malformed identities and unbounded rows are not echoed into the UI", () => {
+test("malformed counts, identities and unbounded rows are not echoed into the UI", () => {
   for (const value of [
-    summary({ schema_version: 2 }),
+    summary({ candidates: Number.MAX_SAFE_INTEGER + 1 }),
     summary({ status: "synthetic-secret" }),
     summary({ candidates: "synthetic-secret" }),
     summary({ restorations: -1 }),

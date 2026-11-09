@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  MINIO_IMAGE: ghcr.1ms.run/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -21,7 +24,7 @@ jobs:
       run_frontend: ${{ steps.detect.outputs.run_frontend }}
       run_transform: ${{ steps.detect.outputs.run_transform }}
       run_docker_smoke: ${{ steps.detect.outputs.run_docker_smoke }}
-      run_migration_smoke: ${{ steps.detect.outputs.run_migration_smoke }}
+      run_postgres_contracts: ${{ steps.detect.outputs.run_postgres_contracts }}
       run_s3_conformance: ${{ steps.detect.outputs.run_s3_conformance }}
     steps:
       - name: Checkout repository
@@ -43,7 +46,7 @@ jobs:
           run_frontend=false
           run_transform=false
           run_docker_smoke=false
-          run_migration_smoke=false
+          run_postgres_contracts=false
           run_s3_conformance=false
           changed_files="$(mktemp)"
           : > "$changed_files"
@@ -59,7 +62,7 @@ jobs:
               [[ -z "$file" ]] && continue
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml)
+                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml|front/tests/*|scripts/benchmark-baseline.mjs|scripts/benchmark/*)
                   run_backend=true
                   ;;
               esac
@@ -88,7 +91,7 @@ jobs:
                   run_frontend=true
                   run_transform=true
                   run_docker_smoke=true
-                  run_migration_smoke=true
+                  run_postgres_contracts=true
                   run_s3_conformance=true
                   ;;
               esac
@@ -100,19 +103,19 @@ jobs:
               esac
 
               case "$file" in
-                Dockerfile|.dockerignore|docker-entrypoint|Cargo.toml|Cargo.lock|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
+                Dockerfile|.dockerignore|docker-entrypoint|scripts/image-smoke.py|Cargo.toml|Cargo.lock|crates/*|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
                   run_docker_smoke=true
                   ;;
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/Cargo.toml|server/src/*|server/tests/*|scripts/r102_schema_contract.py|scripts/schema_contract_check.py|.github/workflows/ci.yml)
-                  run_migration_smoke=true
+                Cargo.toml|Cargo.lock|crates/domain/*|crates/database/*|server/Cargo.toml|server/src/*|server/tests/*|.github/workflows/ci.yml)
+                  run_postgres_contracts=true
                   ;;
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|crates/object-store/*|server/Cargo.toml|config.example.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|crates/object-store/*|deploy/full/compose.yaml|server/Cargo.toml|config.example.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
                   run_s3_conformance=true
                   ;;
               esac
@@ -128,7 +131,7 @@ jobs:
             run_frontend=true
             run_transform=true
             run_docker_smoke=true
-            run_migration_smoke=true
+            run_postgres_contracts=true
             run_s3_conformance=true
           fi
 
@@ -137,7 +140,7 @@ jobs:
             echo "run_frontend=$run_frontend"
             echo "run_transform=$run_transform"
             echo "run_docker_smoke=$run_docker_smoke"
-            echo "run_migration_smoke=$run_migration_smoke"
+            echo "run_postgres_contracts=$run_postgres_contracts"
             echo "run_s3_conformance=$run_s3_conformance"
           } >> "$GITHUB_OUTPUT"
 
@@ -148,7 +151,7 @@ jobs:
             echo "- run_frontend: $run_frontend"
             echo "- run_transform: $run_transform"
             echo "- run_docker_smoke: $run_docker_smoke"
-            echo "- run_migration_smoke: $run_migration_smoke"
+            echo "- run_postgres_contracts: $run_postgres_contracts"
             echo "- run_s3_conformance: $run_s3_conformance"
             if [[ -s "$changed_files" ]]; then
               echo ""
@@ -165,6 +168,9 @@ jobs:
 
       - name: Run actionlint
         uses: raven-actions/actionlint@v2
+
+      - name: Check security report sanitization
+        run: python3 -m unittest discover -s scripts/tests -p test_security_scan.py
 
       - name: Parse workflow and action YAML
         shell: bash
@@ -191,10 +197,10 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
     services:
-      phase2_redis:
+      redis:
         image: redis:7
         ports:
-          - 55444:6379
+          - 127.0.0.1:55444:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -222,9 +228,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-backend-native-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-backend-native-${{ steps.rust-cache.outputs.version }}-
 
       - name: Prepare backend test configuration
         shell: bash
@@ -265,147 +271,49 @@ jobs:
       - name: Run backend tests
         run: cargo test --locked --workspace
 
-      - name: Discover and run current phase 3 HTTP contracts
+      - name: Discover current HTTP and process contracts
         shell: bash
         run: |
           set -euo pipefail
-          for source in server/tests/database_refactor_phase3_http.rs server/tests/phase3_operation_*_http.rs; do
-            target="${source##*/}"
-            target="${target%.rs}"
-            listing="$(cargo test --locked -p cyder-api --test "$target" -- --list)"
+          for target in management_http personal_http proxy_http config_cli lifecycle_process; do
+            listing="$(cargo test --locked -p cyder-api --features test-support --test "$target" -- --list)"
             grep -Eq ': test$' <<< "$listing"
-            cargo test --locked -p cyder-api --test "$target"
           done
 
-      - name: Run explicit isolated Redis 7 contracts
+      - name: Run explicit isolated Redis contracts
         shell: bash
+        env:
+          CYDER_TEST_REDIS_URL: redis://127.0.0.1:55444/15
         run: |
           set -euo pipefail
-          export CYDER_TEST_REDIS_URL=redis://127.0.0.1:55444/0
-          family=service::runtime::credit::
-          listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
-          grep -Eq 'redis_.*: test$' <<< "$listing"
-          cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
-          for family in service::runtime::api_key_governance:: service::runtime::provider_key_selection::; do
-            listing="$(cargo test --locked -p cyder-api --lib "$family" -- --list)"
-            grep -Eq 'redis_.*: test$' <<< "$listing"
-            cargo test --locked -p cyder-api --lib "$family" -- --test-threads=1
+          for family in service::runtime::user_governance::redis_contract_tests:: service::runtime::provider_key_selection::contract_tests::; do
+            listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
+            grep -Eq ': test$' <<< "$listing"
+            cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
           done
-          export CYDER_TEST_REDIS_URL=redis://127.0.0.1:55444/15
-          family=service::runtime::user_governance::redis_contract_tests::
-          listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
-          grep -Eq 'redis_.*: test$' <<< "$listing"
-          cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
+          listing="$(cargo test --locked -p cyder-api --test runtime_redis -- --ignored --list)"
+          grep -Eq ': test$' <<< "$listing"
+          cargo test --locked -p cyder-api --test runtime_redis -- --ignored --test-threads=1
 
-  migration-smoke:
+  postgres-contracts:
     needs: detect-changes
-    if: needs.detect-changes.outputs.run_migration_smoke == 'true'
+    if: needs.detect-changes.outputs.run_postgres_contracts == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
+      CYDER_TEST_POSTGRES_URL: postgres://cyder_rebase_test:cyder_native_ci_fixture@127.0.0.1:5432/cyder_rebase_test
     services:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_DB: cyder_schema_test
-          POSTGRES_USER: cyder
-          POSTGRES_PASSWORD: cyder
+          POSTGRES_DB: cyder_rebase_test
+          POSTGRES_USER: cyder_rebase_test
+          POSTGRES_PASSWORD: cyder_native_ci_fixture
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
-          --health-cmd "pg_isready -U cyder -d cyder_schema_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      user_foundation_postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: cyder_user_foundation_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_user_foundation_test
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cyder_user_foundation_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      user_login_postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: cyder_user_login_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_user_login_test
-        ports:
-          - 5434:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cyder_user_login_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      user_console_postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: cyder_user_console_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_user_console_test
-        ports:
-          - 5435:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cyder_user_console_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      operations_postgres:
-        image: postgres:17.10
-        env:
-          POSTGRES_DB: postgres
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_operations_fixture
-        ports:
-          - 5436:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      phase2_postgres:
-        image: postgres:17.10
-        env:
-          POSTGRES_DB: cyder_database_refactor_phase2_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_phase2_fixture
-        ports:
-          - 5438:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cyder_database_refactor_phase2_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      phase3_postgres:
-        image: postgres:17.10
-        env:
-          POSTGRES_DB: cyder_database_refactor_phase3_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_phase3_fixture
-        ports:
-          - 5439:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cyder_database_refactor_phase3_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      phase1_postgres:
-        image: postgres:17.10
-        env:
-          POSTGRES_DB: cyder_database_refactor_phase1_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: cyder_phase1_fixture
-        ports:
-          - 5437:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d cyder_database_refactor_phase1_test"
+          --health-cmd "pg_isready -U cyder_rebase_test -d cyder_rebase_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -416,335 +324,31 @@ jobs:
       - name: Install Rust toolchain
         shell: bash
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Resolve Rust cache key
-        id: rust-cache
+      - name: Mark isolated PostgreSQL fixture ownership
         shell: bash
-        run: echo "version=$(rustc -Vv | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache cargo artifacts
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/debug
-          key: ${{ runner.os }}-cargo-migration-smoke-v2-phase2-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-migration-smoke-v2-phase2-${{ steps.rust-cache.outputs.version }}-
-            ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-
-
-      - name: Run native phase 2 SQLite migration contracts
-        run: cargo test --locked -p cyder-database --test database_refactor_phase2_migration
-
-      - name: Run database phase 1 SQLite upgrade and rollback contracts
-        run: cargo test --locked -p cyder-database --test database_refactor_phase1_migration
-
-      - name: Discover and run all three phase 3 SQLite and PostgreSQL 17 targets
         env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase3_fixture@127.0.0.1:5439/cyder_database_refactor_phase3_test
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" psql -U cyder_rebase_test -d cyder_rebase_test -v ON_ERROR_STOP=1 \
+            -c "COMMENT ON DATABASE cyder_rebase_test IS 'cyder task 1.0-rebase test resource'"
+
+      - name: Discover and run native PostgreSQL contracts serially
         shell: bash
         run: |
           set -euo pipefail
-          for target in database_refactor_phase3_migration phase3_operation_records phase3_requests; do
-            listing="$(cargo test --locked -p cyder-database --test "$target" -- --list)"
-            grep -Eq '^sqlite.*: test$' <<< "$listing"
-            cargo test --locked -p cyder-database --test "$target"
-            listing="$(cargo test --locked -p cyder-database --test "$target" postgres -- --ignored --list)"
-            grep -Eq '^postgres.*: test$' <<< "$listing"
-            cargo test --locked -p cyder-database --test "$target" postgres -- --ignored --test-threads=1
-          done
-          for family in model_diagnostics::settings::tests::postgres17_ operation_audit::read::sql::tests::postgres_; do
-            listing="$(cargo test --locked -p cyder-database --lib "$family" -- --ignored --list)"
-            grep -Eq 'postgres.*: test$' <<< "$listing"
-            cargo test --locked -p cyder-database --lib "$family" -- --ignored --test-threads=1
-          done
-          # Million-scale verification is SKIPPED_NOT_REQUIRED.
-
-      - name: Run database phase 1 PostgreSQL 17 contracts explicitly
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase1_fixture@127.0.0.1:5437/cyder_database_refactor_phase1_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          phase1_url="$CYDER_TEST_POSTGRES_URL"
-          for source in crates/database/tests/database_refactor_phase1_migration.rs crates/database/tests/phase1_*.rs; do
-            target="${source##*/}"
-            target="${target%.rs}"
-            export CYDER_TEST_POSTGRES_URL="$phase1_url"
-            if [[ "$target" == phase1_history_identity ]]; then
-              # This frozen Source28 family owns the dedicated phase2 fixture.
-              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-            fi
-            listing="$(cargo test --locked -p cyder-database --test "$target" -- --ignored --list)"
-            if ! grep -Eq '^postgres17_.*: test$' <<< "$listing"; then
-              echo "No PostgreSQL 17 phase 1 tests selected in $target" >&2
-              exit 1
-            fi
-            if [[ "$target" == phase1_schedule_json ]]; then
-              # Frozen Source27 and Current30 cases have different guarded databases.
-              for family in postgres17_phase1_ postgres17_current_; do
-                listing="$(cargo test --locked -p cyder-database --test "$target" "$family" -- --ignored --list)"
-                grep -Eq "$family.*: test$" <<< "$listing"
-              done
-              cargo test --locked -p cyder-database --test "$target" postgres17_phase1_ -- --ignored --test-threads=1
-              CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test \
-                cargo test --locked -p cyder-database --test "$target" postgres17_current_ -- --ignored --test-threads=1
-            else
-              cargo test --locked -p cyder-database --test "$target" -- --ignored --test-threads=1
-            fi
-          done
-          # Million-scale verification is SKIPPED_NOT_REQUIRED.
-
-      - name: Run all ten database phase 2 PostgreSQL 17 targets explicitly
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          for source in crates/database/tests/database_refactor_phase2_migration.rs crates/database/tests/phase2_*.rs; do
-            target="${source##*/}"
-            target="${target%.rs}"
-            listing="$(cargo test --locked -p cyder-database --test "$target" postgres -- --ignored --list)"
-            grep -Eq 'postgres.*: test$' <<< "$listing"
-            cargo test --locked -p cyder-database --test "$target" postgres -- --ignored --test-threads=1
-          done
-          # Million-scale verification is SKIPPED_NOT_REQUIRED.
-
-      - name: Run native Current30 V23 PostgreSQL metered proxy and debit
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          case=proxy::direct_execution_regression::images::r102_postgres::postgres17_current30_metered_image_dispatch_persists_one_v23_graph_and_one_debit
-          listing="$(cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --test-threads=1
-
-      - name: Check frozen Source16 SQLite schema contract
-        run: python3 scripts/schema_contract_check.py --backend sqlite
-
-      - name: Run Current30 PostgreSQL statistics HTTP snapshot contract
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          case=controller::statistics::tests::postgres17_usage_http_filters_and_metrics_keep_one_snapshot
-          listing="$(cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --test-threads=1
-
-      - name: Run frozen Source16 PostgreSQL prefix upgrade and rollback contracts
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          family=startup::tests::postgres_
-          listing="$(cargo test --locked -p cyder-database --lib "$family" -- --ignored --list)"
-          grep -Eq 'postgres_.*: test$' <<< "$listing"
-          cargo test --locked -p cyder-database --lib "$family" -- --ignored --test-threads=1
-
-      - name: Run current PostgreSQL HTTP reads and guarded startup Secret contracts
-        shell: bash
-        run: |
-          set -euo pipefail
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-          for case in controller::me::statistics::reads_tests::postgres17_personal_statistics_apis_bind_current_sessions_and_safe_facts controller::web_auth::tests::postgres17_web_auth_bootstrap_login_me_and_logout_use_user_identity proxy::channel_extension_regression::postgres_new_channel_router_persists_one_v23_graph; do
-            listing="$(cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --list)"
-            grep -Fq "$case: test" <<< "$listing"
-            cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --test-threads=1
-          done
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_user_login_test@127.0.0.1:5434/cyder_user_login_test
-          for case in postgres17_formal_startup_prepares_user_totp_in_combined_transaction postgres17_user_totp_rebinds_legacy_and_rotates_keys_without_losing_step; do
-            case="service::secret_encryption::startup_tests::$case"
-            listing="$(cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --list)"
-            grep -Fq "$case: test" <<< "$listing"
-            cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --test-threads=1
-          done
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase1_fixture@127.0.0.1:5437/cyder_database_refactor_phase1_test
-          family=service::secret_encryption::startup_tests::postgres17_phase1_
-          listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
-          grep -Eq 'postgres17_phase1_.*: test$' <<< "$listing"
-          cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
-          export CYDER_TEST_POSTGRES_URL=postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
-          case=service::secret_encryption::startup_tests::postgres_startup_rotation_reencrypts_previous_and_preserves_unknown
-          listing="$(cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-api --lib "$case" -- --ignored --exact --test-threads=1
-
-      - name: Check frozen Source16 PostgreSQL schema contract
-        run: >-
-          python3 scripts/schema_contract_check.py --backend postgres
-          --postgres-url postgres://cyder:cyder@127.0.0.1:5432/cyder_schema_test
-
-      - name: Run User foundation PostgreSQL 17 contracts
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_user_foundation_test@127.0.0.1:5433/cyder_user_foundation_test
-        run: |
-          cargo test --locked -p cyder-database --test user_foundation_migration postgres17_ -- --ignored --test-threads=1
-          cargo test --locked -p cyder-database --test user_foundation_terminal postgres17_ -- --ignored --test-threads=1
-          case=postgres17_frozen_user_foundation_transition_migrates_latest_source_once
-          listing="$(cargo test --locked -p cyder-database --test user_foundation_startup "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-database --test user_foundation_startup "$case" -- --ignored --exact --test-threads=1
-
-      - name: Run User login PostgreSQL 17 contracts
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_user_login_test@127.0.0.1:5434/cyder_user_login_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          login_url="$CYDER_TEST_POSTGRES_URL"
-          for target in user_login_baseline user_login_migration user_login_repository user_login_session user_login_schema; do
-            export CYDER_TEST_POSTGRES_URL="$login_url"
-            if [[ "$target" == user_login_repository || "$target" == user_login_session ]]; then
-              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-            fi
-            listing="$(cargo test --locked -p cyder-database --test "$target" -- --ignored --list)"
-            if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
-              echo "No ignored PostgreSQL 17 tests were selected in $target" >&2
-              exit 1
-            fi
-            cargo test --locked -p cyder-database --test "$target" -- --ignored --test-threads=1
-          done
-          export CYDER_TEST_POSTGRES_URL="$login_url"
-          for family in service::auth::tests::postgres17 service::auth::tests::security::postgres17_ service::auth::tests::totp_users::postgres17_; do
-            listing="$(cargo test --locked -p cyder-api --lib "$family" -- --ignored --list)"
-            if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
-              echo "No User Auth PostgreSQL 17 tests were selected in $family" >&2
-              exit 1
-            fi
-            cargo test --locked -p cyder-api --lib "$family" -- --ignored --test-threads=1
-          done
-
-      - name: Run User console PostgreSQL 17 contracts
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_user_console_test@127.0.0.1:5435/cyder_user_console_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          console_url="$CYDER_TEST_POSTGRES_URL"
-          for target in user_console_migration user_group_repository user_key_policy; do
-            export CYDER_TEST_POSTGRES_URL="$console_url"
-            if [[ "$target" != user_console_migration ]]; then
-              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-            fi
-            listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
-            if ! grep -Eq 'postgres17_.*: test' <<< "$listing"; then
-              echo "No User console PostgreSQL 17 tests were selected in $target" >&2
-              exit 1
-            fi
-            cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
-          done
-
-      - name: Run current User console reads against native phase 2 PostgreSQL
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          case=postgres17_catalog_and_group_reads
-          listing="$(cargo test --locked -p cyder-database --test user_console_reads "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-database --test user_console_reads "$case" -- --ignored --exact --test-threads=1
-
-      - name: Run current User repositories, fixed roles and personal-credit PostgreSQL contracts
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          for target in user_foundation_repository user_foundation_replenishment pre1_user_roles pre1_self_credit; do
-            listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
-            grep -Eq 'postgres17_.*: test' <<< "$listing"
-            cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
-          done
-
-      - name: Prepare isolated operations PostgreSQL databases
-        run: |
-          for database in cyder_facts_query_read_test cyder_facts_read_foundation_test cyder_facts_atomic_usd_test cyder_facts_management_test cyder_facts_personal_test cyder_facts_migration_preservation_test cyder_facts_records_test cyder_facts_migration_test cyder_facts_observation_test cyder_schema_test cyder_sensitive_content_test; do
-            docker exec ${{ job.services.operations_postgres.id }} psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE $database"
-          done
-
-      - name: Run actual PostgreSQL statistics deadlines and connection reuse
-        env:
-          CYDER_TEST_POSTGRES_URL: postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_facts_query_read_test
-        shell: bash
-        run: |
-          set -euo pipefail
-          case=runtime::query_read::tests::postgres17_transaction_deadline_and_reused_connection_settings
-          listing="$(cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --test-threads=1
-
-      - name: Run explicit PostgreSQL operations families
-        shell: bash
-        env:
-          CARGO_INCREMENTAL: '0'
-        run: |
-          set -euo pipefail
-          for pair in pre1_operation_audit:cyder_database_refactor_phase2_test facts_read_foundation:cyder_facts_read_foundation_test facts_atomic_usd:cyder_facts_atomic_usd_test facts_management:cyder_facts_management_test facts_personal:cyder_facts_personal_test facts_only_migration:cyder_facts_migration_preservation_test facts_records:cyder_facts_records_test; do
-            target="${pair%%:*}"
-            database="${pair#*:}"
-            export CYDER_TEST_POSTGRES_URL="postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/$database"
-            if [[ "$target" == pre1_operation_audit ]]; then
-              export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-            fi
-            listing="$(cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --list)"
-            grep -Eq 'postgres17_.*: test' <<< "$listing"
-            cargo test --locked -p cyder-database --test "$target" postgres17_ -- --ignored --test-threads=1
-          done
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_facts_migration_test
-          case=bootstrap::facts_only_upgrade_tests::postgres17_empty_all_prefixes_index_collisions_and_restart
-          listing="$(cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-database --lib "$case" -- --ignored --exact --test-threads=1
-          # All million-scale data verification is SKIPPED_NOT_REQUIRED.
-
-      - name: Run remaining current PostgreSQL catalog, patch, runtime and fact contracts
-        shell: bash
-        env:
-          CARGO_INCREMENTAL: '0'
-        run: |
-          set -euo pipefail
-          run_pg_lib() {
-            local pg_case="$1"
-            local listing
-            listing="$(cargo test --locked -p cyder-database --lib "$pg_case" -- --ignored --exact --list)"
-            grep -Fq "$pg_case: test" <<< "$listing"
-            cargo test --locked -p cyder-database --lib "$pg_case" -- --ignored --exact --test-threads=1
-          }
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase1_fixture@127.0.0.1:5437/cyder_database_refactor_phase1_test
-          run_pg_lib logical_public_name::tests::postgres_r53_logical_public_name_contract
-          run_pg_lib request_patch::tests::postgres_main_patch_repository_contract_suite
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_facts_observation_test
-          run_pg_lib runtime::observation::tests::postgres17_real_sql_parallel_scope_and_connection_reuse
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_schema_test
-          run_pg_lib runtime::tests::postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved
-          run_pg_lib runtime::tests::postgres_background_capacity_four_preserves_foreground_fairness
-          run_pg_lib schema::db_enum::tests::postgres_round_trip_covers_every_database_enum_mapping
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_phase2_fixture@127.0.0.1:5438/cyder_database_refactor_phase2_test
-          run_pg_lib statistics::facts::native::tests::postgres17_native_statistics_batches_read_only_selected_json_and_verify_actual_ledger
-          for case in postgres17_default_import_model_and_profile_are_atomic_without_upstream_unique_constraints postgres17_batch_model_and_profile_cas_preserve_unselected_fields_and_rollback; do
-            listing="$(cargo test --locked -p cyder-database --test pre1_model_management_postgres "$case" -- --ignored --exact --list)"
-            grep -Fq "$case: test" <<< "$listing"
-            cargo test --locked -p cyder-database --test pre1_model_management_postgres "$case" -- --ignored --exact --test-threads=1
-          done
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_user_login_test@127.0.0.1:5434/cyder_user_login_test
-          case=postgres_current_diesel_schema_queries_registered_user_tables
-          listing="$(cargo test --locked -p cyder-database --test user_foundation_schema "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-database --test user_foundation_schema "$case" -- --ignored --exact --test-threads=1
-          export CYDER_TEST_POSTGRES_URL=postgres://postgres:cyder_operations_fixture@127.0.0.1:5436/cyder_sensitive_content_test
-          case=postgres17_sensitive_content_migration_cas_envelope_and_immutable_summary
-          listing="$(cargo test --locked -p cyder-database --test sensitive_content_postgres "$case" -- --ignored --exact --list)"
-          grep -Fq "$case: test" <<< "$listing"
-          cargo test --locked -p cyder-database --test sensitive_content_postgres "$case" -- --ignored --exact --test-threads=1
+          listing="$(cargo test --locked -p cyder-database --lib -- --ignored --list)"
+          grep -Eq ': test$' <<< "$listing"
+          cargo test --locked -p cyder-database --lib -- --ignored --test-threads=1
+          listing="$(cargo test --locked -p cyder-database --test contracts postgres -- --ignored --list)"
+          grep -Eq ': test$' <<< "$listing"
+          cargo test --locked -p cyder-database --test contracts postgres -- --ignored --test-threads=1
+          listing="$(cargo test --locked -p cyder-api --features test-support --lib postgres -- --ignored --list)"
+          grep -Eq ': test$' <<< "$listing"
+          cargo test --locked -p cyder-api --features test-support --lib postgres -- --ignored --test-threads=1
 
   s3-conformance:
     needs: detect-changes
@@ -753,10 +357,6 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
-      # Archived MinIO is pinned only as an isolated amd64 S3 protocol fixture.
-      # It is not a production deployment recommendation or a security-update source.
-      # Digest release mapping: RELEASE.2025-09-07T16-13-09Z (linux/amd64).
-      MINIO_IMAGE: quay.io/minio/minio@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -779,10 +379,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: ${{ runner.os }}-cargo-s3-conformance-v1-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-s3-conformance-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-s3-conformance-v1-${{ steps.rust-cache.outputs.version }}-
-            ${{ runner.os }}-cargo-backend-v5-phase2-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-s3-conformance-${{ steps.rust-cache.outputs.version }}-
+            ${{ runner.os }}-cargo-backend-native-${{ steps.rust-cache.outputs.version }}-
+
+      - name: Pull fixed MinIO community mirror
+        run: docker pull "$MINIO_IMAGE"
 
       - name: Run fixed MinIO S3 conformance
         shell: bash
@@ -819,14 +422,19 @@ jobs:
             exit 1
           fi
 
-          CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000 \
-          CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key" \
-          CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key" \
-            cargo test --locked -p cyder-object-store fixed_minio_object_store_conformance -- --ignored --nocapture
-          CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000 \
-          CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key" \
-          CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key" \
-            cargo test --locked -p cyder-api fixed_minio_artifact_end_to_end -- --ignored --nocapture
+          export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
+          export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="$access_key"
+          export CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$secret_key"
+          listing="$(cargo test --locked -p cyder-object-store --features test-support --test contracts s3_ -- --ignored --list)"
+          grep -Eq ': test$' <<< "$listing"
+          cargo test --locked -p cyder-object-store --features test-support --test contracts s3_ -- --ignored --test-threads=1
+          listing="$(cargo test --locked -p cyder-api --features test-support --test artifact_s3 -- --ignored --list)"
+          grep -Eq ': test$' <<< "$listing"
+          cargo test --locked -p cyder-api --features test-support --test artifact_s3 -- --ignored --test-threads=1
+          case=service::artifact::s3::minio_conformance::fixed_minio_artifact_end_to_end
+          listing="$(cargo test --locked -p cyder-api --features test-support --lib "$case" -- --ignored --exact --list)"
+          grep -Fq "$case: test" <<< "$listing"
+          cargo test --locked -p cyder-api --features test-support --lib "$case" -- --ignored --exact --test-threads=1
 
   frontend:
     needs: detect-changes
@@ -850,11 +458,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run frontend tests
-        run: npm test
-
       - name: Check frontend i18n
         run: npm run i18n:check
+
+      - name: Run frontend tests
+        run: npm test
 
       - name: Build frontend
         run: npm run build
@@ -862,16 +470,11 @@ jobs:
       - name: Check frontend web security
         run: npm run security:check
 
-  user-login-browser:
+  console-browser:
     needs: detect-changes
-    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_migration_smoke == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_postgres_contracts == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    services:
-      user_console_redis:
-        image: redis:7
-        ports:
-          - 6379:6379
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -894,51 +497,19 @@ jobs:
           npm --prefix front ci
           npm --prefix front run build
 
-      - name: Compile disposable browser source fixtures before scenario deadlines
-        run: cargo test --locked -p cyder-api --test user_login_browser_fixture --test database_refactor_phase2_browser_fixture --test database_refactor_phase3_browser_fixture --no-run
+      - name: Compile current browser fixture host before scenario deadlines
+        run: cargo test --locked -p cyder-api --features test-support --test management_http --no-run
 
-      - name: Build real server
-        run: cargo build --locked -p cyder-api
-
-      - name: Run User login migration and browser smoke
+      - name: Run native console browser gate
         shell: bash
         run: |
           set -euo pipefail
           chrome_bin="$(command -v google-chrome || command -v chromium || true)"
           if [[ -z "$chrome_bin" ]]; then
-            echo "Chrome is required for the real User login browser gate" >&2
+            echo "Chrome is required for the native console browser gate" >&2
             exit 1
           fi
-          CHROME_BIN="$chrome_bin" node front/tests/browser/user-login-routing-smoke.mjs
-
-      - name: Run User console and account routing browser smokes
-        shell: bash
-        run: |
-          set -euo pipefail
-          chrome_bin="$(command -v google-chrome || command -v chromium || true)"
-          if [[ -z "$chrome_bin" ]]; then
-            echo "Chrome is required for the User console browser gate" >&2
-            exit 1
-          fi
-          CHROME_BIN="$chrome_bin" node front/tests/browser/database-refactor-phase2-smoke.mjs
-          CHROME_BIN="$chrome_bin" node front/tests/browser/account-routing-smoke.mjs
-          CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs
-          CHROME_BIN="$chrome_bin" node front/tests/browser/user-console-phase2-smoke.mjs --redis-url=redis://127.0.0.1:6379/
-
-      - name: Run audit, statistics, notification retirement and diagnostics browser gates
-        shell: bash
-        run: |
-          set -euo pipefail
-          chrome_bin="$(command -v google-chrome || command -v chromium || true)"
-          test -n "$chrome_bin"
-          for section in audit statistics retirement; do
-            CHROME_BIN="$chrome_bin" node front/tests/browser/pre1-operations-smoke.mjs --section "$section"
-          done
-          CHROME_BIN="$chrome_bin" node front/tests/browser/database-refactor-phase3-smoke.mjs --redis-url=redis://127.0.0.1:6379/
-          CHROME_BIN="$chrome_bin" node front/tests/browser/model-diagnostics-smoke.mjs
-          for target in pre1-provider-audit-smoke pre1-model-audit-smoke pre1-pricing-audit-smoke pre1-user-audit-smoke pre1-key-wallet-audit-smoke pre1-diagnostic-settings-audit-smoke; do
-            CHROME_BIN="$chrome_bin" node "front/tests/browser/$target.mjs"
-          done
+          CHROME_BIN="$chrome_bin" node front/tests/browser/console.mjs
 
   observability-assets:
     needs: detect-changes
@@ -955,6 +526,89 @@ jobs:
           node --test front/tests/observability-assets.test.mjs
           docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 check rules /work/prometheus.rules.yaml
           docker run --rm --entrypoint /bin/promtool -v "$PWD/deploy/observability:/work:ro" prom/prometheus:v3.5.0 test rules /work/prometheus.rules.test.yaml
+
+  benchmark-check:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_backend == 'true' || needs.detect-changes.outputs.run_frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: cyder_rebase_test
+          POSTGRES_USER: cyder_rebase_test
+          POSTGRES_PASSWORD: cyder_benchmark_ci_fixture
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cyder_rebase_test -d cyder_rebase_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 127.0.0.1:55444:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+      - name: Install release build dependencies
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          npm --prefix front ci
+      - name: Check runner contracts
+        run: node --test front/tests/benchmark-baseline.test.mjs
+      - name: Pull fixed MinIO community mirror
+        run: docker pull "$MINIO_IMAGE"
+      - name: Check all finite benchmark recipes without collecting a baseline
+        shell: bash
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          CYDER_TEST_POSTGRES_URL: postgres://cyder_rebase_test:cyder_benchmark_ci_fixture@127.0.0.1:5432/cyder_rebase_test
+          CYDER_TEST_REDIS_URL: redis://127.0.0.1:55444/15
+        run: |
+          set -euo pipefail
+          container_name="cyder-benchmark-minio-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$container_name" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          docker exec "$POSTGRES_CONTAINER" psql -U cyder_rebase_test -d cyder_rebase_test -v ON_ERROR_STOP=1 \
+            -c "COMMENT ON DATABASE cyder_rebase_test IS 'cyder task 1.0-rebase test resource'"
+          export CYDER_S3_CONFORMANCE_ACCESS_KEY_ID="cyder$(openssl rand -hex 12)"
+          export CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY="$(openssl rand -hex 32)"
+          echo "::add-mask::$CYDER_S3_CONFORMANCE_ACCESS_KEY_ID"
+          echo "::add-mask::$CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY"
+          docker run --detach --name "$container_name" --platform linux/amd64 \
+            --publish 127.0.0.1:9000:9000 --tmpfs /data:rw,nosuid,nodev,noexec,size=1g \
+            --env "MINIO_ROOT_USER=$CYDER_S3_CONFORMANCE_ACCESS_KEY_ID" \
+            --env "MINIO_ROOT_PASSWORD=$CYDER_S3_CONFORMANCE_SECRET_ACCESS_KEY" \
+            "$MINIO_IMAGE" server /data
+          ready=false
+          for _ in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:9000/minio/health/ready >/dev/null; then ready=true; break; fi
+            sleep 1
+          done
+          [[ "$ready" == true ]]
+          export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
+          export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
+          node scripts/benchmark-baseline.mjs --group all --check --output target/benchmark-check
+      - name: Retain check manifests and raw correctness results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-check
+          path: target/benchmark-check/
+          if-no-files-found: warn
 
   # Previous capacity matrix: SKIPPED_NOT_REQUIRED; retired projection targets are absent.
 
@@ -983,70 +637,5 @@ jobs:
             type=gha,scope=master-image,version=2
           cache-to: type=gha,scope=docker-smoke-${{ github.event.pull_request.number || github.ref_name }},mode=max,version=2
 
-      - name: Verify single-binary offline configuration commands
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          smoke_dir="$(mktemp -d)"
-          trap 'rm -rf -- "$smoke_dir"' EXIT
-          smoke_jwt_secret="$(openssl rand -base64 48)"
-          smoke_encryption_key="$(openssl rand -hex 32)"
-          umask 077
-          printf 'jwt_secret: "%s"\nsecret_encryption:\n  encryption_key: "%s"\n' \
-            "$smoke_jwt_secret" "$smoke_encryption_key" > "$smoke_dir/config.yaml"
-          chmod 0444 "$smoke_dir/config.yaml"
-          config_hash_before="$(sha256sum "$smoke_dir/config.yaml")"
-          config_mode_before="$(stat -c '%a' "$smoke_dir/config.yaml")"
-
-          docker run --rm --network none cyder-api:ci-smoke config example \
-            > "$smoke_dir/generated-example.yaml"
-          cmp config.example.yaml "$smoke_dir/generated-example.yaml"
-          docker run --rm --network none --entrypoint cat cyder-api:ci-smoke \
-            /opt/cyder/config.example.yaml > "$smoke_dir/image-example.yaml"
-          cmp config.example.yaml "$smoke_dir/image-example.yaml"
-          docker run --rm --network none --user 1000:1000 --entrypoint /bin/sh \
-            cyder-api:ci-smoke -eu -c \
-            'test -r /opt/cyder/config.example.yaml; test "$(stat -c "%a" /opt/cyder/config.example.yaml)" = 444; test -x /opt/cyder/bin/cyder-api; test "$(find /opt/cyder/bin -maxdepth 1 -type f | wc -l)" -eq 1'
-
-          docker run --rm --network none --read-only \
-            --mount "type=bind,src=$smoke_dir/config.yaml,dst=/input/config.yaml,readonly" \
-            --env CYDER_CONFIG_PATH=/input/config.yaml \
-            --env CYDER_DATA_DIR=/offline-data-must-not-exist \
-            cyder-api:ci-smoke check config --format=json \
-            > "$smoke_dir/valid-report.json"
-          grep -F '"schema_version": 1' "$smoke_dir/valid-report.json" >/dev/null
-          grep -F '"status": "valid"' "$smoke_dir/valid-report.json" >/dev/null
-
-          set +e
-          docker run --rm --network none --read-only \
-            --mount "type=bind,src=$PWD/config.example.yaml,dst=/input/config.yaml,readonly" \
-            --env CYDER_CONFIG_PATH=/input/config.yaml \
-            --env CYDER_DATA_DIR=/offline-data-must-not-exist \
-            cyder-api:ci-smoke check config --format=json \
-            > "$smoke_dir/invalid-report.json"
-          invalid_status=$?
-          set -e
-          test "$invalid_status" -eq 1
-          grep -F '"status": "invalid"' "$smoke_dir/invalid-report.json" >/dev/null
-
-          test "$(sha256sum "$smoke_dir/config.yaml")" = "$config_hash_before"
-          test "$(stat -c '%a' "$smoke_dir/config.yaml")" = "$config_mode_before"
-          test "$(docker image inspect --format '{{json .Config.Cmd}}' cyder-api:ci-smoke)" = \
-            '["/opt/cyder/bin/cyder-api"]'
-
-          mkdir "$smoke_dir/default-data" "$smoke_dir/serve-data"
-          set +e
-          docker run --rm --network none \
-            --mount "type=bind,src=$smoke_dir/default-data,dst=/data/cyder" \
-            cyder-api:ci-smoke > "$smoke_dir/default.stdout" 2> "$smoke_dir/default.stderr"
-          default_status=$?
-          docker run --rm --network none \
-            --mount "type=bind,src=$smoke_dir/serve-data,dst=/data/cyder" \
-            cyder-api:ci-smoke serve > "$smoke_dir/serve.stdout" 2> "$smoke_dir/serve.stderr"
-          serve_status=$?
-          set -e
-          test "$default_status" -eq 1
-          test "$serve_status" -eq 1
-          grep -F 'configuration is invalid' "$smoke_dir/default.stderr" >/dev/null
-          grep -F 'configuration is invalid' "$smoke_dir/serve.stderr" >/dev/null
+      - name: Verify offline CLI and fresh installation lifecycle
+        run: python3 scripts/image-smoke.py --image cyder-api:ci-smoke --output-dir "$RUNNER_TEMP/image-smoke"

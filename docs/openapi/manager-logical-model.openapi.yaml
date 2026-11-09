@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Logical Model API
   version: 1.0.0-pre.10
-  description: Current R10.2 single-target Logical Model management contract.
+  description: Single-target Logical Model management contract.
 servers:
   - url: /
 security:

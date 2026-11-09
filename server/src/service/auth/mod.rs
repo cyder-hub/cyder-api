@@ -39,9 +39,7 @@ use crate::service::secret_encryption::SecretEncryptionService;
 use crate::service::user_model_access::UserModelAccessService;
 
 pub(crate) use authorization::{UserMeView, UserReauthEvidence, UserReauthScope};
-pub(crate) use credentials::{
-    CreateLoginUser, CredentialMutationError, IssuedUserPassword, ResetUserPassword,
-};
+pub(crate) use credentials::{CreateLoginUser, CredentialMutationError, ResetUserPassword};
 pub(crate) use security::{UserSecurityCommand, UserSecurityMutationError, UserSecurityResponse};
 pub(crate) use sessions::{
     BootstrapError, PasswordLoginResult, UserAuthTokenPair, UserSessionError,
@@ -54,8 +52,8 @@ const GLOBAL_ATTEMPT_LIMIT: usize = 30;
 const FAILURE_LIMIT: usize = 5;
 const WINDOW_SEC: i64 = 60;
 const LOCK_SEC: i64 = 60;
-// This valid fixed PHC value keeps unknown and passwordless users on the same
-// bounded Argon2 path as a known User. Its verification result is ignored.
+// Unknown accounts and invalid verifiers use the same bounded Argon2 path.
+// The dummy verification result never authenticates an identity.
 const DUMMY_VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
 
 type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -235,7 +233,7 @@ impl AuthService {
         self.default_currency
     }
 
-    pub(crate) fn new_candidate(
+    pub(crate) fn new(
         database: Arc<DatabaseRuntime>,
         default_currency: cyder_domain::credit::AccountCurrency,
         publish_user: PublishUser,
@@ -349,7 +347,7 @@ impl AuthService {
         };
         let verifier = credential
             .as_ref()
-            .and_then(|state| state.password_verifier())
+            .map(|state| state.password_verifier())
             .filter(|value| validate_verifier(value).is_ok())
             .unwrap_or(DUMMY_VERIFIER);
         let result = self
@@ -365,10 +363,7 @@ impl AuthService {
         }
         let valid = result.is_ok()
             && credential.as_ref().is_some_and(|state| {
-                state.can_authenticate()
-                    && state
-                        .password_verifier()
-                        .is_some_and(|value| validate_verifier(value).is_ok())
+                state.can_authenticate() && validate_verifier(state.password_verifier()).is_ok()
             });
         if !valid {
             self.protection().fail(source, account.as_deref(), now);

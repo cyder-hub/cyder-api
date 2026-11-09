@@ -9,16 +9,14 @@ pub(super) fn failure(error: &RequestPatchAdminError) -> ResultFailure {
             PublicNameError::Persistence(error),
         )) => ResultFailure::persistence(error),
         RequestPatchAdminError::Mutation(RequestPatchMutationError::PublicName(
-            PublicNameError::StateConflict { .. }
-            | PublicNameError::ProjectedStateConflict { .. }
-            | PublicNameError::NameConflict { .. },
+            PublicNameError::RegistryTransition { .. } | PublicNameError::NameConflict { .. },
         )) => ResultFailure::Failed(FailureReason::Conflict),
-        RequestPatchAdminError::Mutation(RequestPatchMutationError::PublicName(
-            PublicNameError::MutationRootNotFound { .. },
-        )) => ResultFailure::Failed(FailureReason::NotFound),
         RequestPatchAdminError::Mutation(RequestPatchMutationError::PublicName(
             PublicNameError::Database { .. },
         )) => ResultFailure::Unknown(UnknownReason::CommitUnconfirmed),
+        RequestPatchAdminError::Mutation(RequestPatchMutationError::PublicName(
+            PublicNameError::ProjectedStateMismatch,
+        )) => ResultFailure::Failed(FailureReason::ExecutionFailed),
         RequestPatchAdminError::RuntimeSync { .. } => {
             ResultFailure::PostCommit(PostCommitFailure::CacheSynchronizationFailed)
         }

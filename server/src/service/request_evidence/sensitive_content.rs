@@ -4,8 +4,7 @@ use cyder_domain::{
     enums::{RequestOperation, RequestRecordStatus},
     request_evidence::RequestRecordId,
     sensitive_content::{
-        EvaluationStatus, SensitiveContentSummaryInputV1, SensitiveContentSummaryV1, SummaryError,
-        presets::CATALOG_VERSION, summary::SUMMARY_SCHEMA_VERSION,
+        EvaluationStatus, SensitiveContentSummary, SensitiveContentSummaryInput, SummaryError,
     },
 };
 use std::sync::Mutex;
@@ -14,7 +13,7 @@ pub(crate) struct SensitiveEvaluation {
     state: Mutex<EvaluationState>,
 }
 struct EvaluationState {
-    input: SensitiveContentSummaryInputV1,
+    input: SensitiveContentSummaryInput,
     sealed: bool,
 }
 impl std::fmt::Debug for SensitiveEvaluation {
@@ -32,13 +31,11 @@ impl SensitiveEvaluation {
         Self {
             state: Mutex::new(EvaluationState {
                 sealed: false,
-                input: SensitiveContentSummaryInputV1 {
-                    schema_version: SUMMARY_SCHEMA_VERSION,
+                input: SensitiveContentSummaryInput {
                     request_id,
                     user_id,
                     provider_id: None,
                     policy_revision: None,
-                    catalog_version: CATALOG_VERSION,
                     status: if operation == RequestOperation::Conversation {
                         EvaluationStatus::NotEvaluated
                     } else {
@@ -56,14 +53,14 @@ impl SensitiveEvaluation {
     }
     pub(crate) fn read<T>(
         &self,
-        read: impl FnOnce(&SensitiveContentSummaryInputV1) -> T,
+        read: impl FnOnce(&SensitiveContentSummaryInput) -> T,
     ) -> Result<T, ()> {
         let state = self.state.lock().map_err(|_| ())?;
         Ok(read(&state.input))
     }
     pub(crate) fn update<T>(
         &self,
-        update: impl FnOnce(&mut SensitiveContentSummaryInputV1) -> T,
+        update: impl FnOnce(&mut SensitiveContentSummaryInput) -> T,
     ) -> Result<T, ()> {
         let mut state = self.state.lock().map_err(|_| ())?;
         if state.sealed {
@@ -75,7 +72,7 @@ impl SensitiveEvaluation {
         &self,
         status: RequestRecordStatus,
         provider_id: Option<i64>,
-    ) -> Result<Option<SensitiveContentSummaryV1>, SummaryError> {
+    ) -> Result<Option<SensitiveContentSummary>, SummaryError> {
         let mut state = self.state.lock().map_err(|_| SummaryError::Inconsistent)?;
         if state.sealed {
             return Err(SummaryError::Inconsistent);
@@ -101,14 +98,14 @@ impl SensitiveEvaluation {
         if state.input.candidates == 0 {
             return Ok(None);
         }
-        let summary = SensitiveContentSummaryV1::try_new(state.input.clone())?;
+        let summary = SensitiveContentSummary::try_new(state.input.clone())?;
         if !summary.has_rule_hits() {
             return Err(SummaryError::Inconsistent);
         }
         Ok(Some(summary))
     }
     #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> Result<SensitiveContentSummaryInputV1, ()> {
+    pub(crate) fn snapshot(&self) -> Result<SensitiveContentSummaryInput, ()> {
         self.read(Clone::clone)
     }
 }
@@ -116,7 +113,7 @@ impl SensitiveEvaluation {
 pub(crate) async fn load_summary(
     database: &cyder_database::runtime::DatabaseRuntime,
     request_id: String,
-) -> Result<Option<SensitiveContentSummaryV1>, cyder_database::error::PersistenceError> {
+) -> Result<Option<SensitiveContentSummary>, cyder_database::error::PersistenceError> {
     use cyder_database::{
         error::PersistenceError,
         sensitive_content::{SensitiveSummaryRepository, SensitiveSummaryRepositoryError},

@@ -1,17 +1,19 @@
 use std::str::FromStr;
 
-use chrono::{
-    Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike,
-};
+#[cfg(test)]
+use chrono::{Datelike, Duration, NaiveDate, Offset, Timelike};
+use chrono::{LocalResult, NaiveDateTime, TimeZone};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+#[cfg(test)]
 use cyder_domain::cost::analysis::CostAnalysisTimeRange;
 
 #[cfg(test)]
 use cyder_domain::cost::analysis::{MAX_ANALYSIS_RANGE_MS, TimeRangeError};
 
+#[cfg(test)]
 use super::{CostAnalysisError, MAX_BUCKETS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -89,202 +91,6 @@ pub fn resolve_effective_timezone(
     server_timezone: CostAnalysisTimezone,
 ) -> Result<CostAnalysisTimezone, CostAnalysisTimezoneError> {
     client_timezone.map_or(Ok(server_timezone), CostAnalysisTimezone::parse)
-}
-
-pub(crate) fn plan_cost_analysis_buckets(
-    range: CostAnalysisTimeRange,
-    timezone: CostAnalysisTimezone,
-    interval: CostAnalysisInterval,
-) -> Result<(CostAnalysisBucketGranularity, Vec<CostAnalysisBucket>), CostAnalysisError> {
-    let granularity = match interval {
-        CostAnalysisInterval::Auto if range.span_ms() <= 6 * 60 * 60 * 1_000 => {
-            CostAnalysisBucketGranularity::Minute
-        }
-        CostAnalysisInterval::Auto if range.span_ms() <= 14 * 24 * 60 * 60 * 1_000 => {
-            CostAnalysisBucketGranularity::Hour
-        }
-        CostAnalysisInterval::Auto if range.span_ms() <= 366 * 24 * 60 * 60 * 1_000 => {
-            CostAnalysisBucketGranularity::Day
-        }
-        CostAnalysisInterval::Auto => CostAnalysisBucketGranularity::Month,
-        CostAnalysisInterval::Minute => CostAnalysisBucketGranularity::Minute,
-        CostAnalysisInterval::Hour => CostAnalysisBucketGranularity::Hour,
-        CostAnalysisInterval::Day => CostAnalysisBucketGranularity::Day,
-        CostAnalysisInterval::Month => CostAnalysisBucketGranularity::Month,
-    };
-    let timezone = timezone.timezone();
-    let first = timezone
-        .timestamp_millis_opt(range.start_time)
-        .single()
-        .ok_or(CostAnalysisError::InvalidInterval)?;
-    let mut boundaries = match granularity {
-        CostAnalysisBucketGranularity::Minute | CostAnalysisBucketGranularity::Hour => {
-            let local = first.naive_local();
-            let floor = if granularity == CostAnalysisBucketGranularity::Minute {
-                local
-                    .with_second(0)
-                    .and_then(|value| value.with_nanosecond(0))
-            } else {
-                local
-                    .with_minute(0)
-                    .and_then(|value| value.with_second(0))
-                    .and_then(|value| value.with_nanosecond(0))
-            }
-            .ok_or(CostAnalysisError::InvalidInterval)?;
-            let anchor = resolve_boundary_at_or_before(timezone, floor, range.start_time)?;
-            let step_ms = if granularity == CostAnalysisBucketGranularity::Minute {
-                60_000
-            } else {
-                3_600_000
-            };
-            fixed_boundaries(anchor, range.end_time, step_ms)?
-        }
-        CostAnalysisBucketGranularity::Day => {
-            calendar_boundaries(timezone, first.date_naive(), range.end_time, false)?
-        }
-        CostAnalysisBucketGranularity::Month => {
-            let month = NaiveDate::from_ymd_opt(first.year(), first.month(), 1)
-                .ok_or(CostAnalysisError::InvalidInterval)?;
-            calendar_boundaries(timezone, month, range.end_time, true)?
-        }
-    };
-    while boundaries
-        .first()
-        .is_some_and(|boundary| *boundary > range.start_time)
-    {
-        return Err(CostAnalysisError::InvalidInterval);
-    }
-    if boundaries
-        .last()
-        .is_none_or(|boundary| *boundary < range.end_time)
-    {
-        return Err(CostAnalysisError::InvalidInterval);
-    }
-    let mut buckets = Vec::new();
-    for pair in boundaries.windows(2) {
-        let bucket_start_ms = pair[0].max(range.start_time);
-        let bucket_end_ms = pair[1].min(range.end_time);
-        if bucket_end_ms <= bucket_start_ms {
-            continue;
-        }
-        if buckets.len() == MAX_BUCKETS {
-            return Err(CostAnalysisError::QueryScopeTooLarge);
-        }
-        let local_start = timezone
-            .timestamp_millis_opt(bucket_start_ms)
-            .single()
-            .ok_or(CostAnalysisError::InvalidInterval)?;
-        let local_end = timezone
-            .timestamp_millis_opt(bucket_end_ms)
-            .single()
-            .ok_or(CostAnalysisError::InvalidInterval)?;
-        buckets.push(CostAnalysisBucket {
-            bucket_start_ms,
-            bucket_end_ms,
-            local_start: local_start.to_rfc3339(),
-            local_end: local_end.to_rfc3339(),
-            utc_offset_seconds: local_start.offset().fix().local_minus_utc(),
-            partial_start: bucket_start_ms != pair[0],
-            partial_end: bucket_end_ms != pair[1],
-        });
-        if pair[1] >= range.end_time {
-            break;
-        }
-    }
-    boundaries.clear();
-    Ok((granularity, buckets))
-}
-
-fn resolve_boundary_at_or_before(
-    timezone: Tz,
-    local: NaiveDateTime,
-    timestamp_ms: i64,
-) -> Result<i64, CostAnalysisError> {
-    match timezone.from_local_datetime(&local) {
-        LocalResult::Single(value) => Ok(value.timestamp_millis()),
-        LocalResult::Ambiguous(first, second) => {
-            [first.timestamp_millis(), second.timestamp_millis()]
-                .into_iter()
-                .filter(|candidate| *candidate <= timestamp_ms)
-                .max()
-                .or_else(|| Some(first.timestamp_millis().min(second.timestamp_millis())))
-                .ok_or(CostAnalysisError::InvalidInterval)
-        }
-        LocalResult::None => Err(CostAnalysisError::InvalidInterval),
-    }
-}
-
-fn fixed_boundaries(
-    anchor: i64,
-    end_time: i64,
-    step_ms: i64,
-) -> Result<Vec<i64>, CostAnalysisError> {
-    let mut boundaries = vec![anchor];
-    while *boundaries.last().unwrap_or(&anchor) < end_time {
-        let next = boundaries
-            .last()
-            .copied()
-            .and_then(|value| value.checked_add(step_ms))
-            .ok_or(CostAnalysisError::InvalidInterval)?;
-        boundaries.push(next);
-        if boundaries.len() > MAX_BUCKETS + 1 {
-            return Err(CostAnalysisError::QueryScopeTooLarge);
-        }
-    }
-    Ok(boundaries)
-}
-
-fn calendar_boundaries(
-    timezone: Tz,
-    mut date: NaiveDate,
-    end_time: i64,
-    monthly: bool,
-) -> Result<Vec<i64>, CostAnalysisError> {
-    let mut boundaries = Vec::new();
-    loop {
-        let local = date
-            .and_hms_opt(0, 0, 0)
-            .ok_or(CostAnalysisError::InvalidInterval)?;
-        let boundary = match timezone.from_local_datetime(&local) {
-            LocalResult::Single(value) => value.timestamp_millis(),
-            LocalResult::Ambiguous(first, second) => {
-                first.timestamp_millis().min(second.timestamp_millis())
-            }
-            LocalResult::None => {
-                let mut candidate = local;
-                loop {
-                    candidate = candidate
-                        .checked_add_signed(Duration::minutes(1))
-                        .ok_or(CostAnalysisError::InvalidInterval)?;
-                    match timezone.from_local_datetime(&candidate) {
-                        LocalResult::Single(value) => break value.timestamp_millis(),
-                        LocalResult::Ambiguous(first, second) => {
-                            break first.timestamp_millis().min(second.timestamp_millis());
-                        }
-                        LocalResult::None => {}
-                    }
-                }
-            }
-        };
-        boundaries.push(boundary);
-        if boundary >= end_time {
-            break;
-        }
-        if boundaries.len() > MAX_BUCKETS + 1 {
-            return Err(CostAnalysisError::QueryScopeTooLarge);
-        }
-        date = if monthly {
-            if date.month() == 12 {
-                NaiveDate::from_ymd_opt(date.year() + 1, 1, 1)
-            } else {
-                NaiveDate::from_ymd_opt(date.year(), date.month() + 1, 1)
-            }
-        } else {
-            date.succ_opt()
-        }
-        .ok_or(CostAnalysisError::InvalidInterval)?;
-    }
-    Ok(boundaries)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -500,4 +306,204 @@ mod tests {
             plan_cost_analysis_buckets(day, shanghai, CostAnalysisInterval::Month).unwrap();
         assert_eq!(month_buckets.len(), 1);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn plan_cost_analysis_buckets(
+    range: CostAnalysisTimeRange,
+    timezone: CostAnalysisTimezone,
+    interval: CostAnalysisInterval,
+) -> Result<(CostAnalysisBucketGranularity, Vec<CostAnalysisBucket>), CostAnalysisError> {
+    let granularity = match interval {
+        CostAnalysisInterval::Auto if range.span_ms() <= 6 * 60 * 60 * 1_000 => {
+            CostAnalysisBucketGranularity::Minute
+        }
+        CostAnalysisInterval::Auto if range.span_ms() <= 14 * 24 * 60 * 60 * 1_000 => {
+            CostAnalysisBucketGranularity::Hour
+        }
+        CostAnalysisInterval::Auto if range.span_ms() <= 366 * 24 * 60 * 60 * 1_000 => {
+            CostAnalysisBucketGranularity::Day
+        }
+        CostAnalysisInterval::Auto => CostAnalysisBucketGranularity::Month,
+        CostAnalysisInterval::Minute => CostAnalysisBucketGranularity::Minute,
+        CostAnalysisInterval::Hour => CostAnalysisBucketGranularity::Hour,
+        CostAnalysisInterval::Day => CostAnalysisBucketGranularity::Day,
+        CostAnalysisInterval::Month => CostAnalysisBucketGranularity::Month,
+    };
+    let timezone = timezone.timezone();
+    let first = timezone
+        .timestamp_millis_opt(range.start_time)
+        .single()
+        .ok_or(CostAnalysisError::InvalidInterval)?;
+    let mut boundaries = match granularity {
+        CostAnalysisBucketGranularity::Minute | CostAnalysisBucketGranularity::Hour => {
+            let local = first.naive_local();
+            let floor = if granularity == CostAnalysisBucketGranularity::Minute {
+                local
+                    .with_second(0)
+                    .and_then(|value| value.with_nanosecond(0))
+            } else {
+                local
+                    .with_minute(0)
+                    .and_then(|value| value.with_second(0))
+                    .and_then(|value| value.with_nanosecond(0))
+            }
+            .ok_or(CostAnalysisError::InvalidInterval)?;
+            let anchor = resolve_boundary_at_or_before(timezone, floor, range.start_time)?;
+            let step_ms = if granularity == CostAnalysisBucketGranularity::Minute {
+                60_000
+            } else {
+                3_600_000
+            };
+            fixed_boundaries(anchor, range.end_time, step_ms)?
+        }
+        CostAnalysisBucketGranularity::Day => {
+            calendar_boundaries(timezone, first.date_naive(), range.end_time, false)?
+        }
+        CostAnalysisBucketGranularity::Month => {
+            let month = NaiveDate::from_ymd_opt(first.year(), first.month(), 1)
+                .ok_or(CostAnalysisError::InvalidInterval)?;
+            calendar_boundaries(timezone, month, range.end_time, true)?
+        }
+    };
+    while boundaries
+        .first()
+        .is_some_and(|boundary| *boundary > range.start_time)
+    {
+        return Err(CostAnalysisError::InvalidInterval);
+    }
+    if boundaries
+        .last()
+        .is_none_or(|boundary| *boundary < range.end_time)
+    {
+        return Err(CostAnalysisError::InvalidInterval);
+    }
+    let mut buckets = Vec::new();
+    for pair in boundaries.windows(2) {
+        let bucket_start_ms = pair[0].max(range.start_time);
+        let bucket_end_ms = pair[1].min(range.end_time);
+        if bucket_end_ms <= bucket_start_ms {
+            continue;
+        }
+        if buckets.len() == MAX_BUCKETS {
+            return Err(CostAnalysisError::QueryScopeTooLarge);
+        }
+        let local_start = timezone
+            .timestamp_millis_opt(bucket_start_ms)
+            .single()
+            .ok_or(CostAnalysisError::InvalidInterval)?;
+        let local_end = timezone
+            .timestamp_millis_opt(bucket_end_ms)
+            .single()
+            .ok_or(CostAnalysisError::InvalidInterval)?;
+        buckets.push(CostAnalysisBucket {
+            bucket_start_ms,
+            bucket_end_ms,
+            local_start: local_start.to_rfc3339(),
+            local_end: local_end.to_rfc3339(),
+            utc_offset_seconds: local_start.offset().fix().local_minus_utc(),
+            partial_start: bucket_start_ms != pair[0],
+            partial_end: bucket_end_ms != pair[1],
+        });
+        if pair[1] >= range.end_time {
+            break;
+        }
+    }
+    boundaries.clear();
+    Ok((granularity, buckets))
+}
+
+#[cfg(test)]
+fn resolve_boundary_at_or_before(
+    timezone: Tz,
+    local: NaiveDateTime,
+    timestamp_ms: i64,
+) -> Result<i64, CostAnalysisError> {
+    match timezone.from_local_datetime(&local) {
+        LocalResult::Single(value) => Ok(value.timestamp_millis()),
+        LocalResult::Ambiguous(first, second) => {
+            [first.timestamp_millis(), second.timestamp_millis()]
+                .into_iter()
+                .filter(|candidate| *candidate <= timestamp_ms)
+                .max()
+                .or_else(|| Some(first.timestamp_millis().min(second.timestamp_millis())))
+                .ok_or(CostAnalysisError::InvalidInterval)
+        }
+        LocalResult::None => Err(CostAnalysisError::InvalidInterval),
+    }
+}
+
+#[cfg(test)]
+fn fixed_boundaries(
+    anchor: i64,
+    end_time: i64,
+    step_ms: i64,
+) -> Result<Vec<i64>, CostAnalysisError> {
+    let mut boundaries = vec![anchor];
+    while *boundaries.last().unwrap_or(&anchor) < end_time {
+        let next = boundaries
+            .last()
+            .copied()
+            .and_then(|value| value.checked_add(step_ms))
+            .ok_or(CostAnalysisError::InvalidInterval)?;
+        boundaries.push(next);
+        if boundaries.len() > MAX_BUCKETS + 1 {
+            return Err(CostAnalysisError::QueryScopeTooLarge);
+        }
+    }
+    Ok(boundaries)
+}
+
+#[cfg(test)]
+fn calendar_boundaries(
+    timezone: Tz,
+    mut date: NaiveDate,
+    end_time: i64,
+    monthly: bool,
+) -> Result<Vec<i64>, CostAnalysisError> {
+    let mut boundaries = Vec::new();
+    loop {
+        let local = date
+            .and_hms_opt(0, 0, 0)
+            .ok_or(CostAnalysisError::InvalidInterval)?;
+        let boundary = match timezone.from_local_datetime(&local) {
+            LocalResult::Single(value) => value.timestamp_millis(),
+            LocalResult::Ambiguous(first, second) => {
+                first.timestamp_millis().min(second.timestamp_millis())
+            }
+            LocalResult::None => {
+                let mut candidate = local;
+                loop {
+                    candidate = candidate
+                        .checked_add_signed(Duration::minutes(1))
+                        .ok_or(CostAnalysisError::InvalidInterval)?;
+                    match timezone.from_local_datetime(&candidate) {
+                        LocalResult::Single(value) => break value.timestamp_millis(),
+                        LocalResult::Ambiguous(first, second) => {
+                            break first.timestamp_millis().min(second.timestamp_millis());
+                        }
+                        LocalResult::None => {}
+                    }
+                }
+            }
+        };
+        boundaries.push(boundary);
+        if boundary >= end_time {
+            break;
+        }
+        if boundaries.len() > MAX_BUCKETS + 1 {
+            return Err(CostAnalysisError::QueryScopeTooLarge);
+        }
+        date = if monthly {
+            if date.month() == 12 {
+                NaiveDate::from_ymd_opt(date.year() + 1, 1, 1)
+            } else {
+                NaiveDate::from_ymd_opt(date.year(), date.month() + 1, 1)
+            }
+        } else {
+            date.succ_opt()
+        }
+        .ok_or(CostAnalysisError::InvalidInterval)?;
+    }
+    Ok(boundaries)
 }

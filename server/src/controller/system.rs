@@ -95,6 +95,14 @@ where
     }
 
     let evidence_writer_lifecycle = app_state.evidence_writer().snapshot().lifecycle;
+    if !app_state.evidence_writer().can_dispatch() {
+        crate::warn_event!(
+            "system.readiness_degraded",
+            component = "evidence_writer",
+            reason = "terminal_persistence_unavailable",
+        );
+        return readiness_response_for_status(false);
+    }
     if !evidence_writer_lifecycle.accepting() {
         crate::warn_event!(
             "system.readiness_degraded",

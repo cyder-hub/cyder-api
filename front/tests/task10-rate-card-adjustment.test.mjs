@@ -1,15 +1,13 @@
-import { buildPricingPayload, createEmptyPricingEditor, hydratePricingEditor, splitCrossMidnightWindow } from "./fixtures/legacyPricingEditor.ts";
+import { buildPricingPayload as buildPricingPayload, createEmptyPricingEditor as createEmptyPricingEditor, hydratePricingEditor as hydratePricingEditor, addPricingTier as addTier } from "../src/pages/rate-card/composables/pricingEditor.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   addSelector,
   addSpecRow,
-  addTier,
   createPriceItem,
   selectorOptionsForScene,
-  TOTAL_INPUT_TOKENS_TIER_BASIS,
-} from "./fixtures/legacyPricingProfileEditor.ts";
+} from "../src/pages/rate-card/composables/pricingProfileEditor.ts";
 import {
   buildRateCardLifecycleCapabilities,
   rateCardVersionProjections,
@@ -19,8 +17,8 @@ import {
   compatibleRateCards,
 } from "../src/pages/model-edit/composables/modelRateCardState.ts";
 import {
-  formatFactorPpm,
-  parseFactorPpm,
+  formatFactorPermille,
+  parseFactorPermille,
 } from "../src/pages/rate-card/composables/rateCardNumbers.ts";
 
 const NOW = Date.UTC(2030, 0, 1);
@@ -39,11 +37,9 @@ function version(overrides = {}) {
   const built = buildPricingPayload(editor, "CONVERSATION", NOW);
   return {
     id: 10,
-    version_no: 1,
     effective_from: NOW,
-    pricing_schema_version: 2,
+    schedule_id: null,
     pricing: built.pricing,
-    payload_hash: "00".repeat(32),
     cancelled_at: null,
     cancellation_reason: null,
     created_at: NOW,
@@ -58,13 +54,12 @@ function detail(overrides = {}) {
     scene: "CONVERSATION",
     currency_code: "USD",
     revision: 3,
-    archived_at: null,
     versions: [],
     ...overrides,
   };
 }
 
-test("Pricing V2 keeps explicit zero distinct from empty and emits typed selectors", () => {
+test("native prices keep explicit zero distinct from empty and emit typed selectors", () => {
   const editor = createEmptyPricingEditor("CONVERSATION");
   editor.effectiveFromUtc = new Date(NOW + 60_000).toISOString();
   assert.equal(buildPricingPayload(editor, "CONVERSATION", NOW).ok, false);
@@ -74,9 +69,9 @@ test("Pricing V2 keeps explicit zero distinct from empty and emits typed selecto
   assert.equal(built.ok, true);
   assert.equal(
     built.pricing.standard.base.items[0].unit_price.amount_picos,
-    1_234_567_890_123,
+    "1234567890123",
   );
-  assert.equal(built.pricing.standard.base.items[1].unit_price.amount_picos, 0);
+  assert.equal(built.pricing.standard.base.items[1].unit_price.amount_picos, "0");
   assert.deepEqual(built.pricing.standard.base.items[0].selector, {
     kind: "REQUEST_COUNT",
   });
@@ -123,7 +118,7 @@ test("SPEC_TABLE validates dimensions, complete rows, duplicates, and explicit d
   assert.equal(
     built.pricing.standard.base.items[1].unit_price
       .unmatched_spec_default_price,
-    0,
+    "0",
   );
   addSpecRow(image);
   Object.assign(image.specRows[1], image.specRows[0]);
@@ -183,7 +178,7 @@ test("overlapping token partitions and illegal tier state are rejected", () => {
   addTier(editor);
   priceAll(editor);
   editor.tiers[0].threshold = "100";
-  editor.tierBasis = null;
+  editor.tierMode = "NONE";
   built = buildPricingPayload(editor, "EMBEDDING", NOW);
   assert.ok(built.issues.some((issue) => issue.code === "invalid_tier_basis"));
 });
@@ -206,13 +201,10 @@ test("new tiers use all input tokens independently from chargeable price rows", 
   addTier(editor);
   priceAll(editor);
   editor.tiers[0].threshold = "100000";
-  assert.deepEqual(editor.tierBasis, TOTAL_INPUT_TOKENS_TIER_BASIS);
+  assert.equal(editor.tierMode, "INPUT_TOTAL_TOKENS");
   const built = buildPricingPayload(editor, "CONVERSATION", NOW);
   assert.equal(built.ok, true);
-  assert.deepEqual(
-    built.pricing.standard.tier_basis,
-    TOTAL_INPUT_TOKENS_TIER_BASIS,
-  );
+  assert.equal(built.pricing.standard.tier_mode, "INPUT_TOTAL_TOKENS");
   assert.deepEqual(
     built.pricing.standard.base.items
       .filter((item) => item.selector.kind === "USAGE")
@@ -221,35 +213,22 @@ test("new tiers use all input tokens independently from chargeable price rows", 
   );
 });
 
-test("scheduled profiles preserve shape, require explicit alternate amounts, and reject overlaps", () => {
+test("scheduled profiles preserve shape, require explicit alternate amounts and a shared calendar", () => {
   const editor = createEmptyPricingEditor("COUNT_TOKENS");
   editor.effectiveFromUtc = new Date(NOW + 60_000).toISOString();
   editor.mode = "SCHEDULED";
-  editor.timezone = "Asia/Shanghai";
   priceAll(editor, "1", "0.5");
-  editor.windows.push({
-    selectorKind: "WEEKDAYS",
-    weekdays: [],
-    start: "22:00",
-    end: "02:00",
-  });
-  assert.equal(splitCrossMidnightWindow(editor, 0), true);
+  assert.equal(buildPricingPayload(editor, "COUNT_TOKENS", NOW).ok, false);
+  editor.scheduleId = 17;
   let built = buildPricingPayload(editor, "COUNT_TOKENS", NOW);
   assert.equal(built.ok, true);
-  assert.equal(
-    built.pricing.scheduled.alternate_profile.base.items[0].unit_price
-      .amount_picos,
-    500_000_000_000,
-  );
-  editor.windows.push({
-    selectorKind: "EXPLICIT_DAYS",
-    weekdays: [2],
-    start: "01:00",
-    end: "03:00",
-  });
+  assert.equal(built.scheduleId, 17);
+  assert.equal(built.pricing.scheduled.alternate_profile.base.items[0].unit_price.amount_picos, "500000000000");
+  assert.deepEqual(built.pricing.scheduled.alternate_profile.base.items.map(item => item.selector), built.pricing.scheduled.default_profile.base.items.map(item => item.selector));
+  editor.base.items[0].flatAlternateAmount = "";
   built = buildPricingPayload(editor, "COUNT_TOKENS", NOW);
   assert.equal(built.ok, false);
-  assert.ok(built.issues.some((issue) => issue.code === "invalid_window"));
+  assert.ok(built.issues.some(issue => issue.code === "invalid_amount"));
 });
 
 test("hydration round-trips an immutable pricing payload without changing price shape", () => {
@@ -278,41 +257,30 @@ test("conversation final-image pricing remains editable after API hydration", ()
   assert.deepEqual(rebuilt.pricing, built.pricing);
 });
 
-test("hydration preserves an existing custom token tier basis", () => {
+test("hydration retains total-input tiering and rejects unsupported tier modes", () => {
   const editor = createEmptyPricingEditor("CONVERSATION");
   editor.effectiveFromUtc = new Date(NOW + 60_000).toISOString();
-  addTier(editor);
-  editor.tiers[0].threshold = "100";
-  editor.tierBasis = {
-    measure: "TOKEN",
-    direction: "OUTPUT",
-    modality: "TEXT",
-    cache: "NOT_APPLICABLE",
-    purpose: "STANDARD",
-    scope: "COMPONENT",
-  };
-  priceAll(editor);
+  addTier(editor); editor.tiers[0].threshold = "100"; priceAll(editor);
   const built = buildPricingPayload(editor, "CONVERSATION", NOW);
   assert.equal(built.ok, true);
-  const original = version({
-    effective_from: NOW + 60_000,
-    pricing: built.pricing,
-  });
-  const hydrated = hydratePricingEditor(original);
+  const hydrated = hydratePricingEditor(version({ pricing: built.pricing }));
   hydrated.effectiveFromUtc = new Date(NOW + 120_000).toISOString();
-  const rebuilt = buildPricingPayload(hydrated, "CONVERSATION", NOW);
-  assert.equal(rebuilt.ok, true);
-  assert.deepEqual(rebuilt.pricing, built.pricing);
+  assert.equal(hydrated.tierMode, "INPUT_TOTAL_TOKENS");
+  assert.deepEqual(buildPricingPayload(hydrated, "CONVERSATION", NOW).pricing, built.pricing);
+  for (const tier_mode of ["OUTPUT", "CUSTOM", null]) {
+    const pricing = { standard: { ...built.pricing.standard, tier_mode }, scheduled: null };
+    assert.throws(() => hydratePricingEditor(version({ pricing })), /supported price profile/);
+  }
 });
 
 test("timeline derives current, future, historical, and cancelled phases and enforces one future slot", () => {
   const versions = [
-    version({ id: 1, version_no: 1, effective_from: NOW - 20_000 }),
-    version({ id: 2, version_no: 2, effective_from: NOW - 10_000 }),
-    version({ id: 3, version_no: 3, effective_from: NOW + 10_000 }),
+    version({ id: 1, effective_from: NOW - 20_000 }),
+    version({ id: 2, effective_from: NOW - 10_000 }),
+    version({ id: 3, effective_from: NOW + 10_000 }),
     version({
       id: 4,
-      version_no: 4,
+
       effective_from: NOW + 20_000,
       cancelled_at: NOW,
       cancellation_reason: "replaced",
@@ -334,16 +302,15 @@ test("timeline derives current, future, historical, and cancelled phases and enf
   const capabilities = buildRateCardLifecycleCapabilities(card, NOW);
   assert.equal(capabilities.canCreateVersion, false);
   assert.deepEqual(capabilities.cancellableVersionIds, [3]);
-  assert.deepEqual(buildRateCardLifecycleCapabilities(detail({ versions, archived_at: NOW }), NOW).cancellableVersionIds, [3]);
   assert.equal(
     buildRateCardLifecycleCapabilities(detail({ versions: [versions[3]] }), NOW)
       .canCreateVersion,
     true,
   );
   assert.equal(
-    buildRateCardLifecycleCapabilities(detail({ archived_at: NOW }), NOW)
+    buildRateCardLifecycleCapabilities(detail(), NOW)
       .canCreateVersion,
-    false,
+    true,
   );
 });
 
@@ -362,23 +329,24 @@ test("billing scenes are capability-owned and Rate Card search is scene exact", 
     detail({ id: 2, name: "Tool image", scene: "HOSTED_IMAGE_TOOL" }),
     detail({
       id: 3,
-      name: "Archived image",
+      name: "Backup image",
       scene: "IMAGE_GENERATION",
-      archived_at: NOW,
     }),
   ];
   assert.deepEqual(
     compatibleRateCards(cards, "IMAGE_GENERATION", "image").map(
       (card) => card.id,
     ),
-    [1],
+    [1, 3],
   );
 });
 
 test("Pricing Adjustment factors remain exact and current phases match the backend", async () => {
-  assert.equal(parseFactorPpm("0.875"), 875_000);
-  assert.equal(formatFactorPpm(875_000), "0.875");
-  assert.throws(() => parseFactorPpm("10.000001"));
+  for (const [text, factor] of [["0",0],["0.001",1],["0.875",875],["1",1000],["1000",1000000]]) {
+    assert.equal(parseFactorPermille(text),factor);
+    assert.equal(formatFactorPermille(factor),text);
+  }
+  for (const text of ["0.0001","1.0000","10.000001","1000.001","-1","1e3"]) assert.throws(() => parseFactorPermille(text));
   const types = await read("../src/services/types/pricingAdjustments.ts");
   assert.match(types, /"SCHEDULED" \| "ACTIVE" \| "STOPPED" \| "EXPIRED"/);
   assert.doesNotMatch(types, /model_public_name|can_stop|can_delete/);
@@ -407,7 +375,7 @@ test("frontend sends only current Rate Card and scene binding contracts", async 
   assert.match(types, /PricingPayload/);
   assert.match(types, /SPEC_TABLE/);
   assert.doesNotMatch(types, /rate_card_version_id/);
-  assert.doesNotMatch(types, /model_kind|name_key|binding_count/);
+  assert.doesNotMatch(types, /model_kind|name_key|binding_count|archived_at|pricing_schema_version|payload_hash/);
   assert.match(modelService, /billing-profile\/\$\{scene\}/);
   assert.doesNotMatch(modelPanel, /rate_card_version_id|versionId|selectVersion/);
   assert.match(modelPanel, /effectiveVersionAutomatic/);

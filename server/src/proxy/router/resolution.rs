@@ -1,16 +1,19 @@
 //! Pure request-level protocol selection for the published proxy surface.
 
+#[cfg(test)]
+use crate::proxy::endpoint_contract::EndpointId;
 use std::sync::LazyLock;
 
 use axum::http::{HeaderMap, Method};
 use cyder_domain::enums::DownstreamProtocol;
 
 use crate::proxy::{
-    endpoint_contract::{BindingGroup, EndpointId, HttpMethod, ProtocolPolicy, binding_groups},
+    endpoint_contract::{BindingGroup, HttpMethod, ProtocolPolicy, binding_groups},
     request_query::{ProxyQuery, ProxyQueryError},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(test)]
 pub(super) enum ResolvedResource {
     Business(EndpointId),
     ModelsList,
@@ -29,6 +32,7 @@ pub(super) enum SurfaceSelectionError {
 #[derive(Clone, Debug)]
 pub(super) struct ResolvedProxySurface {
     pub protocol: DownstreamProtocol,
+    #[cfg(test)]
     pub resource: ResolvedResource,
     pub binding_pattern: Option<String>,
     pub query: Result<ProxyQuery, ProxyQueryError>,
@@ -44,6 +48,7 @@ pub(super) fn fixed_proxy_surface(
 ) -> ResolvedProxySurface {
     ResolvedProxySurface {
         protocol,
+        #[cfg(test)]
         resource: ResolvedResource::NotFound,
         binding_pattern: None,
         query: ProxyQuery::parse(raw_query),
@@ -108,6 +113,7 @@ fn group_protocol(
     }
 }
 
+#[cfg(test)]
 fn group_resource(group: &BindingGroup) -> ResolvedResource {
     if group.method == HttpMethod::Post
         && group.endpoint_ids.iter().all(|endpoint| {
@@ -157,6 +163,7 @@ pub(super) fn resolve_proxy_surface(
     let Some(group) = selected else {
         return ResolvedProxySurface {
             protocol: default_protocol(path),
+            #[cfg(test)]
             resource: ResolvedResource::NotFound,
             binding_pattern: None,
             query,
@@ -168,11 +175,13 @@ pub(super) fn resolve_proxy_surface(
         Ok(protocol) => (protocol, None),
         Err(error) => (DownstreamProtocol::Openai, Some(error)),
     };
+    #[cfg(test)]
     let method_matches = (group.method == HttpMethod::Get
         && (method == Method::GET || method == Method::HEAD))
         || (group.method == HttpMethod::Post && method == Method::POST);
     ResolvedProxySurface {
         protocol,
+        #[cfg(test)]
         resource: if method_matches {
             group_resource(group)
         } else {

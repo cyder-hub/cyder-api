@@ -4,9 +4,7 @@ use cyder_domain::{
     enums::{
         DownstreamProtocol, ExecutionStage, RequestOperation, RequestRecordStatus, UpstreamProtocol,
     },
-    request_evidence::{
-        GovernanceDimensionV1, GovernanceFailureKindV1, TransformOutcomeKind, TransformSegmentV3,
-    },
+    request_evidence::{GovernanceDimension, GovernanceFailureKind},
 };
 use prometheus_client::encoding::EncodeLabelSet;
 
@@ -204,8 +202,8 @@ pub(super) struct GovernanceDimensionLabels {
     pub(super) dimension: &'static str,
 }
 
-impl From<GovernanceDimensionV1> for GovernanceDimensionLabels {
-    fn from(value: GovernanceDimensionV1) -> Self {
+impl From<GovernanceDimension> for GovernanceDimensionLabels {
+    fn from(value: GovernanceDimension) -> Self {
         Self {
             dimension: governance_dimension(value),
         }
@@ -217,8 +215,8 @@ pub(super) struct GovernanceFailureLabels {
     pub(super) failure: &'static str,
 }
 
-impl From<GovernanceFailureKindV1> for GovernanceFailureLabels {
-    fn from(value: GovernanceFailureKindV1) -> Self {
+impl From<GovernanceFailureKind> for GovernanceFailureLabels {
+    fn from(value: GovernanceFailureKind) -> Self {
         Self {
             failure: governance_failure(value),
         }
@@ -283,33 +281,18 @@ pub(super) const fn proxy_error_code(value: Option<ProxyErrorCode>) -> &'static 
     }
 }
 
-pub(super) const fn governance_dimension(value: GovernanceDimensionV1) -> &'static str {
+pub(super) const fn governance_dimension(value: GovernanceDimension) -> &'static str {
     match value {
-        GovernanceDimensionV1::UserEnabled => "user_enabled",
-        GovernanceDimensionV1::Rpm => "rpm",
-        GovernanceDimensionV1::Concurrency => "concurrency",
-        GovernanceDimensionV1::DailyRequests => "daily_requests",
-        GovernanceDimensionV1::DailyTokens => "daily_tokens",
-        GovernanceDimensionV1::MonthlyTokens => "monthly_tokens",
+        GovernanceDimension::UserEnabled => "user_enabled",
+        GovernanceDimension::Rpm => "rpm",
+        GovernanceDimension::Concurrency => "concurrency",
     }
 }
 
-pub(super) const fn governance_failure(value: GovernanceFailureKindV1) -> &'static str {
+pub(super) const fn governance_failure(value: GovernanceFailureKind) -> &'static str {
     match value {
-        GovernanceFailureKindV1::RuntimeStateUnavailable => "runtime_state_unavailable",
+        GovernanceFailureKind::RuntimeStateUnavailable => "runtime_state_unavailable",
     }
-}
-
-pub(super) const fn transform_segment(value: TransformSegmentV3) -> &'static str {
-    match value {
-        TransformSegmentV3::Request => "request",
-        TransformSegmentV3::NonStreamResponse => "non_stream_response",
-        TransformSegmentV3::StreamResponse => "stream_response",
-    }
-}
-
-pub(super) const fn transform_outcome(value: TransformOutcomeKind) -> &'static str {
-    value.as_str()
 }
 
 #[cfg(test)]

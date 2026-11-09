@@ -23,7 +23,6 @@ pub struct ModelAccountingProfileDraft {
 pub struct AccountingRateCardBinding {
     pub id: i64,
     pub scene: BillingScene,
-    pub archived: bool,
 }
 impl ModelAccountingProfileDraft {
     pub fn validate_admin_binding(&self) -> Result<(), CapabilityContractError> {
@@ -35,23 +34,15 @@ impl ModelAccountingProfileDraft {
         }
         Ok(())
     }
-    /// An archived card may remain the same existing binding; new references are closed.
     pub fn validate_binding(
         &self,
         scene: BillingScene,
-        previous: Option<i64>,
         target: Option<AccountingRateCardBinding>,
     ) -> Result<(), CapabilityContractError> {
         self.validate_admin_binding()?;
         match (self.rate_card_id, target) {
             (None, None) => Ok(()),
-            (Some(id), Some(card))
-                if id == card.id
-                    && scene == card.scene
-                    && (!card.archived || previous == Some(id)) =>
-            {
-                Ok(())
-            }
+            (Some(id), Some(card)) if id == card.id && scene == card.scene => Ok(()),
             _ => Err(CapabilityContractError::InvalidOwnership),
         }
     }

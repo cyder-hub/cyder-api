@@ -51,15 +51,12 @@ impl DatabaseRuntime {
             inner: Arc::new(DatabaseRuntimeInner {
                 #[cfg(any(test, feature = "test-support"))]
                 test_measurement: Mutex::new(None),
-                #[cfg(any(test, feature = "test-support"))]
-                historical_statistics_fixture: std::sync::atomic::AtomicI64::new(0),
-                #[cfg(any(test, feature = "test-support"))]
-                historical_summary_available: std::sync::atomic::AtomicBool::new(true),
                 id_generator,
                 pool,
                 capacity: Arc::new(Semaphore::new(pool_size as usize)),
                 waiters: Arc::new(Semaphore::new(config.max_waiters as usize)),
                 background_capacity: Arc::new(Semaphore::new(background_limit as usize)),
+                sqlite_write: Arc::new(Semaphore::new(1)),
                 background_limit: background_limit as usize,
                 queue_wait_timeout,
                 operation_deadline,

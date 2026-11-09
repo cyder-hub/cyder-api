@@ -24,7 +24,7 @@ function bandTitle(index: number): string {
 function itemAt(profile: PriceProfile, bandIndex: number, itemIndex: number): SelfPriceItem | undefined { return profile.bands[bandIndex]?.items[itemIndex]; }
 function meterLabel(item: SelfPriceItem): string {
   const id = selectorId(item.selector);
-  return id ? t(`rateCardV2.selectors.${id}`) : t("selfModels.otherMeter");
+  return id ? t(`rateCard.selectors.${id}`) : t("selfModels.otherMeter");
 }
 function amount(value: string | null | undefined, item: SelfPriceItem): string {
   const text = formatPicoAmountString(value);

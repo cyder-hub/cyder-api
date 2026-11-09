@@ -67,7 +67,7 @@ export interface RequestToolDetail {
   pricing_currency_code: "USD" | "CNY" | null; amount_picos: string; wallet_amount_picos: string; usd_amount_picos: string;
   pricing_status: PricingStatus; cost_status: PricingStatus; wallet_settlement_status: WalletSettlementStatus;
   accounting_flags: number; pricing_flags: number;
-  detail: { tool_kind: "IMAGE_MODEL" | "ADVISOR_MODEL" | "SEARCH"; call_count?: string };
+  detail: { producer_profile?: import("./recordBilling").SavedProducerProfile };
   billing: import("./recordBilling").SavedToolBilling;
 }
 export interface RequestRecordListItem {
@@ -99,7 +99,6 @@ export interface RequestRecordListItem {
   received_at: number;
   persisted_at: number;
   total_duration_ms: number;
-  record_format_version: 24;
   request_transform_status: RequestTransformStatus;
   response_transform_status: RequestTransformStatus;
   upstream_request_sent_after_ms: number | null;
@@ -157,10 +156,10 @@ export interface RequestRecordDetail extends RequestRecordListItem {
   detail: RequestTerminalDetail;
   billing: RequestBilling;
   tools: RequestToolDetail[];
-  sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummaryV1 | null;
+  sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummary | null;
 }
-export type DiagnosticAvailability = "HISTORICAL_NOT_COLLECTED" | "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
-export type DiagnosticReadReason = "COLLECTION_FAILED" | "OBSERVATION_FAILED" | "ENCODING_FAILED" | "MISSING_SAVED_DIAGNOSTIC" | "INVALID_SAVED_DIAGNOSTIC";
+export type DiagnosticAvailability = "COMPLETE" | "PARTIAL" | "UNAVAILABLE";
+export type DiagnosticReadReason = "COLLECTION_FAILED" | "OBSERVATION_FAILED" | "MISSING_SAVED_DIAGNOSTIC" | "INVALID_SAVED_DIAGNOSTIC";
 export interface TransformDiagnosticEvent {
   phase: TransformPhase;
   semantic_object: TransformSemanticUnit;
@@ -183,7 +182,6 @@ export interface TransformDiagnosticSide {
   events: TransformDiagnosticEvent[];
 }
 export interface RequestDiagnosticFacts {
-  record_format_version: 24;
   request_id: string;
   request_source: "STANDARD" | "ADMIN_DIAGNOSTIC";
   status: RequestRecordStatus;
@@ -192,7 +190,7 @@ export interface RequestDiagnosticFacts {
   response_transform_status: RequestTransformStatus;
   detail: RequestTerminalDetail;
   transform: { request: TransformDiagnosticSide; response: TransformDiagnosticSide };
-  sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummaryV1 | null;
+  sensitive_content: import("./sensitiveContentSummary").SensitiveContentSummary | null;
 }
 
 export type RequestEvidenceLifecycle = "OPEN" | "DRAINING" | "CLOSED" | "FAILED";
@@ -214,7 +212,6 @@ export interface EvidenceGapReasonCounts {
 }
 
 export interface RequestEvidenceRuntime {
-  evidence_schema_version: 24;
   lifecycle: RequestEvidenceLifecycle;
   accepting: boolean;
   degraded: boolean;
@@ -237,10 +234,6 @@ export interface RequestEvidenceRuntime {
   permanent_failures: number;
   gap_total: number;
   gaps_by_reason: EvidenceGapReasonCounts;
-  notification_pending: number;
-  notification_completed: number;
-  notification_deferred: number;
-  notification_failed: number;
   finalizations_active: number;
   finalizations_high_water: number;
   worker_panics: number;
@@ -300,8 +293,8 @@ export interface RequestArtifactMetadata {
   capture_outcome: RequestArtifactCaptureOutcome;
   partial_reason: RequestArtifactPartialReason | null;
   failure_code: RequestArtifactFailureCode | null;
-  body_representation: "EXACT_APPLICATION_BODY_V1";
-  storage_format: "GZIP_V1" | null;
+  body_representation: "EXACT_APPLICATION_BODY";
+  storage_format: "GZIP" | null;
   content_type: RequestArtifactContentType;
   content_encoding: RequestArtifactContentEncoding;
   original_size_bytes: number | null;
@@ -315,7 +308,6 @@ export interface RequestArtifactMetadata {
 }
 
 export interface RequestArtifactList {
-  record_format_version: 24;
   request_id: string;
   actual_response_mode: ActualResponseMode;
   downstream_http_status: number | null;

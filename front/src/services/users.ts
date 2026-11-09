@@ -57,8 +57,6 @@ export const listUserKeyOptions = (signal?: AbortSignal): Promise<UserKeyOption[
   );
 export const getUserKey = (userId: number, keyId: number): Promise<UserKeyDetail> =>
   request.get(keyPath(userId, keyId));
-export const getUserKeyOwner = (keyId: number): Promise<number> =>
-  request.get(`${root}/keys/${keyId}/owner`);
 export const issueUserKey = (id: number, payload: CreateUserKeyPayload): Promise<UserKeyIssued> =>
   runWithSecretGovernanceReauth((ticket) => request.post(`${userPath(id)}/keys`, payload, approvalRequestConfig(ticket)));
 export const updateUserKey = (userId: number, keyId: number, payload: UpdateUserKeyPayload): Promise<UserKeyDetail> =>

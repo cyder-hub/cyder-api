@@ -900,18 +900,19 @@ fn request_artifact_rejects_invalid_types_ranges_and_cross_field_values() {
 }
 
 #[test]
-fn request_artifact_rejects_retired_flat_local_fields_with_migration_error() {
+fn request_artifact_old_flat_fields_are_ignored_without_migration() {
+    let baseline = load_user_yaml("").unwrap().request_artifact;
     for field in ["local_root", "min_free_bytes", "min_free_percent"] {
         let value = if field == "local_root" {
             "/srv/artifacts"
         } else {
             "1"
         };
-        let error = load_user_yaml(&format!("request_artifact:\n  {field}: {value}\n"))
-            .expect_err("retired flat Artifact fields must fail startup");
-        let message = error.to_string();
-        assert!(message.contains(&format!("request_artifact.{field}")));
-        assert!(message.contains("request_artifact.backend"));
+        let config = load_user_yaml(&format!("request_artifact:\n  {field}: {value}\n")).unwrap();
+        assert_eq!(
+            serde_json::to_value(config.request_artifact).unwrap(),
+            serde_json::to_value(&baseline).unwrap()
+        );
     }
 }
 
@@ -1089,26 +1090,22 @@ fn timeout_policy_rejects_out_of_range_wrong_type_and_cross_field_values() {
 }
 
 #[test]
-fn retired_timeout_fields_fail_with_their_replacement_paths() {
-    for (field, replacement) in [
-        (
-            "connect_timeout_seconds",
-            "outbound_http.connect_timeout_seconds",
-        ),
-        (
-            "first_byte_timeout_seconds",
-            "proxy_request.timeouts.first_byte_seconds",
-        ),
-        (
-            "total_timeout_seconds",
-            "proxy_request.timeouts.total_seconds",
-        ),
+fn old_timeout_fields_are_ignored_and_current_timeout_defaults_remain() {
+    let baseline = load_user_yaml("").unwrap();
+    for field in [
+        "connect_timeout_seconds",
+        "first_byte_timeout_seconds",
+        "total_timeout_seconds",
     ] {
-        let error = load_user_yaml(&format!("proxy_request:\n  {field}: 60\n"))
-            .expect_err("retired timeout field must fail startup");
-        let message = error.to_string();
-        assert!(message.contains(&format!("proxy_request.{field}")));
-        assert!(message.contains(replacement));
+        let config = load_user_yaml(&format!("proxy_request:\n  {field}: 60\n")).unwrap();
+        assert_eq!(
+            serde_json::to_value(config.proxy_request).unwrap(),
+            serde_json::to_value(&baseline.proxy_request).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(config.outbound_http).unwrap(),
+            serde_json::to_value(&baseline.outbound_http).unwrap()
+        );
     }
 }
 
@@ -1654,7 +1651,7 @@ fn missing_required_secrets_fail_before_runtime_directories_are_prepared() {
 }
 
 #[test]
-fn projection_config_keys_are_retired_and_live_provider_window_remains() {
+fn old_projection_keys_are_ignored_and_live_provider_window_remains() {
     assert_eq!(
         load_user_yaml("")
             .unwrap()
@@ -1669,6 +1666,7 @@ fn projection_config_keys_are_retired_and_live_provider_window_remains() {
             .provider_runtime_default_window_seconds,
         120
     );
+    let baseline = serde_json::to_value(load_user_yaml("").unwrap().metrics).unwrap();
     for key in [
         "enabled",
         "rollup_bucket_seconds",
@@ -1679,23 +1677,17 @@ fn projection_config_keys_are_retired_and_live_provider_window_remains() {
         "reconciliation_worker_recent_window_seconds",
         "reconciliation_worker_safety_lag_seconds",
     ] {
-        assert!(
-            load_user_yaml(&format!("metrics:\n  {key}: null\n"))
-                .unwrap_err()
-                .to_string()
-                .contains("retired")
-        );
+        let config = load_user_yaml(&format!("metrics:\n  {key}: null\n")).unwrap();
+        assert_eq!(serde_json::to_value(config.metrics).unwrap(), baseline);
     }
     for yaml in [
         "cost_analysis: {}\n",
         "cost_analysis: null\n",
         "cost_analysis:\n  reconciliation_batch_size: 500\n",
     ] {
-        assert!(
-            load_user_yaml(yaml)
-                .unwrap_err()
-                .to_string()
-                .contains("retired")
+        assert_eq!(
+            serde_json::to_value(load_user_yaml(yaml).unwrap().metrics).unwrap(),
+            baseline
         );
     }
 }

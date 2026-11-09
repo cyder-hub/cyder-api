@@ -2,7 +2,7 @@ use std::{fmt, sync::Arc};
 
 use tokio::sync::OwnedSemaphorePermit;
 
-use super::{super::ArtifactFailureCodeV4, state::ArtifactWriterShared};
+use super::{super::ArtifactFailureCode, state::ArtifactWriterShared};
 use cyder_domain::request_evidence::RequestRecordId;
 
 #[derive(Clone)]
@@ -11,14 +11,14 @@ pub(crate) struct ArtifactOwnershipGuard(Arc<ArtifactOwnershipLease>);
 pub(super) struct ArtifactOwnershipLease {
     shared: Arc<ArtifactWriterShared>,
     request_id: RequestRecordId,
-    artifact_kind: super::super::ArtifactKindV4,
+    artifact_kind: super::super::ArtifactKind,
 }
 
 impl ArtifactOwnershipGuard {
     pub(super) fn new(
         shared: Arc<ArtifactWriterShared>,
         request_id: RequestRecordId,
-        artifact_kind: super::super::ArtifactKindV4,
+        artifact_kind: super::super::ArtifactKind,
     ) -> Self {
         shared.mark_artifact_owned(&request_id, artifact_kind);
         Self(Arc::new(ArtifactOwnershipLease {
@@ -31,7 +31,7 @@ impl ArtifactOwnershipGuard {
     pub(crate) fn matches(
         &self,
         request_id: &RequestRecordId,
-        artifact_kind: super::super::ArtifactKindV4,
+        artifact_kind: super::super::ArtifactKind,
     ) -> bool {
         self.0.request_id == *request_id && self.0.artifact_kind == artifact_kind
     }
@@ -179,7 +179,7 @@ pub(super) struct ArtifactDiskReservation {
 }
 
 impl ArtifactDiskReservation {
-    pub(super) fn grow_to(&mut self, target_bytes: u64) -> Result<(), ArtifactFailureCodeV4> {
+    pub(super) fn grow_to(&mut self, target_bytes: u64) -> Result<(), ArtifactFailureCode> {
         if !self.bounded {
             return Ok(());
         }

@@ -1,4 +1,5 @@
 //! Native Gemini GenerateContent image-output admission and reduction.
+use cyder_domain::usage::observation::UsageProducerProfile;
 
 use std::collections::BTreeMap;
 
@@ -107,7 +108,7 @@ struct Position {
 struct PendingImage {
     mime_type: String,
     data_sha256: String,
-    spec: Option<cyder_domain::usage::v2::ImageSpec>,
+    spec: Option<cyder_domain::usage::observation::ImageSpec>,
     thought: bool,
     thought_signature: Option<String>,
 }
@@ -118,7 +119,7 @@ pub struct GeminiNativeImageFact {
     pub part_index: u32,
     pub mime_type: String,
     pub data_sha256: String,
-    pub spec: Option<cyder_domain::usage::v2::ImageSpec>,
+    pub spec: Option<cyder_domain::usage::observation::ImageSpec>,
     pub thought: bool,
     pub thought_signature: Option<String>,
 }
@@ -264,19 +265,19 @@ impl GeminiNativeImageReducer {
 
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, GeminiImageError> {
-        use cyder_domain::usage::v2::{
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, GeminiImageError> {
+        use cyder_domain::usage::observation::{
             IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
             TOKEN_INPUT_STANDARD, TOKEN_OUTPUT_STANDARD, UsageAccountingRole,
-            UsageObservationSemantics, UsageProducerProfileV2, UsageQuantitySource,
+            UsageObservationSemantics, UsageQuantitySource,
         };
         if self.terminal_candidates.is_empty() {
             return Err(GeminiImageError::InvalidResponse);
         }
-        let mut usage = cyder_domain::usage::v2::UsageComponentObservation::new(
+        let mut usage = cyder_domain::usage::observation::UsageComponentObservation::new(
             identity,
-            UsageProducerProfileV2::GeminiConversation,
+            UsageProducerProfile::GeminiConversation,
         )
         .map_err(|_| GeminiImageError::InvalidResponse)?;
         for (key, quantity) in [
@@ -332,13 +333,13 @@ impl GeminiNativeImageReducer {
     }
 }
 
-fn decoded_image_spec(data: &str) -> Option<cyder_domain::usage::v2::ImageSpec> {
+fn decoded_image_spec(data: &str) -> Option<cyder_domain::usage::observation::ImageSpec> {
     use base64::Engine;
     use cyder_domain::{
         image_resource::{
             MAX_IMAGE_HEADER_PROBE_BYTES, checked_base64_encoded_len, probe_image_dimensions,
         },
-        usage::v2::{ImageSpec, ImageSpecSource, ImageSpecValue},
+        usage::observation::{ImageSpec, ImageSpecSource, ImageSpecValue},
     };
     let encoded_limit = checked_base64_encoded_len(MAX_IMAGE_HEADER_PROBE_BYTES).ok()?;
     let bytes = data.as_bytes();
@@ -461,9 +462,9 @@ mod tests {
                 .final_image_count,
             1
         );
-        let identity = cyder_domain::usage::v2::UsageComponentIdentity::new(
+        let identity = cyder_domain::usage::observation::UsageComponentIdentity::new(
             1,
-            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::usage::observation::UsageComponentRole::Primary,
             cyder_domain::model::BillingScene::Conversation,
             1,
             2,
@@ -473,17 +474,18 @@ mod tests {
         )
         .unwrap();
         let usage = reducer.usage_observation(identity).unwrap();
-        let mut request = cyder_domain::usage::v2::RequestUsageObservation::default();
+        let mut request = cyder_domain::usage::observation::RequestUsageObservation::default();
         request.add_component(usage).unwrap();
         let fact = request
-            .freeze(cyder_domain::usage::v2::UsageFactFinality::Final)
+            .freeze(cyder_domain::usage::observation::UsageFactFinality::Final)
             .unwrap();
         assert_eq!(fact.components()[0].image_results().len(), 2);
         assert_eq!(
             fact.components()[0]
                 .image_results()
                 .iter()
-                .filter(|result| result.class == cyder_domain::usage::v2::ImageResultClass::Thought)
+                .filter(|result| result.class
+                    == cyder_domain::usage::observation::ImageResultClass::Thought)
                 .count(),
             1
         );
@@ -491,7 +493,9 @@ mod tests {
             fact.components()[0]
                 .quantities()
                 .iter()
-                .find(|quantity| quantity.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+                .find(
+                    |quantity| quantity.key == cyder_domain::usage::observation::IMAGE_OUTPUT_FINAL
+                )
                 .and_then(|quantity| quantity.value.quantity()),
             Some(1)
         );
@@ -524,9 +528,9 @@ mod tests {
                 {"index":1,"finishReason":"STOP","content":{"parts":[]}}
             ]}))
             .unwrap();
-        let identity = cyder_domain::usage::v2::UsageComponentIdentity::new(
+        let identity = cyder_domain::usage::observation::UsageComponentIdentity::new(
             1,
-            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::usage::observation::UsageComponentRole::Primary,
             cyder_domain::model::BillingScene::Conversation,
             1,
             2,
@@ -536,15 +540,15 @@ mod tests {
         )
         .unwrap();
         let usage = reducer.usage_observation(identity).unwrap();
-        let mut request = cyder_domain::usage::v2::RequestUsageObservation::default();
+        let mut request = cyder_domain::usage::observation::RequestUsageObservation::default();
         request.add_component(usage).unwrap();
         let fact = request
-            .freeze(cyder_domain::usage::v2::UsageFactFinality::Final)
+            .freeze(cyder_domain::usage::observation::UsageFactFinality::Final)
             .unwrap();
         assert_eq!(fact.components()[0].image_results().len(), 1);
         assert_eq!(
             fact.components()[0].image_results()[0].class,
-            cyder_domain::usage::v2::ImageResultClass::Preview
+            cyder_domain::usage::observation::ImageResultClass::Preview
         );
         assert_eq!(fact.components()[0].final_image_count(), 0);
     }
@@ -566,9 +570,9 @@ mod tests {
                 "content": {"parts":[{"inlineData":{"mimeType":"image/png","data":data}}]}
             }]}))
             .unwrap();
-        let identity = cyder_domain::usage::v2::UsageComponentIdentity::new(
+        let identity = cyder_domain::usage::observation::UsageComponentIdentity::new(
             1,
-            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::usage::observation::UsageComponentRole::Primary,
             cyder_domain::model::BillingScene::Conversation,
             1,
             2,
@@ -578,10 +582,10 @@ mod tests {
         )
         .unwrap();
         let usage = reducer.usage_observation(identity).unwrap();
-        let mut request = cyder_domain::usage::v2::RequestUsageObservation::default();
+        let mut request = cyder_domain::usage::observation::RequestUsageObservation::default();
         request.add_component(usage).unwrap();
         let fact = request
-            .freeze(cyder_domain::usage::v2::UsageFactFinality::Final)
+            .freeze(cyder_domain::usage::observation::UsageFactFinality::Final)
             .unwrap();
         let spec = fact.components()[0].image_results()[0]
             .spec

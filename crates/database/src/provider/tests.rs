@@ -7,7 +7,6 @@ fn stored_secret_fixture(seed: u8) -> StoredSecretEnvelope {
     StoredSecretEnvelope::new(
         vec![seed, seed.wrapping_add(1)],
         vec![seed; 24],
-        1,
         format!("{seed:02x}").repeat(32),
     )
 }
@@ -20,7 +19,7 @@ fn sample_input() -> BootstrapProviderInput {
         provider_key: "openai-api-example-com".to_string(),
         name: "OpenAI api.example.com".to_string(),
         channel_type: ChannelType::Openai,
-        config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+
         channel_config: ChannelConfig::Openai(KnownApiRootConfig {
             generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
                 cyder_domain::channel::ChannelType::Openai,
@@ -44,7 +43,7 @@ fn current_version_draft(provider: &ProviderCatalogAggregate) -> ProviderVersion
         is_enabled: provider.current.is_enabled,
         credential_selection_mode: provider.current.credential_selection_mode.clone(),
         channel_type: provider.current.channel_type,
-        config_structure_version: provider.current.config_structure_version,
+
         channel_config: provider.current.channel_config.clone(),
     }
 }
@@ -72,11 +71,8 @@ async fn provider_version_count(database: &crate::TestDatabase, provider_id: i64
 
 #[tokio::test]
 async fn bootstrap_provider_creates_provider_and_key_atomically() {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-bootstrap-atomic.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let database =
+        crate::TestDatabase::new_sqlite_default("provider-bootstrap-atomic.sqlite").await;
     let result = crate::provider::ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .expect("bootstrap should succeed");
@@ -85,7 +81,12 @@ async fn bootstrap_provider_creates_provider_and_key_atomically() {
     assert_eq!(result.provider.provider_key, "openai-api-example-com");
     assert_eq!(result.provider.name, "OpenAI api.example.com");
     assert_eq!(result.provider.channel_type, ChannelType::Openai);
-    assert_eq!(result.provider.config_structure_version, 2);
+    assert!(
+        serde_json::to_value(&result.provider)
+            .unwrap()
+            .get("config_structure_version")
+            .is_none()
+    );
     assert_eq!(
         result
             .provider
@@ -122,15 +123,10 @@ async fn bootstrap_provider_creates_provider_and_key_atomically() {
 
 #[tokio::test]
 async fn bootstrap_database_failure_rolls_back_provider_version_and_credential() {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-bootstrap-sql-failure.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
-    let mut input = sample_input();
-    // Rejected by the credential CHECK only after Provider root/version inserts.
-    input.encrypted_secret =
-        StoredSecretEnvelope::new(vec![1, 2], vec![1; 24], 0, "fixture".into());
+    let database =
+        crate::TestDatabase::new_sqlite_default("provider-bootstrap-sql-failure.sqlite").await;
+    let input = sample_input();
+    database.execute_batch("CREATE TRIGGER native_bootstrap_credential_fault BEFORE INSERT ON provider_credential BEGIN SELECT RAISE(ABORT,'injected credential insert failure'); END").await.unwrap();
     assert!(
         ProviderRepository::bootstrap(&database, &input)
             .await
@@ -155,11 +151,7 @@ async fn bootstrap_database_failure_rolls_back_provider_version_and_credential()
 
 #[tokio::test]
 async fn bootstrap_rejects_incompatible_credential_form_before_writes() {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-bootstrap-form.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let database = crate::TestDatabase::new_sqlite_default("provider-bootstrap-form.sqlite").await;
     let mut input = sample_input();
     input.channel_type = ChannelType::VertexAi;
     input.channel_config = ChannelConfig::VertexAi(cyder_domain::channel::VertexChannelConfig {
@@ -208,11 +200,16 @@ fn provider_mutation_dtos_reject_retired_source_and_ignored_key_updates() {
     let current = serde_json::json!({
         "id": 1, "provider_key": "provider", "name": "Provider", "is_enabled": true,
         "created_at": 0, "updated_at": 0, "credential_selection_mode": "QUEUE",
-        "channel_type": "OPENAI", "config_structure_version": 2,
+        "channel_type": "OPENAI",
         "channel_config": {"channel_type": "OPENAI", "config": {"base_url_override": null, "use_proxy": false, "generation_api_policy": {"default_api":"responses","disabled_apis":[]}}}
     });
     assert!(serde_json::from_value::<NewProvider>(current.clone()).is_ok());
-    for retired in ["source", "default_source_id", "provider_api_key_mode"] {
+    for retired in [
+        "source",
+        "default_source_id",
+        "provider_api_key_mode",
+        "config_structure_version",
+    ] {
         let mut value = current.clone();
         value[retired] = Value::Null;
         assert!(serde_json::from_value::<NewProvider>(value).is_err());
@@ -231,11 +228,7 @@ fn provider_mutation_dtos_reject_retired_source_and_ignored_key_updates() {
 
 #[tokio::test]
 async fn provider_summary_list_returns_lightweight_rows() {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-summary-list.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let database = crate::TestDatabase::new_sqlite_default("provider-summary-list.sqlite").await;
     crate::provider::ProviderRepository::bootstrap(&database, &sample_input())
         .await
         .expect("bootstrap should succeed");
@@ -268,7 +261,7 @@ fn provider_detail_contract_uses_variant_fields() {
                 updated_at: 1,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         },
@@ -297,11 +290,7 @@ fn provider_detail_contract_uses_variant_fields() {
 
 #[tokio::test]
 async fn provider_aggregate_update_and_delete_are_atomic() {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-aggregate-crud.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let database = crate::TestDatabase::new_sqlite_default("provider-aggregate-crud.sqlite").await;
     ProviderRepository::create(
         &database,
         &NewProvider {
@@ -313,7 +302,7 @@ async fn provider_aggregate_update_and_delete_are_atomic() {
             updated_at: 1,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
@@ -356,11 +345,7 @@ async fn provider_aggregate_update_and_delete_are_atomic() {
 
 #[tokio::test]
 async fn channel_instance_has_one_typed_configuration_and_code_owned_generation_default() {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-channel-config.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let database = crate::TestDatabase::new_sqlite_default("provider-channel-config.sqlite").await;
     let created = ProviderRepository::create(
         &database,
         &NewProvider {
@@ -372,7 +357,7 @@ async fn channel_instance_has_one_typed_configuration_and_code_owned_generation_
             updated_at: 1,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Gemini,
-            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+
             channel_config: ChannelConfig::Gemini(KnownApiRootConfig::for_channel(
                 cyder_domain::channel::ChannelType::Gemini,
             )),
@@ -407,11 +392,7 @@ async fn channel_instance_has_one_typed_configuration_and_code_owned_generation_
 
 #[tokio::test]
 async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_lifecycle() {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-key-repository.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let database = crate::TestDatabase::new_sqlite_default("provider-key-repository.sqlite").await;
     (async {
         crate::provider::ProviderRepository::create(
             &database,
@@ -424,7 +405,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 updated_at: 1,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         )
@@ -441,7 +422,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
                 updated_at: 1,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
+
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         )
@@ -470,7 +451,6 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
             "api_key",
             "secret_ciphertext",
             "secret_nonce",
-            "secret_format_version",
             "secret_key_fingerprint",
             "secret_hmac",
         ] {
@@ -537,11 +517,7 @@ async fn provider_key_repository_enforces_safe_projection_membership_and_hmac_li
 }
 
 async fn fixed_balance_fixture() -> crate::TestDatabase {
-    let database = crate::TestDatabase::new_sqlite_phase1_for_test(
-        "provider-fixed-balance.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let database = crate::TestDatabase::new_sqlite_default("provider-fixed-balance.sqlite").await;
     let runtime = database.runtime();
     ProviderRepository::create(
         &runtime,
@@ -554,7 +530,7 @@ async fn fixed_balance_fixture() -> crate::TestDatabase {
             updated_at: 1_700_000_000_000,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Deepseek,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
+
             channel_config: ChannelConfig::Deepseek(KnownApiRootConfig::for_channel(
                 ChannelType::Deepseek,
             )),
@@ -749,7 +725,7 @@ async fn retired_balance_config_cannot_enter_current_provider_storage() {
             .get("balance_query_config")
             .is_none()
     );
-    let mut dto = serde_json::json!({"id":provider.id,"provider_key":provider.provider_key,"name":provider.name,"is_enabled":provider.is_enabled,"created_at":provider.created_at,"updated_at":provider.updated_at,"credential_selection_mode":provider.credential_selection_mode,"channel_type":provider.channel_type,"config_structure_version":provider.config_structure_version,"channel_config":provider.channel_config});
+    let mut dto = serde_json::json!({"id":provider.id,"provider_key":provider.provider_key,"name":provider.name,"is_enabled":provider.is_enabled,"created_at":provider.created_at,"updated_at":provider.updated_at,"credential_selection_mode":provider.credential_selection_mode,"channel_type":provider.channel_type,"channel_config":provider.channel_config});
     assert!(serde_json::from_value::<NewProvider>(dto.clone()).is_ok());
     dto["balance_query_config"] =
         serde_json::json!({"url":"https://arbitrary.invalid/", "expression":"0"});

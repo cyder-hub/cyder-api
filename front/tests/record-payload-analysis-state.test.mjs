@@ -13,8 +13,8 @@ const artifact = (kind, overrides = {}) => ({
   capture_outcome: "COMPLETE",
   partial_reason: null,
   failure_code: null,
-  body_representation: "EXACT_APPLICATION_BODY_V1",
-  storage_format: "GZIP_V1",
+  body_representation: "EXACT_APPLICATION_BODY",
+  storage_format: "GZIP",
   content_type: "JSON",
   content_encoding: "IDENTITY",
   original_size_bytes: 18,
@@ -30,7 +30,7 @@ const artifact = (kind, overrides = {}) => ({
 });
 
 const metadata = (requestId, artifacts, overrides = {}) => ({
-  record_format_version: 24,
+
   request_id: requestId,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,

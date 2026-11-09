@@ -119,38 +119,11 @@ fn scan_source(path: &Path, contents: &str, is_database_file: bool) -> Vec<Viola
                 "legacy pooled database connection is forbidden",
             ),
             ("r2d2", "runtime r2d2 usage is forbidden"),
-            (
-                "LegacyTestDbContext",
-                "implicit test database context is forbidden",
-            ),
-            (
-                "TestDbContext",
-                "implicit test database context is forbidden",
-            ),
-            (
-                "ACTIVE_TEST_DB",
-                "task-local test database selector is forbidden",
-            ),
-            (
-                "TEST_DB_SCOPE",
-                "thread-local test database selector is forbidden",
-            ),
-            (
-                "CURRENT_DATABASE",
-                "implicit current database selector is forbidden",
-            ),
         ],
     );
 
     let normalized_path = path.to_string_lossy().replace('\\', "/");
-    // This cfg(test)-only application acceptance fixture deliberately builds a
-    // frozen R9.9 database that the current database crate must not model as a
-    // live repository. Keep the exception exact so production proxy code and
-    // every other test remain behind cyder-database APIs.
-    let is_cross_layer_transfer_fixture = normalized_path
-        .ends_with("/proxy/direct_execution_regression/harness/transfer_acceptance.rs")
-        || normalized_path.ends_with("/proxy/direct_execution_regression/images/r102_postgres.rs");
-    if !is_database_file && !is_cross_layer_transfer_fixture {
+    if !is_database_file {
         violations.extend(find_patterns(
             path,
             contents,
@@ -252,13 +225,7 @@ fn scan_source(path: &Path, contents: &str, is_database_file: bool) -> Vec<Viola
         ));
     }
 
-    // TestDatabase owns raw fixture setup. Its unbounded loader cannot pass
-    // through production startup admission because fixtures intentionally add
-    // failure triggers and historical shapes.
-    let is_database_test_support = normalized_path.ends_with("crates/database/src/test_support.rs");
-    if !is_database_test_support {
-        violations.extend(scan_spawn_blocking(path, contents));
-    }
+    violations.extend(scan_spawn_blocking(path, contents));
     violations
 }
 
@@ -446,44 +413,18 @@ mod tests {
     }
 
     #[test]
-    fn allows_only_the_explicit_cross_layer_transfer_acceptance_fixture() {
-        let source = "use diesel::RunQueryDsl; diesel::sql_query(\"SELECT 1\"); PgConnection::establish(url);";
-        assert!(
-            scan_source(
-                Path::new(
-                    "server/src/proxy/direct_execution_regression/harness/transfer_acceptance.rs"
-                ),
-                source,
-                false,
-            )
-            .is_empty()
-        );
-        assert!(
-            scan_source(
-                Path::new("server/src/proxy/direct_execution_regression/images/r102_postgres.rs"),
-                source,
-                false,
-            )
-            .is_empty()
-        );
-        assert!(!scan_source(Path::new("server/src/proxy/runtime.rs"), source, false).is_empty());
-    }
-
-    #[test]
-    fn allows_database_test_support_to_load_unbounded_fixture_batches() {
-        let source = "tokio::task::spawn_blocking(|| diesel::sql_query(\"SELECT 1\"));";
+    fn rejects_raw_sql_in_server_test_modules_and_bare_blocking_in_database_tools() {
+        let raw = "use diesel::RunQueryDsl; diesel::sql_query(\"SELECT 1\"); PgConnection::establish(url);";
+        assert!(!scan_source(Path::new("server/src/proxy/tests.rs"), raw, false).is_empty());
+        let blocking = "tokio::task::spawn_blocking(|| diesel::sql_query(\"SELECT 1\"));";
         assert!(
             scan_source(
                 Path::new("crates/database/src/test_support.rs"),
-                source,
-                true,
+                blocking,
+                true
             )
-            .is_empty()
-        );
-        assert!(
-            scan_source(Path::new("crates/database/src/runtime.rs"), source, true)
-                .iter()
-                .any(|violation| violation.reason.contains("spawn_blocking"))
+            .iter()
+            .any(|violation| violation.reason.contains("spawn_blocking"))
         );
     }
 

@@ -1,6 +1,5 @@
 import type { JsonValue } from "./shared";
 import type { ChannelType } from "./providers";
-import type { LogicalPublicNameImpact } from "./publicNames";
 
 export type ApiRequestContractId =
   | "CHAT_COMPLETIONS"
@@ -17,13 +16,11 @@ export type ApiRequestContractId =
   | "XAI_IMAGES_GENERATIONS"
   | "XAI_IMAGES_EDITS";
 
-export type PatchCapableRequestContract =
-  | "CHAT_COMPLETIONS"
-  | "RESPONSES"
-  | "ANTHROPIC_MESSAGES"
-  | "GEMINI_GENERATE_CONTENT"
-  | "SILICONFLOW_IMAGES"
-  | "OPENROUTER_IMAGES";
+export const PATCH_CAPABLE_REQUEST_CONTRACTS = [
+  "CHAT_COMPLETIONS", "RESPONSES", "ANTHROPIC_MESSAGES", "GEMINI_GENERATE_CONTENT",
+  "IMAGES_GENERATIONS", "IMAGES_EDITS", "SILICONFLOW_IMAGES", "OPENROUTER_IMAGES",
+] as const;
+export type PatchCapableRequestContract = typeof PATCH_CAPABLE_REQUEST_CONTRACTS[number];
 
 export type RequestPatchPlacement = "HEADER" | "QUERY" | "BODY";
 export type RequestPatchOperation = "SET" | "REMOVE";
@@ -83,9 +80,6 @@ export interface RequestPatchRule {
   operation: RequestPatchOperation;
   value_json: string | null;
   description: string | null;
-  deleted_at: number | null;
-  created_at: number;
-  updated_at: number;
 }
 
 export interface RequestPatchVariantAggregate {
@@ -117,46 +111,6 @@ export interface RequestPatchVariantListResponse {
   variants: RequestPatchVariantAggregate[];
   variant_count: number;
   rule_count: number;
-}
-
-export type RequestPatchMutationOperation = "CREATE" | "REPLACE" | "DELETE";
-export type RequestPatchMutationClassification =
-  | "FAMILY_UNCHANGED"
-  | "PURE_ADDITION"
-  | "DESTRUCTIVE";
-
-export type RequestPatchMutationPreviewPayload =
-  | { operation: "CREATE"; input: RequestPatchVariantInput }
-  | { operation: "REPLACE"; variant_id: number; input: RequestPatchVariantInput }
-  | { operation: "DELETE"; variant_id: number };
-
-export type RequestPatchMutationApplyPayload =
-  | {
-      operation: "CREATE";
-      variant_id: number;
-      input: RequestPatchVariantInput;
-      contract_version: 2;
-      state_fingerprint: string;
-    }
-  | {
-      operation: "REPLACE";
-      variant_id: number;
-      input: RequestPatchVariantInput;
-      contract_version: 2;
-      state_fingerprint: string;
-    }
-  | {
-      operation: "DELETE";
-      variant_id: number;
-      contract_version: 2;
-      state_fingerprint: string;
-    };
-
-export interface RequestPatchMutationPreview {
-  operation: RequestPatchMutationOperation;
-  classification: RequestPatchMutationClassification;
-  impact: LogicalPublicNameImpact;
-  state_fingerprint: string;
 }
 
 export interface RequestPatchRuleIdentity {
@@ -217,6 +171,7 @@ export interface RequestPatchConflict {
   lower_priority_target: string;
   higher_priority_target: string;
   reason: string;
+  target_relation: "Equal" | "LowerAncestorOfHigher" | "LowerDescendantOfHigher";
 }
 
 export interface RequestPatchEvaluation {
@@ -237,7 +192,6 @@ export interface RequestPatchEvaluation {
 }
 
 export interface RequestPatchExplainResponse {
-  historical_snapshot: false;
   provider_id: number;
   channel_type: ChannelType;
   request_contract: ApiRequestContractId;

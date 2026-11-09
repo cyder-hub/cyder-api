@@ -352,7 +352,7 @@ async fn explicit_provider_reveal_records_only_verified_actor_target_and_release
     assert_eq!(rows[0]["target"], key.id.to_string());
     assert_eq!(
         rows[0]["detail"],
-        serde_json::json!({"schema_version":1,"content":{"kind":"SECRET_RELEASED"}})
+        serde_json::json!({"content":{"kind":"SECRET_RELEASED"}})
     );
     assert!(
         service

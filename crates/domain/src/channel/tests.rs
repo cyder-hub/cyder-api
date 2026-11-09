@@ -38,6 +38,36 @@ fn go_fixed_session_switch_preview_clears_only_on_leaving_the_type() {
 use crate::enums::{RequestOperation, UpstreamProtocol};
 
 #[test]
+fn public_channel_definitions_have_exactly_the_nine_current_fields() {
+    let expected: std::collections::BTreeSet<_> = [
+        "channel_type",
+        "credential_form",
+        "config_shape",
+        "options_shape",
+        "default_base_url",
+        "allows_base_url_override",
+        "model_discovery",
+        "apis",
+        "generation_api_priority",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    for channel in ChannelType::ALL {
+        let value = serde_json::to_value(channel.definition()).unwrap();
+        assert_eq!(
+            value
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn model_directory_capability_is_code_owned_and_separate_from_generation() {
     assert_eq!(ChannelType::ALL.len(), 18);
     for channel in ChannelType::ALL {
@@ -548,96 +578,64 @@ fn incompatible_credentials_are_rejected_by_pure_rules() {
 }
 
 #[test]
-fn bounded_typed_json_rejects_retired_fields_and_wrong_types() {
-    for channel in [
-        ChannelType::Openai,
-        ChannelType::Anthropic,
-        ChannelType::Gemini,
-    ] {
-        let config = ChannelConfig::from_json(
-            channel,
-            1,
-            r#"{"base_url_override":null,"use_proxy":false}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            ChannelConfig::from_json(
-                channel,
-                CHANNEL_CONFIG_STRUCTURE_VERSION,
-                &config.to_json().unwrap()
-            )
-            .unwrap(),
-            config
-        );
+fn bounded_typed_json_requires_current_fields_and_rejects_unknown_or_wrong_types() {
+    for channel in ChannelType::ALL {
+        let config = ChannelConfig::from_json(channel, &default_config_json(channel)).unwrap();
+        let baseline: serde_json::Value = serde_json::from_str(&config.to_json().unwrap()).unwrap();
+        for field in ["use_proxy", "generation_api_policy"] {
+            let mut missing = baseline.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            assert!(
+                ChannelConfig::from_json(channel, &missing.to_string()).is_err(),
+                "{channel:?} missing {field}"
+            );
+        }
         for field in [
             "default_source_id",
             "sources",
             "chat_completions_enabled",
             "path_override",
             "reported_cost_profile",
-            "project",
+            "unknown",
         ] {
-            let json = format!(r#"{{"base_url_override":null,"use_proxy":false,"{field}":null}}"#);
+            let mut invalid = baseline.clone();
+            invalid[field] = serde_json::Value::Null;
+            assert!(
+                ChannelConfig::from_json(channel, &invalid.to_string()).is_err(),
+                "{channel:?} unknown {field}"
+            );
+        }
+        let mut invalid = baseline.clone();
+        invalid["use_proxy"] = serde_json::json!("false");
+        assert!(ChannelConfig::from_json(channel, &invalid.to_string()).is_err());
+        assert_eq!(
+            ChannelConfig::from_json(channel, &config.to_json().unwrap()).unwrap(),
+            config
+        );
+        if matches!(
+            channel,
+            ChannelType::OpenaiCompatible
+                | ChannelType::ResponsesCompatible
+                | ChannelType::AnthropicCompatible
+                | ChannelType::GeminiCompatible
+        ) {
+            let mut invalid = baseline;
+            invalid["base_url"] = serde_json::json!("");
             assert_eq!(
-                ChannelConfig::from_json(channel, 1, &json),
-                Err(ChannelConfigError::InvalidFields)
+                ChannelConfig::from_json(channel, &invalid.to_string()),
+                Err(ChannelConfigError::RequiredBaseUrl)
             );
         }
     }
-    for channel in [
-        ChannelType::OpenaiCompatible,
-        ChannelType::ResponsesCompatible,
-        ChannelType::AnthropicCompatible,
-        ChannelType::GeminiCompatible,
-    ] {
-        assert!(ChannelConfig::from_json(channel, 1, r#"{"use_proxy":false}"#).is_err());
-        assert_eq!(
-            ChannelConfig::from_json(channel, 1, r#"{"base_url":"","use_proxy":false}"#),
-            Err(ChannelConfigError::RequiredBaseUrl)
-        );
-        let config = ChannelConfig::from_json(
-            channel,
-            1,
-            r#"{"base_url":"http://localhost:11434/v1","use_proxy":true}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            ChannelConfig::from_json(
-                channel,
-                CHANNEL_CONFIG_STRUCTURE_VERSION,
-                &config.to_json().unwrap()
-            )
-            .unwrap(),
-            config
-        );
-        assert_eq!(
-            config.resolved_api_root().unwrap().as_str(),
-            "http://localhost:11434/v1"
-        );
-    }
-    assert_eq!(
-        ChannelConfig::from_json(ChannelType::Openai, 3, "{}"),
-        Err(ChannelConfigError::UnsupportedVersion)
-    );
     assert_eq!(
         ChannelConfig::from_json(
             ChannelType::Openai,
-            1,
             &" ".repeat(MAX_CHANNEL_CONFIG_JSON_BYTES + 1)
         ),
         Err(ChannelConfigError::TooLarge)
     );
-    assert!(
-        ChannelConfig::from_json(
-            ChannelType::Openai,
-            1,
-            r#"{"base_url_override":null,"use_proxy":"false"}"#
-        )
-        .is_err()
-    );
-    let config = ChannelConfig::Openai(KnownApiRootConfig::default());
     assert_eq!(
-        config.validate_version(ChannelType::Gemini, 1),
+        ChannelConfig::Openai(KnownApiRootConfig::default()).validate_for(ChannelType::Gemini),
         Err(ChannelConfigError::TypeMismatch)
     );
 }
@@ -798,12 +796,8 @@ fn vertex_deployment_is_required_fixed_and_cleared_only_on_type_switch() {
         "https://us-central1-aiplatform.googleapis.com/v1/projects/test-project/locations/us-central1/publishers/google"
     );
     assert_eq!(
-        ChannelConfig::from_json(
-            ChannelType::VertexAi,
-            CHANNEL_CONFIG_STRUCTURE_VERSION,
-            &switched.config.to_json().unwrap()
-        )
-        .unwrap(),
+        ChannelConfig::from_json(ChannelType::VertexAi, &switched.config.to_json().unwrap())
+            .unwrap(),
         switched.config
     );
     let back = switched
@@ -846,7 +840,7 @@ fn vertex_deployment_is_required_fixed_and_cleared_only_on_type_switch() {
             .is_err()
         );
     }
-    assert!(ChannelConfig::from_json(ChannelType::VertexAi, 1, r#"{"project":"p","location":"global","use_proxy":false,"token_uri":"https://evil.test"}"#).is_err());
+    assert!(ChannelConfig::from_json(ChannelType::VertexAi, r#"{"project":"p","location":"global","use_proxy":false,"token_uri":"https://evil.test"}"#).is_err());
 }
 
 #[test]
@@ -871,18 +865,12 @@ fn deepseek_is_a_current_only_three_wire_generation_channel() {
         api.implements_operation(RequestOperation::Conversation) && api.supports_streaming
     }));
     assert!(!definition.supports_operation(RequestOperation::Embedding));
-    assert!(channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V1).is_err());
     let config = ChannelConfig::Deepseek(KnownApiRootConfig::for_channel(channel));
     let json = config.to_json().unwrap();
-    assert_eq!(ChannelConfig::from_json(channel, 2, &json).unwrap(), config);
-    assert!(config.validate_version(channel, 1).is_err());
+    assert_eq!(ChannelConfig::from_json(channel, &json).unwrap(), config);
     assert!(
-        ChannelConfig::from_json(
-            channel,
-            1,
-            r#"{"base_url_override":null,"use_proxy":false}"#
-        )
-        .is_err()
+        ChannelConfig::from_json(channel, r#"{"base_url_override":null,"use_proxy":false}"#)
+            .is_err()
     );
 }
 
@@ -1078,16 +1066,11 @@ fn clinepass_has_one_generation_api_and_its_own_known_root_config_and_rules_iden
     assert!(!definition.supports_operation(RequestOperation::Embedding));
     let config = ChannelConfig::Clinepass(KnownApiRootConfig::for_channel(channel));
     let json = config.to_json().unwrap();
-    assert_eq!(ChannelConfig::from_json(channel, 2, &json).unwrap(), config);
+    assert_eq!(ChannelConfig::from_json(channel, &json).unwrap(), config);
     assert!(
-        ChannelConfig::from_json(
-            channel,
-            1,
-            r#"{"base_url_override":null,"use_proxy":false}"#
-        )
-        .is_err()
+        ChannelConfig::from_json(channel, r#"{"base_url_override":null,"use_proxy":false}"#)
+            .is_err()
     );
-    assert!(super::rules::channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V1).is_err());
     assert_eq!(serde_json::to_string(&channel).unwrap(), "\"CLINEPASS\"");
 }
 
@@ -1166,7 +1149,7 @@ fn clinepass_static_patch_and_runtime_controls_use_the_same_constraints() {
 }
 
 #[test]
-fn new_channels_have_exact_v4_operation_subsets_and_priority() {
+fn channels_have_exact_operation_subsets_and_priority() {
     use ChannelApiId as I;
     use RequestOperation as O;
 
@@ -1467,10 +1450,9 @@ fn deployment_root_is_required_and_never_accepts_a_protocol_version_root() {
     );
     let json = config.to_json().unwrap();
     assert_eq!(
-        ChannelConfig::from_json(ChannelType::Cliproxyapi, 2, &json).unwrap(),
+        ChannelConfig::from_json(ChannelType::Cliproxyapi, &json).unwrap(),
         config
     );
-    assert!(ChannelConfig::from_json(ChannelType::Cliproxyapi, 1, &json).is_err());
 }
 
 #[test]
@@ -1505,7 +1487,7 @@ fn deployment_root_semantics_are_cleared_across_channel_type_switches() {
 }
 
 #[test]
-fn r104_r107_new_channels_declare_exact_apis_auth_endpoints_and_priorities() {
+fn new_channels_declare_exact_apis_auth_endpoints_and_priorities() {
     use ChannelApiAuth as A;
     use ChannelApiId as I;
     use ChannelEndpoint as E;
@@ -1523,7 +1505,6 @@ fn r104_r107_new_channels_declare_exact_apis_auth_endpoints_and_priorities() {
     );
     for channel in [C::Openrouter, C::OpencodeZen] {
         let definition = channel.definition();
-        assert_eq!(definition.rules_version, CHANNEL_RULES_VERSION);
         assert_eq!(definition.credential_form, ChannelCredentialForm::ApiKey);
         assert_eq!(definition.config_shape, ChannelConfigShape::KnownApiRoot);
         assert!(definition.allows_base_url_override);
@@ -1639,14 +1620,13 @@ fn r104_r107_new_channels_declare_exact_apis_auth_endpoints_and_priorities() {
 }
 
 #[test]
-fn r104_r107_openrouter_options_normalize_absent_preserve_false_and_reject_bad_shapes() {
+fn openrouter_options_normalize_absent_preserve_false_and_reject_bad_shapes() {
     use ChannelType as C;
     type Error = ChannelConfigError;
 
     // `options` and the flag inside it are normalized to true when absent.
     let minimal = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]}}"#;
-    let config =
-        ChannelConfig::from_json(C::Openrouter, CHANNEL_CONFIG_STRUCTURE_VERSION, minimal).unwrap();
+    let config = ChannelConfig::from_json(C::Openrouter, minimal).unwrap();
     let ChannelConfig::Openrouter(parsed) = &config else {
         panic!("OpenRouter parses into its own variant");
     };
@@ -1671,20 +1651,13 @@ fn r104_r107_openrouter_options_normalize_absent_preserve_false_and_reject_bad_s
 
     let empty_options = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{}}"#;
     assert_eq!(
-        ChannelConfig::from_json(
-            C::Openrouter,
-            CHANNEL_CONFIG_STRUCTURE_VERSION,
-            empty_options
-        )
-        .unwrap(),
+        ChannelConfig::from_json(C::Openrouter, empty_options).unwrap(),
         config
     );
 
     // An explicit false survives every round trip.
     let disabled = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":false}}"#;
-    let disabled_config =
-        ChannelConfig::from_json(C::Openrouter, CHANNEL_CONFIG_STRUCTURE_VERSION, disabled)
-            .unwrap();
+    let disabled_config = ChannelConfig::from_json(C::Openrouter, disabled).unwrap();
     assert!(
         disabled_config
             .to_json()
@@ -1692,12 +1665,7 @@ fn r104_r107_openrouter_options_normalize_absent_preserve_false_and_reject_bad_s
             .contains(r#""enforce_parameter_support":false"#)
     );
     assert_eq!(
-        ChannelConfig::from_json(
-            C::Openrouter,
-            CHANNEL_CONFIG_STRUCTURE_VERSION,
-            &disabled_config.to_json().unwrap()
-        )
-        .unwrap(),
+        ChannelConfig::from_json(C::Openrouter, &disabled_config.to_json().unwrap()).unwrap(),
         disabled_config
     );
     assert_ne!(disabled_config, config);
@@ -1716,7 +1684,7 @@ fn r104_r107_openrouter_options_normalize_absent_preserve_false_and_reject_bad_s
         r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"extra_config":{}}"#,
     ] {
         assert_eq!(
-            ChannelConfig::from_json(C::Openrouter, CHANNEL_CONFIG_STRUCTURE_VERSION, invalid),
+            ChannelConfig::from_json(C::Openrouter, invalid),
             Err(Error::InvalidFields),
             "{invalid}"
         );
@@ -1724,92 +1692,25 @@ fn r104_r107_openrouter_options_normalize_absent_preserve_false_and_reject_bad_s
 }
 
 #[test]
-fn r104_r107_options_never_apply_to_another_channel_and_config_v1_is_refused() {
-    use ChannelType as C;
-    type Error = ChannelConfigError;
-
-    // Zen has no option package, so carrying the OpenRouter option is a
-    // rejected unknown field rather than a silently ignored one.
+fn options_belong_only_to_their_declared_channel() {
     let zen_with_option = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"chat_completions","disabled_apis":[]},"options":{"enforce_parameter_support":true}}"#;
     assert_eq!(
-        ChannelConfig::from_json(
-            C::OpencodeZen,
-            CHANNEL_CONFIG_STRUCTURE_VERSION,
-            zen_with_option
-        ),
-        Err(Error::InvalidFields)
+        ChannelConfig::from_json(ChannelType::OpencodeZen, zen_with_option),
+        Err(ChannelConfigError::InvalidFields)
     );
-    let v1 = r#"{"base_url_override":null,"use_proxy":false}"#;
-    for channel in C::ALL {
-        let current = ChannelConfig::from_json(
-            channel,
-            CHANNEL_CONFIG_STRUCTURE_VERSION,
-            &default_config_json(channel),
-        );
-        assert!(current.is_ok(), "{channel:?} must accept Config V2");
-        let config = current.unwrap();
-        assert_eq!(config.channel_type(), channel);
+    for channel in ChannelType::ALL {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&default_config_json(channel)).unwrap();
+        value["options"] = serde_json::json!({"enforce_parameter_support":false});
         assert_eq!(
-            ChannelConfig::from_json(
-                channel,
-                CHANNEL_CONFIG_STRUCTURE_VERSION,
-                &config.to_json().unwrap()
-            )
-            .unwrap(),
-            config,
-            "{channel:?} Config V2 must round trip"
-        );
-        if matches!(channel, C::Openrouter | C::OpencodeZen | C::Cliproxyapi) {
-            assert_eq!(
-                ChannelConfig::from_json(channel, 1, v1),
-                Err(Error::UnsupportedVersion),
-                "{channel:?} has no Config V1 shape"
-            );
-        }
-    }
-    // V1 remains readable for exactly the channels that had a V1 shape.
-    for channel in [C::Openai, C::Anthropic, C::Gemini] {
-        let legacy = ChannelConfig::from_json(channel, 1, v1).unwrap();
-        assert_eq!(
-            legacy.generation_api_policy(),
-            &GenerationApiPolicy::initial(channel)
-        );
-    }
-    for channel in [C::OpenaiCompatible, C::GeminiCompatible] {
-        let legacy = ChannelConfig::from_json(
-            channel,
-            1,
-            r#"{"base_url":"https://compatible.example/v1","use_proxy":false}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            legacy.explicit_base_url(),
-            Some("https://compatible.example/v1")
-        );
-        assert_eq!(
-            legacy.generation_api_policy(),
-            &GenerationApiPolicy::initial(channel)
-        );
-        // The V1 body has no policy field, so a V2 read of it is still refused.
-        assert_eq!(
-            ChannelConfig::from_json(
-                channel,
-                CHANNEL_CONFIG_STRUCTURE_VERSION,
-                r#"{"base_url":"https://compatible.example/v1","use_proxy":false}"#
-            ),
-            Err(Error::InvalidFields)
-        );
-    }
-    for channel in [C::Deepseek, C::Clinepass, C::Siliconflow] {
-        assert_eq!(
-            ChannelConfig::from_json(channel, 1, v1),
-            Err(Error::UnsupportedVersion),
-            "{channel:?} was introduced after Config V1"
+            ChannelConfig::from_json(channel, &value.to_string()).is_ok(),
+            channel == ChannelType::Openrouter,
+            "{channel:?}"
         );
     }
 }
 
-/// The smallest legal Config V2 body for a channel, used to prove that every
+/// The smallest legal configuration body for a channel, used to prove that every
 /// declared channel can round trip its own JSON without another channel's shape.
 fn default_config_json(channel: ChannelType) -> String {
     let known = || KnownApiRootConfig::for_channel(channel);
@@ -1862,7 +1763,7 @@ fn compatible(channel: ChannelType) -> CompatibleApiRootConfig {
 }
 
 #[test]
-fn r104_r107_generation_policy_rejects_disabled_default_all_disabled_and_utility_mix() {
+fn generation_policy_rejects_disabled_default_all_disabled_and_utility_mix() {
     use ChannelApiId as I;
     use ChannelType as C;
     use GenerationApiPolicyError as E;
@@ -1920,7 +1821,7 @@ fn r104_r107_generation_policy_rejects_disabled_default_all_disabled_and_utility
 }
 
 #[test]
-fn r104_r107_type_switch_never_carries_another_channels_options_or_unknown_apis() {
+fn type_switch_never_carries_another_channels_options_or_unknown_apis() {
     use ChannelApiId as I;
     use ChannelType as C;
 
@@ -1985,21 +1886,15 @@ fn r104_r107_type_switch_never_carries_another_channels_options_or_unknown_apis(
 }
 
 #[test]
-fn r104_r107_config_json_budget_is_unchanged_and_sized_bound() {
+fn config_json_budget_is_unchanged_and_sized_bound() {
     assert_eq!(MAX_CHANNEL_CONFIG_JSON_BYTES, 8_192);
-    assert_eq!(CHANNEL_CONFIG_STRUCTURE_VERSION, 2);
     let mut config = OpenrouterChannelConfig::for_channel();
     // A maximal legal root still fits the unchanged budget.
     config.base_url_override = Some(format!("https://gateway.example/{}", "a".repeat(2_000)));
     let json = ChannelConfig::Openrouter(config.clone()).to_json().unwrap();
     assert!(json.len() <= MAX_CHANNEL_CONFIG_JSON_BYTES);
     assert_eq!(
-        ChannelConfig::from_json(
-            ChannelType::Openrouter,
-            CHANNEL_CONFIG_STRUCTURE_VERSION,
-            &json
-        )
-        .unwrap(),
+        ChannelConfig::from_json(ChannelType::Openrouter, &json).unwrap(),
         ChannelConfig::Openrouter(config)
     );
 
@@ -2008,22 +1903,17 @@ fn r104_r107_config_json_budget_is_unchanged_and_sized_bound() {
         "a".repeat(MAX_CHANNEL_CONFIG_JSON_BYTES)
     );
     assert_eq!(
-        ChannelConfig::from_json(
-            ChannelType::Openrouter,
-            CHANNEL_CONFIG_STRUCTURE_VERSION,
-            &oversized
-        ),
+        ChannelConfig::from_json(ChannelType::Openrouter, &oversized),
         Err(ChannelConfigError::TooLarge)
     );
 }
 
 #[test]
-fn r105_r109_channels_have_exact_operation_stream_and_patch_contracts() {
+fn channels_have_exact_operation_stream_and_patch_contracts() {
     use ChannelApiId as I;
     use ChannelType as C;
     use RequestOperation as O;
     let xai = C::Xai.definition();
-    assert_eq!(xai.rules_version, ChannelRulesVersion(7));
     assert_eq!(xai.default_base_url, Some("https://api.x.ai/v1"));
     assert_eq!(xai.config_shape, ChannelConfigShape::KnownApiRoot);
     assert_eq!(xai.options_shape, ChannelOptionsShape::None);
@@ -2101,23 +1991,14 @@ fn r105_r109_channels_have_exact_operation_stream_and_patch_contracts() {
 }
 
 #[test]
-fn r105_r109_config_v1_is_refused_and_deployment_switch_preserves_only_compatible_root() {
+fn deployment_switch_preserves_only_compatible_root() {
     use ChannelType as C;
     for channel in [C::Xai, C::NewApi] {
         let json = default_config_json(channel);
-        let config =
-            ChannelConfig::from_json(channel, CHANNEL_CONFIG_STRUCTURE_VERSION, &json).unwrap();
+        let config = ChannelConfig::from_json(channel, &json).unwrap();
         assert_eq!(config.to_json().unwrap(), json);
-        assert_eq!(
-            ChannelConfig::from_json(channel, 1, &json),
-            Err(ChannelConfigError::UnsupportedVersion)
-        );
-        assert_eq!(
-            config.validate_version(channel, 1),
-            Err(ChannelConfigError::UnsupportedVersion)
-        );
     }
-    let new_api = ChannelConfig::from_json(C::NewApi, 2, &default_config_json(C::NewApi)).unwrap();
+    let new_api = ChannelConfig::from_json(C::NewApi, &default_config_json(C::NewApi)).unwrap();
     let cli = new_api.plan_type_switch(C::Cliproxyapi, None).unwrap();
     assert_eq!(
         cli.config.explicit_base_url(),
@@ -2136,13 +2017,13 @@ fn r105_r109_config_v1_is_refused_and_deployment_switch_preserves_only_compatibl
         "https://gateway.example/v1",
     );
     assert_eq!(
-        ChannelConfig::from_json(C::NewApi, 2, &malformed),
+        ChannelConfig::from_json(C::NewApi, &malformed),
         Err(ChannelConfigError::InvalidDeploymentRoot)
     );
 }
 
 #[test]
-fn r105_r109_generation_policy_refuses_disabled_defaults_and_all_disabled() {
+fn generation_policy_refuses_disabled_defaults_and_all_disabled() {
     use ChannelApiId as I;
     use ChannelType as C;
     for (channel, all_conversation) in [

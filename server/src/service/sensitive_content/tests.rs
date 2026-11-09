@@ -20,9 +20,13 @@ fn secrets(key: &str) -> Arc<SecretEncryptionService> {
 }
 async fn database(name: &str) -> TestDatabase {
     let db = TestDatabase::new_sqlite_default(name).await;
-    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
-        db.database_url(), Duration::from_secs(5), db.runtime().id_generator().as_ref(), AccountCurrency::Usd,
-    ).unwrap());
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish(
+            db.database_url(),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
     db
 }
 async fn user(db: &TestDatabase, username: &str) -> i64 {
@@ -32,7 +36,7 @@ async fn user(db: &TestDatabase, username: &str) -> i64 {
         cyder_database::user_auth::CreateAuthenticatedUserInput {
             username: username.into(), nickname: username.into(),
             currency: AccountCurrency::Usd, opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ".into(),
             credential_epoch: uuid::Uuid::new_v4().to_string(),
             now_ms: now.timestamp_millis(),
         },

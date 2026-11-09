@@ -61,16 +61,4 @@ impl SqliteFixtureConnection {
             .execute(&mut self.connection)?;
         Ok(())
     }
-
-    pub fn historical_prefix(&mut self, steps: usize) -> Result<(), String> {
-        super::phase2_preparation::historical_sqlite(&mut self.connection, steps)
-    }
-
-    pub fn migrate_current(
-        &mut self,
-        now: i64,
-        fault: super::phase2_preparation::FailurePoint,
-    ) -> Result<(), String> {
-        super::phase2_preparation::current_sqlite(&mut self.connection, now, fault)
-    }
 }

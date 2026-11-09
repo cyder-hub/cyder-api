@@ -140,52 +140,6 @@ const FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS: &[&str] = &[
 
 const FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS: &[&str] = &["source_id", "provider_key_id", "target_id"];
 const FORBIDDEN_GENERIC_ERROR_FIELDS: &[&str] = &["error", "message"];
-const RETIRED_TERMINAL_EVENTS: &[&str] = &[
-    "proxy.response_ready",
-    "proxy.request_succeeded_debug",
-    "proxy.stream_terminal_error",
-];
-const RETIRED_EXECUTION_FIELDS: &[&str] = &[
-    "attempt_id",
-    "attempt_count",
-    "attempt_index",
-    "attempt_reason",
-    "candidate_id",
-    "candidate_count",
-    "candidate_index",
-    "candidate_reason",
-    "route_id",
-    "model_route_id",
-    "retry_count",
-    "retry_index",
-    "retry_reason",
-    "fallback_id",
-    "fallback_count",
-    "fallback_reason",
-    "replay_id",
-    "replay_count",
-    "request_bundle_id",
-    "request_bundle_count",
-];
-const RETIRED_EXECUTION_EVENT_TERMS: &[&str] = &[
-    "request_attempt",
-    "routing_candidate",
-    "model_route",
-    "request_retry",
-    "request_fallback",
-    "request_replay",
-    "request_bundle",
-];
-
-const ADMIN_AUDIT_IDENTIFIERS: &[&str] = &[
-    "AdminAudit",
-    "AdminMutationEffect::Audit",
-    "emitted_audit_events",
-    "drain_audit_events",
-    "run_audit",
-    "record_bootstrap_audit",
-];
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -232,7 +186,6 @@ fn collect_log_lint_violations(root: &Path) -> Result<Vec<LintViolation>, String
         violations.extend(scan_builder_usage(root, &path, &contents));
         violations.extend(scan_log_invocations(&path, &contents));
         violations.extend(scan_global_log_semantics(&path, &contents));
-        violations.extend(scan_retired_admin_audit_identifiers(root, &path, &contents));
         violations.extend(scan_strict_proxy_contract(root, &path, &contents));
         violations.extend(scan_manager_mutation_contract(root, &path, &contents));
         violations.extend(scan_confirmed_transform_event_boundaries(
@@ -362,61 +315,8 @@ fn scan_global_log_semantics(path: &Path, contents: &str) -> Vec<LintViolation> 
                 });
             }
         }
-        if RETIRED_TERMINAL_EVENTS
-            .iter()
-            .any(|event| invocation.snippet.contains(event))
-        {
-            violations.push(LintViolation {
-                path: path.to_path_buf(),
-                line: invocation.line,
-                reason: "retired proxy terminal event logging is forbidden",
-                excerpt: compact_excerpt(&invocation.snippet),
-            });
-        }
-        for field in RETIRED_EXECUTION_FIELDS {
-            if invocation_has_field(&invocation.snippet, field) {
-                violations.push(LintViolation {
-                    path: path.to_path_buf(),
-                    line: invocation.line,
-                    reason: "retired execution identity or routing field logging is forbidden",
-                    excerpt: compact_excerpt(&invocation.snippet),
-                });
-            }
-        }
-        if RETIRED_EXECUTION_EVENT_TERMS
-            .iter()
-            .any(|term| invocation.snippet.contains(term))
-        {
-            violations.push(LintViolation {
-                path: path.to_path_buf(),
-                line: invocation.line,
-                reason: "retired execution event logging is forbidden",
-                excerpt: compact_excerpt(&invocation.snippet),
-            });
-        }
     }
     violations
-}
-
-fn scan_retired_admin_audit_identifiers(
-    root: &Path,
-    path: &Path,
-    contents: &str,
-) -> Vec<LintViolation> {
-    if path == root.join("server/src/bin/log_lint.rs") {
-        return Vec::new();
-    }
-    ADMIN_AUDIT_IDENTIFIERS
-        .iter()
-        .flat_map(|identifier| {
-            find_substring_violations(
-                path,
-                contents,
-                identifier,
-                "retired Admin Audit naming is forbidden",
-            )
-        })
-        .collect()
 }
 
 fn scan_strict_proxy_contract(root: &Path, path: &Path, contents: &str) -> Vec<LintViolation> {
@@ -452,7 +352,6 @@ fn scan_strict_proxy_contract(root: &Path, path: &Path, contents: &str) -> Vec<L
             .iter()
             .chain(FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS)
             .chain(FORBIDDEN_GENERIC_ERROR_FIELDS)
-            .chain(RETIRED_EXECUTION_FIELDS)
         {
             if registry.contains(&format!("\"{field}\"")) {
                 violations.push(LintViolation {
@@ -535,7 +434,6 @@ fn scan_manager_mutation_contract(root: &Path, path: &Path, contents: &str) -> V
         if FORBIDDEN_ARBITRARY_OR_DISPLAY_FIELDS.contains(&field.as_str())
             || FORBIDDEN_AMBIGUOUS_IDENTITY_FIELDS.contains(&field.as_str())
             || FORBIDDEN_GENERIC_ERROR_FIELDS.contains(&field.as_str())
-            || RETIRED_EXECUTION_FIELDS.contains(&field.as_str())
         {
             violations.push(LintViolation {
                 path: path.to_path_buf(),
@@ -1266,8 +1164,7 @@ mod tests {
         collect_log_lint_source_files, collect_log_lint_violations, compact_excerpt,
         extract_log_invocations, logs_auth_header_value, scan_builder_usage,
         scan_confirmed_transform_event_boundaries, scan_global_log_semantics, scan_log_invocations,
-        scan_manager_mutation_contract, scan_retired_admin_audit_identifiers,
-        scan_strict_proxy_contract, workspace_root,
+        scan_manager_mutation_contract, scan_strict_proxy_contract, workspace_root,
     };
 
     #[test]
@@ -1556,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    fn global_semantic_scan_rejects_each_new_field_and_event_category() {
+    fn global_semantic_scan_rejects_unbounded_display_ambiguous_identity_and_raw_errors() {
         let path = PathBuf::from("sample.rs");
         let contents = concat!(
             "crate::info_",
@@ -1564,29 +1461,17 @@ mod tests {
                crate::info_"#,
             r#"event!("sample.identity", source_id = 7);
                crate::warn_"#,
-            r#"event!("sample.failure", error = failure);
-               crate::info_"#,
-            r#"event!("proxy.response_ready", request_id = request_id);
-               crate::info_"#,
-            r#"event!("sample.execution", attempt_id = 3);
-               crate::info_"#,
-            r#"event!("proxy.request_retry", request_id = request_id);"#,
+            r#"event!("sample.failure", error = failure);"#,
         );
-
         let violations = scan_global_log_semantics(&path, contents);
         for reason in [
             "arbitrary input or mutable display field logging is forbidden",
             "ambiguous identity field logging is forbidden",
             "generic error or message field logging is forbidden",
-            "retired proxy terminal event logging is forbidden",
-            "retired execution identity or routing field logging is forbidden",
-            "retired execution event logging is forbidden",
         ] {
             assert!(
-                violations
-                    .iter()
-                    .any(|violation| violation.reason == reason),
-                "expected {reason}: {violations:#?}"
+                violations.iter().any(|v| v.reason == reason),
+                "{reason}: {violations:#?}"
             );
         }
     }
@@ -1607,31 +1492,6 @@ mod tests {
         "#;
 
         assert!(scan_global_log_semantics(&path, contents).is_empty());
-    }
-
-    #[test]
-    fn retired_admin_audit_scan_rejects_legacy_names_and_allows_mutation_event_names() {
-        let root = PathBuf::from("/repo");
-        let path = root.join("server/src/service/admin/sample.rs");
-        let violations = scan_retired_admin_audit_identifiers(
-            &root,
-            &path,
-            "fn run_audit() -> AdminAuditRecord { todo!() }",
-        );
-        assert_eq!(violations.len(), 2);
-        assert!(
-            violations
-                .iter()
-                .all(|violation| violation.reason == "retired Admin Audit naming is forbidden")
-        );
-        assert!(
-            scan_retired_admin_audit_identifiers(
-                &root,
-                &path,
-                "fn emit_mutation_event() -> AdminMutationEvent { todo!() }",
-            )
-            .is_empty()
-        );
     }
 
     #[test]

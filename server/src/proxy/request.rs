@@ -10,12 +10,12 @@ use axum::{
 use bytes::Bytes;
 use chrono::Utc;
 use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
-    FailedArtifactManifestInputV4, RequestRecordId,
+    ArtifactContentEncoding, ArtifactContentType, ArtifactFailureCode, ArtifactKind,
+    FailedArtifactManifestInput, RequestRecordId,
 };
 use serde_json::Value;
 
-use crate::service::artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore};
+use crate::service::artifact::{ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactStore};
 
 pub(super) struct ParsedProxyRequest {
     pub data: Value,
@@ -57,8 +57,8 @@ pub(super) async fn parse_raw_request(
     artifact_store: &dyn ArtifactStore,
 ) -> Result<RawRequestParseOutcome, ProxyError> {
     let content_type =
-        ArtifactContentTypeV4::classify(single_header_value(request.headers(), &CONTENT_TYPE));
-    let content_encoding = ArtifactContentEncodingV4::classify(single_header_value(
+        ArtifactContentType::classify(single_header_value(request.headers(), &CONTENT_TYPE));
+    let content_encoding = ArtifactContentEncoding::classify(single_header_value(
         request.headers(),
         &CONTENT_ENCODING,
     ));
@@ -67,14 +67,14 @@ pub(super) async fn parse_raw_request(
         Err(error) => {
             let error = classify_request_body_error(error.to_string());
             let failure_code = if error.code() == ProxyErrorCode::RequestBodyTooLargeError {
-                ArtifactFailureCodeV4::BodyLimitExceeded
+                ArtifactFailureCode::BodyLimitExceeded
             } else {
-                ArtifactFailureCodeV4::BodyReadFailed
+                ArtifactFailureCode::BodyReadFailed
             };
             let artifact_capture =
-                ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
+                ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInput {
                     request_id,
-                    artifact_kind: ArtifactKindV4::DownstreamRequest,
+                    artifact_kind: ArtifactKind::DownstreamRequest,
                     failure_code,
                     content_type,
                     content_encoding,
@@ -88,9 +88,9 @@ pub(super) async fn parse_raw_request(
             });
         }
     };
-    let capture_request = ArtifactCaptureRequestV4::try_new(
+    let capture_request = ArtifactCaptureRequest::try_new(
         request_id.as_str(),
-        ArtifactKindV4::DownstreamRequest,
+        ArtifactKind::DownstreamRequest,
         content_type,
         content_encoding,
         body_bytes.clone(),
@@ -122,8 +122,8 @@ pub(super) async fn parse_json_request(
     artifact_store: &dyn ArtifactStore,
 ) -> Result<JsonRequestParseOutcome, ProxyError> {
     let content_type =
-        ArtifactContentTypeV4::classify(single_header_value(request.headers(), &CONTENT_TYPE));
-    let content_encoding = ArtifactContentEncodingV4::classify(single_header_value(
+        ArtifactContentType::classify(single_header_value(request.headers(), &CONTENT_TYPE));
+    let content_encoding = ArtifactContentEncoding::classify(single_header_value(
         request.headers(),
         &CONTENT_ENCODING,
     ));
@@ -132,14 +132,14 @@ pub(super) async fn parse_json_request(
         Err(error) => {
             let error = classify_request_body_error(error.to_string());
             let failure_code = if error.code() == ProxyErrorCode::RequestBodyTooLargeError {
-                ArtifactFailureCodeV4::BodyLimitExceeded
+                ArtifactFailureCode::BodyLimitExceeded
             } else {
-                ArtifactFailureCodeV4::BodyReadFailed
+                ArtifactFailureCode::BodyReadFailed
             };
             let artifact_capture =
-                ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
+                ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInput {
                     request_id,
-                    artifact_kind: ArtifactKindV4::DownstreamRequest,
+                    artifact_kind: ArtifactKind::DownstreamRequest,
                     failure_code,
                     content_type,
                     content_encoding,
@@ -154,9 +154,9 @@ pub(super) async fn parse_json_request(
         }
     };
 
-    let capture_request = ArtifactCaptureRequestV4::try_new(
+    let capture_request = ArtifactCaptureRequest::try_new(
         request_id.as_str(),
-        ArtifactKindV4::DownstreamRequest,
+        ArtifactKind::DownstreamRequest,
         content_type,
         content_encoding,
         body_bytes.clone(),
@@ -231,8 +231,8 @@ mod tests {
     #[derive(Debug)]
     struct CaptureObservation {
         body: Bytes,
-        content_type: ArtifactContentTypeV4,
-        content_encoding: ArtifactContentEncodingV4,
+        content_type: ArtifactContentType,
+        content_encoding: ArtifactContentEncoding,
     }
 
     #[derive(Default)]
@@ -244,43 +244,38 @@ mod tests {
         fn try_reserve_plaintext(
             &self,
             _plaintext_bytes: usize,
-        ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCodeV4>
+        ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCode>
         {
-            Err(ArtifactFailureCodeV4::WriterUnavailable)
+            Err(ArtifactFailureCode::WriterUnavailable)
         }
 
-        fn capture(&self, request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle {
+        fn capture(&self, request: ArtifactCaptureRequest) -> ArtifactCaptureHandle {
             let parts = request.into_parts();
             self.observations.lock().unwrap().push(CaptureObservation {
                 body: parts.body.clone(),
                 content_type: parts.content_type,
                 content_encoding: parts.content_encoding,
             });
-            let manifest =
-                ArtifactInitialManifestV4::try_complete(CompleteArtifactManifestInputV4 {
-                    object_key: ArtifactObjectKeyV1::for_request(
-                        &parts.request_id,
-                        parts.artifact_kind,
-                    ),
-                    request_id: parts.request_id,
-                    artifact_kind: parts.artifact_kind,
-                    content_type: parts.content_type,
-                    content_encoding: parts.content_encoding,
-                    original_size_bytes: parts.original_size_bytes,
-                    stored_size_bytes: parts.original_size_bytes + 20,
-                    content_sha256: digest(&parts.body),
-                    object_sha256: "b".repeat(64),
-                    storage_backend:
-                        cyder_domain::request_evidence::ArtifactStorageBackendV4::Local,
-                    captured_at: parts.captured_at,
-                })
-                .unwrap();
+            let manifest = ArtifactInitialManifest::try_complete(CompleteArtifactManifestInput {
+                object_key: ArtifactObjectKey::for_request(&parts.request_id, parts.artifact_kind),
+                request_id: parts.request_id,
+                artifact_kind: parts.artifact_kind,
+                content_type: parts.content_type,
+                content_encoding: parts.content_encoding,
+                original_size_bytes: parts.original_size_bytes,
+                stored_size_bytes: parts.original_size_bytes + 20,
+                content_sha256: digest(&parts.body),
+                object_sha256: "b".repeat(64),
+                storage_backend: cyder_domain::request_evidence::ArtifactStorageBackend::Local,
+                captured_at: parts.captured_at,
+            })
+            .unwrap();
             ArtifactCaptureHandle::ready(manifest)
         }
 
         fn capture_with_plaintext_reservation(
             &self,
-            request: ArtifactCaptureRequestV4,
+            request: ArtifactCaptureRequest,
             _reservation: crate::service::artifact::ArtifactPlaintextReservation,
         ) -> ArtifactCaptureHandle {
             self.capture(request)
@@ -321,18 +316,15 @@ mod tests {
         );
         assert_eq!(parsed.body, body);
         assert!(!format!("{parsed:?}").contains("gpt-test"));
-        assert_eq!(
-            manifest.capture_outcome(),
-            ArtifactCaptureOutcomeV4::Complete
-        );
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Complete);
         let observations = store.observations.lock().unwrap();
         assert_eq!(observations.len(), 1);
         assert_eq!(observations[0].body, body);
         assert_eq!(observations[0].body.as_ptr(), parsed.body.as_ptr());
-        assert_eq!(observations[0].content_type, ArtifactContentTypeV4::Json);
+        assert_eq!(observations[0].content_type, ArtifactContentType::Json);
         assert_eq!(
             observations[0].content_encoding,
-            ArtifactContentEncodingV4::Identity
+            ArtifactContentEncoding::Identity
         );
     }
 
@@ -358,10 +350,7 @@ mod tests {
                 ProxyErrorCode::InvalidRequestError
             );
             let manifest = capture.resolve().await.unwrap();
-            assert_eq!(
-                manifest.capture_outcome(),
-                ArtifactCaptureOutcomeV4::Complete
-            );
+            assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Complete);
             assert_eq!(manifest.original_size_bytes(), Some(body.len() as i64));
             assert_eq!(store.observations.lock().unwrap()[0].body, body);
         }
@@ -386,16 +375,16 @@ mod tests {
             ProxyErrorCode::RequestBodyTooLargeError
         );
         let manifest = capture.resolve().await.unwrap();
-        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV4::Failed);
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Failed);
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV4::BodyLimitExceeded)
+            Some(ArtifactFailureCode::BodyLimitExceeded)
         );
         assert_eq!(manifest.original_size_bytes(), None);
         assert_eq!(manifest.content_sha256(), None);
         assert_eq!(manifest.object_key(), None);
-        assert_eq!(manifest.content_type(), ArtifactContentTypeV4::Text);
-        assert_eq!(manifest.content_encoding(), ArtifactContentEncodingV4::Gzip);
+        assert_eq!(manifest.content_type(), ArtifactContentType::Text);
+        assert_eq!(manifest.content_encoding(), ArtifactContentEncoding::Gzip);
         assert!(store.observations.lock().unwrap().is_empty());
     }
 
@@ -423,10 +412,10 @@ mod tests {
             ProxyErrorCode::InvalidRequestError
         );
         let manifest = capture.resolve().await.unwrap();
-        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcomeV4::Failed);
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Failed);
         assert_eq!(
             manifest.failure_code(),
-            Some(ArtifactFailureCodeV4::BodyReadFailed)
+            Some(ArtifactFailureCode::BodyReadFailed)
         );
         assert_eq!(manifest.original_size_bytes(), None);
         assert_eq!(manifest.content_sha256(), None);
@@ -454,7 +443,7 @@ mod tests {
         );
         assert_eq!(
             capture.resolve().await.unwrap().failure_code(),
-            Some(ArtifactFailureCodeV4::BodyLimitExceeded)
+            Some(ArtifactFailureCode::BodyLimitExceeded)
         );
     }
 }

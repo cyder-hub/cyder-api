@@ -1,37 +1,28 @@
+use crate::usage::observation::UsageIssueReason;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::usage::v2::UsageV2IssueReason;
-
 pub use crate::payload::MAX_DIAGNOSTIC_PAYLOAD_BYTES;
 
-pub const DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5: u16 = 5;
-pub const MAX_DIAGNOSTIC_EVENTS_V5: usize = 128;
-pub const MAX_DIAGNOSTIC_SUMMARY_BYTES_V1: usize = 512;
-pub const MAX_DIAGNOSTIC_TEXT_BYTES_V1: usize = 1024;
-pub(crate) const MAX_CORE_DIAGNOSTIC_EVENTS_V5: usize = 4;
-pub(crate) const MAX_PATCH_EVALUATION_EVENTS_V5: usize = 1;
-pub(crate) const MAX_PATCH_LAYER_EVENTS_V5: usize = 4;
-pub(crate) const MAX_PATCH_DETAIL_EVENTS_V5: usize = 44;
-pub(crate) const MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5: usize = 32;
-pub(crate) const MAX_TRANSFORM_EVENTS_PER_SEGMENT_V5: usize = 34;
-pub(crate) const MAX_TRANSFORM_SEGMENTS_V5: usize = 2;
-pub(crate) const MAX_TRANSFORM_EVENTS_V5: usize = 66;
-pub(crate) const MAX_USAGE_EVENTS_V5: usize = UsageV2IssueReason::ALL.len();
+pub const MAX_DIAGNOSTIC_EVENTS: usize = 128;
+pub const MAX_DIAGNOSTIC_SUMMARY_BYTES: usize = 512;
+pub const MAX_DIAGNOSTIC_TEXT_BYTES: usize = 1024;
+pub(crate) const MAX_CORE_DIAGNOSTIC_EVENTS: usize = 3;
+pub(crate) const MAX_PATCH_EVALUATION_EVENTS: usize = 1;
+pub(crate) const MAX_PATCH_LAYER_EVENTS: usize = 4;
+pub(crate) const MAX_PATCH_DETAIL_EVENTS: usize = 44;
+pub(crate) const MAX_USAGE_EVENTS: usize = UsageIssueReason::ALL.len();
 
-pub(super) const MAX_RECORDED_DECISION_EVENTS_V5: usize = MAX_DIAGNOSTIC_EVENTS_V5 - 1;
+pub(super) const MAX_RECORDED_DECISION_EVENTS: usize = MAX_DIAGNOSTIC_EVENTS - 1;
 const _: () = assert!(
-    MAX_CORE_DIAGNOSTIC_EVENTS_V5
-        + MAX_PATCH_EVALUATION_EVENTS_V5
-        + MAX_PATCH_LAYER_EVENTS_V5
-        + MAX_PATCH_DETAIL_EVENTS_V5
-        + MAX_TRANSFORM_EVENTS_V5
-        + MAX_USAGE_EVENTS_V5
+    MAX_CORE_DIAGNOSTIC_EVENTS
+        + MAX_PATCH_EVALUATION_EVENTS
+        + MAX_PATCH_LAYER_EVENTS
+        + MAX_PATCH_DETAIL_EVENTS
+        + MAX_USAGE_EVENTS
         + 1
-        <= MAX_DIAGNOSTIC_EVENTS_V5
+        <= MAX_DIAGNOSTIC_EVENTS
 );
-const _: [(); MAX_TRANSFORM_EVENTS_V5] =
-    [(); MAX_TRANSFORM_SEGMENTS_V5 * (MAX_TRANSFORM_ISSUE_EVENTS_PER_SEGMENT_V5 + 1)];
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid diagnostic field `{field}`: {reason}")]
@@ -46,7 +37,7 @@ pub(super) fn invalid(field: &'static str, reason: &'static str) -> DiagnosticVa
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "DiagnosticTextParts")]
-pub struct DiagnosticTextV1 {
+pub struct DiagnosticText {
     value: String,
     truncated: bool,
     original_bytes: usize,
@@ -60,7 +51,7 @@ struct DiagnosticTextParts {
     original_bytes: usize,
 }
 
-impl TryFrom<DiagnosticTextParts> for DiagnosticTextV1 {
+impl TryFrom<DiagnosticTextParts> for DiagnosticText {
     type Error = DiagnosticValidationError;
 
     fn try_from(parts: DiagnosticTextParts) -> Result<Self, Self::Error> {
@@ -68,9 +59,9 @@ impl TryFrom<DiagnosticTextParts> for DiagnosticTextV1 {
     }
 }
 
-impl DiagnosticTextV1 {
+impl DiagnosticText {
     pub fn new(value: &str) -> Self {
-        Self::with_limit(value, MAX_DIAGNOSTIC_TEXT_BYTES_V1)
+        Self::with_limit(value, MAX_DIAGNOSTIC_TEXT_BYTES)
     }
 
     fn with_limit(value: &str, limit: usize) -> Self {
@@ -111,12 +102,7 @@ impl DiagnosticTextV1 {
         truncated: bool,
         original_bytes: usize,
     ) -> Result<Self, DiagnosticValidationError> {
-        Self::try_from_parts_with_limit(
-            value,
-            truncated,
-            original_bytes,
-            MAX_DIAGNOSTIC_TEXT_BYTES_V1,
-        )
+        Self::try_from_parts_with_limit(value, truncated, original_bytes, MAX_DIAGNOSTIC_TEXT_BYTES)
     }
 
     fn try_from_parts_with_limit(
@@ -150,27 +136,27 @@ impl DiagnosticTextV1 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "DiagnosticTextParts")]
-pub struct DiagnosticSummaryV1(DiagnosticTextV1);
+pub struct DiagnosticSummary(DiagnosticText);
 
-impl TryFrom<DiagnosticTextParts> for DiagnosticSummaryV1 {
+impl TryFrom<DiagnosticTextParts> for DiagnosticSummary {
     type Error = DiagnosticValidationError;
 
     fn try_from(parts: DiagnosticTextParts) -> Result<Self, Self::Error> {
-        DiagnosticTextV1::try_from_parts_with_limit(
+        DiagnosticText::try_from_parts_with_limit(
             parts.value,
             parts.truncated,
             parts.original_bytes,
-            MAX_DIAGNOSTIC_SUMMARY_BYTES_V1,
+            MAX_DIAGNOSTIC_SUMMARY_BYTES,
         )
         .map(Self)
     }
 }
 
-impl DiagnosticSummaryV1 {
+impl DiagnosticSummary {
     pub(super) fn from_template(value: String) -> Self {
-        Self(DiagnosticTextV1::with_limit(
+        Self(DiagnosticText::with_limit(
             &value,
-            MAX_DIAGNOSTIC_SUMMARY_BYTES_V1,
+            MAX_DIAGNOSTIC_SUMMARY_BYTES,
         ))
     }
 
@@ -189,27 +175,23 @@ impl DiagnosticSummaryV1 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DiagnosticScopeV5 {
+pub enum DiagnosticScope {
     ChannelApi,
-    ApiKeyAcl,
-    ApiKeyGovernance,
+    UserGovernance,
     ProviderKey,
     RequestPatch,
-    Transform,
     Usage,
     Billing,
     Evidence,
 }
 
-impl DiagnosticScopeV5 {
+impl DiagnosticScope {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ChannelApi => "CHANNEL_API",
-            Self::ApiKeyAcl => "API_KEY_ACL",
-            Self::ApiKeyGovernance => "API_KEY_GOVERNANCE",
+            Self::UserGovernance => "USER_GOVERNANCE",
             Self::ProviderKey => "PROVIDER_KEY",
             Self::RequestPatch => "REQUEST_PATCH",
-            Self::Transform => "TRANSFORM",
             Self::Usage => "USAGE",
             Self::Billing => "BILLING",
             Self::Evidence => "EVIDENCE",
@@ -219,11 +201,9 @@ impl DiagnosticScopeV5 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DiagnosticEventKindV5 {
+pub enum DiagnosticEventKind {
     ChannelApiSelected,
     ChannelApiPlanningFailed,
-    AclAllowed,
-    AclDenied,
     GovernanceAdmitted,
     GovernanceRejected,
     GovernanceFailed,
@@ -234,20 +214,16 @@ pub enum DiagnosticEventKindV5 {
     PatchRuleApplied,
     PatchRuleOverridden,
     PatchConflict,
-    TransformSegmentSummarized,
-    TransformIssueGrouped,
     UsageObservationDegraded,
     BillingDecision,
     CollectionTruncated,
 }
 
-impl DiagnosticEventKindV5 {
+impl DiagnosticEventKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ChannelApiSelected => "CHANNEL_API_SELECTED",
             Self::ChannelApiPlanningFailed => "CHANNEL_API_PLANNING_FAILED",
-            Self::AclAllowed => "ACL_ALLOWED",
-            Self::AclDenied => "ACL_DENIED",
             Self::GovernanceAdmitted => "GOVERNANCE_ADMITTED",
             Self::GovernanceRejected => "GOVERNANCE_REJECTED",
             Self::GovernanceFailed => "GOVERNANCE_FAILED",
@@ -258,8 +234,6 @@ impl DiagnosticEventKindV5 {
             Self::PatchRuleApplied => "PATCH_RULE_APPLIED",
             Self::PatchRuleOverridden => "PATCH_RULE_OVERRIDDEN",
             Self::PatchConflict => "PATCH_CONFLICT",
-            Self::TransformSegmentSummarized => "TRANSFORM_SEGMENT_SUMMARIZED",
-            Self::TransformIssueGrouped => "TRANSFORM_ISSUE_GROUPED",
             Self::UsageObservationDegraded => "USAGE_OBSERVATION_DEGRADED",
             Self::BillingDecision => "BILLING_DECISION",
             Self::CollectionTruncated => "COLLECTION_TRUNCATED",

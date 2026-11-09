@@ -31,15 +31,12 @@ function aggregate(overrides = {}) {
     },
     rules: [{
       version_id: 440,
-      ordinal: 0,
+      ordinal: 1,
       placement: "BODY",
       target: "/reasoning/effort",
       operation: "SET",
       value_json: '"high"',
       description: "keep across channel switches",
-      deleted_at: null,
-      created_at: 1,
-      updated_at: 2,
     }],
   };
 }
@@ -90,7 +87,7 @@ test("disabled zero-rule Model Variant remains an explicit tombstone", () => {
   assert.deepEqual(state.rules, []);
 });
 
-test("UI groups without translating contracts and binds every apply to a fresh fingerprint", async () => {
+test("UI retains exact contracts and saves native configurations without a preview handshake", async () => {
   const [manager, editor, service, types, publicNames, providerPage, modelPage, sheet] = await Promise.all([
     read("src/components/request-patch/RequestPatchVariantManager.vue"),
     read("src/components/request-patch/RequestPatchVariantEditor.vue"),
@@ -107,17 +104,19 @@ test("UI groups without translating contracts and binds every apply to a fresh f
   assert.match(manager, /layer\.enabled/);
   assert.match(manager, /contractDormantDescription/);
   assert.match(manager, /reservedNotExposed/);
-  assert.match(manager, /preview: \(\) => previewMutation\(intent\)/);
-  assert.match(manager, /accepted\.state_fingerprint/);
-  assert.match(manager, /@repreview="publicNameMutation\.repreview"/);
+  assert.match(manager, /supportedPatchContracts/);
+  assert.match(manager, /replaceModelRequestPatchVariant/);
+  assert.match(manager, /deleteProviderRequestPatchVariant/);
+  assert.doesNotMatch(manager + editor + service, /state_fingerprint|previewMutation|PublicNameImpactDialog|\/apply|\/preview/);
   assert.doesNotMatch(manager, /translate|copy.*contract|source_id|UpstreamSource/i);
   assert.match(editor, /requestContract/);
   assert.match(editor, /provider_id: props\.providerId/);
   assert.match(service, /request-patches/);
   assert.doesNotMatch(service, /sources|request_patch/);
-  assert.match(types, /contract_version: 2/);
+  assert.doesNotMatch(types, /contract_version|state_fingerprint|MutationPreview|historical_snapshot/);
   assert.doesNotMatch(types, /expected_revision|source_id|SourceBase|SourceSuffix/);
-  assert.match(publicNames, /PUBLIC_NAME_CONTRACT_VERSION = 2/);
+  assert.match(publicNames, /LogicalPublicNameRegistry/);
+  assert.doesNotMatch(publicNames, /PUBLIC_NAME_CONTRACT_VERSION|LogicalPublicNameImpact/);
   assert.match(publicNames, /provider_id: number/);
   assert.match(publicNames, /request_contract: ApiRequestContractId/);
   assert.doesNotMatch(publicNames, /\bsource_id|declared_source|affected_source|MODEL_SOURCE/);

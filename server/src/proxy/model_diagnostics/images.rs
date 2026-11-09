@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiIdentity, ChannelType},
     enums::{RequestOperation, UpstreamProtocol},
-    model_diagnostics::{DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseId},
+    model_diagnostics::DiagnosticCaseId,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -21,7 +21,6 @@ pub(crate) enum ImageSizing {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ImageDiagnosticTemplate {
-    pub(crate) template_version: u32,
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) operation: RequestOperation,
     pub(crate) sizing: ImageSizing,
@@ -97,7 +96,6 @@ pub(crate) fn build_image_template(
         )
     };
     Ok(ImageDiagnosticTemplate {
-        template_version: DIAGNOSTIC_TEMPLATE_VERSION,
         case_id,
         operation,
         sizing,
@@ -308,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_image_templates_omit_unproven_size_and_tool_model() {
+    fn image_templates_omit_unproven_size_and_tool_model() {
         for channel_type in [ChannelType::Xai, ChannelType::NewApi] {
             let generation = build_image_template(
                 ChannelApiIdentity {
@@ -319,7 +317,6 @@ mod tests {
                 "image-model",
             )
             .unwrap();
-            assert_eq!(generation.template_version, 3);
             assert_eq!(generation.sizing, ImageSizing::InterfaceDefault);
             let body: Value = serde_json::from_slice(&generation.body).unwrap();
             assert_eq!(body["model"], "image-model");
@@ -491,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_chat_image_assertion_uses_native_carrier() {
+    fn newapi_chat_image_assertion_uses_native_carrier() {
         let api = ChannelApiIdentity {
             channel_type: ChannelType::NewApi,
             api_id: ChannelApiId::ChatCompletions,

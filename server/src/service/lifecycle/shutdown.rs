@@ -99,6 +99,7 @@ pub(super) async fn run(
 
     // Producers stop at DRAINING. Their owner-held handles are joined later in
     // dependency order, after request terminal work has had its grace window.
+    app_state.fx_rate().stop_writes();
     registry.request_stop();
     app_state.artifact_reconciler().request_stop();
 
@@ -141,6 +142,15 @@ pub(super) async fn run(
     // browser waiter disappeared. Drain them before persistence and DB closure.
     if !app_state
         .sensitive_content()
+        .close_and_drain_until(cleanup_deadline)
+        .await
+    {
+        cleanup.completed = false;
+        cleanup.timed_out = true;
+        cleanup.unfinished = cleanup.unfinished.saturating_add(1);
+    }
+    if !app_state
+        .fx_rate()
         .close_and_drain_until(cleanup_deadline)
         .await
     {

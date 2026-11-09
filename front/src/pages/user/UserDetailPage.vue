@@ -24,7 +24,7 @@ import { isManagerReauthCancelled } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
 import { confirm, toastController } from "@/services/uiFeedback";
 import type { CreditAdjustmentOperation } from "@/services/types/creditAccounts";
-import { ADMIN_STATISTICS_DEFINITION, type AdminCurrent } from "@/services/types/adminStatistics";
+import type { AdminCurrent } from "@/services/types/adminStatistics";
 import type { User, UserKeyDetail, UserKeyIssued, UserKeyPage, UserPlan, UserWalletAdjustment } from "@/services/types/users";
 import { formatRequestCount, formatPicoAmountString, formatAggregatePicoAmount, isNegativePicoAmountString } from "@/utils/exactAmounts";
 import { adminQuantity } from "@/utils/adminStatisticsPresentation";
@@ -107,7 +107,7 @@ async function loadUsage(id: number) {
   usageLoading.value = true;
   try {
     const page = await getStatisticsCurrent(
-      { time:{kind:"PRESET",preset:"LAST_THIRTY_DAYS"},view:"REQUEST",filters:{user_id:String(id)},expected_definition:ADMIN_STATISTICS_DEFINITION },
+      { time:{kind:"PRESET",preset:"LAST_THIRTY_DAYS"},view:"REQUEST",filters:{user_id:String(id)} },
       controller.signal,
     );
     if (usageController === controller && !controller.signal.aborted && isCurrent(id)) usage.value = page;
@@ -424,9 +424,9 @@ onMounted(load);
       </section>
       <UserGroupMembershipSection :user-id="user.id" />
       <UserSecuritySection :key="user.id" :user="user" :refresh="reloadUser" />
-      <section class="space-y-3 border-b border-gray-100 pb-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.loginCredential") }}</h2><p class="mt-1 text-sm" :class="user.has_password ? 'text-gray-600' : 'text-amber-700'">{{ t(user.has_password ? 'userPage.passwordReady' : 'userPage.passwordMissing') }}</p><p class="text-xs text-gray-500">{{ t("userPage.credentialRevision", { revision: user.credential_revision }) }}</p></div><Button v-if="user.role !== 'admin'" variant="outline" :disabled="busy || resetError" @click="resetPassword">{{ t(user.has_password ? 'userPage.resetPassword' : 'userPage.initializePassword') }}</Button></div><div v-if="resetOutcomeUnknown" role="alert" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{{ t(resetError ? 'userPage.resetStatusUnavailable' : 'userPage.resetUnknown') }}</p><Button variant="outline" size="sm" :disabled="busy" @click="refreshPasswordStatus">{{ t("userPage.checkAgain") }}</Button></div></section>
+      <section class="space-y-3 border-b border-gray-100 pb-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.loginCredential") }}</h2><p class="text-xs text-gray-500">{{ t("userPage.credentialRevision", { revision: user.credential_revision }) }}</p></div><Button v-if="user.role !== 'admin'" variant="outline" :disabled="busy || resetError" @click="resetPassword">{{ t('userPage.resetPassword') }}</Button></div><div v-if="resetOutcomeUnknown" role="alert" class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>{{ t(resetError ? 'userPage.resetStatusUnavailable' : 'userPage.resetUnknown') }}</p><Button variant="outline" size="sm" :disabled="busy" @click="refreshPasswordStatus">{{ t("userPage.checkAgain") }}</Button></div></section>
       <section class="space-y-4 border-b border-gray-100 pb-5"><div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><h2 class="text-base font-semibold">{{ t("userPage.wallet") }}</h2><p class="mt-1 text-2xl font-semibold tabular-nums">{{ formatAggregatePicoAmount(user.wallet.available_amount_picos, user.wallet.currency_code) }}</p><p class="mt-1 text-xs text-gray-500">{{ t("userPage.consumed") }}: {{ formatAggregatePicoAmount(user.wallet.consumed_amount_picos, user.wallet.currency_code) }}</p></div><Button variant="outline" :disabled="childSavedPending" @click="openWallet">{{ t("userPage.adjustWallet") }}</Button></div>
-        <p v-if="isNegativePicoAmountString(user.wallet.available_amount_picos)" class="text-sm text-red-700">{{ t("userPage.negativeBalance") }}</p><p v-if="user.wallet.unknown_exposure_count" class="text-xs text-amber-700">{{ t("userPage.unknownExposure", { count: user.wallet.unknown_exposure_count }) }}</p>
+        <p v-if="isNegativePicoAmountString(user.wallet.available_amount_picos)" class="text-sm text-red-700">{{ t("userPage.negativeBalance") }}</p>
       </section>
       <dl v-if="lastAdjustment" class="grid grid-cols-1 gap-3 border-b border-gray-100 pb-4 text-sm sm:grid-cols-2" data-wallet-adjustment-receipt>
         <div><dt class="text-xs text-gray-500">{{ t('userPage.adjustmentDelta') }}</dt><dd class="mt-1 tabular-nums">{{ formatPicoAmountString(lastAdjustment.applied_delta_picos, user.wallet.currency_code) }}</dd></div>

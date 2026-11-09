@@ -32,7 +32,6 @@ impl BatchRecording {
                                 }),
                                 outcome: BatchItemOutcome::Unknown {
                                     reason: UnknownReason::CompletionLost,
-                                    known_changes: None,
                                 },
                             })
                         })(),
@@ -118,13 +117,9 @@ impl BatchRecording {
             } => {
                 item.outcome = match failure {
                     ResultFailure::Failed(reason) => BatchItemOutcome::Failed { reason },
-                    ResultFailure::Unknown(reason) => BatchItemOutcome::Unknown {
-                        reason,
-                        known_changes: None,
-                    },
+                    ResultFailure::Unknown(reason) => BatchItemOutcome::Unknown { reason },
                     ResultFailure::PostCommit(_) => BatchItemOutcome::Unknown {
                         reason: UnknownReason::ResultUnavailable,
-                        known_changes: None,
                     },
                 };
             }

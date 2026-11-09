@@ -1,5 +1,5 @@
 name: Transform Quality Gate
-description: Run the quick transform benchmark and quality gate in one compilation.
+description: Run transform correctness and resource checks; measurements are observational.
 
 runs:
   using: composite
@@ -22,16 +22,16 @@ runs:
           ~/.cargo/registry
           ~/.cargo/git
           target/release
-        key: ${{ runner.os }}-cargo-transform-bench-v3-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
+        key: ${{ runner.os }}-cargo-transform-quality-${{ steps.rust-cache.outputs.version }}-${{ hashFiles('**/Cargo.lock') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-transform-bench-v3-${{ steps.rust-cache.outputs.version }}-
+          ${{ runner.os }}-cargo-transform-quality-${{ steps.rust-cache.outputs.version }}-
 
     - name: Set up sccache
       uses: mozilla-actions/sccache-action@v0.0.10
       with:
         version: v0.16.0
 
-    - name: Run transform tests, benchmark, and quality gate
+    - name: Run transform tests and quality gate
       shell: bash
       env:
         CARGO_INCREMENTAL: "0"
@@ -40,22 +40,9 @@ runs:
       run: |
         set -euo pipefail
 
-        transform_data_dir="${RUNNER_TEMP:-/tmp}/transform-quality-data"
-        transform_config_dir="$transform_data_dir/config"
-        transform_jwt_secret="$(openssl rand -base64 48)"
-        transform_encryption_key="$(openssl rand -hex 32)"
-
-        umask 077
-        mkdir -p "$transform_config_dir"
-        printf 'jwt_secret: "%s"\nsecret_encryption:\n  encryption_key: "%s"\n' \
-          "$transform_jwt_secret" "$transform_encryption_key" > "$transform_config_dir/config.yaml"
-        chmod 0600 "$transform_config_dir/config.yaml"
-
         cargo test --locked -p cyder-transform
-        CYDER_DATA_DIR="$transform_data_dir" \
-          cargo run --locked -p cyder-transform --bin transform_quality_gate -- \
+        cargo run --locked -p cyder-transform --bin transform_quality_gate -- \
             --quick \
-            --thresholds "$GITHUB_WORKSPACE/crates/transform/src/transform/quality/default-thresholds.json" \
             --report-out /tmp/transform-quality-report.json
 
     - name: Upload transform quality report

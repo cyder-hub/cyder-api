@@ -1,7 +1,7 @@
 use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
-    FailedArtifactManifestInputV4, RequestRecordId, TransformAction, TransformOutcomeKind,
-    TransformPhase, TransformReasonCode, TransformSegmentV3, TransformSemanticUnit,
+    ArtifactContentEncoding, ArtifactContentType, ArtifactFailureCode, ArtifactKind,
+    FailedArtifactManifestInput, RequestRecordId, TransformAction, TransformOutcomeKind,
+    TransformPhase, TransformReasonCode, TransformSegment, TransformSemanticUnit,
 };
 use std::sync::Arc;
 
@@ -31,8 +31,8 @@ use {
             DownstreamArtifactApplicability, MaterializedHttpResponse, materialize_ready_response,
         },
         runtime::{
-            api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{apply_final_error_fact, finalize_non_streaming_evidence_context},
+            user_lease::UserRequestLeaseFinalizer,
         },
         util::json_top_level_field_count_from_bytes,
         utility::{
@@ -43,7 +43,7 @@ use {
     },
     crate::service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
+            ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactPlaintextReservation,
             ArtifactStore,
         },
         request_evidence::RequestEvidenceHandle,
@@ -54,18 +54,17 @@ use {
     cyder_transform::wire_usage::{WireEvidenceSource, WireMeter},
     cyder_transform::{
         ResponseApplicationOutcome, TransformContext, TransformDiagnosticCollector,
-        TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformRunFactV23,
-        TransformSafeSummary, TransformSideV23, materialized_response_output_image_count,
+        TransformDiagnosticFact, TransformFailure, TransformOutcomeSummary, TransformRunFact,
+        TransformSafeSummary, TransformSide, materialized_response_output_image_count,
         merge_transform_summaries, observe_channel_images_usage_bytes,
         observe_channel_non_stream_generation_usage_bytes, observe_channel_utility_usage_bytes,
         observe_openai_embedding_usage_bytes, observe_openai_rerank_usage_bytes,
-        protocols_share_wire_format,
     },
 };
 
-fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> ArtifactContentTypeV4 {
+fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> ArtifactContentType {
     let normalized = normalize_content_type(headers);
-    ArtifactContentTypeV4::classify(
+    ArtifactContentType::classify(
         normalized
             .as_ref()
             .map(|content_type| content_type.value.as_str()),
@@ -74,17 +73,17 @@ fn upstream_response_content_type(headers: &reqwest::header::HeaderMap) -> Artif
 
 fn ready_failed_upstream_response_capture(
     request_id: &str,
-    content_type: ArtifactContentTypeV4,
-    failure_code: ArtifactFailureCodeV4,
+    content_type: ArtifactContentType,
+    failure_code: ArtifactFailureCode,
     original_size_bytes: Option<i64>,
 ) -> ArtifactCaptureHandle {
-    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
+    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInput {
         request_id: RequestRecordId::parse(request_id)
             .expect("authenticated proxy request id must remain valid"),
-        artifact_kind: ArtifactKindV4::UpstreamResponse,
+        artifact_kind: ArtifactKind::UpstreamResponse,
         failure_code,
         content_type,
-        content_encoding: ArtifactContentEncodingV4::Identity,
+        content_encoding: ArtifactContentEncoding::Identity,
         original_size_bytes,
         captured_at: Utc::now().timestamp_millis().max(0),
     })
@@ -94,28 +93,28 @@ fn ready_failed_upstream_response_capture(
 async fn complete_upstream_response_capture(
     artifact_store: &dyn ArtifactStore,
     request_id: &str,
-    content_type: ArtifactContentTypeV4,
+    content_type: ArtifactContentType,
     bytes: bytes::Bytes,
     plaintext_reservation: Option<ArtifactPlaintextReservation>,
 ) -> ArtifactCaptureHandle {
     let original_size_bytes = i64::try_from(bytes.len()).ok();
-    let request = ArtifactCaptureRequestV4::try_new(
+    let request = ArtifactCaptureRequest::try_new(
         request_id,
-        ArtifactKindV4::UpstreamResponse,
+        ArtifactKind::UpstreamResponse,
         content_type,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactContentEncoding::Identity,
         bytes,
         Utc::now().timestamp_millis().max(0),
     );
     let Ok(request) = request else {
         crate::error_event!(
             "artifact.upstream_response_capture_contract_invalid",
-            failure_code = ArtifactFailureCodeV4::WriterUnavailable.as_str(),
+            failure_code = ArtifactFailureCode::WriterUnavailable.as_str(),
         );
         return ready_failed_upstream_response_capture(
             request_id,
             content_type,
-            ArtifactFailureCodeV4::WriterUnavailable,
+            ArtifactFailureCode::WriterUnavailable,
             original_size_bytes,
         );
     };
@@ -133,10 +132,10 @@ fn record_upstream_response_capture(
     evidence: &RequestEvidenceHandle,
     capture: ArtifactCaptureHandle,
 ) {
-    if !evidence.record_artifact_capture(ArtifactKindV4::UpstreamResponse, capture) {
+    if !evidence.record_artifact_capture(ArtifactKind::UpstreamResponse, capture) {
         crate::warn_event!(
             "artifact.upstream_response_capture_not_recorded",
-            artifact_kind = ArtifactKindV4::UpstreamResponse.as_str(),
+            artifact_kind = ArtifactKind::UpstreamResponse.as_str(),
             reason = "duplicate_or_terminal",
         );
     }
@@ -238,16 +237,16 @@ fn observe_materialized_output_image_count(
     }
 }
 
-fn observe_native_v2_usage(
+fn observe_native_usage(
     evidence: &RequestEvidenceHandle,
     response_mode: ProxyResponseMode,
     channel_api: &cyder_domain::channel::ChannelApiIdentity,
     body: &[u8],
 ) {
-    use cyder_domain::usage::v2::{
+    use cyder_domain::usage::observation::{
         IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
         UsageAccountingRole, UsageComponentObservation, UsageObservationSemantics,
-        UsageProducerProfileV2, UsageQuantitySource,
+        UsageProducerProfile, UsageQuantitySource,
     };
 
     let observed = match response_mode {
@@ -305,7 +304,7 @@ fn observe_native_v2_usage(
                     .and_then(|response| {
                         cyder_transform::images::observe_native_images_usage(
                             identity,
-                            UsageProducerProfileV2::OpenAiImages,
+                            UsageProducerProfile::OpenAiImages,
                             &response,
                             evidence.component_image_spec(1).as_ref(),
                         )
@@ -323,7 +322,7 @@ fn observe_native_v2_usage(
                 .and_then(|response| {
                     cyder_transform::images::observe_native_images_usage(
                         identity,
-                        UsageProducerProfileV2::OpenAiImages,
+                        UsageProducerProfile::OpenAiImages,
                         &response,
                         evidence.component_image_spec(1).as_ref(),
                     )
@@ -339,11 +338,9 @@ fn observe_native_v2_usage(
                 None,
             )
             .ok()?;
-            let mut observation = UsageComponentObservation::new(
-                identity,
-                UsageProducerProfileV2::GeminiImagesBridge,
-            )
-            .ok()?;
+            let mut observation =
+                UsageComponentObservation::new(identity, UsageProducerProfile::GeminiImagesBridge)
+                    .ok()?;
             observation
                 .observe_quantity(
                     IMAGE_OUTPUT_FINAL,
@@ -383,7 +380,7 @@ fn observe_native_v2_usage(
             let count = u64::try_from(count).ok()?;
             let mut observation = UsageComponentObservation::new(
                 identity,
-                UsageProducerProfileV2::OpenAiConversationImages,
+                UsageProducerProfile::OpenAiConversationImages,
             )
             .ok()?;
             observation
@@ -519,9 +516,9 @@ fn observe_explicit_wire_outcome(
     }
 }
 
-fn completed_response_transform(fact: TransformRunFactV23) -> TransformOutcomeSummary {
+fn completed_response_transform(fact: TransformRunFact) -> TransformOutcomeSummary {
     let mut summary = TransformOutcomeSummary::default();
-    summary.record_run_fact_v23(TransformSideV23::Response, fact);
+    summary.record_run_fact(TransformSide::Response, fact);
     summary
 }
 
@@ -531,24 +528,16 @@ fn record_non_stream_response_transform_diagnostics(
     failure: Option<&TransformFailure>,
 ) -> bool {
     match context.evidence.record_transform_diagnostics(
-        TransformSegmentV3::NonStreamResponse,
-        protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
+        TransformSegment::NonStreamResponse,
         summary,
         failure,
     ) {
-        Ok(true) => true,
-        Ok(false) => {
+        true => true,
+        false => {
             crate::warn_event!(
                 "persistence.non_stream_response_transform_diagnostic_not_recorded",
                 segment = "NON_STREAM_RESPONSE",
                 reason = "duplicate_or_terminal",
-            );
-            false
-        }
-        Err(_error) => {
-            crate::error_event!(
-                "persistence.non_stream_response_transform_diagnostic_invalid",
-                segment = "NON_STREAM_RESPONSE",
             );
             false
         }
@@ -565,7 +554,7 @@ pub(super) async fn handle_non_streaming_response(
     channel_api: cyder_domain::channel::ChannelApiIdentity,
     response: reqwest::Response,
     url: &str,
-    mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
+    mut user_request_lease: UserRequestLeaseFinalizer,
     response_mode: ProxyResponseMode,
     upstream_error_body_limit_bytes: usize,
     non_stream_response_limits: &NonStreamResponseConfig,
@@ -642,7 +631,7 @@ pub(super) async fn handle_non_streaming_response(
             } else {
                 RequestEvidenceStatus::Error
             };
-            api_key_request_lease.release().await;
+            user_request_lease.release().await;
 
             return Err(ProxyRequestFailure {
                 error: proxy_error,
@@ -794,7 +783,7 @@ pub(super) async fn handle_non_streaming_response(
             ) {
                 observe_materialized_output_image_count(&context.evidence, output_image_count);
             }
-            observe_native_v2_usage(
+            observe_native_usage(
                 &context.evidence,
                 response_mode,
                 &channel_api,
@@ -813,7 +802,7 @@ pub(super) async fn handle_non_streaming_response(
             .lock()
             .await
             .evidence
-            .record_transform_run_fact(TransformSideV23::Response, TransformRunFactV23::Entered);
+            .record_transform_run_fact(TransformSide::Response, TransformRunFact::Entered);
         let transformed = match response_mode {
             ProxyResponseMode::Conversation {
                 downstream_protocol,
@@ -954,7 +943,7 @@ pub(super) async fn handle_non_streaming_response(
                     Ok((
                         decompressed_body.clone(),
                         ResponseApplicationOutcome::Success,
-                        completed_response_transform(TransformRunFactV23::PassthroughCompleted),
+                        completed_response_transform(TransformRunFact::PassthroughCompleted),
                     ))
                 }
             }
@@ -1043,9 +1032,9 @@ pub(super) async fn handle_non_streaming_response(
                                 || openrouter
                                 || (newapi && is_stream)
                             {
-                                TransformRunFactV23::ConversionCompleted
+                                TransformRunFact::ConversionCompleted
                             } else {
-                                TransformRunFactV23::PassthroughCompleted
+                                TransformRunFact::PassthroughCompleted
                             },
                         ),
                     )),
@@ -1083,8 +1072,8 @@ pub(super) async fn handle_non_streaming_response(
                     &failure.summary,
                     Some(&failure),
                 );
-                log_transform_failure(TransformSegmentV3::NonStreamResponse, &context, &failure);
-                api_key_request_lease.release().await;
+                log_transform_failure(TransformSegment::NonStreamResponse, &context, &failure);
+                user_request_lease.release().await;
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
                     evidence_context: context.clone(),
@@ -1140,7 +1129,7 @@ pub(super) async fn handle_non_streaming_response(
                         &transform_summary,
                         None,
                     );
-                    api_key_request_lease.release().await;
+                    user_request_lease.release().await;
                     return Err(ProxyRequestFailure {
                         error: proxy_error,
                         evidence_context: context.clone(),
@@ -1211,7 +1200,7 @@ pub(super) async fn handle_non_streaming_response(
         }
         if is_generation_response || utility_observation_degraded {
             log_transform_summary(
-                TransformSegmentV3::NonStreamResponse,
+                TransformSegment::NonStreamResponse,
                 &context,
                 &transform_summary,
             );
@@ -1235,7 +1224,7 @@ pub(super) async fn handle_non_streaming_response(
                 context.overall_status = RequestEvidenceStatus::Error;
                 apply_final_error_fact(&mut context, &proxy_error);
                 cancellation.try_terminate_error(&proxy_error);
-                api_key_request_lease.release().await;
+                user_request_lease.release().await;
                 return Err(ProxyRequestFailure {
                     error: proxy_error,
                     evidence_context: context.clone(),
@@ -1247,7 +1236,7 @@ pub(super) async fn handle_non_streaming_response(
             .timing()
             .mark_first_response_body(Utc::now().timestamp_millis(), tokio::time::Instant::now());
         response_visibility.advance_to(ResponseVisibility::HeadersCommitted);
-        api_key_request_lease.release().await;
+        user_request_lease.release().await;
         Ok(ProxyRequestOutcome {
             response,
             evidence_context: context.clone(),
@@ -1346,7 +1335,7 @@ pub(super) async fn handle_non_streaming_response(
             ResponseVisibility::NotVisible,
         );
         cancellation.try_terminate_error(&proxy_error);
-        api_key_request_lease.release().await;
+        user_request_lease.release().await;
         Err(ProxyRequestFailure {
             error: proxy_error,
             evidence_context: context.clone(),

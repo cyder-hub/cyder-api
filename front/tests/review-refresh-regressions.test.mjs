@@ -158,8 +158,8 @@ test("closing record details preserves filters and the exact later-page cursor s
 
 test("personal record protection is hidden without matches and retained for matched or replaced facts", async () => {
   const { view } = await records();
-  const summary = { schema_version: 1, status: "EVALUATED", policy_revision: 1, candidates: 0, replacements: 0, mappings: 0, restorations: 0, failure_reason: null, rules: [] };
-  for (const value of [null, summary, { ...summary, status: "DISABLED" }, { ...summary, schema_version: 2 }]) {
+  const summary = { status: "EVALUATED", policy_revision: 1, candidates: 0, replacements: 0, mappings: 0, restorations: 0, failure_reason: null, rules: [] };
+  for (const value of [null, summary, { ...summary, status: "DISABLED" }, { ...summary, candidates: -1 }]) {
     view.detail.value = { sensitive_content: value };
     assert.equal(view.hasSensitiveMatches.value, false);
   }
@@ -429,7 +429,7 @@ test('rejected policy saves retain the draft and display failures after further 
 
 test('sensitive policy keeps all three edits in one draft and sends one complete save; discard restores the saved policy', async () => {
   const limits={exact_rules:20,exact_text_bytes:1024,target_bytes:1024,affix_bytes:64,digest_lengths:[8,16,24,32,64],exact_default_prefix:'[test-',default_suffix:']'};
-  const initial={revision:1,limits,catalog:[{rule_id:'private_key',default_prefix:'[key-'}],providers:Array.from({length:9},(_,i)=>({id:i+1,name:`Channel ${i+1}`})),warnings:[],policy:{format_version:1,presets:[{rule_id:'private_key',enabled:false,action:'REPLACE',hash:policyState.defaultHash()}],exact_rules:[{id:'saved-id',original:'saved-value',enabled:true,action:'REPLACE',replacement:{mode:'CUSTOM',text:'saved-marker'},final_target:'saved-marker'}],excluded_provider_ids:[99]}};
+  const initial={revision:1,limits,catalog:[{rule_id:'private_key',default_prefix:'[key-'}],providers:Array.from({length:9},(_,i)=>({id:i+1,name:`Channel ${i+1}`})),warnings:[],policy:{presets:[{rule_id:'private_key',enabled:false,action:'REPLACE',hash:policyState.defaultHash()}],exact_rules:[{id:'saved-id',original:'saved-value',enabled:true,action:'REPLACE',replacement:{mode:'CUSTOM',text:'saved-marker'},final_target:'saved-marker'}],excluded_provider_ids:[99]}};
   const saved=[],previews=[];let reads=0,finish;
   const component=await setup('pages/account-sensitive-content/SelfSensitiveContentPage.vue',{
     './policyState':policyState,'vue-router':{onBeforeRouteLeave:()=>{}},'@vueuse/core':{useMediaQuery:()=>vue.ref(true)},

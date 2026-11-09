@@ -1,6 +1,6 @@
 use cyder_domain::request_evidence::{
-    DiagnosticDetailV5, GovernanceDimensionV1, GovernanceFailedDetailV1, GovernanceFailureKindV1,
-    GovernanceRejectedDetailV1,
+    DiagnosticDetail, GovernanceDimension, GovernanceFailedDetail, GovernanceFailureKind,
+    GovernanceRejectedDetail,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -15,13 +15,12 @@ use {
     crate::logging::RequestObservationContext,
     crate::service::{
         app_state::{AppState, AppStoreError},
-        cache::types::{CacheApiKey, CacheModel, CacheProvider},
+        cache::types::CacheApiKey,
         request_evidence::RequestEvidenceHandle,
         runtime::user_governance::UserRequestLeaseGuard,
     },
     cyder_domain::api_key::{
-        ApiKeyAuthenticationState, ApiKeyGovernanceAdmissionError, ApiKeyRequestLease,
-        classify_api_key_authentication, hash_api_key,
+        ApiKeyAuthenticationState, classify_api_key_authentication, hash_api_key,
     },
     cyder_domain::enums::DownstreamProtocol,
 };
@@ -51,7 +50,7 @@ impl ApiKeyPosition {
 pub(crate) struct ApiKeyCheckResult {
     pub api_key: Arc<CacheApiKey>,
     pub position: ApiKeyPosition,
-    pub user_identity: Option<UserIdentity>,
+    pub user_identity: UserIdentity,
 }
 
 fn log_auth_request_accepted(
@@ -219,7 +218,7 @@ pub(super) async fn admit_api_key_request_with_evidence(
     let ownership = authenticated_user_ownership(app_state, api_key).await?;
     match app_state.user_governance().begin_guard(ownership).await {
         Ok(guard) => {
-            record_governance_diagnostic(evidence, DiagnosticDetailV5::GovernanceAdmitted);
+            record_governance_diagnostic(evidence, DiagnosticDetail::GovernanceAdmitted);
             Ok(guard)
         }
         Err(error) => {
@@ -272,10 +271,10 @@ async fn authenticated_user_ownership(
     })
 }
 
-fn user_governance_diagnostic_detail(error: &UserGovernanceAdmissionError) -> DiagnosticDetailV5 {
+fn user_governance_diagnostic_detail(error: &UserGovernanceAdmissionError) -> DiagnosticDetail {
     let rejected = match error {
-        UserGovernanceAdmissionError::Disabled => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::UserEnabled,
+        UserGovernanceAdmissionError::Disabled => GovernanceRejectedDetail {
+            dimension: GovernanceDimension::UserEnabled,
             limit: 1,
             observed: 0,
             retry_after_ms: None,
@@ -284,15 +283,15 @@ fn user_governance_diagnostic_detail(error: &UserGovernanceAdmissionError) -> Di
             limit,
             current,
             retry_after,
-        } => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::Rpm,
+        } => GovernanceRejectedDetail {
+            dimension: GovernanceDimension::Rpm,
             limit: i64::from(*limit),
             observed: i64::from(*current),
             retry_after_ms: Some(duration_millis_saturated(*retry_after)),
         },
         UserGovernanceAdmissionError::ConcurrencyLimited { limit, current } => {
-            GovernanceRejectedDetailV1 {
-                dimension: GovernanceDimensionV1::Concurrency,
+            GovernanceRejectedDetail {
+                dimension: GovernanceDimension::Concurrency,
                 limit: i64::from(*limit),
                 observed: i64::from(*current),
                 retry_after_ms: None,
@@ -300,12 +299,12 @@ fn user_governance_diagnostic_detail(error: &UserGovernanceAdmissionError) -> Di
         }
         UserGovernanceAdmissionError::PolicyStale { .. }
         | UserGovernanceAdmissionError::Internal(_) => {
-            return DiagnosticDetailV5::GovernanceFailed(GovernanceFailedDetailV1 {
-                failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
+            return DiagnosticDetail::GovernanceFailed(GovernanceFailedDetail {
+                failure: GovernanceFailureKind::RuntimeStateUnavailable,
             });
         }
     };
-    DiagnosticDetailV5::GovernanceRejected(rejected)
+    DiagnosticDetail::GovernanceRejected(rejected)
 }
 
 fn user_governance_error_to_proxy_error(
@@ -356,66 +355,7 @@ fn duration_millis_saturated(duration: Duration) -> i64 {
     i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn governance_diagnostic_detail(error: &ApiKeyGovernanceAdmissionError) -> DiagnosticDetailV5 {
-    let rejected = match error {
-        ApiKeyGovernanceAdmissionError::Internal(_) => {
-            return DiagnosticDetailV5::GovernanceFailed(GovernanceFailedDetailV1 {
-                failure: GovernanceFailureKindV1::RuntimeStateUnavailable,
-            });
-        }
-        ApiKeyGovernanceAdmissionError::RateLimited {
-            limit,
-            current,
-            retry_after,
-        } => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::Rpm,
-            limit: i64::from(*limit),
-            observed: i64::from(*current),
-            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
-        },
-        ApiKeyGovernanceAdmissionError::ConcurrencyLimited { limit, current } => {
-            GovernanceRejectedDetailV1 {
-                dimension: GovernanceDimensionV1::Concurrency,
-                limit: i64::from(*limit),
-                observed: i64::from(*current),
-                retry_after_ms: None,
-            }
-        }
-        ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
-            limit,
-            current,
-            retry_after,
-        } => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::DailyRequests,
-            limit: *limit,
-            observed: *current,
-            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
-        },
-        ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
-            limit,
-            current,
-            retry_after,
-        } => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::DailyTokens,
-            limit: *limit,
-            observed: *current,
-            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
-        },
-        ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
-            limit,
-            current,
-            retry_after,
-        } => GovernanceRejectedDetailV1 {
-            dimension: GovernanceDimensionV1::MonthlyTokens,
-            limit: *limit,
-            observed: *current,
-            retry_after_ms: Some(duration_millis_saturated(*retry_after)),
-        },
-    };
-    DiagnosticDetailV5::GovernanceRejected(rejected)
-}
-
-fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetailV5) {
+fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: DiagnosticDetail) {
     let kind = detail.kind().as_str();
     match evidence.record_diagnostic(ExecutionStage::Governance, detail) {
         Ok(true) => {}
@@ -427,76 +367,6 @@ fn record_governance_diagnostic(evidence: &RequestEvidenceHandle, detail: Diagno
         Err(_error) => {
             crate::error_event!("persistence.request_diagnostic_invalid", event_kind = kind,)
         }
-    }
-}
-
-fn api_key_governance_error_to_proxy_error(
-    api_key: &CacheApiKey,
-    error: ApiKeyGovernanceAdmissionError,
-) -> ProxyError {
-    match error {
-        ApiKeyGovernanceAdmissionError::Internal(message) => {
-            crate::error_event!("auth.governance_state_error", api_key_id = api_key.id,);
-            internal_error(
-                ExecutionStage::Governance,
-                format!("Internal server error while evaluating API key governance: {message}"),
-            )
-        }
-        ApiKeyGovernanceAdmissionError::RateLimited {
-            limit,
-            current,
-            retry_after,
-        } => governance_error_with_retry_after(
-            ProxyErrorCode::RateLimitError,
-            format!(
-                "API key '{}' exceeded rate_limit_rpm={} (current_window_requests={})",
-                api_key.name, limit, current
-            ),
-            retry_after,
-        ),
-        ApiKeyGovernanceAdmissionError::ConcurrencyLimited { limit, current } => governance_error(
-            ProxyErrorCode::ConcurrencyLimitError,
-            format!(
-                "API key '{}' exceeded max_concurrent_requests={} (current={})",
-                api_key.name, limit, current
-            ),
-        ),
-        ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
-            limit,
-            current,
-            retry_after,
-        } => governance_error_with_retry_after(
-            ProxyErrorCode::QuotaExhaustedError,
-            format!(
-                "API key '{}' exhausted daily request quota {} (current={})",
-                api_key.name, limit, current
-            ),
-            retry_after,
-        ),
-        ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
-            limit,
-            current,
-            retry_after,
-        } => governance_error_with_retry_after(
-            ProxyErrorCode::QuotaExhaustedError,
-            format!(
-                "API key '{}' exhausted daily token quota {} (current={})",
-                api_key.name, limit, current
-            ),
-            retry_after,
-        ),
-        ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
-            limit,
-            current,
-            retry_after,
-        } => governance_error_with_retry_after(
-            ProxyErrorCode::QuotaExhaustedError,
-            format!(
-                "API key '{}' exhausted monthly token quota {} (current={})",
-                api_key.name, limit, current
-            ),
-            retry_after,
-        ),
     }
 }
 
@@ -617,21 +487,11 @@ pub(crate) async fn check_system_api_key(
 pub(crate) async fn resolve_user_identity(
     app_state: &AppState,
     api_key: &CacheApiKey,
-) -> Result<Option<UserIdentity>, ProxyError> {
+) -> Result<UserIdentity, ProxyError> {
     let key =
         match UserKeyRepository::get_by_hash(app_state.database(), &api_key.api_key_hash).await {
             Ok(key) => key,
             Err(error) => {
-                // Source-Schema fixtures still exercise historical V19 behavior.
-                // The production binary has no branch that accepts a missing User table.
-                #[cfg(test)]
-                if error.to_string().contains("no such table: users")
-                    || error
-                        .to_string()
-                        .contains("relation \"users\" does not exist")
-                {
-                    return Ok(None);
-                }
                 return Err(internal_error(
                     ExecutionStage::Authentication,
                     format!("failed to resolve authenticated User: {error}"),
@@ -671,7 +531,7 @@ pub(crate) async fn resolve_user_identity(
             format!("invalid User identity: {error}"),
         )
     })?;
-    Ok(Some(identity))
+    Ok(identity)
 }
 
 async fn classify_missing_active_api_key(

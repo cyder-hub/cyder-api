@@ -12,10 +12,10 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::super::{
-    ArtifactCaptureCompletion, ArtifactFailureCodeV4, ArtifactInitialManifestV4,
+    ArtifactCaptureCompletion, ArtifactFailureCode, ArtifactInitialManifest,
     ArtifactManifestMetadata, ArtifactObjectBackend, ArtifactObjectStreamWriter,
-    ArtifactPartialReasonV4, ArtifactS3MemoryAccount, ArtifactStagingNonceV1,
-    ArtifactStreamAppendErrorV4, ArtifactStreamFinalOutcomeV4, ArtifactStreamSessionBackend,
+    ArtifactPartialReason, ArtifactS3MemoryAccount, ArtifactStagingNonce,
+    ArtifactStreamAppendError, ArtifactStreamFinalOutcome, ArtifactStreamSessionBackend,
 };
 #[cfg(test)]
 use super::state::ArtifactWorkerHook;
@@ -67,13 +67,13 @@ pub(super) async fn run_stream_command(
         AwaitResult::Timeout => {
             command
                 .core
-                .complete_failed(ArtifactFailureCodeV4::CompletionTimeout);
+                .complete_failed(ArtifactFailureCode::CompletionTimeout);
             return;
         }
         AwaitResult::Shutdown => {
             command
                 .core
-                .complete_failed(ArtifactFailureCodeV4::ShutdownInterrupted);
+                .complete_failed(ArtifactFailureCode::ShutdownInterrupted);
             return;
         }
     }
@@ -97,19 +97,19 @@ pub(super) async fn run_stream_command(
         AwaitResult::Ready(Err(_)) => {
             command
                 .core
-                .complete_failed(ArtifactFailureCodeV4::WriterUnavailable);
+                .complete_failed(ArtifactFailureCode::WriterUnavailable);
             return;
         }
         AwaitResult::Timeout => {
             command
                 .core
-                .complete_failed(ArtifactFailureCodeV4::CompletionTimeout);
+                .complete_failed(ArtifactFailureCode::CompletionTimeout);
             return;
         }
         AwaitResult::Shutdown => {
             command
                 .core
-                .complete_failed(ArtifactFailureCodeV4::ShutdownInterrupted);
+                .complete_failed(ArtifactFailureCode::ShutdownInterrupted);
             return;
         }
     };
@@ -152,12 +152,12 @@ pub(super) async fn run_stream_command(
     });
     let Ok(mut worker) = worker else {
         shared.mark_degraded();
-        core.complete_failed(ArtifactFailureCodeV4::WriterUnavailable);
+        core.complete_failed(ArtifactFailureCode::WriterUnavailable);
         return;
     };
 
     enum WorkerResult {
-        Completed(Result<Option<ArtifactInitialManifestV4>, ArtifactFailureCodeV4>),
+        Completed(Result<Option<ArtifactInitialManifest>, ArtifactFailureCode>),
         Panicked,
         Timeout,
         Shutdown,
@@ -187,14 +187,14 @@ pub(super) async fn run_stream_command(
         WorkerResult::Completed(Err(code)) => core.complete_failed(code),
         WorkerResult::Panicked => {
             shared.mark_degraded();
-            core.complete_failed(ArtifactFailureCodeV4::WriterUnavailable);
+            core.complete_failed(ArtifactFailureCode::WriterUnavailable);
         }
         WorkerResult::Timeout => {
             shared.mark_degraded();
-            core.complete_failed(ArtifactFailureCodeV4::CompletionTimeout);
+            core.complete_failed(ArtifactFailureCode::CompletionTimeout);
         }
         WorkerResult::Shutdown => {
-            core.complete_failed(ArtifactFailureCodeV4::ShutdownInterrupted);
+            core.complete_failed(ArtifactFailureCode::ShutdownInterrupted);
         }
     }
 }
@@ -205,7 +205,7 @@ pub(super) fn execute_blocking_stream_operation(
     core: Arc<ArtifactStreamCore>,
     operation: ArtifactStreamOperation,
     cancellation: CancellationToken,
-) -> Result<Option<ArtifactInitialManifestV4>, ArtifactFailureCodeV4> {
+) -> Result<Option<ArtifactInitialManifest>, ArtifactFailureCode> {
     let mut state = core
         .worker_state
         .lock()
@@ -213,14 +213,14 @@ pub(super) fn execute_blocking_stream_operation(
     match operation {
         ArtifactStreamOperation::Start => {
             if !matches!(*state, ArtifactStreamWorkerState::Pending) {
-                return Err(ArtifactFailureCodeV4::WriterUnavailable);
+                return Err(ArtifactFailureCode::WriterUnavailable);
             }
             let capacity = backend.capacity().map_err(|_| {
                 shared.mark_degraded();
-                ArtifactFailureCodeV4::WriterUnavailable
+                ArtifactFailureCode::WriterUnavailable
             })?;
             shared.validate_worker_probe(capacity)?;
-            let nonce = ArtifactStagingNonceV1::from_bytes(rand::rng().random());
+            let nonce = ArtifactStagingNonce::from_bytes(rand::rng().random());
             let writer = backend
                 .start_stream(
                     core.metadata.request_id.clone(),
@@ -236,7 +236,7 @@ pub(super) fn execute_blocking_stream_operation(
             let ArtifactStreamWorkerState::Active(writer) = &mut *state else {
                 return match *state {
                     ArtifactStreamWorkerState::Failed(code) => Err(code),
-                    _ => Err(ArtifactFailureCodeV4::WriterUnavailable),
+                    _ => Err(ArtifactFailureCode::WriterUnavailable),
                 };
             };
             if let Err(error) = backend.append_stream(writer, &batch, &cancellation) {
@@ -258,10 +258,10 @@ pub(super) fn execute_blocking_stream_operation(
                         .finalize_stream(writer, &cancellation)
                         .map_err(|error| map_backend_write_error(&shared, error))?;
                     let manifest = match outcome {
-                        ArtifactStreamFinalOutcomeV4::Complete => core
+                        ArtifactStreamFinalOutcome::Complete => core
                             .metadata
                             .complete_stream_manifest(success, original_size_bytes),
-                        ArtifactStreamFinalOutcomeV4::Partial(reason) => core
+                        ArtifactStreamFinalOutcome::Partial(reason) => core
                             .metadata
                             .partial_stream_manifest(success, original_size_bytes, reason),
                     };
@@ -269,7 +269,7 @@ pub(super) fn execute_blocking_stream_operation(
                 }
                 ArtifactStreamWorkerState::Failed(code) => Err(code),
                 ArtifactStreamWorkerState::Pending | ArtifactStreamWorkerState::Finalized => {
-                    Err(ArtifactFailureCodeV4::WriterUnavailable)
+                    Err(ArtifactFailureCode::WriterUnavailable)
                 }
             }
         }
@@ -290,11 +290,7 @@ pub(super) enum ArtifactWriterCommand {
 }
 
 impl ArtifactWriterCommand {
-    pub(super) fn complete_failed(
-        self,
-        code: ArtifactFailureCodeV4,
-        shared: &ArtifactWriterShared,
-    ) {
+    pub(super) fn complete_failed(self, code: ArtifactFailureCode, shared: &ArtifactWriterShared) {
         match self {
             Self::Finite(submission) => {
                 shared.record_failure(code);
@@ -329,8 +325,8 @@ pub(super) struct ArtifactStreamCommand {
 pub(super) enum ArtifactStreamOperation {
     Start,
     Append(Bytes),
-    Finish(ArtifactStreamFinalOutcomeV4),
-    Abort(ArtifactFailureCodeV4),
+    Finish(ArtifactStreamFinalOutcome),
+    Abort(ArtifactFailureCode),
 }
 
 impl ArtifactStreamOperation {
@@ -377,7 +373,7 @@ impl Drop for StreamSequenceCompletion {
 pub(super) enum ArtifactStreamWorkerState {
     Pending,
     Active(ArtifactObjectStreamWriter),
-    Failed(ArtifactFailureCodeV4),
+    Failed(ArtifactFailureCode),
     Finalized,
 }
 
@@ -386,7 +382,7 @@ pub(super) struct ArtifactStreamDiskLease {
 }
 
 impl ArtifactStreamDiskLease {
-    pub(super) fn grow_to(&self, target_bytes: u64) -> Result<(), ArtifactFailureCodeV4> {
+    pub(super) fn grow_to(&self, target_bytes: u64) -> Result<(), ArtifactFailureCode> {
         self.reservation
             .lock()
             .expect("Artifact stream disk reservation mutex poisoned")
@@ -453,9 +449,9 @@ impl ArtifactStreamCore {
         self.take_disk_lease();
     }
 
-    pub(super) fn grow_disk_to(&self, target_bytes: u64) -> Result<(), ArtifactFailureCodeV4> {
+    pub(super) fn grow_disk_to(&self, target_bytes: u64) -> Result<(), ArtifactFailureCode> {
         self.disk_lease()
-            .ok_or(ArtifactFailureCodeV4::WriterUnavailable)?
+            .ok_or(ArtifactFailureCode::WriterUnavailable)?
             .grow_to(target_bytes)
     }
 
@@ -474,7 +470,7 @@ impl ArtifactStreamCore {
         self.terminal.load(Ordering::Acquire)
     }
 
-    pub(super) fn complete_failed(&self, code: ArtifactFailureCodeV4) {
+    pub(super) fn complete_failed(&self, code: ArtifactFailureCode) {
         let original_size_bytes =
             i64::try_from(self.accepted_plaintext_bytes.load(Ordering::Acquire))
                 .unwrap_or(i64::MAX);
@@ -484,7 +480,7 @@ impl ArtifactStreamCore {
         );
     }
 
-    pub(super) fn complete_aborted(&self, code: ArtifactFailureCodeV4) {
+    pub(super) fn complete_aborted(&self, code: ArtifactFailureCode) {
         let original_size_bytes =
             i64::try_from(self.accepted_plaintext_bytes.load(Ordering::Acquire))
                 .unwrap_or(i64::MAX);
@@ -495,13 +491,13 @@ impl ArtifactStreamCore {
         );
     }
 
-    pub(super) fn complete_manifest(&self, manifest: ArtifactInitialManifestV4) {
+    pub(super) fn complete_manifest(&self, manifest: ArtifactInitialManifest) {
         self.complete_manifest_inner(manifest, true);
     }
 
     pub(super) fn complete_manifest_inner(
         &self,
-        manifest: ArtifactInitialManifestV4,
+        manifest: ArtifactInitialManifest,
         degrade_storage_failure: bool,
     ) {
         let completion = self
@@ -534,7 +530,7 @@ pub(super) struct ActiveArtifactStreamSession {
     pub(super) core: Arc<ArtifactStreamCore>,
     pub(super) predecessor: Option<oneshot::Receiver<()>>,
     pub(super) accepted_plaintext_bytes: usize,
-    pub(super) degradation: Option<ArtifactStreamAppendErrorV4>,
+    pub(super) degradation: Option<ArtifactStreamAppendError>,
     pub(super) completion_timeout: Duration,
     pub(super) force_shutdown: CancellationToken,
 }
@@ -542,28 +538,28 @@ pub(super) struct ActiveArtifactStreamSession {
 impl ActiveArtifactStreamSession {
     pub(super) fn degrade(
         &mut self,
-        partial_reason: ArtifactPartialReasonV4,
-        failure_code: ArtifactFailureCodeV4,
-    ) -> ArtifactStreamAppendErrorV4 {
+        partial_reason: ArtifactPartialReason,
+        failure_code: ArtifactFailureCode,
+    ) -> ArtifactStreamAppendError {
         if let Some(error) = self.degradation {
             return error;
         }
-        let error = ArtifactStreamAppendErrorV4::new(partial_reason, failure_code);
+        let error = ArtifactStreamAppendError::new(partial_reason, failure_code);
         self.core.shared.record_failure(failure_code);
         self.degradation = Some(error);
         error
     }
 
-    pub(super) fn schedule_terminal(self, requested_outcome: ArtifactStreamFinalOutcomeV4) {
+    pub(super) fn schedule_terminal(self, requested_outcome: ArtifactStreamFinalOutcome) {
         let outcome = self.degradation.map_or(requested_outcome, |error| {
-            ArtifactStreamFinalOutcomeV4::Partial(error.partial_reason())
+            ArtifactStreamFinalOutcome::Partial(error.partial_reason())
         });
         self.spawn_terminal(ArtifactStreamOperation::Finish(outcome));
     }
 
     pub(super) fn schedule_abort(self) {
         self.spawn_terminal(ArtifactStreamOperation::Abort(
-            ArtifactFailureCodeV4::WriterUnavailable,
+            ArtifactFailureCode::WriterUnavailable,
         ));
     }
 
@@ -575,7 +571,7 @@ impl ActiveArtifactStreamSession {
         let predecessor = self.predecessor.take();
         let force_shutdown = self.force_shutdown.clone();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            core.complete_failed(ArtifactFailureCodeV4::WriterUnavailable);
+            core.complete_failed(ArtifactFailureCode::WriterUnavailable);
             core.release_disk_lease();
             return;
         };
@@ -583,17 +579,17 @@ impl ActiveArtifactStreamSession {
             let permit = tokio::select! {
                 biased;
                 () = force_shutdown.cancelled() => {
-                    core.complete_failed(ArtifactFailureCodeV4::ShutdownInterrupted);
+                    core.complete_failed(ArtifactFailureCode::ShutdownInterrupted);
                     return;
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    core.complete_failed(ArtifactFailureCodeV4::CompletionTimeout);
+                    core.complete_failed(ArtifactFailureCode::CompletionTimeout);
                     return;
                 }
                 permit = Arc::clone(&shared.item_capacity).acquire_owned() => permit,
             };
             let Ok(permit) = permit else {
-                core.complete_failed(ArtifactFailureCodeV4::WriterUnavailable);
+                core.complete_failed(ArtifactFailureCode::WriterUnavailable);
                 return;
             };
             let (successor, _tail) = oneshot::channel();
@@ -612,9 +608,9 @@ impl ActiveArtifactStreamSession {
                 .is_err()
             {
                 core.complete_failed(if force_shutdown.is_cancelled() {
-                    ArtifactFailureCodeV4::ShutdownInterrupted
+                    ArtifactFailureCode::ShutdownInterrupted
                 } else {
-                    ArtifactFailureCodeV4::WriterUnavailable
+                    ArtifactFailureCode::WriterUnavailable
                 });
             }
         });
@@ -622,14 +618,14 @@ impl ActiveArtifactStreamSession {
 }
 
 impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
-    fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendErrorV4> {
+    fn try_append(&mut self, batch: Bytes) -> Result<(), ArtifactStreamAppendError> {
         if let Some(error) = self.degradation {
             return Err(error);
         }
         if self.core.is_terminal() {
-            let error = ArtifactStreamAppendErrorV4::new(
-                ArtifactPartialReasonV4::CaptureStorageInterrupted,
-                ArtifactFailureCodeV4::WriterUnavailable,
+            let error = ArtifactStreamAppendError::new(
+                ArtifactPartialReason::CaptureStorageInterrupted,
+                ArtifactFailureCode::WriterUnavailable,
             );
             self.degradation = Some(error);
             return Err(error);
@@ -639,16 +635,16 @@ impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
         }
         if self.force_shutdown.is_cancelled() {
             return Err(self.degrade(
-                ArtifactPartialReasonV4::ShutdownInterrupted,
-                ArtifactFailureCodeV4::ShutdownInterrupted,
+                ArtifactPartialReason::ShutdownInterrupted,
+                ArtifactFailureCode::ShutdownInterrupted,
             ));
         }
         let item_permit = Arc::clone(&self.core.shared.item_capacity)
             .try_acquire_owned()
             .map_err(|_| {
                 self.degrade(
-                    ArtifactPartialReasonV4::CaptureCapacityExhausted,
-                    ArtifactFailureCodeV4::ItemCapacityExhausted,
+                    ArtifactPartialReason::CaptureCapacityExhausted,
+                    ArtifactFailureCode::ItemCapacityExhausted,
                 )
             })?;
         self.append_admitted(batch, item_permit)
@@ -658,16 +654,16 @@ impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
         &mut self,
         batch: Bytes,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), ArtifactStreamAppendErrorV4>> + Send + '_>,
+        Box<dyn std::future::Future<Output = Result<(), ArtifactStreamAppendError>> + Send + '_>,
     > {
         Box::pin(async move {
             if let Some(error) = self.degradation {
                 return Err(error);
             }
             if self.core.is_terminal() {
-                let error = ArtifactStreamAppendErrorV4::new(
-                    ArtifactPartialReasonV4::CaptureStorageInterrupted,
-                    ArtifactFailureCodeV4::WriterUnavailable,
+                let error = ArtifactStreamAppendError::new(
+                    ArtifactPartialReason::CaptureStorageInterrupted,
+                    ArtifactFailureCode::WriterUnavailable,
                 );
                 self.degradation = Some(error);
                 return Err(error);
@@ -677,8 +673,8 @@ impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
             }
             if self.force_shutdown.is_cancelled() {
                 return Err(self.degrade(
-                    ArtifactPartialReasonV4::ShutdownInterrupted,
-                    ArtifactFailureCodeV4::ShutdownInterrupted,
+                    ArtifactPartialReason::ShutdownInterrupted,
+                    ArtifactFailureCode::ShutdownInterrupted,
                 ));
             }
 
@@ -688,17 +684,17 @@ impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
             let permit = tokio::select! {
                 biased;
                 () = force_shutdown.cancelled() => Err((
-                    ArtifactPartialReasonV4::ShutdownInterrupted,
-                    ArtifactFailureCodeV4::ShutdownInterrupted,
+                    ArtifactPartialReason::ShutdownInterrupted,
+                    ArtifactFailureCode::ShutdownInterrupted,
                 )),
                 () = tokio::time::sleep_until(deadline) => Err((
-                    ArtifactPartialReasonV4::Timeout,
-                    ArtifactFailureCodeV4::CompletionTimeout,
+                    ArtifactPartialReason::Timeout,
+                    ArtifactFailureCode::CompletionTimeout,
                 )),
                 permit = item_capacity.acquire_owned() => permit
                     .map_err(|_| (
-                        ArtifactPartialReasonV4::CaptureStorageInterrupted,
-                        ArtifactFailureCodeV4::WriterUnavailable,
+                        ArtifactPartialReason::CaptureStorageInterrupted,
+                        ArtifactFailureCode::WriterUnavailable,
                     )),
             };
             let item_permit = match permit {
@@ -709,7 +705,7 @@ impl ArtifactStreamSessionBackend for ActiveArtifactStreamSession {
         })
     }
 
-    fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcomeV4) {
+    fn finish(self: Box<Self>, outcome: ArtifactStreamFinalOutcome) {
         (*self).schedule_terminal(outcome);
     }
 
@@ -723,30 +719,30 @@ impl ActiveArtifactStreamSession {
         &mut self,
         batch: Bytes,
         item_permit: OwnedSemaphorePermit,
-    ) -> Result<(), ArtifactStreamAppendErrorV4> {
+    ) -> Result<(), ArtifactStreamAppendError> {
         let mut plaintext = self
             .core
             .shared
             .try_reserve_plaintext(batch.len())
             .map_err(|code| {
-                let reason = if code == ArtifactFailureCodeV4::ByteCapacityExhausted {
-                    ArtifactPartialReasonV4::CaptureCapacityExhausted
+                let reason = if code == ArtifactFailureCode::ByteCapacityExhausted {
+                    ArtifactPartialReason::CaptureCapacityExhausted
                 } else {
-                    ArtifactPartialReasonV4::CaptureStorageInterrupted
+                    ArtifactPartialReason::CaptureStorageInterrupted
                 };
                 self.degrade(reason, code)
             })?;
         let plaintext = plaintext.transfer_to(&self.core.shared).map_err(|_| {
             self.degrade(
-                ArtifactPartialReasonV4::CaptureStorageInterrupted,
-                ArtifactFailureCodeV4::WriterUnavailable,
+                ArtifactPartialReason::CaptureStorageInterrupted,
+                ArtifactFailureCode::WriterUnavailable,
             )
         })?;
         let previous_disk =
             gzip_worst_case_reservation(self.accepted_plaintext_bytes).ok_or_else(|| {
                 self.degrade(
-                    ArtifactPartialReasonV4::CaptureStorageInterrupted,
-                    ArtifactFailureCodeV4::DiskReserveExhausted,
+                    ArtifactPartialReason::CaptureStorageInterrupted,
+                    ArtifactFailureCode::DiskReserveExhausted,
                 )
             })?;
         let accepted_plaintext_bytes = self
@@ -754,20 +750,20 @@ impl ActiveArtifactStreamSession {
             .checked_add(batch.len())
             .ok_or_else(|| {
                 self.degrade(
-                    ArtifactPartialReasonV4::CaptureCapacityExhausted,
-                    ArtifactFailureCodeV4::ByteCapacityExhausted,
+                    ArtifactPartialReason::CaptureCapacityExhausted,
+                    ArtifactFailureCode::ByteCapacityExhausted,
                 )
             })?;
         let target_disk =
             gzip_worst_case_reservation(accepted_plaintext_bytes).ok_or_else(|| {
                 self.degrade(
-                    ArtifactPartialReasonV4::CaptureStorageInterrupted,
-                    ArtifactFailureCodeV4::DiskReserveExhausted,
+                    ArtifactPartialReason::CaptureStorageInterrupted,
+                    ArtifactFailureCode::DiskReserveExhausted,
                 )
             })?;
-        self.core.grow_disk_to(target_disk).map_err(|code| {
-            self.degrade(ArtifactPartialReasonV4::CaptureStorageInterrupted, code)
-        })?;
+        self.core
+            .grow_disk_to(target_disk)
+            .map_err(|code| self.degrade(ArtifactPartialReason::CaptureStorageInterrupted, code))?;
 
         let predecessor = self
             .predecessor
@@ -798,10 +794,10 @@ impl ActiveArtifactStreamSession {
             Err(error) => {
                 let (code, command) = match error {
                     mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Stream(command)) => {
-                        (ArtifactFailureCodeV4::WriterUnavailable, command)
+                        (ArtifactFailureCode::WriterUnavailable, command)
                     }
                     mpsc::error::TrySendError::Full(ArtifactWriterCommand::Stream(command)) => {
-                        (ArtifactFailureCodeV4::ItemCapacityExhausted, command)
+                        (ArtifactFailureCode::ItemCapacityExhausted, command)
                     }
                     mpsc::error::TrySendError::Closed(ArtifactWriterCommand::Finite(_))
                     | mpsc::error::TrySendError::Full(ArtifactWriterCommand::Finite(_)) => {
@@ -810,10 +806,10 @@ impl ActiveArtifactStreamSession {
                 };
                 self.predecessor = command.predecessor;
                 self.core.shrink_disk_to(previous_disk);
-                let reason = if code == ArtifactFailureCodeV4::ItemCapacityExhausted {
-                    ArtifactPartialReasonV4::CaptureCapacityExhausted
+                let reason = if code == ArtifactFailureCode::ItemCapacityExhausted {
+                    ArtifactPartialReason::CaptureCapacityExhausted
                 } else {
-                    ArtifactPartialReasonV4::CaptureStorageInterrupted
+                    ArtifactPartialReason::CaptureStorageInterrupted
                 };
                 Err(self.degrade(reason, code))
             }
@@ -865,7 +861,7 @@ impl Drop for StreamQueueReservation {
 }
 
 impl ArtifactSubmission {
-    pub(super) fn complete_failed(self, code: ArtifactFailureCodeV4) {
+    pub(super) fn complete_failed(self, code: ArtifactFailureCode) {
         let manifest = self.metadata.failed_manifest(code);
         let _ = self.completion.complete(manifest);
     }

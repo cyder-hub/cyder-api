@@ -1,7 +1,6 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
@@ -9,15 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cyder_transform::TransformContext;
 use cyder_transform::quality::{
-    BenchmarkSummary, BenchmarkThresholds, TransformQualityReport, build_transform_quality_report,
+    BenchmarkSummary, TransformQualityReport, build_transform_quality_report,
 };
-
-const DEFAULT_THRESHOLDS_PATH: &str =
-    "crates/transform/src/transform/quality/default-thresholds.json";
 
 struct GateArgs {
     quick: bool,
-    thresholds_path: PathBuf,
     report_out: Option<PathBuf>,
 }
 
@@ -41,25 +36,10 @@ fn main() -> ExitCode {
 fn run() -> Result<TransformQualityReport, String> {
     let args = parse_args(env::args_os().skip(1).collect())?;
     let workspace_root = workspace_root();
-    let thresholds_path = absolutize(&workspace_root, &args.thresholds_path);
-    let threshold_bytes = fs::read(&thresholds_path).map_err(|err| {
-        if err.kind() == ErrorKind::NotFound {
-            format!(
-                "threshold file {} is missing; add the default {} asset or pass --thresholds <path>",
-                thresholds_path.display(),
-                DEFAULT_THRESHOLDS_PATH
-            )
-        } else {
-            format!("read thresholds {}: {err}", thresholds_path.display())
-        }
-    })?;
-    let thresholds: BenchmarkThresholds = serde_json::from_slice(&threshold_bytes)
-        .map_err(|err| format!("parse thresholds {}: {err}", thresholds_path.display()))?;
-
     let bench_json_path = temp_report_path("transform-benchmark-summary.json");
     let benchmark_summary = run_benchmark(&workspace_root, args.quick, &bench_json_path)?;
     let transform_context = TransformContext::new(Arc::new(cyder_domain::id::IdGenerator::new(0)));
-    let report = build_transform_quality_report(&transform_context, benchmark_summary, &thresholds);
+    let report = build_transform_quality_report(&transform_context, benchmark_summary);
 
     if let Some(report_out) = args.report_out {
         let report_path = absolutize(&workspace_root, &report_out);
@@ -82,7 +62,6 @@ fn run() -> Result<TransformQualityReport, String> {
 
 fn parse_args(args: Vec<OsString>) -> Result<GateArgs, String> {
     let mut quick = false;
-    let mut thresholds_path = PathBuf::from(DEFAULT_THRESHOLDS_PATH);
     let mut report_out = None;
     let mut index = 0;
 
@@ -94,13 +73,6 @@ fn parse_args(args: Vec<OsString>) -> Result<GateArgs, String> {
             "--quick" => {
                 quick = true;
                 index += 1;
-            }
-            "--thresholds" => {
-                let Some(value) = args.get(index + 1) else {
-                    return Err("--thresholds requires a path".to_string());
-                };
-                thresholds_path = PathBuf::from(value);
-                index += 2;
             }
             "--report-out" => {
                 let Some(value) = args.get(index + 1) else {
@@ -115,11 +87,7 @@ fn parse_args(args: Vec<OsString>) -> Result<GateArgs, String> {
         }
     }
 
-    Ok(GateArgs {
-        quick,
-        thresholds_path,
-        report_out,
-    })
+    Ok(GateArgs { quick, report_out })
 }
 
 fn run_benchmark(
@@ -188,19 +156,12 @@ fn temp_report_path(name: &str) -> PathBuf {
 }
 
 fn print_report_summary(report: &TransformQualityReport) {
-    let passed_checks = report
-        .threshold_checks
-        .iter()
-        .filter(|check| check.passed)
-        .count();
     eprintln!(
-        "Transform quality gate: replay_passed={}, contract_cases={}/{}, accounting_closed={}, benchmark_checks={}/{}",
+        "Transform quality gate: replay_passed={}, contract_cases={}/{}, accounting_closed={}",
         report.replay_summary.passed,
         report.contract_summary.passed_case_count,
         report.contract_summary.case_count,
-        report.contract_summary.accounting_closed,
-        passed_checks,
-        report.threshold_checks.len()
+        report.contract_summary.accounting_closed
     );
 
     for case in report
@@ -223,15 +184,6 @@ fn print_report_summary(report: &TransformQualityReport) {
             case.accounting_closed,
         );
     }
-
-    for check in report.threshold_checks.iter().filter(|check| !check.passed) {
-        eprintln!(
-            "benchmark regression: {}/{} -> {}",
-            check.kind,
-            check.scenario,
-            check.failures.join("; ")
-        );
-    }
 }
 
 #[cfg(test)]
@@ -239,12 +191,6 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
-
-    #[test]
-    fn default_thresholds_are_owned_by_the_transform_package() {
-        let path = workspace_root().join(DEFAULT_THRESHOLDS_PATH);
-        assert!(path.is_file(), "missing {}", path.display());
-    }
 
     #[test]
     fn benchmark_command_targets_the_transform_package() {

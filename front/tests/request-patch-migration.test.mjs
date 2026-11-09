@@ -42,10 +42,8 @@ test("Provider and Model Request Patch services expose contract-scoped governed 
 
   assert.match(serviceSource, /listProviderRequestPatchVariants/);
   assert.match(serviceSource, /listModelRequestPatchVariants/);
-  assert.match(serviceSource, /previewProviderRequestPatchMutation/);
-  assert.match(serviceSource, /applyProviderRequestPatchMutation/);
-  assert.match(serviceSource, /previewModelRequestPatchMutation/);
-  assert.match(serviceSource, /applyModelRequestPatchMutation/);
+  for (const scope of ["Provider", "Model"]) for (const action of ["create", "replace", "delete"]) assert.ok(serviceSource.includes(`${action}${scope}RequestPatchVariant`));
+  assert.doesNotMatch(serviceSource, /\/preview|\/apply|MutationPreview|MutationApply/);
   assert.match(serviceSource, /providerBase\(providerId\)\}\/explain/);
   assert.doesNotMatch(serviceSource, /sources|request_patch/);
   assert.equal(serviceSource.includes("reasoning_config"), false);
@@ -59,18 +57,13 @@ test("Provider and Model Request Patch services expose contract-scoped governed 
   assert.doesNotMatch(typesSource, /expected_revision|source_id|SourceBase|SourceSuffix/);
   assert.doesNotMatch(typesSource, /source_rule_id: number|effective_rule_id: number/);
   assert.match(typesSource, /export interface RequestPatchVariantInput/);
-  assert.match(typesSource, /"CREATE" \| "REPLACE" \| "DELETE"/);
-  assert.match(typesSource, /\{ operation: "DELETE"; variant_id: number \};/);
-  assert.doesNotMatch(
-    typesSource,
-    /operation: "DELETE"; variant_id: number; expected_revision: number \};\n\nexport type RequestPatchMutationApplyPayload/,
-  );
+  assert.doesNotMatch(typesSource, /contract_version|state_fingerprint|MutationPreview|MutationApply/);
   assert.equal(typesSource.includes("RequestPatchScopeKind"), false);
   assert.match(managerSource, /RequestPatchVariantEditor/);
   assert.match(managerSource, /supportedContracts/);
   assert.match(managerSource, /applicability_violations/);
-  assert.match(managerSource, /accepted\.state_fingerprint/);
-  assert.match(managerSource, /@repreview="publicNameMutation\.repreview"/);
+  assert.match(managerSource, /reenableVariant/);
+  assert.match(managerSource, /deleteConfiguration/);
   assert.match(managerSource, /md:|sm:|lg:/);
   assert.doesNotMatch(managerSource, /sourceId|source_id|UpstreamSource/);
   assert.match(modelPanelSource, /RequestPatchVariantManager/);

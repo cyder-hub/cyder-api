@@ -3,24 +3,21 @@ use std::sync::Arc;
 use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
-    query_v2::v24::{
-        RequestCursorV24, RequestDetailV24, RequestDiagnosticFacts, RequestFiltersV24,
-        RequestNumberedPageV24, RequestPageV24, RequestQueryRepositoryV24, RequestSummaryV24,
+    query::{
+        RequestCursor, RequestDetailView, RequestDiagnosticFacts, RequestFilters,
+        RequestNumberedPage, RequestPage, RequestQueryRepository, RequestSummary,
     },
-    request_artifact::v24::{PersistedRequestArtifactV24, RequestArtifactRepositoryV24},
+    request_artifact::{PersistedRequestArtifact, RequestArtifactRepository},
     runtime::DatabaseRuntime,
 };
 use cyder_domain::{
     channel::{ChannelApiId, ChannelType},
     enums::{
-        ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
+        ActualResponseMode, DownstreamProtocol, ProxyErrorCode, RequestOperation,
+        RequestRecordStatus, ResponseVisibility,
     },
     logical_model::{RequestedModelNamespace, RequestedModelVariant},
-    request_evidence::{
-        ArtifactKindV4, TransformAction, TransformFailureOrigin, TransformProjectionOutcome,
-        TransformReasonCode, TransformSegmentV3,
-    },
+    request_evidence::ArtifactKind,
     statistics::{operations::*, quality::QualityFailureCategory},
 };
 use serde::Serialize;
@@ -75,8 +72,8 @@ pub struct RequestRecordListFiltersInput {
     pub source: Option<OperationsTrafficSource>,
     pub failure_category: Option<QualityFailureCategory>,
     pub request_source: Option<RequestRecordSourceFilter>,
-    pub request_transform_status: Option<cyder_domain::request_evidence::v23::TransformStatusV23>,
-    pub response_transform_status: Option<cyder_domain::request_evidence::v23::TransformStatusV23>,
+    pub request_transform_status: Option<cyder_domain::request_evidence::facts::TransformStatus>,
+    pub response_transform_status: Option<cyder_domain::request_evidence::facts::TransformStatus>,
     pub request_id: Option<String>,
     pub client_request_id: Option<String>,
     pub user_id: Option<i64>,
@@ -111,7 +108,7 @@ pub enum RequestRecordSourceFilter {
 }
 
 impl RequestRecordListFiltersInput {
-    fn into_native(self) -> RequestFiltersV24 {
+    fn into_native(self) -> RequestFilters {
         let operations = (self.view.is_some()
             || self.grouping.is_some()
             || self.group.is_some()
@@ -140,7 +137,7 @@ impl RequestRecordListFiltersInput {
             },
         });
         let direct = operations.is_none();
-        RequestFiltersV24 {
+        RequestFilters {
             operations,
             group: self.group,
             request_source: self.request_source.map(|v| match v {
@@ -202,7 +199,7 @@ pub struct RequestRecordListInput {
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordListView {
-    items: Vec<RequestSummaryV24>,
+    items: Vec<RequestSummary>,
     next_cursor: Option<String>,
     page: Option<i64>,
     page_size: Option<i64>,
@@ -213,15 +210,15 @@ pub(crate) struct RequestRecordListView {
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestRecordDetailView {
     #[serde(flatten)]
-    request: RequestDetailV24,
-    sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
+    request: RequestDetailView,
+    sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummary>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestDiagnosticsView {
     #[serde(flatten)]
     facts: RequestDiagnosticFacts,
-    sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
+    sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummary>,
 }
 
 pub struct RequestRecordReadService {
@@ -286,13 +283,13 @@ impl RequestRecordReadService {
                     "numbered pagination cannot be combined with cursor pagination".into(),
                 )));
             }
-            let RequestNumberedPageV24 {
+            let RequestNumberedPage {
                 items,
                 page,
                 page_size,
                 total,
                 snapshot_at,
-            } = RequestQueryRepositoryV24::list_numbered(
+            } = RequestQueryRepository::list_numbered(
                 &self.database,
                 input.filters.into_native(),
                 input
@@ -316,7 +313,7 @@ impl RequestRecordReadService {
         if let Some(id) = id
             && without_id == RequestRecordListFiltersInput::default()
         {
-            let request = RequestQueryRepositoryV24::get_request(&self.database, id).await?;
+            let request = RequestQueryRepository::get_request(&self.database, id).await?;
             return Ok(RequestRecordListView {
                 snapshot_at: Some(request.record.received_at),
                 items: vec![request],
@@ -331,8 +328,7 @@ impl RequestRecordReadService {
                 "record filters require numbered pagination".into(),
             )));
         }
-        let Some(cutoff) = RequestQueryRepositoryV24::capture_boundary(&self.database).await?
-        else {
+        let Some(cutoff) = RequestQueryRepository::capture_boundary(&self.database).await? else {
             return Ok(RequestRecordListView {
                 items: vec![],
                 next_cursor: None,
@@ -343,9 +339,9 @@ impl RequestRecordReadService {
             });
         };
         let after = input.cursor.as_deref().map(parse_cursor).transpose()?;
-        let RequestPageV24 { items, next, .. } = RequestQueryRepositoryV24::list_cursor(
+        let RequestPage { items, next, .. } = RequestQueryRepository::list_cursor(
             &self.database,
-            RequestFiltersV24::default(),
+            RequestFilters::default(),
             // Cursor pagination keeps its existing root-tuple boundary.
             i64::MAX,
             after,
@@ -367,7 +363,7 @@ impl RequestRecordReadService {
         request_id: &str,
     ) -> Result<RequestRecordDetailView, RequestRecordReadError> {
         let request =
-            RequestQueryRepositoryV24::get_detail(&self.database, request_id.to_owned()).await?;
+            RequestQueryRepository::get_detail(&self.database, request_id.to_owned()).await?;
         let sensitive_content = crate::service::request_evidence::sensitive_content::load_summary(
             &self.database,
             request_id.to_owned(),
@@ -383,8 +379,7 @@ impl RequestRecordReadService {
         request_id: &str,
     ) -> Result<RequestDiagnosticsView, RequestRecordReadError> {
         let facts =
-            RequestQueryRepositoryV24::get_diagnostics(&self.database, request_id.to_owned())
-                .await?;
+            RequestQueryRepository::get_diagnostics(&self.database, request_id.to_owned()).await?;
         let sensitive_content = crate::service::request_evidence::sensitive_content::load_summary(
             &self.database,
             request_id.to_owned(),
@@ -399,13 +394,12 @@ impl RequestRecordReadService {
         &self,
         request_id: &str,
     ) -> Result<RequestArtifactListView, RequestArtifactListReadError> {
-        let mut context =
-            RequestArtifactRepositoryV24::get_record_context(&self.database, request_id)
-                .await
-                .map_err(|error| match error {
-                    PersistenceError::NotFound(_) => RequestArtifactListReadError::RecordNotFound,
-                    _ => RequestArtifactListReadError::StorageUnavailable,
-                })?;
+        let mut context = RequestArtifactRepository::get_record_context(&self.database, request_id)
+            .await
+            .map_err(|error| match error {
+                PersistenceError::NotFound(_) => RequestArtifactListReadError::RecordNotFound,
+                _ => RequestArtifactListReadError::StorageUnavailable,
+            })?;
         context
             .artifacts
             .sort_by_key(|artifact| artifact.metadata.artifact_kind.canonical_order());
@@ -415,9 +409,9 @@ impl RequestRecordReadService {
     pub(crate) async fn artifact(
         &self,
         request_id: &str,
-        artifact_kind: ArtifactKindV4,
-    ) -> Result<PersistedRequestArtifactV24, RequestArtifactContentReadError> {
-        let context = RequestArtifactRepositoryV24::get_record_context(&self.database, request_id)
+        artifact_kind: ArtifactKind,
+    ) -> Result<PersistedRequestArtifact, RequestArtifactContentReadError> {
+        let context = RequestArtifactRepository::get_record_context(&self.database, request_id)
             .await
             .map_err(|error| match error {
                 PersistenceError::NotFound(_) => RequestArtifactContentReadError::RecordNotFound,
@@ -433,7 +427,7 @@ impl RequestRecordReadService {
                 downstream_http_status: context.downstream_http_status,
             })?;
         if artifact.metadata.capture_outcome()
-            == cyder_domain::request_evidence::ArtifactCaptureOutcomeV4::Failed
+            == cyder_domain::request_evidence::ArtifactCaptureOutcome::Failed
         {
             return Err(RequestArtifactContentReadError::CaptureFailed);
         }
@@ -441,11 +435,11 @@ impl RequestRecordReadService {
     }
 }
 
-fn parse_cursor(value: &str) -> Result<RequestCursorV24, RequestRecordReadError> {
+fn parse_cursor(value: &str) -> Result<RequestCursor, RequestRecordReadError> {
     let (received_at, record_id) = value.split_once(':').ok_or_else(|| {
         RequestRecordReadError::InvalidInput(Some("invalid request cursor".into()))
     })?;
-    Ok(RequestCursorV24 {
+    Ok(RequestCursor {
         received_at: received_at.parse().map_err(|_| {
             RequestRecordReadError::InvalidInput(Some("invalid request cursor".into()))
         })?,
@@ -455,6 +449,6 @@ fn parse_cursor(value: &str) -> Result<RequestCursorV24, RequestRecordReadError>
     })
 }
 
-fn format_cursor(value: RequestCursorV24) -> String {
+fn format_cursor(value: RequestCursor) -> String {
     format!("{}:{}", value.received_at, value.record_id)
 }

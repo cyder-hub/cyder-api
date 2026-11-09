@@ -14,7 +14,7 @@ pub enum AssociationReference {
     },
     PlanGrant {
         cycle_id: EntityId,
-        transaction_id: Option<EntityId>,
+        transaction_id: EntityId,
     },
     ManualFx {
         fact_id: EntityId,
@@ -58,21 +58,13 @@ pub(super) fn associations(record: &OperationRecordInput) -> Vec<OperationAssoci
     let mut changes = Vec::new();
     match &record.detail_json.content {
         RecordContent::Applied { changes: c, .. } => changes.push((values[0].target, c)),
-        RecordContent::Unknown {
-            known_changes: Some(c),
-            ..
-        } => changes.push((values[0].target, c)),
         RecordContent::Batch { items } => {
             for item in items {
                 let mut value = OperationAssociation::root(item.target);
                 value.reference = AssociationReference::Related;
                 values.push(value);
                 match &item.outcome {
-                    BatchItemOutcome::Applied { changes: c, .. }
-                    | BatchItemOutcome::Unknown {
-                        known_changes: Some(c),
-                        ..
-                    } => changes.push((item.target, c)),
+                    BatchItemOutcome::Applied { changes: c, .. } => changes.push((item.target, c)),
                     _ => {}
                 }
             }
@@ -221,13 +213,7 @@ fn lookup(value: &OperationAssociation) -> Option<String> {
                     "provider_id",
                     " AND deleted_at IS NULL",
                 ),
-                TargetKind::RateCard => (
-                    "rate_card",
-                    "id",
-                    "name",
-                    "NULL",
-                    " AND archived_at IS NULL",
-                ),
+                TargetKind::RateCard => ("rate_card", "id", "name", "NULL", ""),
                 TargetKind::PricingSchedule => (
                     "pricing_schedule",
                     "id",
@@ -355,7 +341,10 @@ fn lookup(value: &OperationAssociation) -> Option<String> {
         } => {
             let user = id?;
             let cycle = cycle_id.get();
-            let tx=transaction_id.map(|v|format!(" AND EXISTS(SELECT 1 FROM credit_transaction t WHERE t.id={} AND t.user_id={user} AND t.kind='PERIODIC_GRANT' AND t.replenishment_cycle_id=c.id)",v.get())).unwrap_or_default();
+            let tx = format!(
+                " AND EXISTS(SELECT 1 FROM credit_transaction t WHERE t.id={} AND t.user_id={user} AND t.kind='PERIODIC_GRANT' AND t.replenishment_cycle_id=c.id)",
+                transaction_id.get()
+            );
             Some(select(
                 "credit_replenishment_cycle c",
                 "c.id",

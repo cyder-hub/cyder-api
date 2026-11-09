@@ -1,6 +1,6 @@
 import { createPersonalReadQueue } from "../../personalRead.ts";
 import type { PersonalReadScope } from "../../personalRead.ts";
-import { assertAdminDefinition, createAdminReadBlock } from "../../../composables/adminStatisticsRead.ts";
+import { createAdminReadBlock } from "../../../composables/adminStatisticsRead.ts";
 import type { AdminOptionPage } from "../../../composables/adminStatisticsBlocks.ts";
 import type { AdminContext, AdminOptions, AdminOptionsInput } from "../../../services/types/adminStatistics.ts";
 import { buildOperationsHistoryScope } from "./useRecordQuery.ts";
@@ -18,7 +18,7 @@ export function createRecordHistoryOptions(deps:Dependencies,notify:()=>void=()=
   function readyContext(){
     if(context.state.status==="success")return Promise.resolve();
     if(!contextTask){
-      const work=context.read(async signal=>{const value=await deps.context(signal);assertAdminDefinition(value.definition);return value;});
+      const work=context.read(async signal=>{const value=await deps.context(signal);return value;});
       contextTask=work;void work.finally(()=>{if(contextTask===work)contextTask=null;});
     }
     return contextTask;
@@ -39,7 +39,7 @@ export function createRecordHistoryOptions(deps:Dependencies,notify:()=>void=()=
   }
   function close(kind:Kind){tasks.delete(kind);blocks[kind].interrupt();notify();}
   function scope(next:RecordFilters){if(JSON.stringify(next)===JSON.stringify(filters))return;round++;filters={...next};tasks.clear();Object.values(blocks).forEach(block=>block.reset());notify();}
-  function retry(kind:Kind){if(blocks[kind].state.status!=="failure"||blocks[kind].state.issue?.reason==="DEFINITION_CONFLICT")return;if(context.state.status==="failure")context.reset();blocks[kind].reset();void read(kind);}
+  function retry(kind:Kind){if(blocks[kind].state.status!=="failure")return;if(context.state.status==="failure")context.reset();blocks[kind].reset();void read(kind);}
   function pause(){context.interrupt();contextTask=null;Object.values(blocks).forEach(block=>block.interrupt());queue.pause();}
   function resume(){if(deps.blocked())return;queue.resume();for(const kind of tasks.keys())void read(kind);}
   function clear(){round++;pause();filters=null;tasks.clear();context.reset();Object.values(blocks).forEach(block=>block.reset());notify();}

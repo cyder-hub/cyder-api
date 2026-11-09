@@ -49,10 +49,10 @@ async fn close(db: &TestDatabase, state: &AppState) {
 async fn preview_is_readonly_and_apply_preserves_unselected_graph_with_noop_and_partial_conflicts()
 {
     let (db, state, ids) = fixture("batch-state.sqlite").await;
-    let saved = CatalogV2Repository::get_model(state.database(), ids[0])
+    let saved = CatalogRepository::get_model(state.database(), ids[0])
         .await
         .unwrap();
-    let profiles = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+    let profiles = CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
         .await
         .unwrap();
     let request = state_request(
@@ -72,14 +72,14 @@ async fn preview_is_readonly_and_apply_preserves_unselected_graph_with_noop_and_
     );
     assert_eq!(preview.results[2].reason, Some(BatchReason::ModelNotFound));
     assert_eq!(
-        CatalogV2Repository::get_model(state.database(), ids[0])
+        CatalogRepository::get_model(state.database(), ids[0])
             .await
             .unwrap(),
         saved
     );
     let applied = state.admin().model.apply_batch(request).await.unwrap();
     assert_eq!(applied.results[0].status, BatchStatus::Applied);
-    let new = CatalogV2Repository::get_model(state.database(), ids[0])
+    let new = CatalogRepository::get_model(state.database(), ids[0])
         .await
         .unwrap();
     assert_eq!(new.root.revision, 1);
@@ -96,7 +96,7 @@ async fn preview_is_readonly_and_apply_preserves_unselected_graph_with_noop_and_
         saved.current.default_image_tool_model_id
     );
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+        CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
             .await
             .unwrap(),
         profiles
@@ -109,7 +109,7 @@ async fn preview_is_readonly_and_apply_preserves_unselected_graph_with_noop_and_
         .unwrap();
     assert_eq!(noop.results[0].status, BatchStatus::Noop);
     assert_eq!(
-        CatalogV2Repository::get_model(state.database(), ids[0])
+        CatalogRepository::get_model(state.database(), ids[0])
             .await
             .unwrap(),
         new
@@ -170,7 +170,7 @@ async fn four_accounting_modes_share_single_validation_preserve_binding_and_do_n
         let applied = service.apply_batch(request).await.unwrap();
         assert_eq!(applied.results[0].status, BatchStatus::Applied);
         revision += 1;
-        let profiles = CatalogV2Repository::list_accounting_profiles(&db.runtime(), Some(10))
+        let profiles = CatalogRepository::list_accounting_profiles(&db.runtime(), Some(10))
             .await
             .unwrap();
         assert_eq!(profiles.len(), 1);
@@ -213,7 +213,7 @@ async fn four_accounting_modes_share_single_validation_preserve_binding_and_do_n
         AccountingMode::WalletOnly
     );
     revision += 1;
-    let old = CatalogV2Repository::list_accounting_profiles(&db.runtime(), Some(10))
+    let old = CatalogRepository::list_accounting_profiles(&db.runtime(), Some(10))
         .await
         .unwrap();
     let noop = service
@@ -228,7 +228,7 @@ async fn four_accounting_modes_share_single_validation_preserve_binding_and_do_n
         .unwrap();
     assert_eq!(noop.results[0].status, BatchStatus::Noop);
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(&db.runtime(), Some(10))
+        CatalogRepository::list_accounting_profiles(&db.runtime(), Some(10))
             .await
             .unwrap(),
         old
@@ -254,7 +254,7 @@ async fn four_accounting_modes_share_single_validation_preserve_binding_and_do_n
 async fn missing_card_scene_or_profile_and_changed_model_are_explicit_failures() {
     let (db, state, ids) = fixture("batch-accounting-failures.sqlite").await;
     let service = &state.admin().model;
-    let saved = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+    let saved = CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
         .await
         .unwrap();
     assert!(
@@ -302,7 +302,7 @@ async fn missing_card_scene_or_profile_and_changed_model_are_explicit_failures()
         Some(BatchReason::SceneUnsupported)
     );
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+        CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
             .await
             .unwrap(),
         saved
@@ -322,11 +322,11 @@ async fn missing_card_scene_or_profile_and_changed_model_are_explicit_failures()
             },
         )
         .unwrap();
-    CatalogV2Repository::commit_accounting_profile(state.database(), plan, now)
+    CatalogRepository::commit_accounting_profile(state.database(), plan, now)
         .await
         .unwrap();
     assert!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+        CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
             .await
             .unwrap()[0]
             .validate()
@@ -343,7 +343,7 @@ async fn missing_card_scene_or_profile_and_changed_model_are_explicit_failures()
         .await
         .unwrap();
     assert_eq!(result.results[0].status, BatchStatus::Applied);
-    let provider_id = CatalogV2Repository::get_model(state.database(), ids[1])
+    let provider_id = CatalogRepository::get_model(state.database(), ids[1])
         .await
         .unwrap()
         .root
@@ -404,7 +404,7 @@ async fn revalidation_occurs_after_writer_fence_and_manual_changes_invalidate_pr
         Some(BatchReason::ModelRevisionConflict)
     );
     assert!(
-        CatalogV2Repository::get_model(state.database(), ids[0])
+        CatalogRepository::get_model(state.database(), ids[0])
             .await
             .unwrap()
             .current
@@ -438,7 +438,7 @@ async fn item_transaction_failure_keeps_other_successes_and_cancellation_stops_l
     assert_eq!(result.results[0].reason, Some(BatchReason::Persistence));
     assert_eq!(result.results[1].status, BatchStatus::Applied);
     assert_eq!(
-        CatalogV2Repository::get_model(state.database(), ids[0])
+        CatalogRepository::get_model(state.database(), ids[0])
             .await
             .unwrap()
             .root
@@ -462,7 +462,7 @@ async fn item_transaction_failure_keeps_other_successes_and_cancellation_stops_l
     gate.resume();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
-            let first = CatalogV2Repository::get_model(state.database(), ids[0])
+            let first = CatalogRepository::get_model(state.database(), ids[0])
                 .await
                 .unwrap();
             if !first.current.is_enabled
@@ -480,7 +480,7 @@ async fn item_transaction_failure_keeps_other_successes_and_cancellation_stops_l
     .await
     .unwrap();
     assert!(
-        CatalogV2Repository::get_model(state.database(), ids[1])
+        CatalogRepository::get_model(state.database(), ids[1])
             .await
             .unwrap()
             .current
@@ -491,21 +491,13 @@ async fn item_transaction_failure_keeps_other_successes_and_cancellation_stops_l
 
 #[tokio::test]
 async fn committed_sync_failure_keeps_exact_profile_receipt_without_retrying_it() {
-    use crate::service::{
-        cache::{
-            repository::{InjectedCacheOperation, SwitchableCacheRepository},
-            types::CacheModelsCatalog,
-        },
-        catalog::CatalogService,
-    };
+    use crate::service::catalog::CatalogService;
     let (db, state, ids) = fixture("batch-sync.sqlite").await;
-    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
-    let mut catalog = CatalogService::new(db.runtime(), true).await;
-    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = CatalogService::new(db.runtime(), true).await;
     let catalog = Arc::new(catalog);
     catalog.get_models_catalog().await.unwrap();
     let service = ModelAdminService::new(Arc::new(AdminMutationRunner::new(catalog.clone())));
-    cache.fail(InjectedCacheOperation::Set);
+    catalog.fail_models_catalog_sync_once_for_test();
     let result = service
         .apply_batch(accounting(
             ids[0],
@@ -540,11 +532,10 @@ async fn committed_sync_failure_keeps_exact_profile_receipt_without_retrying_it(
             .accounting_mode,
         AccountingMode::ValuationOnly
     );
-    let stored = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+    let stored = CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
         .await
         .unwrap();
     assert_eq!(stored[0].root.revision, 1);
-    cache.fail(InjectedCacheOperation::None);
     catalog.get_models_catalog().await.unwrap();
     let retry = service
         .apply_batch(accounting(
@@ -561,7 +552,7 @@ async fn committed_sync_failure_keeps_exact_profile_receipt_without_retrying_it(
         Some(BatchReason::ProfileRevisionConflict)
     );
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+        CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
             .await
             .unwrap(),
         stored
@@ -572,7 +563,7 @@ async fn committed_sync_failure_keeps_exact_profile_receipt_without_retrying_it(
 #[tokio::test]
 async fn preview_survives_write_blocking_and_scene_patch_preserves_other_profile() {
     let (db, state, ids) = fixture("batch-scene-readonly.sqlite").await;
-    let original = CatalogV2Repository::get_model(state.database(), ids[0])
+    let original = CatalogRepository::get_model(state.database(), ids[0])
         .await
         .unwrap();
     let updated = state
@@ -598,7 +589,7 @@ async fn preview_survives_write_blocking_and_scene_patch_preserves_other_profile
         .await
         .unwrap();
     assert_eq!(updated.revision, 1);
-    let profiles = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+    let profiles = CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
         .await
         .unwrap();
     assert_eq!(profiles.len(), 2);
@@ -622,7 +613,7 @@ async fn preview_survives_write_blocking_and_scene_patch_preserves_other_profile
         .unwrap();
     assert_eq!(preview.results[0].status, BatchStatus::Ready);
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+        CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
             .await
             .unwrap(),
         profiles
@@ -642,7 +633,7 @@ async fn preview_survives_write_blocking_and_scene_patch_preserves_other_profile
     }
     let result = state.admin().model.apply_batch(request).await.unwrap();
     assert_eq!(result.results[0].status, BatchStatus::Applied);
-    let now = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+    let now = CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
         .await
         .unwrap();
     assert_eq!(
@@ -679,7 +670,7 @@ async fn selected_batch_records_all_four_results_exact_versions_and_no_child_row
         .await
         .unwrap();
     let actor = actor(UserOperation::ModelManagement);
-    let old = CatalogV2Repository::get_model(state.database(), ids[0])
+    let old = CatalogRepository::get_model(state.database(), ids[0])
         .await
         .unwrap();
     let request = state_request(
@@ -705,10 +696,10 @@ async fn selected_batch_records_all_four_results_exact_versions_and_no_child_row
     assert_eq!(rows[0]["result"], "PARTIAL");
     let items = rows[0]["detail"]["content"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
-    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert_eq!(items[0]["outcome"]["kind"], "APPLIED");
     assert_eq!(items[1]["outcome"]["reason"], "CONFLICT");
     assert_eq!(items[2]["outcome"]["reason"], "NOT_FOUND");
-    let saved = CatalogV2Repository::get_model(state.database(), ids[0])
+    let saved = CatalogRepository::get_model(state.database(), ids[0])
         .await
         .unwrap();
     assert_eq!(
@@ -761,22 +752,22 @@ async fn selected_batch_records_all_four_results_exact_versions_and_no_child_row
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[3]["result"], "UNKNOWN");
     assert_eq!(
-        rows[3]["detail"]["content"]["items"][0]["outcome"]["outcome"],
+        rows[3]["detail"]["content"]["items"][0]["outcome"]["kind"],
         "UNKNOWN"
     );
     assert_eq!(
-        rows[3]["detail"]["content"]["items"][1]["outcome"]["outcome"],
+        rows[3]["detail"]["content"]["items"][1]["outcome"]["kind"],
         "APPLIED"
     );
     assert!(
-        CatalogV2Repository::get_model(state.database(), ids[0])
+        CatalogRepository::get_model(state.database(), ids[0])
             .await
             .unwrap()
             .current
             .direct_access_enabled
     );
     assert!(
-        !CatalogV2Repository::get_model(state.database(), ids[1])
+        !CatalogRepository::get_model(state.database(), ids[1])
             .await
             .unwrap()
             .current
@@ -825,17 +816,17 @@ async fn selected_batch_cancellation_waits_for_started_commit_and_marks_only_uns
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["result"], "PARTIAL");
     let items = &rows[0]["detail"]["content"]["items"];
-    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert_eq!(items[0]["outcome"]["kind"], "APPLIED");
     assert_eq!(items[1]["outcome"]["reason"], "CANCELLED_BEFORE_EXECUTION");
     assert!(
-        !CatalogV2Repository::get_model(state.database(), ids[0])
+        !CatalogRepository::get_model(state.database(), ids[0])
             .await
             .unwrap()
             .current
             .is_enabled
     );
     assert!(
-        CatalogV2Repository::get_model(state.database(), ids[1])
+        CatalogRepository::get_model(state.database(), ids[1])
             .await
             .unwrap()
             .current
@@ -847,28 +838,20 @@ async fn selected_batch_cancellation_waits_for_started_commit_and_marks_only_uns
 #[tokio::test]
 async fn selected_batch_profile_version_and_committed_cache_failure_are_preserved_as_success() {
     use super::super::{audit_tests::actor, record_tests::records};
-    use crate::service::{
-        cache::{
-            repository::{InjectedCacheOperation, SwitchableCacheRepository},
-            types::CacheModelsCatalog,
-        },
-        catalog::CatalogService,
-    };
+    use crate::service::catalog::CatalogService;
     let (db, state, ids) = fixture("selected-batch-committed-sync.sqlite").await;
     db.execute_batch("DROP TRIGGER model_log_fault;")
         .await
         .unwrap();
-    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
-    let mut catalog = CatalogService::new(db.runtime(), true).await;
-    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = CatalogService::new(db.runtime(), true).await;
     let catalog = Arc::new(catalog);
     catalog.get_models_catalog().await.unwrap();
     let service = ModelAdminService::new(Arc::new(AdminMutationRunner::new(catalog.clone())));
-    let before = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+    let before = CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
         .await
         .unwrap()
         .remove(0);
-    cache.fail(InjectedCacheOperation::Set);
+    catalog.fail_models_catalog_sync_once_for_test();
     let result = service
         .apply_batch_audited(
             &actor(UserOperation::ModelManagement),
@@ -881,7 +864,7 @@ async fn selected_batch_profile_version_and_committed_cache_failure_are_preserve
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["result"], "SUCCESS");
     let item = &rows[0]["detail"]["content"]["items"][0];
-    assert_eq!(item["outcome"]["outcome"], "APPLIED");
+    assert_eq!(item["outcome"]["kind"], "APPLIED");
     assert_eq!(
         item["outcome"]["post_commit_failure"],
         "CACHE_SYNCHRONIZATION_FAILED"
@@ -893,7 +876,7 @@ async fn selected_batch_profile_version_and_committed_cache_failure_are_preserve
             .len(),
         1
     );
-    let saved = CatalogV2Repository::list_accounting_profiles(state.database(), Some(ids[0]))
+    let saved = CatalogRepository::list_accounting_profiles(state.database(), Some(ids[0]))
         .await
         .unwrap()
         .remove(0);
@@ -906,14 +889,13 @@ async fn selected_batch_profile_version_and_committed_cache_failure_are_preserve
         saved.current.id.to_string()
     );
     assert_eq!(
-        CatalogV2Repository::get_model(state.database(), ids[0])
+        CatalogRepository::get_model(state.database(), ids[0])
             .await
             .unwrap()
             .root
             .revision,
         0
     );
-    cache.fail(InjectedCacheOperation::None);
     catalog.get_models_catalog().await.unwrap();
     service
         .apply_batch_audited(
@@ -924,7 +906,7 @@ async fn selected_batch_profile_version_and_committed_cache_failure_are_preserve
         .unwrap();
     assert_eq!(records(db.database_url()).len(), 2);
     assert_eq!(
-        records(db.database_url())[1]["detail"]["content"]["items"][0]["outcome"]["outcome"],
+        records(db.database_url())[1]["detail"]["content"]["items"][0]["outcome"]["kind"],
         "NOOP"
     );
     close(&db, &state).await;
@@ -962,7 +944,7 @@ async fn selected_batch_record_construction_failure_does_not_change_the_committe
     assert_eq!(result.results[0].status, BatchStatus::Applied);
     assert!(records(db.database_url()).is_empty());
     assert!(
-        !CatalogV2Repository::get_model(state.database(), id)
+        !CatalogRepository::get_model(state.database(), id)
             .await
             .unwrap()
             .current
@@ -1000,7 +982,7 @@ async fn selected_batch_lost_completion_keeps_known_noop_and_does_not_invent_suc
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["result"], "UNKNOWN");
     let items = &rows[0]["detail"]["content"]["items"];
-    assert_eq!(items[0]["outcome"]["outcome"], "NOOP");
+    assert_eq!(items[0]["outcome"]["kind"], "NOOP");
     assert_eq!(items[1]["outcome"]["reason"], "COMPLETION_LOST");
     close(&db, &state).await;
 }

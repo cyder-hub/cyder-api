@@ -4,7 +4,7 @@ import { formatAggregatePicoAmount } from "@/utils/exactAmounts";
 import { RouteName } from "@/router/route-names";
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
+import { onBeforeRouteLeave, useRouter } from "vue-router";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -13,7 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import CreditMoneyInput from "@/components/credit/CreditMoneyInput.vue";
 import { parseCreditMoneyInput } from "@/composables/creditAccountState";
-import { createUser, getUserDefaults, getUserKeyOwner, listUsers } from "@/services/users";
+import { createUser, getUserDefaults, listUsers } from "@/services/users";
 import type { AccountCurrency } from "@/services/types/creditAccounts";
 import type { User, UserPage } from "@/services/types/users";
 import { isManagerReauthCancelled } from "@/services/managerReauth";
@@ -26,7 +26,6 @@ import OneTimeUserPasswordDialog from "./OneTimeUserPasswordDialog.vue";
 import UserManagementTabs from "./UserManagementTabs.vue";
 
 const { t } = useI18n();
-const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const generation = currentAccountGeneration();
@@ -136,18 +135,7 @@ async function submitCreate() {
 function openUser(user: User) { void router.push({ name: RouteName.UserDetail, params: { id: user.id } }); }
 watch(() => authStore.subject?.user_id, () => { issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null; });
 onBeforeRouteLeave(() => { issuedPassword.value = null; issuedUsername.value = ""; issuedUserId.value = null; });
-onMounted(async () => {
-  const linked = typeof route.query.api_key_id === "string" && /^[1-9]\d*$/.test(route.query.api_key_id)
-    ? Number(route.query.api_key_id) : null;
-  if (linked && Number.isSafeInteger(linked)) {
-    try {
-      const ownerId = await getUserKeyOwner(linked);
-      await router.replace({ name: RouteName.UserDetail, params: { id: ownerId }, query: { key_id: String(linked) } });
-      return;
-    } catch { toastController.warn(t("userPage.legacyLinkMissing")); }
-  }
-  await load();
-});
+onMounted(load);
 </script>
 
 <template>

@@ -27,10 +27,8 @@ pub(super) async fn handle_gemini_request(
             Ok(OperationAdapter::fixed_model_utility(
                 AuthenticationStrategy::Gemini,
                 UtilityOperation {
-                    name: action.to_string(),
                     request_operation: RequestOperation::CountTokens,
                     downstream_protocol: DownstreamProtocol::Gemini,
-                    downstream_path: action.to_string(),
                 },
                 model_name.to_string(),
             ))

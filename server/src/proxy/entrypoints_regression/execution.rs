@@ -86,9 +86,9 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
                 Some(fixture.requested_model())
             );
             summaries.push(summary);
-            let page = cyder_database::query_v2::v24::RequestQueryRepositoryV24::list_numbered(
+            let page = cyder_database::query::RequestQueryRepository::list_numbered(
                 fixture.database(),
-                cyder_database::query_v2::v24::RequestFiltersV24 {
+                cyder_database::query::RequestFilters {
                     request_id: Some(request_id.clone()),
                     downstream_protocol: Some(protocol.into()),
                     ..Default::default()
@@ -105,7 +105,7 @@ async fn downstream_api_execution_four_wires_match_explicit_and_aggregate_json()
                 "{path} must persist {protocol} identity"
             );
             fixture
-                .assert_v24(&request_id, "CONVERSATION", "SUCCESS", true)
+                .assert_native_terminal(&request_id, "CONVERSATION", "SUCCESS", true)
                 .await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed semantic JSON: {api:?}");
@@ -202,7 +202,7 @@ async fn downstream_api_execution_utility_and_image_aliases_keep_operation_and_f
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             bodies.push(json_body(response).await);
             assert_eq!(upstream.requests().await.len(), call + 1);
-            fixture.assert_v24(&request_id, operation, "SUCCESS", true).await;
+            fixture.assert_native_terminal(&request_id, operation, "SUCCESS", true).await;
         }
         assert_eq!(bodies[0], bodies[1], "alias changed utility/Image JSON: {operation}");
         let requests = upstream.requests().await;
@@ -246,7 +246,7 @@ async fn downstream_api_execution_multipart_edit_aliases_preserve_attachment_byt
         bodies.push(json_body(response).await);
         assert_eq!(upstream.requests().await.len(), call + 1);
         fixture
-            .assert_v24(&request_id, "IMAGE_EDIT", "SUCCESS", true)
+            .assert_native_terminal(&request_id, "IMAGE_EDIT", "SUCCESS", true)
             .await;
     }
     assert_eq!(bodies[0], bodies[1]);
@@ -275,7 +275,7 @@ async fn downstream_api_execution_four_wires_stream_through_both_entries() {
     );
     let responses = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../crates/transform/src/transform/testdata/r104_r107/openrouter-responses-stream.sse"
+        "/../crates/transform/src/transform/testdata/zen_sources/openrouter-responses-stream.sse"
     ));
     let anthropic = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-stream\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"upstream-image-model\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":2,\"output_tokens\":0}}}\n\n",
@@ -345,14 +345,14 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
         &upstream.base_url,
     )
     .await;
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            rate_limit_rpm: Some(Some(1)),
-            ..Default::default()
-        },
-    )
-    .await;
+    {
+        fixture
+            .update_user_limits(|draft| {
+                draft.rate_limit_rpm = Some(1);
+            })
+            .await
+            .unwrap();
+    };
     let body = serde_json::json!({
         "model":fixture.requested_model(),"messages":[{"role":"user","content":"hello"}]
     });
@@ -379,13 +379,13 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
         1
     );
     fixture
-        .assert_v24(&first_id, "CONVERSATION", "SUCCESS", true)
+        .assert_native_terminal(&first_id, "CONVERSATION", "SUCCESS", true)
         .await;
     let limited_summary = fixture.request_summary(&limited_id).await;
     assert_eq!(limited_summary.record.request_id, limited_id);
     assert_eq!(limited_summary.record.status, "ERROR");
     assert!(
-        cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
+        cyder_database::query::RequestQueryRepository::get_detail(
             fixture.database(),
             limited_id.clone()
         )
@@ -396,14 +396,14 @@ async fn downstream_api_execution_aliases_share_rpm_and_acl_governance() {
         .is_empty()
     );
 
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            rate_limit_rpm: Some(None),
-            ..Default::default()
-        },
-    )
-    .await;
+    {
+        fixture
+            .update_user_limits(|draft| {
+                draft.rate_limit_rpm = None;
+            })
+            .await
+            .unwrap();
+    };
     fixture.revoke_group_access().await;
     let (denied, denied_id) = fixture.post_json("/chat/completions", body).await;
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
@@ -431,14 +431,14 @@ async fn downstream_api_execution_pending_stream_releases_shared_concurrency_and
         &upstream.base_url,
     )
     .await;
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            max_concurrent_requests: Some(Some(1)),
-            ..Default::default()
-        },
-    )
-    .await;
+    {
+        fixture
+            .update_user_limits(|draft| {
+                draft.max_concurrent_requests = Some(1);
+            })
+            .await
+            .unwrap();
+    };
     let body = serde_json::json!({"model":fixture.requested_model(),"input":"hello","stream":true,"store":false});
     let mut headers = bearer_headers(fixture.downstream_key());
     headers.insert(

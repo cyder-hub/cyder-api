@@ -1,10 +1,14 @@
+#[cfg(test)]
+use cyder_domain::{
+    cost::rate_card::CurrencyCode,
+    model_diagnostics::{CostCompleteness, ExactPicos},
+};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiIdentity},
-    cost::rate_card::CurrencyCode,
     enums::{DownstreamProtocol, RequestRecordStatus},
-    model_diagnostics::{CostCompleteness, DiagnosticCaseId, DiagnosticEntryKind, ExactPicos},
+    model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -65,6 +69,7 @@ pub(crate) struct DiagnosticSequenceOutcome {
     pub(crate) elapsed: Duration,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DiagnosticSequenceSummary {
     pub(crate) request_ids: Vec<String>,
@@ -74,10 +79,12 @@ pub(crate) struct DiagnosticSequenceSummary {
     pub(crate) component_count: u32,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 #[error("diagnostic sequence summary counters overflowed")]
 pub(crate) struct DiagnosticSequenceSummaryError;
 
+#[cfg(test)]
 impl DiagnosticSequenceOutcome {
     pub(crate) fn succeeded(&self) -> bool {
         self.failure.is_none()

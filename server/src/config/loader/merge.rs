@@ -149,7 +149,7 @@ fn collect_missing_required(
     artifact_s3: bool,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) {
-    for field in ConfigSpec::canonical_fields() {
+    for field in ConfigSpec::fields().iter() {
         let required = matches!(field.requirement, FieldRequirement::Required)
             || (artifact_s3
                 && matches!(field.requirement, FieldRequirement::RequiredForArtifactS3));
@@ -250,24 +250,12 @@ fn load_error_diagnostic(error: &ConfigLoadError, paths: &ConfigPaths) -> Config
 }
 
 fn environment_error_diagnostic(error: EnvironmentConfigError) -> ConfigDiagnostic {
-    if let EnvironmentConfigError::Retired { name } = error {
-        return ConfigDiagnostic {
-            severity: DiagnosticSeverity::Error,
-            code: DiagnosticCode::RetiredField,
-            field: Some("base_path".to_string()),
-            source: Some(name.to_string()),
-            message: format!("retired environment variable {name} is not supported"),
-            remediation:
-                "remove CYDER_BASE_PATH; UI, management API, and proxy routes are fixed at /app, /api, and /ai"
-                    .to_string(),
-        };
-    }
     let name = match error {
-        EnvironmentConfigError::Retired { .. } => unreachable!("handled above"),
         EnvironmentConfigError::NonUnicode { name }
         | EnvironmentConfigError::InvalidValue { name, .. } => name,
     };
-    let field = ConfigSpec::canonical_fields()
+    let field = ConfigSpec::fields()
+        .iter()
         .find(|field| field.environment == Some(name))
         .map(|field| field.path.to_string());
     ConfigDiagnostic {
@@ -282,7 +270,8 @@ fn environment_error_diagnostic(error: EnvironmentConfigError) -> ConfigDiagnost
 }
 
 fn deserialize_diagnostic(message: &str) -> ConfigDiagnostic {
-    let field = ConfigSpec::canonical_fields()
+    let field = ConfigSpec::fields()
+        .iter()
         .filter(|field| message.contains(field.path))
         .max_by_key(|field| field.path.len())
         .map(|field| field.path.to_string())
@@ -356,7 +345,8 @@ fn safe_deserialize_message(message: &str, field: Option<&str>) -> String {
 }
 
 fn default_provenance(artifact_s3: bool, redis_configured: bool) -> BTreeMap<String, FieldSource> {
-    ConfigSpec::canonical_fields()
+    ConfigSpec::fields()
+        .iter()
         .filter(|field| field.active_for(artifact_s3, redis_configured))
         .filter(|field| field.default_provider.is_some())
         .map(|field| (field.path.to_string(), default_source(field)))
@@ -421,22 +411,6 @@ fn apply_yaml_mapping(
             format!("{parent}.{key}")
         };
 
-        if let Some(replacement) = retired_replacement(&path) {
-            diagnostics.push(ConfigDiagnostic {
-                severity: DiagnosticSeverity::Error,
-                code: DiagnosticCode::RetiredField,
-                field: Some(path.clone()),
-                source: Some(source.to_string()),
-                message: format!("retired configuration field '{path}' is not supported"),
-                remediation: match replacement {
-                    Some(replacement) => format!("use '{replacement}'"),
-                    None if path == "base_path" => "remove base_path; UI, management API, and proxy routes are fixed at /app, /api, and /ai".to_string(),
-                    None => format!("remove '{path}' from the configuration file; this field has no replacement"),
-                },
-            });
-            continue;
-        }
-
         let field = ConfigSpec::field(&path);
         let prefix = known_prefix(&path);
         if field.is_none() && !prefix {
@@ -486,12 +460,12 @@ fn apply_yaml_mapping(
             diagnostics.push(invalid_type(&path, source));
         }
 
-        let canonical_path = field.map_or(path.as_str(), |field| field.canonical_path);
-        set_value_at_path(target, canonical_path, value.clone());
+        set_value_at_path(target, &path, value.clone());
         let affected = if field.is_some() {
-            vec![canonical_path.to_string()]
+            vec![path.clone()]
         } else {
-            ConfigSpec::canonical_fields()
+            ConfigSpec::fields()
+                .iter()
                 .filter(|field| field.path.starts_with(&format!("{path}.")))
                 .map(|field| field.path.to_string())
                 .collect()
@@ -527,7 +501,7 @@ fn apply_conditional_defaults(
     redis_configured: bool,
     provenance: &mut BTreeMap<String, FieldSource>,
 ) {
-    for field in ConfigSpec::canonical_fields() {
+    for field in ConfigSpec::fields().iter() {
         if field.active_for(artifact_s3, redis_configured) {
             if !field.active_by_default()
                 && value_at_path(document, field.path).is_none()
@@ -700,35 +674,6 @@ fn known_prefix(path: &str) -> bool {
         .any(|field| field.path.starts_with(&prefix))
 }
 
-fn retired_replacement(path: &str) -> Option<Option<&'static str>> {
-    match path {
-        "base_path" => Some(None),
-        "metrics.enabled"
-        | "metrics.rollup_bucket_seconds"
-        | "metrics.ingest_batch_size"
-        | "metrics.reconciliation_batch_size"
-        | "metrics.request_record_query_fallback_enabled"
-        | "metrics.reconciliation_worker_interval_seconds"
-        | "metrics.reconciliation_worker_recent_window_seconds"
-        | "metrics.reconciliation_worker_safety_lag_seconds"
-        | "cost_analysis.reconciliation_batch_size"
-        | "cost_analysis.reconciliation_worker_interval_seconds"
-        | "cost_analysis.reconciliation_safety_lag_seconds"
-        | "cost_analysis" => Some(None),
-        "proxy_request.connect_timeout_seconds" => {
-            Some(Some("outbound_http.connect_timeout_seconds"))
-        }
-        "proxy_request.first_byte_timeout_seconds" => {
-            Some(Some("proxy_request.timeouts.first_byte_seconds"))
-        }
-        "proxy_request.total_timeout_seconds" => Some(Some("proxy_request.timeouts.total_seconds")),
-        "request_artifact.local_root"
-        | "request_artifact.min_free_bytes"
-        | "request_artifact.min_free_percent" => Some(Some("request_artifact.backend")),
-        _ => None,
-    }
-}
-
 fn value_at_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
     let mut current = root;
     for segment in path.split('.') {
@@ -819,7 +764,7 @@ mod tests {
         let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
         write_user_config(
             &paths,
-            "host: 127.0.0.1\ntimezone: null\nclient_identity:\n  trusted_proxy_cidrs:\n    - 10.0.0.0/8\ncache:\n  backend: redis\n",
+            "host: 127.0.0.1\ntimezone: null\nclient_identity:\n  trusted_proxy_cidrs:\n    - 10.0.0.0/8\ncache:\n  catalog:\n    backend: redis\n",
         );
 
         let resolution = resolve_config(
@@ -844,7 +789,8 @@ mod tests {
             .map(|source| source.field.as_str())
             .collect::<BTreeSet<_>>();
         assert_eq!(fields.len(), resolution.sources.len());
-        let effective_count = ConfigSpec::canonical_fields()
+        let effective_count = ConfigSpec::fields()
+            .iter()
             .filter(|field| field.active_for(false, false))
             .count();
         assert_eq!(resolution.sources.len(), effective_count);
@@ -939,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_field_is_an_error_with_one_replacement_and_no_value() {
+    fn obsolete_field_is_an_unknown_warning_without_value_or_migration() {
         let temp_dir = tempfile::tempdir().expect("temp directory should be created");
         let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
         let canary = "retired-value-canary-task-three";
@@ -955,23 +901,25 @@ mod tests {
             },
         )
         .expect("retired field should produce a configuration fact");
-        assert!(resolution.config.is_none());
+        assert!(resolution.config.is_some());
         assert_eq!(resolution.diagnostics.len(), 1);
         let diagnostic = &resolution.diagnostics[0];
-        assert_eq!(diagnostic.code, DiagnosticCode::RetiredField);
+        assert_eq!(diagnostic.code, DiagnosticCode::UnknownField);
+        assert_eq!(diagnostic.severity, DiagnosticSeverity::Warning);
         assert_eq!(
             diagnostic.field.as_deref(),
             Some("proxy_request.connect_timeout_seconds")
         );
-        assert_eq!(
-            diagnostic.remediation,
-            "use 'outbound_http.connect_timeout_seconds'"
+        assert!(
+            !diagnostic
+                .remediation
+                .contains("outbound_http.connect_timeout_seconds")
         );
         assert!(!format!("{diagnostic:?}").contains(canary));
     }
 
     #[test]
-    fn base_path_is_retired_for_every_yaml_value_including_null() {
+    fn base_path_is_unknown_for_every_yaml_value_including_null() {
         for value in ["null", "/ai", "/gateway"] {
             let temp_dir = tempfile::tempdir().unwrap();
             let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
@@ -983,16 +931,73 @@ mod tests {
                 },
             )
             .unwrap();
-            assert!(resolution.config.is_none());
+            assert!(resolution.config.is_some());
             let retired = resolution
                 .diagnostics
                 .iter()
                 .find(|item| item.field.as_deref() == Some("base_path"))
                 .unwrap();
-            assert_eq!(retired.code, DiagnosticCode::RetiredField);
-            assert!(retired.remediation.contains("/app, /api, and /ai"));
+            assert_eq!(retired.code, DiagnosticCode::UnknownField);
+            assert_eq!(retired.severity, DiagnosticSeverity::Warning);
             assert!(!retired.remediation.contains("use '"));
         }
+    }
+
+    #[test]
+    fn old_cache_paths_warn_and_current_invalid_values_still_fail() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = ConfigPaths::new(temp.path().join("config.yaml"));
+        write_user_config(
+            &paths,
+            "cache:\n  backend: redis\n  ttl: 1\n  negative_ttl: 1\n  redis:\n    key_prefix: ignored-cache-prefix\n",
+        );
+        let resolution = resolve_config(
+            &paths,
+            ConfigLoadOptions {
+                include_environment: false,
+            },
+        )
+        .unwrap();
+        let config = resolution.config.as_ref().unwrap();
+        assert_eq!(
+            serde_json::to_value(&config.cache).unwrap(),
+            serde_json::to_value(crate::config::CacheConfig::default()).unwrap()
+        );
+        let fields = resolution
+            .diagnostics
+            .iter()
+            .map(|d| {
+                assert_eq!(d.code, DiagnosticCode::UnknownField);
+                assert_eq!(d.severity, DiagnosticSeverity::Warning);
+                d.field.as_deref().unwrap()
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            fields,
+            [
+                "cache.backend",
+                "cache.ttl",
+                "cache.negative_ttl",
+                "cache.redis"
+            ]
+            .into_iter()
+            .collect()
+        );
+        write_user_config(&paths, "cache:\n  catalog:\n    backend: [invalid]\n");
+        let invalid = resolve_config(
+            &paths,
+            ConfigLoadOptions {
+                include_environment: false,
+            },
+        )
+        .unwrap();
+        assert!(invalid.config.is_none());
+        assert!(
+            invalid
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == DiagnosticSeverity::Error)
+        );
     }
 
     #[test]

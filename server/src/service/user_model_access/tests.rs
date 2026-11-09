@@ -19,13 +19,8 @@ use crate::service::{
 async fn current_database() -> TestDatabase {
     let database = TestDatabase::new_sqlite_default("user-model-access-service.sqlite").await;
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
-            database.database_url(),
-            Duration::from_secs(5),
-            database.runtime().id_generator().as_ref(),
-            AccountCurrency::Usd,
-        )
-        .unwrap(),
+        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
+            .unwrap(),
     );
     database
 }
@@ -150,7 +145,11 @@ async fn new_user_commit_without_publication_never_returns_a_successful_secret()
         .await
         .unwrap();
     app.user_group_admin()
-        .set_default(0, Some(group.state.id), 101)
+        .set_default(
+            0,
+            Some(group.state.id),
+            chrono::Utc::now().timestamp_millis(),
+        )
         .await
         .unwrap();
     app.user_model_access().fail_next_publication_for_test();
@@ -190,19 +189,21 @@ async fn new_user_commit_without_publication_never_returns_a_successful_secret()
 }
 
 #[tokio::test]
-async fn phase1_access_publish_revoke_failure_recovery_and_restart_are_distinct() {
-    use cyder_database::user::{CreateUserInput, UserRepository};
+async fn access_publish_revoke_failure_recovery_and_restart_are_distinct() {
     use cyder_domain::{credit::ManagerAmountMicros, user_group::MembershipDelta};
     let database = current_database().await;
     let runtime = database.runtime();
-    let owner = UserRepository::create_with_account(
+    let owner = cyder_database::user_auth::UserAuthRepository::create_user(
         &runtime,
-        CreateUserInput {
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
             username: "access_owner".into(),
             nickname: "Access Owner".into(),
             currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: 100,
+            now_ms: 100,
+
+            password_verifier: crate::native_test_support::PASSWORD_VERIFIER.into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
     )
     .await
@@ -290,7 +291,7 @@ async fn phase1_access_publish_revoke_failure_recovery_and_restart_are_distinct(
 }
 
 #[tokio::test]
-async fn phase1_access_publish_read_waits_for_the_complete_transaction_and_snapshot() {
+async fn access_publish_read_waits_for_the_complete_transaction_and_snapshot() {
     use std::{future::Future, task::Poll};
     let database = current_database().await;
     let runtime = database.runtime();
@@ -316,7 +317,7 @@ async fn phase1_access_publish_read_waits_for_the_complete_transaction_and_snaps
 }
 
 #[tokio::test]
-async fn phase1_access_publish_failed_rollback_reload_and_generation_overflow_stay_closed() {
+async fn access_publish_failed_rollback_reload_and_generation_overflow_stay_closed() {
     let database = current_database().await;
     let runtime = database.runtime();
     let access = UserModelAccessService::new(Arc::clone(&runtime))
@@ -354,7 +355,7 @@ async fn phase1_access_publish_failed_rollback_reload_and_generation_overflow_st
 }
 
 #[tokio::test]
-async fn phase1_access_publish_bootstrap_default_membership_before_releasing_tokens() {
+async fn access_publish_bootstrap_default_membership_before_releasing_tokens() {
     let database = current_database().await;
     let app = create_test_app_state(database.clone()).await;
     let group = app
@@ -363,7 +364,11 @@ async fn phase1_access_publish_bootstrap_default_membership_before_releasing_tok
         .await
         .unwrap();
     app.user_group_admin()
-        .set_default(0, Some(group.state.id), 101)
+        .set_default(
+            0,
+            Some(group.state.id),
+            chrono::Utc::now().timestamp_millis(),
+        )
         .await
         .unwrap();
     app.user_model_access().fail_next_publication_for_test();

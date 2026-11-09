@@ -51,13 +51,6 @@ impl<'de> Deserialize<'de> for GenerationApiPolicy {
 }
 
 impl GenerationApiPolicy {
-    pub(crate) fn historical_initial(default_api: ChannelApiId) -> Self {
-        Self {
-            default_api,
-            disabled_apis: BTreeSet::new(),
-        }
-    }
-
     fn from_fields(
         default_api: ChannelApiId,
         disabled: impl IntoIterator<Item = ChannelApiId>,
@@ -148,51 +141,6 @@ impl GenerationApiPolicy {
             .into_iter()
             .next()
             .map_or(Ok(()), Err)
-    }
-
-    pub(crate) fn validate_for_rules(
-        &self,
-        rules: &super::ChannelRulesDefinition,
-    ) -> Result<(), GenerationApiPolicyError> {
-        let is_generation = |api: ChannelApiId| {
-            rules.api(api).is_ok_and(|definition| {
-                definition
-                    .operations
-                    .contains(&RequestOperation::Conversation)
-            })
-        };
-        if rules.api(self.default_api).is_err() {
-            return Err(GenerationApiPolicyError::UnknownApi {
-                api: self.default_api,
-            });
-        }
-        if !is_generation(self.default_api) {
-            return Err(GenerationApiPolicyError::UtilityApi {
-                api: self.default_api,
-            });
-        }
-        for &api in &self.disabled_apis {
-            if rules.api(api).is_err() {
-                return Err(GenerationApiPolicyError::UnknownApi { api });
-            }
-            if !is_generation(api) {
-                return Err(GenerationApiPolicyError::UtilityApi { api });
-            }
-        }
-        if self.disabled_apis.contains(&self.default_api) {
-            return Err(GenerationApiPolicyError::DefaultDisabled {
-                api: self.default_api,
-            });
-        }
-        if rules
-            .apis()
-            .iter()
-            .filter(|api| api.operations.contains(&RequestOperation::Conversation))
-            .all(|api| self.disabled_apis.contains(&api.api_id))
-        {
-            return Err(GenerationApiPolicyError::AllDisabled);
-        }
-        Ok(())
     }
 
     /// Preserve by request contract, including differently named Chat API IDs.

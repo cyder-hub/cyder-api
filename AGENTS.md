@@ -1,239 +1,80 @@
 # AGENTS Guidelines
 
-This repository is a single-admin LLM gateway. It is not a multi-tenant SaaS control plane.
+## Product and identity contract
 
-The unique, enabled `admin` User, fixed-role `manager` Users, and ordinary
-`user` Users have browser accounts. Admin and manager can enter management;
-a closed permission matrix authorizes each HTTP method and matched route.
-Managers manage Providers/upstream credentials, physical/Logical Models,
-Request Patch rules, pricing, Groups and memberships, and read operational
-records, saved Artifact bodies, statistics and cost. They can run formal
-diagnostics with the admin-selected consumer Key and read that setting.
-Only admin governs accounts/roles/other Users' TOTP, wallets/plans/shared
-admission limits/Keys, the global Key-count policy, and diagnostic selection.
-Managers cannot read general User details or other Users' Key options; Group
-membership uses its separate six-field User selector. See
-[the fixed permission and identity contract](docs/user-foundation.md).
+This repository is a single-admin LLM gateway. Optimize for stable direct execution, governance, observability and operator troubleshooting.
 
-Every enabled identity has the same session-bound personal console, own Key
-create/rotate/revoke, password and TOTP maintenance/recovery. Ordinary Users
-cannot enter management. Personal statistics, credit, historical records,
-model connection guides and sensitive-content policies always bind to the
-current User. Role conversion preserves User/Key/Group/wallet/history/TOTP
-ownership while invalidating that User's browser sessions, challenges and
-approval tickets. There are no editable permissions, tenants or teams.
+The unique enabled `admin`, fixed-role `manager` Users and ordinary `user` Users have browser accounts. Admin and manager enter management under a closed matrix of exact HTTP methods and matched routes. Managers manage Providers/credentials, physical and Logical Models, Request Patch, prices/calendars, Groups and memberships; they read operational records, saved Artifacts, statistics and cost. Managers can run diagnostics with the admin-selected consumer Key and read that selection.
 
-Use that assumption when making product and engineering decisions:
+Only admin governs accounts/roles/other Users' TOTP, wallets/plans/shared admission limits/Keys, global Key-count policy and diagnostic identity selection. Managers cannot read general User details or another User's Key options. Group membership uses its separate six-field User selector. See [identity and permissions](docs/user-foundation.md).
 
-- optimize for one administrator operating the whole system
-- downstream users call the proxy with issued API keys
-- prioritize gateway stability, observability, and governance
-- do not introduce RBAC, teams, workspaces, or end-user portals unless explicitly requested
+Every enabled identity has its own Home, Records, Statistics, Models, Keys, Sensitive content and Profile under `/app/account`, own Key create/rotate/revoke, and password/TOTP maintenance and recovery. Personal data always binds to the session User. Ordinary Users cannot enter management. Role conversion preserves all business ownership and TOTP, while invalidating that User's sessions, challenges and approval tickets.
 
-## Current Product Status
+Do not add editable permissions, RBAC, tenants, teams, projects, workspaces or another administrative identity. API Keys are subordinate credentials; User owns admission limits and the wallet, and Groups own current model access. Do not restore Key wallets, monetary Key budgets, request/token quotas, retry/fallback, request attempts, replay/bundles, notifications, SMTP, generic System Config or Portable Config.
 
-The codebase already has:
+## Current contracts
 
-- four public downstream protocol families: OpenAI, Responses, Anthropic, and Gemini
-- four upstream wire families: OpenAI, Responses, Anthropic, and Gemini
-- Ollama deployments are connected through the ordinary `OPENAI_COMPATIBLE` Source recipe; they do not add a fifth wire family or branded runtime path
-- deep protocol transformation, including streaming/tool/reasoning/multimodal paths
-- provider/model/User management, with API Keys issued beneath Users
-- single-target Logical Models with renameable public names, four-protocol base-name directory/execution, group-based logical/physical authorization, and immutable version-bound historical model identity
-- User governance with shared RPM/concurrency, a shared wallet and replenishment plan; Key expiry and credential state remain Key-scoped
-- admin/manager-managed User Groups with DENY-precedence Provider/physical/Logical Model rules and one optional default group for newly created Users; admin governs the database-backed global Key-count policy (default 5)
-- six personal console pages: Home, Records, Statistics, Models, Keys and Sensitive content under `/app/account`, plus Profile; all three identities share their own User-bound views
-- whole-request personal statistics directly from retained facts, exact posted wallet transactions, call-name-specific cURL/Python/TypeScript connection examples, and closed safe failure categories/actions
-- a 32-step paired SQLite/PostgreSQL migration chain: frozen steps 27/28/29/30 retain their historical 85/766, 73/667, 55/489 and 43/389 boundaries; step 31 transactionally converts no-tool Source30 facts to native V24, reaching 43 business tables/401 columns (maximum 30); step 32 preserves all native V24 data while extending the Provider TEXT checks for OpenCode Go and Command Code
-- native immutable Evidence V24 writes/reads in request_record/request_record_data/request_record_tool/request_artifact (30/28/26/14 columns), zero/one/many actual tools, saved independent owner P/W/U and participation/usage/pricing flags, independent transform status and safe events, atomic User-wallet debit and no-JSON statistics; V22/V23 decoding is confined to frozen verification and step-31 conversion
-- Pricing V5 JSON Rate Cards with fixed units of one million Tokens and one Image/Request, USD/CNY, schema-1 calendars, immutable model-owned adjustments, one shared rational USD/CNY fact history and User-owned wallet/plan governance
-- provider runtime aggregation and dashboard operational signals
-- optional current-process Prometheus/OpenMetrics export at fixed root `/metrics`, with dedicated optional Bearer auth, bounded scrape concurrency, hard Provider/Source series budgets, and no database history replay
-- fixed 10-task single-instance supervision with a bind-time startup barrier, critical Evidence shutdown/exit behavior, owner-preserving Writer drain/Join, and read-only Manager, Prometheus, and Dashboard projections
-- bounded two-stage process shutdown with stop-accept, a linearized dispatch fence, request/stream grace and force cancellation, ordered persistence/worker/database drain, and an absolute global deadline
-- append-only selected management result records, with one independent best-effort write after the actual business result and no audit admission/release barrier; see [operation audit](docs/operation-audit.md)
-- native split management resource/today/lifetime/current/previous/models/analysis/options reads, 11 management time presets and second-precision custom ranges, independent Request/Component views with all three money measures, exact model ranking and integer quality histograms; all statistics use ordinary columns with 512-row parent/tool batches, shared two-slot/128-read admission and a startup-only 300-second budget
-- default-enabled bounded persistent performance JSONL, admin-only settings/export and explicit business-data refresh without automatic polling
-- retired operations notifications: no settings/events/delivery/API/UI/queue owners; an internal standalone TLS SMTP transport has local tests and no current business consumer; see [retirement boundary](docs/operations-notifications.md)
-- reference Grafana/Prometheus assets under `deploy/observability`, without external deployment
-- request patch rules with explain/conflict/runtime trace
-- request-level log persistence with status, timing, and token summaries
+- Four downstream/upstream wire families: OpenAI, Responses, Anthropic and Gemini. Eighteen code-owned Sources reuse them. Ollama uses ordinary `OPENAI_COMPATIBLE`, normally at its `/v1` root; there is no native Ollama public route or fifth wire family.
+- A direct `provider/model` or exact Logical public name resolves to one physical target. Logical public names, derived suffixes, Group DENY precedence, physical direct-access control and hosted-tool authorization keep separate meanings. One request freezes its plan and dispatches once.
+- One new-install SQLite/PostgreSQL base: 43 business tables, 386 columns, one registration `20261106000000`. Startup owns the outer transaction and four setting seeds at one timestamp; business DDL seeds no accounts or models. The first admin is created in the browser. Exact current databases restart idempotently; other schema chains are rejected without conversion or deletion.
+- Request/data/tool/Artifact have 30/29/28/14 columns. Immutable native evidence saves actual User/Key/credential, public and physical version identity, zero/one/many tools, independent P/W/U and participation/usage/pricing flags. Ordinary reference columns protect saved price/calendar/adjustment/FX identities, including zero amounts.
+- Pricing uses USD/CNY, picos (`10^-12`), fixed one-million-Token and one-Image/Request units, exact rational FX and immutable model-owned adjustments. `factor_permille=1000` means one, allowed range 0…1000000; reject excess input precision rather than silently rounding. New scenes default to `COST_ONLY` without a card; missing prices remain Unknown, including factor zero.
+- Every dispatch requires a committed effective USD/CNY fact, frozen with `pricing_at` after wallet admission. Missing effective FX blocks dispatch in all four modes. Uncertain FX commit recovery/publication and clock rollback fail closed; do not rerate history or backfill saved USD.
+- User wallet reads/writes use the database directly. The terminal transaction posts at most one actual debit equal to owner W totals, atomically with evidence. A known posted zero is independent of settlement completeness. There is no wallet cache, unknown counter, wallet notification queue or all-history balance reconciliation.
+- Statistics use ordinary columns, 512-row parent/tool batches and exact integer sums/ranking. Management/personal records and statistics share two executing slots, at most 128 accepted reads including running reads, and a startup-only 300-second default budget. Backend ownership survives cancellation until real completion. No JSON statistics, query-result cache, rebuild or projection worker.
+- The fixed eight supervised owners are Evidence persistence, Artifact Writer, Artifact reconciler, Catalog memory cleanup, FX refresh, credit replenishment, session cleanup and performance-log Writer. Critical Evidence faults trigger shutdown. Startup has a bind-time barrier; shutdown uses stop-accept, a linearized dispatch fence, bounded grace/force cancellation, ordered owner-preserving drain/Join and one absolute deadline.
+- Operation audit attempts one independent best-effort result after the actual selected business outcome. It cannot roll back business work or gate authorized Secret/Artifact release; there is no audit admission or worker.
+- Artifact uses one startup-selected Local/S3 backend, independent content/object byte SHA values, conditional small-object publication, bounded multipart and orphan protection. A new install uses an independent empty location; never adopt or clean an existing object's root/prefix.
+- Formal diagnostics use the selected real consumer Key and normal governance/evidence/pricing/debit. Plans/proofs/results stay in memory, with three immediate execution permits. Sensitive policies are current-User-only, with request-owned maps and safe immutable summaries.
+- Provider allowance uses six fixed code strategies: DeepSeek, OpenRouter, ClinePass, New API, OpenCode Go and Command Code. Preserve money/point/window units and proven owners; unknown owners are not summed. These snapshots do not govern generation or create financial facts.
 
-R7.1 deliberately removed the legacy Cost Catalog, pricing/rating/ledger
-runtime, monetary API-key budgets, request cost snapshots, Manager contracts,
-and frontend cost surfaces. R7.2—R7.6 then rebuilt UsageFact, Rate Card,
-CostFact, Cost Analysis, and Credit Account contracts from explicit new domain
-models. These active domains do not read, adapt, or expose legacy cost facts.
+See [backend ownership](docs/backend-architecture.md), [money/FX](docs/request-cost-usd.md), [pricing](docs/periodic-pricing.md), [allowance](docs/provider-balance-and-usage.md), [diagnostics](docs/model-diagnostics.md) and the generated [protocol matrix](docs/protocol-compatibility.md).
 
-Model routes, request attempts, retry/fallback, request replay/bundles,
-legacy alert/notification delivery, and the generic System Config control plane were
-deliberately removed before 1.0. Do not restore their old DTOs, tables,
-configuration layers, or disabled skeletons. The phase-three retirement also removes the separately designed operations notification domain; do not restore it or its seven tables/Secrets/queues. Shared statistics, Evidence post-commit notifications and the other ten supervised owners remain. Future designs must begin from
-explicit domain contracts and respect the ownership rules in
-[`docs/backend-architecture.md`](docs/backend-architecture.md).
+## Workspace and implementation
 
-R9.2 single-instance task supervision and R9.3 two-stage graceful shutdown are
-complete. R9.4—R9.11 Portable Config, deployment, security, capacity, Schema
-freeze/rebase, and release work remain separate and are not implied by the
-lifecycle runtime. Manager auth hardening remains a later priority and must not
-recreate the retired request bundle contract.
+The Rust workspace consists of `server` and shared crates under `crates`; frontend code is under `front`.
 
-When deciding what to build next, bias toward those areas.
+| Path | Ownership |
+| --- | --- |
+| `crates/domain` | Pure business contracts, invariants and IDs; no application/HTTP/database dependency |
+| `crates/database` | Current repositories, base DDL, Diesel schema, transactions and bounded DB runtime |
+| `crates/transform` | Four-wire decode/IR/encode, streams, diagnostics and quality tooling |
+| `crates/object-store` | Generic byte-transparent Local/S3 transport |
+| `server/src/controller` | Authentication, fixed permissions, HTTP extraction and response mapping |
+| `server/src/proxy` | Admission, resolution, materialization, one dispatch, transport and finalization |
+| `server/src/service` | Application composition, trusted snapshots, domain orchestration and runtime owners |
+| `front/src/pages` | Routed page workflows and page-private components/composables |
+| `front/src/components` | Shared components and `ui` primitives |
+| `front/src/services` | Shared HTTP/auth clients and domain API DTOs |
+| `front/src/store`, `router`, `layouts` | Shared Pinia state, routes/guards and console shells |
 
-Current upgrade and matched program/UI/config/Secret/DB/Artifact recovery are documented in
-[`docs/database-refactor-phase3-upgrade.md`](docs/database-refactor-phase3-upgrade.md). Step 30 preserves Source 29 wallets, enabled plans, sessions, request/financial JSON and bodies; it resets only the diagnostic consumer selection and removes the approved old audit/diagnostic/notification state. New diagnostics keep plans/results in memory and require admin Key reselection. Step 31 preserves Source30 wallets, plans, sessions, diagnostic selection, ledger and Artifact bodies, requires an empty Source30 tool table, and rejects incompatible saved USD atomically. It converts old JSON to native V24 without rerating or adding a debit; do not delete tool history to bypass the precondition. Step 32 only extends Provider channel/Config V2 constraints; native V24 tool history is preserved and does not repeat the Source30 empty-tool precondition. Normal readers/writers accept V24 only. The historical [phase-two guide](docs/database-refactor-phase2-upgrade.md) retains step 29 semantics.
-Step 29 revokes all old browser sessions, zeros User wallets and disables retained
-plans while preserving Source 28 model modes/card bindings, calendars and adjustments.
-Only upgrades crossing historical step 28 apply its `VALUATION_ONLY`/no-card reset;
-new models default to `COST_ONLY` with no card and missing prices stay Unknown.
-No effective USD/CNY fact blocks model dispatch in all four accounting modes;
-initialize it through the FX management flow. Current wallet caches use User-owned
-`credit_balance:v3`; a posted zero is known independently of settlement completeness.
-PostgreSQL exact catalog recovery requires the verified physical backup/WAL path;
-logical dumps are not an equivalent restore for this boundary. Historical step 28
-behavior remains in [the phase-one guide](docs/database-refactor-phase1-upgrade.md).
-Provider allowance queries use six code-owned strategies: DeepSeek, OpenRouter account
-balance plus separate Key budget using the same saved credential and actual endpoint permissions,
-Cline wallet/Pass, New API native quota, OpenCode Go windows and Command
-Code native credits/windows. Money, points and subscription windows retain their
-units and ownership; unknown owners are never blindly summed. SiliconFlow's retired
-balance endpoint is not queried; no editable allowance configuration. See [allowance and detail contracts](docs/provider-balance-and-usage.md) and
-[OpenCode Go / Command Code](docs/opencode-go-command-code.md). Current channel
-selection uses Rules V7; Rules V6 and old 16-channel bincode fixtures remain frozen.
+Prefer the owning public domain/repository/service contract. Keep dependencies directed inward. Do not add compatibility aliases, old-format fallbacks, duplicate calculators, historical seeds or replacement format metadata. Preserve real business version IDs/revisions, credential generations, external protocol/dependency versions, release versions and password algorithm parameters.
 
-## Tech Stack
+For Request Patch, preserve ordinary revision-checked CRUD/reenable/delete, inheritance, Explain and Registry checks. Mutation preview/apply tickets are outside the contract. Validate final Source/request-contract/body encoding: reserved Headers are gateway-owned, multipart BODY Patch fails explicitly, and supported JSON image rules use their specific contract.
 
-### Frontend
+Use `cyder_tools::log::{debug, info, warn, error}`. Debug is targeted detail, info operational milestones, warn degraded operation, and error fatal/near-fatal failure. Explain selection, failure, governance or evidence/runtime degradation with safe typed facts. Do not log credentials, arbitrary Provider bodies, SQL/parameters or sensitive content.
 
-- Vue 3
-- TypeScript
-- Vite
-- Pinia
-- Vue Router
-- Tailwind CSS 4
-- `reka-ui`
-- `class-variance-authority` for variants
+## Frontend
 
-### Backend
+Use Vue 3, TypeScript, Vite, Pinia, Vue Router, Tailwind CSS 4 and reka-ui. Follow the established minimal light black/white/gray console and shared [layout/density conventions](docs/frontend-console-conventions.md). Use existing `front/src/components/ui` controls, `cn`, and reusable variants only when needed.
 
-- Rust 1.89+
-- Axum
-- Tokio
-- Serde
-- Diesel
-- SQLite / PostgreSQL
+Page-private logic stays in page composables; Pinia is for cross-page state. Services use `front/src/services/http.ts`; API DTOs belong to services/types, not the global store. Shared visual components receive actions through props/events rather than calling management APIs.
 
-## Project Structure
+Keep admin/manager management practical and personal pages User-scoped. Maintain account-switch cancellation/clearing, mobile behavior, local fault recovery, exact money strings and explicit unknown states. Do not poll business data or put implementation details into user decisions. See [front/README](front/README.md).
 
-- The Rust workspace spans `/server` plus shared crates under `/crates`.
-- Frontend code lives under `/front`.
+## Configuration and routes
 
-### Frontend
+There are exactly three configuration layers in ascending priority:
 
-- `front/src/pages`: page-level management console views
-- `front/src/components`: shared components, including `ui` primitives
-- `front/src/services`: auth and HTTP request helpers
-- `front/src/store`: Pinia stores and shared frontend types
-- `front/src/router`: frontend routes and auth guards
-- `front/src/layouts`: management UI layouts
+1. Strongly typed program defaults.
+2. One YAML file at `<data-dir>/config/config.yaml`, or `CYDER_CONFIG_PATH`.
+3. Exactly five field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`.
 
-### Backend
+`CYDER_DATA_DIR` controls the data root; `CYDER_CONFIG_PATH` changes only the selected YAML; `CYDER_LOG_THIRD_PARTY_DEBUG` controls process logging. Do not add database, Redis, proxy, S3 or Secret environment variables. Other environment field names and unselected configuration files do not load. Unknown YAML keys warn; recognized invalid values fail. YAML does not interpolate `${...}`. Configuration is startup-only.
 
-- `crates/domain`: the `cyder-domain` crate with pure business contracts, invariants, and shared IDs
-- `crates/database`: the `cyder-database` crate with DB models, persistence logic, Diesel schema, migrations, and focused migration tests
-- `crates/transform`: the `cyder-transform` crate with protocol decode/encode, unified IR, streaming projection, diagnostics, and transform quality tooling
-- `crates/object-store`: the `cyder-object-store` crate with byte-transparent Local/S3 transport contracts and implementations
-- `crates/database/migrations`: SQL migrations for SQLite and PostgreSQL
-- `server/src/controller`: management API handlers
-- `server/src/proxy`: gateway runtime path, auth, routing, execution, and logging
-- `server/src/service`: application services, composition, cache, runtime state, evidence, Artifact policy/adapters, and request patch logic
-- `server/src/utils`: shared support utilities
+Debug data defaults to `.cyder/dev`, release data to `/data/cyder`. Data/config directories are mode 0700 and Secret-bearing YAML mode 0600 under the service account. Explicit `jwt_secret` and `secret_encryption.encryption_key` are required. JWT changes invalidate browser sessions. Encryption rotation uses a new current key and old `previous_encryption_key` through one successful startup, then removes the previous key.
 
-## Routing And Product Guidance
-
-Treat the product as a gateway first, not a generic admin app.
-
-Good investments:
-
-- direct provider/model execution stability
-- observability and runtime operations
-- API key governance and User Group model access
-- User ownership, shared admission limits, wallet and replenishment governance
-- usage visibility, rate-card governance, cost analysis, and credit operations
-- manager authentication hardening
-- transform diagnostics with explicit evidence contracts
-
-Retry/fallback, routing candidates, replay, and proactive alerts may return only
-after their domain contracts are redesigned. Do not rebuild them by restoring
-the deleted tables, DTOs, configuration, or UI.
-
-Poor default investments:
-
-- additional admin identities or arbitrary permission editing
-- tenant models
-- team/project/workspace hierarchies
-- end-user billing or administration portals
-
-## Backend Logging Guide
-
-Use `cyder_tools::log` for backend logging:
-
-```rust
-use cyder_tools::log::{debug, info, warn, error};
-```
-
-### Log Levels
-
-- `debug`: development-only detail or targeted production debugging
-- `info`: normal operational milestones
-- `warn`: degraded behavior that does not stop the system
-- `error`: fatal or near-fatal failures that need attention
-
-Prefer logs that help answer:
-
-- which provider/model was selected
-- why a request failed
-- whether governance rejected the request
-- whether runtime state or request logging degraded
-
-## Frontend Guide
-
-The frontend is a Vue admin console, not a Solid app.
-
-### UI Conventions
-
-- Reuse `front/src/components/ui` primitives before creating ad hoc controls.
-- Follow the existing light admin visual system already used in `Dashboard.vue`, `ProviderRuntime.vue`, `ApiKey.vue`, and `Record.vue`.
-- Keep management layouts practical and operations-focused for admin and fixed managers; personal pages remain User-scoped.
-- Prefer Tailwind utility classes and existing helper utilities such as `cn`.
-- Use `class-variance-authority` when a component genuinely has reusable variants.
-
-### State And Data
-
-- Use Pinia stores for shared management state.
-- Use `front/src/services/http.ts` for API access instead of ad hoc fetch wrappers.
-- Keep route-aware UI in `front/src/pages` and reusable logic in components/composables.
-
-### UX Priorities
-
-- Optimize for troubleshooting speed, not marketing polish.
-- Prefer surfacing runtime state, usage, and failure context over decorative UI.
-- When adding new screens, think "operator console" first.
-
-## Configuration Notes
-
-The app has exactly three configuration layers, in ascending priority:
-
-- strongly typed program defaults
-- one base `config.yaml` under the resolved data directory, or the file selected by `CYDER_CONFIG_PATH`
-- exactly five allowlisted field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, and `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`
-
-`CYDER_DATA_DIR` and `CYDER_CONFIG_PATH` control paths;
-`CYDER_LOG_THIRD_PARTY_DEBUG` controls process logging. They are not config
-field overrides. Do not add database, Redis, proxy, S3, or Secret environment
-variables.
-
-The one `cyder-api` product binary owns all supported commands:
+`config.example.yaml` is generated from `ConfigSpec`, copied into release images at `/opt/cyder/config.example.yaml`, and never loaded as runtime configuration. The single product binary owns:
 
 ```text
 cyder-api
@@ -243,116 +84,56 @@ cyder-api config example
 cyder-api --help
 ```
 
-`check config` returns 0 for valid config, including warnings; 1 for config
-that cannot start; and 2 for usage or checker-internal failure. It is
-strictly read-only and must not initialize logging or Tokio services, write
-files, open listeners, connect to PostgreSQL/Redis/S3/Providers/proxies, or
-claim external reachability or credential validity.
+The offline checker returns 0 for valid configuration including warnings, 1 for configuration that cannot start, and 2 for usage/checker failure. It never initializes logging or Tokio services, writes paths, opens listeners, connects to dependencies or claims external reachability/credential validity.
 
-`config.example.yaml` is generated from `ConfigSpec`, is copied into release
-images at `/opt/cyder/config.example.yaml`, and is never a runtime source. The
-retired `config.default.yaml` and root `config.local.yaml`/`config.yaml` are
-silently ignored: do not restore probing, migration, warnings, deletion, or
-compatibility branches for them. Retired override files also never load, but
-serve startup retains its operator warning when they remain in the data config
-directory.
+Routes are fixed:
 
-Debug data paths derive from `.cyder/dev`; release paths derive from
-`/data/cyder` unless `CYDER_DATA_DIR` is set. The normal selected file is
-`<data-dir>/config/config.yaml`; `CYDER_CONFIG_PATH` changes only that YAML
-path. Keep data/config directories mode 0700 and Secret-bearing YAML mode 0600
-under the service account. `jwt_secret` and
-`secret_encryption.encryption_key` are required explicit YAML inputs. A JWT
-change is a hard Manager-session cutover; encryption rotation uses the new
-current key plus the old `previous_encryption_key` until one successful
-startup, then removes the previous key.
+- `/app` and `/app/*`: browser UI.
+- `/api/auth/*`, `/api/me`, `/api/me/*`: User login and current personal console.
+- `/api/admin/*`: exact admin/manager permission matrix.
+- `/api/health`, `/api/ready`: public probes.
+- `/ai/openai/*`, `/ai/anthropic/*`, `/ai/gemini/*`: explicit proxy roots.
+- `/ai/*`: aggregate registered operations, including `/ai/chat/completions`, `/ai/responses`, `/ai/messages`, `/ai/models`.
+- `GET /ai/account/balance`: independent current-Key-owner wallet read.
+- `GET /metrics`: optional current-process endpoint on the main listener.
 
-Configuration is startup-only. Change the selected YAML or an allowlisted
-field override and restart. Unknown YAML fields remain warnings; recognized
-invalid values and retired fields fail validation.
+Recommend unversioned proxy routes. `/v1` aliases and Gemini `/v1beta` aliases are external protocol routes with the same current semantics. Responses also uses `/ai/openai/responses`; `/ai/responses` is an operation, not a subtree. Explicit directories fix the protocol; aggregate directories use supported headers/query credentials.
 
-Routes are fixed at `/app`, `/api`, and `/ai`. Any YAML `base_path` value or
-present `CYDER_BASE_PATH` variable fails validation with a retirement error.
+Prometheus has its own optional Bearer credential and bounded scrape admission. The default listener binds 0.0.0.0. Without a secret metrics are anonymous and startup warns; expose only under appropriate credential/network controls. It never replays persistent history. See [metrics](docs/prometheus-metrics.md).
 
-When `prometheus.enabled=true`, the machine endpoint is always `GET /metrics`
-on the main listener and is outside `/app`, `/api`, and `/ai`. A configured
-`prometheus.secret` requires its dedicated Bearer credential; without a secret,
-the endpoint is anonymous and startup emits a warning. The default bind address
-is `0.0.0.0`, so operators must use a secret and/or network isolation before
-exposing the listener beyond a trusted network. These metrics describe only the
-current process and never replay persistent metrics history. See
-[`docs/prometheus-metrics.md`](docs/prometheus-metrics.md).
+## Commands and verification
 
-Web and Manager routes are under:
+AI execution uses native Cargo/npm/Docker with `rtk` as the outer runner. Do not put `rtk` into scripts or CI and do not use `just` unless the user explicitly permits it for the task. Commands below omit the outer runner for human/script use.
 
-- `/app` and `/app/*` for the browser UI
-- `/api/auth/*`, `/api/me`, and `/api/me/*` for User login and the session-bound personal console
-- `/api/admin/*` for admin or manager according to the fixed per-operation permission matrix
-- `/api/health` and `/api/ready` for public probes
+```bash
+cargo run --locked -p cyder-api --bin cyder-api
+cargo build --locked -p cyder-api --release
+cargo fmt --all -- --check
+cargo check --locked --workspace --all-targets
+cargo test --locked --workspace
+cargo test --locked -p cyder-domain
+cargo test --locked -p cyder-transform
+cargo test --locked -p cyder-database --features test-support --test contracts
+cargo test --locked -p cyder-object-store --features test-support --test contracts
+cargo run --locked -p cyder-api --bin log_lint
+cargo run --locked -p cyder-api --bin persistence_boundary_lint
+cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick
+cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
+npm --prefix front ci
+npm --prefix front run i18n:check
+npm --prefix front test
+npm --prefix front run build
+npm --prefix front run security:check
+node front/tests/browser/console.mjs
+node scripts/benchmark-baseline.mjs --group all --check --output target/benchmark-check
+```
 
-Proxy routes are under:
+Add current-contract tests for new backend behavior. Routing/governance/evidence changes need integration coverage; transforms need transform tests; money/governance need domain assertions. Use current `TestDatabase`, current native fixtures and application builders, with one owned database/runtime and explicit drain. Do not revive stage fixtures or shared global database overrides. Different LazyLock YAML configurations need separate processes; serial test threads do not reset them.
 
-- `/ai/openai/*`
-- `/ai/anthropic/*`
-- `/ai/gemini/*`
-- aggregate `/ai/*` operations, including `/ai/chat/completions`,
-  `/ai/responses`, `/ai/messages`, and `/ai/models`
+External cases must be discovered and selected explicitly. Use dedicated loopback PostgreSQL resources, separate Redis namespaces and dedicated MinIO buckets via `CYDER_TEST_POSTGRES_URL`, `CYDER_TEST_REDIS_URL` and the existing `CYDER_S3_CONFORMANCE_*` test variables. They are test-process inputs, not product overrides. Missing selected resources fail; ignored or zero-selected tests do not pass. [Backend verification](docs/backend-architecture.md#verification) lists the exact PG/Redis/S3 and HTTP targets.
 
-Unversioned routes are recommended. `/v1` routes are direct current aliases;
-Gemini model routes also expose `/v1beta`. Responses is available at
-`/ai/openai/responses` and `/ai/responses`; the former `/ai/responses/*`
-subtree is closed. Aggregate model directories select OpenAI, Anthropic, or
-Gemini from supported headers and query credentials, while explicit roots fix
-the protocol. There is no public Ollama route and
-no native Ollama `/api/*` gateway contract. To connect an Ollama deployment, create
-an ordinary `OPENAI_COMPATIBLE` Source whose base URL points at its OpenAI
-compatibility root (normally `.../v1`), then explicitly configure the model
-and enabled operations. See [Ollama through OpenAI-Compatible](docs/ollama-openai-compatible.md)
-and the generated [Protocol Compatibility Matrix](docs/protocol-compatibility.md)
-for the exact current routes, profiles, generation cells, utilities, evidence,
-and follow-up owners.
+Only remove temporary resources created for the task and verified by recorded ownership. Never reset an existing development/production database, Artifact root, Redis namespace or log directory. New install does not authorize deleting old data. Do not deploy, publish or push without the user's instruction.
 
-## Command Entry Points
+The unified benchmark has 315 fixed scenarios in six groups. Check and formal runs use the same legal parameters but separate output trees; check samples never fill formal counts. Use the [tracked benchmark contract](scripts/benchmark/contract.md), real commits, independent correctness oracles, complete raw samples and truthful Busy/timeout/failure outcomes. No paid upstreams, history comparison or performance threshold. Million-scale datasets are `SKIPPED_NOT_REQUIRED`; focused correctness, integration and bounded-resource checks remain required.
 
-AI agent / vibe coding work must use native Cargo, npm, and Docker commands directly. Do not use `just` or `rtk just ...` unless the user explicitly allows `just` for the current task.
-
-For Codex/AI agent execution, keep `rtk` as the outer command runner and do not write it into project files. Default to commands such as `rtk cargo ...`, `rtk npm --prefix front ...`, and `rtk docker ...`.
-
-| Command | Purpose |
-| --- | --- |
-| `cargo run -p cyder-api` | Run backend dev server |
-| `cargo build -p cyder-api --release` | Build backend release binary |
-| `cargo fmt --all -- --check` | Check Rust workspace formatting |
-| `cargo run -p cyder-api --bin log_lint` | Run backend log lint |
-| `cargo test --locked --workspace` | Run all backend workspace tests |
-| `cargo test --locked -p cyder-domain` | Run domain tests |
-| `cargo test --locked -p cyder-database` | Run database tests |
-| `cargo test --locked -p cyder-transform` | Run transform tests |
-| `cargo test --locked -p cyder-object-store` | Run object-store tests |
-| `cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick` | Run transform quality gate |
-| `cargo bench --locked -p cyder-transform --bench transform_benchmark` | Run the development-only transform benchmark |
-| `npm --prefix front install` | Install frontend dependencies for development |
-| `npm --prefix front ci` | Install locked frontend dependencies for CI/release builds |
-| `npm --prefix front run dev` | Start frontend dev server |
-| `npm --prefix front run i18n:check` | Check frontend i18n coverage |
-| `npm --prefix front test` | Run frontend tests |
-| `npm --prefix front run build` | Build frontend assets |
-
-## Testing And Verification
-
-- Million-scale dataset tests and verification are no longer required (user instruction, 2026-10-04). Explicitly mark similar future validation as skipped/not required and do not run it. Preserve existing results as historical evidence; continue focused correctness, integration and bounded-resource checks.
-- Add tests for new backend functionality.
-- Prefer integration coverage for routing/governance/logging behavior changes.
-- If you touch transform logic, add or update transform tests.
-- If you touch pricing or governance, add assertions at the domain level, not just controller level.
-
-Current backend tests are broadly healthy.
-
-## Best Practices
-
-- Be conservative with existing behavior, especially proxy and logging paths.
-- Prefer best-practice end-state design over preserving already-known weak abstractions.
-- User owns current admission limits and the wallet; API Keys are subordinate credentials with lifecycle, while User Groups own current model access. Historical Key ACL rows remain evidence only.
-- Outside explicit historical database boundaries, use User ownership for business-layer governance and never expose the retired global Key wallet, request/token quotas or Manager API Key DTOs.
-- Use clear error handling and preserve operator-facing diagnostic value.
-- When in doubt, improve debuggability.
+Documentation describes current facts and constraints. Regenerate protocol/config outputs from their owning source and keep OpenAPI/TS fields and permissions aligned. Do not add historical upgrade guides, process narratives or archived benchmark dependencies.

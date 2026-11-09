@@ -39,7 +39,7 @@ x-cyder-fixed-role-contract:
     management: [secret_governance]
     admin: [user_create, user_password_reset, user_role_change, user_totp_clear]
   approvalBinding: current User, role, session, credential epoch, exact scope, and expiry
-  totp: Every enabled admin, manager and user owns its USER_V1 encrypted binding; role conversion preserves it. Provisioning names the immutable username. All bound accounts require TOTP at login and for secondary verification. Self scopes do not grant management authority.
+  totp: Every enabled admin, manager and user owns its User-owned encrypted binding; role conversion preserves it. Provisioning names the immutable username. All bound accounts require TOTP at login and for secondary verification. Self scopes do not grant management authority.
 x-cyder-auth-errors:
   '401': absent, invalid, expired, replayed, or revoked credential
   '403': authenticated User lacks permission for the action or its own required second-factor approval

@@ -22,7 +22,7 @@ import type { OperationAuditFilters, OperationTarget, OperationAssociation } fro
 import OperationAuditFilter from "./OperationAuditFilter.vue";
 import OperationChanges from "./OperationChanges.vue";
 import { createOperationAuditState } from "./operationAuditState";
-import { associationLabel, auditRouteQuery, auditTimeRange, batchCountLabel, formatAuditTime, knownChanges, localAuditTime, operationLabel, operationTargetLocation, parseAuditRoute, relatedAssociation, resultMeaning, targetFilterLabel, targetLabel } from "./operationAuditPresentation";
+import { associationLabel, auditRouteQuery, auditTimeRange, batchCountLabel, formatAuditTime, appliedChanges, localAuditTime, operationLabel, operationTargetLocation, parseAuditRoute, relatedAssociation, resultMeaning, targetFilterLabel, targetLabel } from "./operationAuditPresentation";
 const { t, locale } = useAppI18n();
 const route = useRoute(), router = useRouter();
 const state = createOperationAuditState({ list: listOperationAudit, options: getOperationAuditOptions, detail: getOperationAudit });
@@ -39,7 +39,7 @@ const resultChoices = computed(() => options.value.results.map(value => ({ value
 const record = computed(() => state.detail.value?.record);
 const content = computed(() => record.value?.detail_json.content);
 const associations = computed(() => state.detail.value?.associations ?? []);
-const changes = computed(() => content.value ? knownChanges(content.value) : null);
+const changes = computed(() => content.value ? appliedChanges(content.value) : null);
 const targetLocation = computed(() => record.value ? operationTargetLocation(record.value.target, currentAccountSubject()) : null);
 const batchPage = ref(1);
 const allBatchItems = computed(() => content.value?.kind === 'BATCH' ? content.value.items : []);
@@ -128,16 +128,16 @@ onUnmounted(() => { stopScope(); state.dispose(); });
         <template v-else-if="record && content">
           <header class="flex min-w-0 flex-col gap-2"><h2 class="text-lg font-semibold">{{ operationLabel('kinds', record.operation_kind, t) }}</h2><p class="break-words text-sm">{{ targetLabel(record.target.target, t) }}</p><p v-if="record.target.available && record.target.name" class="break-words text-xs text-muted-foreground">{{ t('operationAudit.currentName') }} · {{ record.target.name }}</p><p v-if="!record.target.available" class="text-xs text-muted-foreground">{{ t('operationAudit.unavailable') }}</p><p class="break-words text-sm text-muted-foreground">{{ t('operationAudit.actor') }} #{{ record.actor_user_id }}<template v-if="record.actor_username"> · {{ t('operationAudit.currentName') }}: {{ record.actor_username }}</template></p><p class="text-xs text-muted-foreground">{{ formatTime(record.occurred_at) }}</p><RouterLink v-if="targetLocation" :to="targetLocation" class="text-sm underline underline-offset-4">{{ t('operationAudit.resource') }}</RouterLink></header>
           <section class="flex flex-col gap-2" :data-audit-result="record.result"><Badge variant="secondary" class="self-start">{{ operationLabel('results', record.result, t) }}</Badge><p class="text-sm text-muted-foreground">{{ resultMeaning(record.result, t) }}</p><p v-if="record.batch_counts" class="text-sm">{{ batchCountLabel(record.batch_counts, t) }}</p><p v-if="content.kind === 'APPLIED' && content.post_commit_failure" class="text-sm" data-audit-post-commit>{{ operationLabel('postCommit', content.post_commit_failure, t) }}</p><p v-if="content.kind === 'FAILED'" class="text-sm">{{ operationLabel('failures', content.reason, t) }}</p><p v-if="content.kind === 'UNKNOWN'" class="text-sm">{{ operationLabel('unknown', content.reason, t) }}</p><p v-if="content.kind === 'SECRET_RELEASED'" class="text-sm">{{ t('operationAudit.secretReleased') }}</p></section>
-          <section v-if="changes" class="flex min-w-0 flex-col gap-3"><h3 class="text-sm font-semibold">{{ t(content.kind === 'UNKNOWN' ? 'operationAudit.knownChanges' : 'operationAudit.changesTitle') }}</h3><OperationChanges :changes="changes" :target="record.target.target" :associations="associations" /></section>
+          <section v-if="changes" class="flex min-w-0 flex-col gap-3"><h3 class="text-sm font-semibold">{{ t('operationAudit.changesTitle') }}</h3><OperationChanges :changes="changes" :target="record.target.target" :associations="associations" /></section>
           <section v-if="content.kind === 'BATCH'" class="flex min-w-0 flex-col gap-4" data-audit-batch>
             <h3 class="text-sm font-semibold">{{ t('operationAudit.batchItems', { count: content.items.length }) }}</h3>
-            <article v-for="(item, index) in batchItems" :key="(batchPage - 1) * 10 + index" class="flex min-w-0 flex-col gap-3 border-b pb-5 last:border-0" :data-audit-outcome="item.outcome.outcome">
-              <div class="flex flex-wrap items-start justify-between gap-2"><RouterLink v-if="itemLocation(item.target)" :to="itemLocation(item.target)!" class="min-w-0 break-words text-sm underline underline-offset-4">{{ itemLabel(item.target) }}</RouterLink><p v-else class="min-w-0 break-words text-sm">{{ itemLabel(item.target) }}</p><Badge variant="outline">{{ operationLabel('outcomes', item.outcome.outcome, t) }}</Badge></div>
+            <article v-for="(item, index) in batchItems" :key="(batchPage - 1) * 10 + index" class="flex min-w-0 flex-col gap-3 border-b pb-5 last:border-0" :data-audit-outcome="item.outcome.kind">
+              <div class="flex flex-wrap items-start justify-between gap-2"><RouterLink v-if="itemLocation(item.target)" :to="itemLocation(item.target)!" class="min-w-0 break-words text-sm underline underline-offset-4">{{ itemLabel(item.target) }}</RouterLink><p v-else class="min-w-0 break-words text-sm">{{ itemLabel(item.target) }}</p><Badge variant="outline">{{ operationLabel('outcomes', item.outcome.kind, t) }}</Badge></div>
               <p v-if="item.unresolved_public_name" class="break-words text-sm">{{ t('operationAudit.intendedName') }} · {{ item.unresolved_public_name }}</p>
-              <p v-if="item.outcome.outcome === 'APPLIED' && item.outcome.post_commit_failure" class="text-sm" data-audit-post-commit>{{ operationLabel('postCommit', item.outcome.post_commit_failure, t) }}</p>
-              <p v-if="item.outcome.outcome === 'FAILED'" class="text-sm text-muted-foreground">{{ operationLabel('failures', item.outcome.reason, t) }}</p>
-              <p v-if="item.outcome.outcome === 'UNKNOWN'" class="text-sm text-muted-foreground">{{ operationLabel('unknown', item.outcome.reason, t) }}</p>
-              <OperationChanges v-if="knownChanges(item.outcome)" :changes="knownChanges(item.outcome)!" :target="item.target" :associations="associations" />
+              <p v-if="item.outcome.kind === 'APPLIED' && item.outcome.post_commit_failure" class="text-sm" data-audit-post-commit>{{ operationLabel('postCommit', item.outcome.post_commit_failure, t) }}</p>
+              <p v-if="item.outcome.kind === 'FAILED'" class="text-sm text-muted-foreground">{{ operationLabel('failures', item.outcome.reason, t) }}</p>
+              <p v-if="item.outcome.kind === 'UNKNOWN'" class="text-sm text-muted-foreground">{{ operationLabel('unknown', item.outcome.reason, t) }}</p>
+              <OperationChanges v-if="appliedChanges(item.outcome)" :changes="appliedChanges(item.outcome)!" :target="item.target" :associations="associations" />
             </article>
             <Pagination v-if="content.items.length > 10" v-model:page="batchPage" :items-per-page="10" :total="content.items.length"><PaginationContent class="flex items-center justify-between"><p class="text-xs text-muted-foreground">{{ t('operationAudit.batchPage', { page: batchPage }) }}</p><div class="flex gap-1"><PaginationPrevious :disabled="batchPage === 1" data-audit-batch-previous /><PaginationNext :disabled="batchPage * 10 >= content.items.length" data-audit-batch-next /></div></PaginationContent></Pagination>
           </section>

@@ -1,10 +1,11 @@
+#[cfg(test)]
+use cyder_domain::model::ModelCapabilitySet;
 use std::collections::BTreeSet;
 
 use cyder_domain::{
     channel::ChannelApiIdentity,
     enums::DownstreamProtocol,
-    model::{ModelCapability, ModelCapabilitySet},
-    model_diagnostics::{DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseId, diagnostic_case},
+    model_diagnostics::{DiagnosticCaseId, diagnostic_case},
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -12,6 +13,7 @@ use thiserror::Error;
 use super::execution::DiagnosticBufferedResponse;
 use crate::proxy::utility::observe_gemini_count_tokens_response;
 
+#[cfg(test)]
 const QUICK_CASE_ORDER: [DiagnosticCaseId; 7] = [
     DiagnosticCaseId::ConversationTextNonStreaming,
     DiagnosticCaseId::EmbeddingBasic,
@@ -22,12 +24,14 @@ const QUICK_CASE_ORDER: [DiagnosticCaseId; 7] = [
     DiagnosticCaseId::HostedImageTool,
 ];
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QuickDiagnosticSelection {
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) api: ChannelApiIdentity,
 }
 
+#[cfg(test)]
 pub(crate) fn select_quick_diagnostic(
     capabilities: &ModelCapabilitySet,
     apis: &[ChannelApiIdentity],
@@ -51,7 +55,6 @@ pub(crate) fn select_quick_diagnostic(
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UtilityDiagnosticTemplate {
-    pub(crate) template_version: u32,
     pub(crate) case_id: DiagnosticCaseId,
     pub(crate) downstream_protocol: DownstreamProtocol,
     pub(crate) operation_name: &'static str,
@@ -103,7 +106,6 @@ pub(crate) fn build_utility_template(
         _ => return Err(UtilityTemplateError::UnsupportedCase),
     };
     Ok(UtilityDiagnosticTemplate {
-        template_version: DIAGNOSTIC_TEMPLATE_VERSION,
         case_id,
         downstream_protocol,
         operation_name,
@@ -227,6 +229,7 @@ fn assert_count_tokens(value: &Value) -> Result<(), UtilityAssertionFailure> {
 mod tests {
     use super::*;
     use axum::{body::Bytes, http::HeaderMap};
+    use cyder_domain::model::ModelCapability;
     use cyder_domain::{
         channel::{ChannelApiId, ChannelType},
         enums::RequestOperation,
@@ -318,7 +321,6 @@ mod tests {
         ];
         for (api, case_id, operation) in cases {
             let template = build_utility_template(api, case_id, "model").unwrap();
-            assert_eq!(template.template_version, DIAGNOSTIC_TEMPLATE_VERSION);
             assert!(api.definition().unwrap().implements_operation(operation));
             if operation == RequestOperation::CountTokens {
                 assert!(template.request.get("model").is_none());

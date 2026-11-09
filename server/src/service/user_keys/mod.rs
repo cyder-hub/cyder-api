@@ -227,22 +227,6 @@ impl UserKeyCommandService {
         Ok(key)
     }
 
-    #[cfg(test)]
-    pub async fn update_metadata(
-        &self,
-        user_id: i64,
-        key_id: i64,
-        input: UpdateUserKeyInput,
-    ) -> Result<UserKeySnapshot, UserKeyCommandError> {
-        self.update_metadata_with_source(
-            KeyCommandSource::HistoricalFixture,
-            user_id,
-            key_id,
-            input,
-        )
-        .await
-    }
-
     pub(crate) async fn update_metadata_with_source(
         &self,
         source: KeyCommandSource,
@@ -588,19 +572,14 @@ mod tests {
     use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
     use std::time::Duration;
 
-    const VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
+    const VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ";
 
     #[tokio::test]
     async fn shared_commands_enforce_limit_and_publish_credential_changes() {
         let database = TestDatabase::new_sqlite_default("shared-user-key-commands.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish_with_id_generator_and_currency(
-                database.database_url(),
-                Duration::from_secs(5),
-                database.runtime().id_generator().as_ref(),
-                AccountCurrency::Usd,
-            )
-            .unwrap(),
+            StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
+                .unwrap(),
         );
         let runtime = database.runtime();
         let now = chrono::Utc::now().timestamp_millis();

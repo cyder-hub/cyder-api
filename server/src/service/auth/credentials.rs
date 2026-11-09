@@ -269,11 +269,10 @@ impl AuthService {
         )
         .await?;
         if let Some(record) = &self.record {
-            record.applied(Some(command.user_id), || {
-                Ok(super::record::password_reset(
-                    commit.previously_had_password,
-                ))
-            });
+            record.applied(
+                Some(command.user_id),
+                || Ok(super::record::password_reset()),
+            );
         }
         Ok(IssuedUserPassword {
             user_id: command.user_id,

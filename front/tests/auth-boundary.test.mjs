@@ -94,7 +94,6 @@ function createAuthHarness(overrides = {}) {
   );
   let accessToken = overrides.initialAccess ?? null;
   const calls = {
-    cleanup: 0,
     requestAccess: 0,
     setAccess: [],
     clearAccess: 0,
@@ -115,9 +114,6 @@ function createAuthHarness(overrides = {}) {
     clearAccessToken: () => {
       accessToken = null;
       calls.clearAccess += 1;
-    },
-    clearLegacyAuthStorage: () => {
-      calls.cleanup += 1;
     },
     requestAccess:
       overrides.requestAccess ??
@@ -328,11 +324,11 @@ function binaryAccessFailure(code, representation = "arraybuffer", request = {})
   };
 }
 
-test("startup cleanup runs once before any access recovery", async () => {
-  let cleanupObserved = false;
+test("session recovery starts without browser storage dependencies", async () => {
+  let recoveryObserved = false;
   const harness = createAuthHarness({
     requestAccess: async () => {
-      cleanupObserved = harness.calls.cleanup === 1;
+      recoveryObserved = true;
       return {
         access_token: "access-recovered",
         subject: ADMIN_SUBJECT,
@@ -341,9 +337,9 @@ test("startup cleanup runs once before any access recovery", async () => {
       };
     },
   });
-  assert.equal(harness.calls.cleanup, 1);
+  assert.equal(harness.calls.requestAccess, 0);
   assert.equal(await harness.actions.restoreSession(), true);
-  assert.equal(cleanupObserved, true);
+  assert.equal(recoveryObserved, true);
   assert.equal(harness.store.totpState, "unavailable");
   assert.deepEqual(harness.store.subject, ADMIN_SUBJECT);
   assert.equal(harness.store.reauth, null);

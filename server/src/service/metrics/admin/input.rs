@@ -1,14 +1,14 @@
-use super::{AdminStatisticsDefinition, AdminStatisticsError};
+use super::AdminStatisticsError;
 use crate::service::metrics::admin_time::AdminTimeInput;
 use cyder_database::statistics::{
     StatisticsOperationsOptionKind, StatisticsOperationsOptionsQuery, StatisticsOperationsPage,
-    facts::{FactRankMetricV24, StatisticsAdminModelsQueryV24, StatisticsAdminScopeV24},
+    facts::{FactRankMetric, StatisticsAdminModelsQuery, StatisticsAdminScope},
 };
 use cyder_domain::statistics::{
     StatisticsTimezone,
     admin_time::{AdminStatisticsTimeError, AdminStatisticsTimeSelection},
     operations::*,
-    v24::StatisticsGroupingV24,
+    request::StatisticsGrouping,
 };
 use serde::Deserialize;
 
@@ -57,7 +57,7 @@ pub(crate) enum ModelOrder {
     Cost,
     Wallet,
 }
-impl From<ModelOrder> for FactRankMetricV24 {
+impl From<ModelOrder> for FactRankMetric {
     fn from(value: ModelOrder) -> Self {
         match value {
             ModelOrder::Requests => Self::Requests,
@@ -105,8 +105,7 @@ pub(crate) struct AdminFactsInput {
     pub view: OperationsView,
     #[serde(deserialize_with = "filters")]
     pub filters: OperationsFilters,
-    pub expected_definition: Option<AdminStatisticsDefinition>,
-    pub grouping: Option<StatisticsGroupingV24>,
+    pub grouping: Option<StatisticsGrouping>,
     pub order: Option<ModelOrder>,
     pub direction: Option<Direction>,
     pub page: Option<PageInput>,
@@ -119,8 +118,7 @@ impl AdminFactsInput {
         block: AdminBlock,
         timezone: StatisticsTimezone,
         now: i64,
-    ) -> Result<StatisticsAdminScopeV24, AdminStatisticsError> {
-        AdminStatisticsDefinition::validate(self.expected_definition)?;
+    ) -> Result<StatisticsAdminScope, AdminStatisticsError> {
         if block != AdminBlock::Models
             && (self.grouping.is_some() || self.order.is_some() || self.direction.is_some())
             || !matches!(block, AdminBlock::Models | AdminBlock::Options) && self.page.is_some()
@@ -146,7 +144,7 @@ impl AdminFactsInput {
                 "analysis requires REQUEST".into(),
             ));
         }
-        Ok(StatisticsAdminScopeV24 {
+        Ok(StatisticsAdminScope {
             time,
             view: self.view,
             filters: self.filters,
@@ -154,11 +152,11 @@ impl AdminFactsInput {
     }
     pub fn models(
         &self,
-        scope: StatisticsAdminScopeV24,
-    ) -> Result<StatisticsAdminModelsQueryV24, AdminStatisticsError> {
-        Ok(StatisticsAdminModelsQueryV24 {
+        scope: StatisticsAdminScope,
+    ) -> Result<StatisticsAdminModelsQuery, AdminStatisticsError> {
+        Ok(StatisticsAdminModelsQuery {
             scope,
-            grouping: self.grouping.unwrap_or(StatisticsGroupingV24::Provider),
+            grouping: self.grouping.unwrap_or(StatisticsGrouping::Provider),
             order: self.order.unwrap_or(ModelOrder::Requests).into(),
             descending: !matches!(self.direction, Some(Direction::Asc)),
             page: self.page.unwrap_or_default().resolve(true)?,
@@ -166,7 +164,7 @@ impl AdminFactsInput {
     }
     pub fn options(
         &self,
-        scope: &StatisticsAdminScopeV24,
+        scope: &StatisticsAdminScope,
     ) -> Result<StatisticsOperationsOptionsQuery, AdminStatisticsError> {
         let kind = self.kind.ok_or_else(|| {
             AdminStatisticsError::Invalid("historical option kind is required".into())
@@ -195,11 +193,9 @@ impl AdminFactsInput {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct AdminHomeInput {
     pub as_of_ms: Option<i64>,
-    pub expected_definition: Option<AdminStatisticsDefinition>,
 }
 impl AdminHomeInput {
     pub fn anchor(&self, now: i64) -> Result<i64, AdminStatisticsError> {
-        AdminStatisticsDefinition::validate(self.expected_definition)?;
         let anchor = self.as_of_ms.unwrap_or(now / 1000 * 1000);
         if anchor < 0 || anchor % 1000 != 0 || anchor > now {
             return Err(AdminStatisticsError::Time(

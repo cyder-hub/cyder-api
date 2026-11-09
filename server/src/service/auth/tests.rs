@@ -3,23 +3,21 @@ use std::{
     sync::atomic::{AtomicI64, Ordering},
 };
 
-use cyder_database::{CandidateFailure, TestDatabase, user_auth::UserAuthRepository};
+use cyder_database::{TestDatabase, user_auth::UserAuthRepository};
 use cyder_domain::{credit::AccountCurrency, user::UserRole};
 
 use super::*;
 
 #[path = "tests/audit.rs"]
 mod audit;
-#[path = "../../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
 mod fixture;
-mod phase1_auth;
-mod phase2_upgrade;
 #[path = "tests/security.rs"]
 mod security;
+mod startup;
 #[path = "tests/totp_users.rs"]
 mod totp_users;
 
-use fixture::foundation::accounting::snapshot::rows;
+use cyder_database::test_support::fresh::{OwnedPostgres, rows, snapshot};
 
 const NOW: i64 = 1_800_000_000;
 const SOURCE: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
@@ -64,7 +62,7 @@ fn service_with_time(database: &TestDatabase, clock: Arc<AtomicI64>) -> AuthServ
 
 async fn admin_totp_login(service: &AuthService, source: IpAddr, now: i64) -> UserAuthTokenPair {
     let PasswordLoginResult::SecondFactorRequired(challenge) = service
-        .login_user_password(source, "admin", "r103 synthetic manager password")
+        .login_user_password(source, "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -72,61 +70,29 @@ async fn admin_totp_login(service: &AuthService, source: IpAddr, now: i64) -> Us
     };
     assert_eq!(challenge.expires_in, 300);
     let code =
-        cyder_domain::auth::generate_manager_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", now)
-            .unwrap();
+        cyder_domain::auth::generate_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", now).unwrap();
     service
         .verify_user_totp_challenge(source, challenge.challenge, &code)
         .await
         .unwrap()
 }
 
-async fn candidate(database: &TestDatabase) {
-    candidate_with_case(database, fixture::Case::retained()).await;
+async fn seed(database: &TestDatabase) {
+    seed_options(database, fixture::Seed::default()).await;
 }
-
-async fn candidate_with_case(database: &TestDatabase, case: fixture::Case) {
-    fixture::install_current_upgrade_source(database, case).await;
-    assert!(
-        database
-            .apply_candidate_user_login(AccountCurrency::Usd, NOW * 1_000, CandidateFailure::None)
-            .unwrap()
-    );
-    let mut startup=cyder_database::startup::StartupDatabaseConnection::establish_user_login_candidate_for_test(database.database_url()).unwrap();
-    assert_eq!(
-        crate::service::secret_encryption::prepare_user_totp_before_startup(
-            &test_encryption_config(),
-            &mut startup
-        )
-        .unwrap()
-        .state,
-        if matches!(case.totp, fixture::TotpCase::Disabled) {
-            crate::service::secret_encryption::ManagerTotpPreparationState::Disabled
-        } else {
-            crate::service::secret_encryption::ManagerTotpPreparationState::Rotated
-        }
-    );
-    drop(startup);
-    drop(
-        cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
-            database.database_url(),
-            std::time::Duration::from_secs(5),
-            database.runtime().id_generator().as_ref(),
-            AccountCurrency::Usd,
-        )
-        .expect("auth command fixture should use the current group schema"),
-    );
+async fn seed_options(database: &TestDatabase, options: fixture::Seed) {
+    fixture::install(database, options).await;
 }
 
 async fn assert_uninitialized_admin_bootstrap_uses_user_wallet_and_session(
     database: &TestDatabase,
 ) {
-    candidate_with_case(
+    seed_options(
         database,
-        fixture::Case {
+        fixture::Seed {
             with_users: false,
             initialized: false,
-            totp: fixture::TotpCase::Disabled,
-            admin_name_collision: false,
+            totp: fixture::TotpSeed::Disabled,
         },
     )
     .await;
@@ -186,7 +152,7 @@ async fn assert_uninitialized_admin_bootstrap_uses_user_wallet_and_session(
 }
 
 async fn assert_login_and_mutation(database: &TestDatabase) {
-    candidate(database).await;
+    seed(database).await;
     let service = service(database);
     let alice = service
         .create_user(CreateLoginUser {
@@ -238,12 +204,7 @@ async fn assert_login_and_mutation(database: &TestDatabase) {
         bob_identity.credential_epoch
     );
     let wrong = "another-password-that-is-long-enough";
-    let historical = rows(
-        database,
-        "SELECT username AS value FROM users WHERE password_verifier IS NULL LIMIT 1",
-    )[0]
-    .clone();
-    for username in ["login_alice", "never_created", historical.as_str()] {
+    for username in ["login_alice", "never_created", "debt_fixture"] {
         assert_eq!(
             service.verify_password(source(10), username, wrong).await,
             Err(PasswordLoginError::InvalidCredentials)
@@ -258,11 +219,11 @@ async fn assert_login_and_mutation(database: &TestDatabase) {
     let historical_reset = service
         .reset_user_password(ResetUserPassword {
             user_id: historical_id,
-            expected_credential_revision: 0,
+            expected_credential_revision: 1,
         })
         .await
         .unwrap();
-    assert_eq!(historical_reset.credential_revision, 1);
+    assert_eq!(historical_reset.credential_revision, 2);
     assert_eq!(
         service
             .verify_password(
@@ -330,7 +291,7 @@ async fn assert_login_and_mutation(database: &TestDatabase) {
 }
 
 async fn assert_publication_failure_is_recoverable(database: &TestDatabase) {
-    candidate(database).await;
+    seed(database).await;
     let failed = AuthService::with_clock(
         database.runtime(),
         AccountCurrency::Usd,
@@ -393,7 +354,7 @@ async fn assert_publication_failure_is_recoverable(database: &TestDatabase) {
 }
 
 async fn assert_session_lifecycle_is_user_scoped(database: &TestDatabase) {
-    candidate(database).await;
+    seed(database).await;
     let service = service(database);
     let alice = service
         .create_user(CreateLoginUser {
@@ -527,7 +488,7 @@ async fn assert_session_lifecycle_is_user_scoped(database: &TestDatabase) {
 }
 
 async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDatabase) {
-    candidate(database).await;
+    seed(database).await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let service = service_with_time(database, Arc::clone(&clock));
     let alice = service
@@ -624,7 +585,7 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
         service
             .change_own_password(
                 &admin_one.access_token,
-                "r103 synthetic manager password",
+                "synthetic manager password",
                 "another valid admin password 123"
             )
             .await
@@ -661,7 +622,7 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
                 source(40),
                 &admin_one.access_token,
                 UserReauthScope::LogoutAll,
-                UserReauthCredential::Password("r103 synthetic manager password")
+                UserReauthCredential::Password("synthetic manager password")
             )
             .await
             .err(),
@@ -676,11 +637,9 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
         .is_none()
     );
     clock.store(NOW + 60, Ordering::SeqCst);
-    let code60 = cyder_domain::auth::generate_manager_totp_code(
-        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
-        NOW + 60,
-    )
-    .unwrap();
+    let code60 =
+        cyder_domain::auth::generate_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", NOW + 60)
+            .unwrap();
     let wrong_scope = service
         .reauthenticate_user(
             source(40),
@@ -709,11 +668,9 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
         Err(UserSessionError::Forbidden)
     );
     clock.store(NOW + 90, Ordering::SeqCst);
-    let code90 = cyder_domain::auth::generate_manager_totp_code(
-        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
-        NOW + 90,
-    )
-    .unwrap();
+    let code90 =
+        cyder_domain::auth::generate_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", NOW + 90)
+            .unwrap();
     let approval = service
         .reauthenticate_user(
             source(40),
@@ -764,11 +721,9 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
     clock.store(NOW + 120, Ordering::SeqCst);
     let admin_for_change = admin_totp_login(&service, source(40), NOW + 120).await;
     clock.store(NOW + 150, Ordering::SeqCst);
-    let code150 = cyder_domain::auth::generate_manager_totp_code(
-        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
-        NOW + 150,
-    )
-    .unwrap();
+    let code150 =
+        cyder_domain::auth::generate_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", NOW + 150)
+            .unwrap();
     let change_approval = service
         .reauthenticate_user(
             source(40),
@@ -781,7 +736,7 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
     let changed_admin = service
         .change_own_password_after_reauth(
             &admin_for_change.access_token,
-            "r103 synthetic manager password",
+            "synthetic manager password",
             "a new sufficiently long admin password 123",
             Some(change_approval),
         )
@@ -806,7 +761,6 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
         .await
         .unwrap()
         .password_verifier()
-        .unwrap()
         .to_owned();
     let runtime = database.runtime();
     let (refresh, reset) = tokio::join!(
@@ -859,7 +813,7 @@ async fn assert_password_change_and_admin_logout_are_isolated(database: &TestDat
 }
 
 async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDatabase) {
-    candidate(database).await;
+    seed(database).await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let service = service_with_time(database, Arc::clone(&clock));
     let mut wrong_key_service = service_with_time(database, Arc::clone(&clock));
@@ -870,15 +824,14 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     wrong_key_service.secret_encryption =
         Arc::new(SecretEncryptionService::from_config(&wrong_key_config));
     let PasswordLoginResult::SecondFactorRequired(wrong_key_challenge) = wrong_key_service
-        .login_user_password(source(74), "admin", "r103 synthetic manager password")
+        .login_user_password(source(74), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
         panic!("wrong encryption key must not bypass TOTP");
     };
     let code =
-        cyder_domain::auth::generate_manager_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", NOW)
-            .unwrap();
+        cyder_domain::auth::generate_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", NOW).unwrap();
     assert_eq!(
         wrong_key_service
             .verify_user_totp_challenge(source(74), wrong_key_challenge.challenge, &code)
@@ -894,7 +847,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
         .is_empty()
     );
     let PasswordLoginResult::SecondFactorRequired(challenge) = service
-        .login_user_password(source(70), "admin", "r103 synthetic manager password")
+        .login_user_password(source(70), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -915,7 +868,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
         Some(UserSessionError::Invalid)
     );
     let PasswordLoginResult::SecondFactorRequired(expiring) = service
-        .login_user_password(source(70), "admin", "r103 synthetic manager password")
+        .login_user_password(source(70), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -931,7 +884,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
     );
     clock.store(NOW + 330, Ordering::SeqCst);
     let PasswordLoginResult::SecondFactorRequired(limited) = service
-        .login_user_password(source(70), "admin", "r103 synthetic manager password")
+        .login_user_password(source(70), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -946,11 +899,9 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
             Some(UserSessionError::Invalid)
         );
     }
-    let code330 = cyder_domain::auth::generate_manager_totp_code(
-        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
-        NOW + 330,
-    )
-    .unwrap();
+    let code330 =
+        cyder_domain::auth::generate_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", NOW + 330)
+            .unwrap();
     assert_eq!(
         service
             .verify_user_totp_challenge(source(70), limited.challenge, &code330)
@@ -959,11 +910,9 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
         Some(UserSessionError::Busy)
     );
     clock.store(NOW + 390, Ordering::SeqCst);
-    let code390 = cyder_domain::auth::generate_manager_totp_code(
-        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
-        NOW + 390,
-    )
-    .unwrap();
+    let code390 =
+        cyder_domain::auth::generate_totp_code("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", NOW + 390)
+            .unwrap();
     assert_eq!(
         service
             .verify_user_totp_challenge(source(70), limited.challenge, &code390)
@@ -972,7 +921,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
         Some(UserSessionError::Invalid)
     );
     let PasswordLoginResult::SecondFactorRequired(race) = service
-        .login_user_password(source(70), "admin", "r103 synthetic manager password")
+        .login_user_password(source(70), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -998,7 +947,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
         1
     );
     let PasswordLoginResult::SecondFactorRequired(replay) = service
-        .login_user_password(source(70), "admin", "r103 synthetic manager password")
+        .login_user_password(source(70), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -1030,7 +979,7 @@ async fn assert_admin_totp_challenges_are_bound_and_single_use(database: &TestDa
 }
 
 async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &TestDatabase) {
-    candidate(database).await;
+    seed(database).await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let service = service_with_time(database, Arc::clone(&clock));
     let admin = admin_totp_login(&service, source(81), NOW).await;
@@ -1057,7 +1006,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
         .await
         .unwrap();
     let (idle, absolute) = service.session_times(NOW * 1000).unwrap();
-    let snapshot = fixture::source_graph(database);
+    let before_mutation = snapshot(database);
     let rollback = cyder_database::user_auth::UserTotpRepository::complete_setup(
         &database.runtime(),
         cyder_database::user_auth::CompleteTotpSetupInput {
@@ -1068,7 +1017,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
             new_epoch: uuid::Uuid::new_v4().to_string(),
             secret_ciphertext: encrypted.ciphertext().to_vec(),
             secret_nonce: encrypted.nonce().to_vec(),
-            secret_format_version: encrypted.format_version(),
+
             secret_key_fingerprint: encrypted.key_fingerprint().as_str().to_owned(),
             accepted_step: prior_totp.last_accepted_step + 1,
             recovery_codes: (0..10)
@@ -1083,7 +1032,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     )
     .await;
     assert!(rollback.is_err());
-    assert_eq!(fixture::source_graph(database), snapshot);
+    assert_eq!(snapshot(database), before_mutation);
     assert!(service.validate_access(&admin.access_token).await.is_ok());
     let bob = service
         .create_user(CreateLoginUser {
@@ -1131,7 +1080,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
             .start_user_totp_recovery(
                 source(81),
                 "admin",
-                "r103 synthetic manager password",
+                "synthetic manager password",
                 "ABCD-0000-0000-0000-0000"
             )
             .await
@@ -1142,7 +1091,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
         .start_user_totp_recovery(
             source(81),
             "admin",
-            "r103 synthetic manager password",
+            "synthetic manager password",
             normalized,
         )
         .await
@@ -1169,8 +1118,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     );
     clock.store(NOW + 30, Ordering::SeqCst);
     let next_code =
-        cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW + 30)
-            .unwrap();
+        cyder_domain::auth::generate_totp_code(setup.manual_secret.expose(), NOW + 30).unwrap();
     let completed = service
         .confirm_user_totp_setup(source(81), setup.challenge, &next_code)
         .await
@@ -1205,7 +1153,7 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
             .start_user_totp_recovery(
                 source(83),
                 "admin",
-                "r103 synthetic manager password",
+                "synthetic manager password",
                 normalized
             )
             .await
@@ -1215,33 +1163,24 @@ async fn assert_admin_recovery_replaces_codes_and_only_own_sessions(database: &T
     database.runtime().close_and_drain().await;
 }
 
-async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
-    let mut case = fixture::Case::retained();
-    case.totp = fixture::TotpCase::Undecryptable;
-    fixture::install_current_upgrade_source(database, case).await;
-    assert!(
-        database
-            .apply_candidate_user_login(AccountCurrency::Usd, NOW * 1_000, CandidateFailure::None)
-            .unwrap()
-    );
-    let mut startup =
-        cyder_database::startup::StartupDatabaseConnection::establish_user_login_candidate_for_test(
-            database.database_url(),
-        )
-        .unwrap();
+async fn assert_unavailable_totp_can_recover(database: &TestDatabase) {
+    seed_options(
+        database,
+        fixture::Seed {
+            totp: fixture::TotpSeed::Unavailable,
+            ..fixture::Seed::default()
+        },
+    )
+    .await;
+    let result = crate::service::secret_encryption::prepare_user_totp_before_startup(
+        &test_encryption_config(),
+        &mut database.startup_connection(),
+    )
+    .unwrap();
     assert_eq!(
-        crate::service::secret_encryption::prepare_user_totp_before_startup(
-            &test_encryption_config(),
-            &mut startup,
-        )
-        .unwrap()
-        .state,
-        crate::service::secret_encryption::ManagerTotpPreparationState::UnavailablePreserved
+        result.state,
+        crate::service::secret_encryption::UserTotpPreparationState::UnavailablePreserved
     );
-    drop(startup);
-    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
-        database.database_url(), std::time::Duration::from_secs(5), database.runtime().id_generator().as_ref(), AccountCurrency::Usd,
-    ).expect("legacy recovery runs on the current production schema while retaining the old binding"));
     let service = service(database);
     let admin_id = rows(
         database,
@@ -1254,7 +1193,19 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
             .await
             .unwrap()
             .unwrap();
-    assert_eq!(before.binding_version, "LEGACY_MANAGER_V1");
+    assert!(
+        test_encryption()
+            .decrypt_current(
+                crate::service::secret_encryption::SecretDomain::UserTotp(admin_id),
+                &crate::service::secret_encryption::EncryptedSecret::from_parts(
+                    before.secret_ciphertext.clone(),
+                    before.secret_nonce.clone(),
+                    before.secret_key_fingerprint.clone()
+                )
+                .unwrap()
+            )
+            .is_err()
+    );
     let normalized = "ABCD23456789ABCDEFGH";
     let verifier = service
         .password_engine
@@ -1274,7 +1225,7 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
             .start_user_totp_recovery(
                 source(84),
                 "admin",
-                "r103 synthetic manager password",
+                "synthetic manager password",
                 "ABCD-0000-0000-0000-0000"
             )
             .await
@@ -1292,13 +1243,12 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
         .start_user_totp_recovery(
             source(84),
             "admin",
-            "r103 synthetic manager password",
+            "synthetic manager password",
             normalized,
         )
         .await
         .unwrap();
-    let code =
-        cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW).unwrap();
+    let code = cyder_domain::auth::generate_totp_code(setup.manual_secret.expose(), NOW).unwrap();
     let completed = service
         .confirm_user_totp_setup(source(84), setup.challenge, &code)
         .await
@@ -1309,7 +1259,7 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
             .await
             .unwrap()
             .unwrap();
-    assert_eq!(after.binding_version, "USER_V1");
+    assert_eq!(after.user_id, admin_id);
     assert_ne!(after.secret_ciphertext, before.secret_ciphertext);
     assert!(
         rows(
@@ -1330,13 +1280,13 @@ async fn assert_preserved_legacy_totp_can_recover(database: &TestDatabase) {
 }
 
 async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDatabase) {
-    let mut case = fixture::Case::retained();
-    case.totp = fixture::TotpCase::Disabled;
-    candidate_with_case(database, case).await;
+    let mut case = fixture::Seed::default();
+    case.totp = fixture::TotpSeed::Disabled;
+    seed_options(database, case).await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let service = service_with_time(database, Arc::clone(&clock));
     let PasswordLoginResult::Authenticated(admin) = service
-        .login_user_password(source(91), "admin", "r103 synthetic manager password")
+        .login_user_password(source(91), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -1347,12 +1297,12 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
             source(91),
             &admin.access_token,
             UserReauthScope::TotpManage,
-            UserReauthCredential::Password("r103 synthetic manager password"),
+            UserReauthCredential::Password("synthetic manager password"),
         )
         .await
         .unwrap();
     let PasswordLoginResult::Authenticated(admin_other_session) = service
-        .login_user_password(source(95), "admin", "r103 synthetic manager password")
+        .login_user_password(source(95), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -1363,7 +1313,7 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
             source(91),
             &admin.access_token,
             UserReauthScope::TotpManage,
-            UserReauthCredential::Password("r103 synthetic manager password"),
+            UserReauthCredential::Password("synthetic manager password"),
         )
         .await
         .unwrap();
@@ -1398,8 +1348,7 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
     assert!(!format!("{setup:?}").contains(setup.manual_secret.expose()));
     clock.store(NOW + 30, Ordering::SeqCst);
     let code =
-        cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW + 30)
-            .unwrap();
+        cyder_domain::auth::generate_totp_code(setup.manual_secret.expose(), NOW + 30).unwrap();
     let enrolled = service
         .confirm_user_totp_setup(source(91), setup.challenge, &code)
         .await
@@ -1418,11 +1367,19 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
         UserRole::Admin
     );
     assert_eq!(
-        rows(database, "SELECT binding_version AS value FROM user_totp"),
-        ["USER_V1"]
+        rows(
+            database,
+            "SELECT CAST(user_id AS TEXT) AS value FROM user_totp"
+        ),
+        [service
+            .validate_access(&enrolled.tokens.access_token)
+            .await
+            .unwrap()
+            .user_id
+            .to_string()]
     );
     let PasswordLoginResult::SecondFactorRequired(_) = service
-        .login_user_password(source(92), "admin", "r103 synthetic manager password")
+        .login_user_password(source(92), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -1486,8 +1443,7 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
     );
     clock.store(NOW + 60, Ordering::SeqCst);
     let replacement_approval_code =
-        cyder_domain::auth::generate_manager_totp_code(setup.manual_secret.expose(), NOW + 60)
-            .unwrap();
+        cyder_domain::auth::generate_totp_code(setup.manual_secret.expose(), NOW + 60).unwrap();
     let replacement_approval = service
         .reauthenticate_user(
             source(91),
@@ -1506,11 +1462,9 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
         .await
         .unwrap();
     clock.store(NOW + 90, Ordering::SeqCst);
-    let replacement_code = cyder_domain::auth::generate_manager_totp_code(
-        replacement.manual_secret.expose(),
-        NOW + 90,
-    )
-    .unwrap();
+    let replacement_code =
+        cyder_domain::auth::generate_totp_code(replacement.manual_secret.expose(), NOW + 90)
+            .unwrap();
     let replaced = service
         .confirm_user_totp_setup(source(91), replacement.challenge, &replacement_code)
         .await
@@ -1528,11 +1482,9 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
         ["10"]
     );
     clock.store(NOW + 120, Ordering::SeqCst);
-    let disable_code = cyder_domain::auth::generate_manager_totp_code(
-        replacement.manual_secret.expose(),
-        NOW + 120,
-    )
-    .unwrap();
+    let disable_code =
+        cyder_domain::auth::generate_totp_code(replacement.manual_secret.expose(), NOW + 120)
+            .unwrap();
     let disable_approval = service
         .reauthenticate_user(
             source(91),
@@ -1573,7 +1525,7 @@ async fn assert_self_totp_enrollment_keeps_approval_ownership(database: &TestDat
         .is_empty()
     );
     let PasswordLoginResult::Authenticated(_) = service
-        .login_user_password(source(94), "admin", "r103 synthetic manager password")
+        .login_user_password(source(94), "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -1671,141 +1623,127 @@ fn unknown_and_existing_usernames_have_the_same_account_limit() {
 
 #[tokio::test]
 async fn sqlite_shared_auth_uses_user_identity_and_password_cas() {
-    let database = TestDatabase::new_sqlite_source16_default("shared-auth-login.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-login.sqlite").await;
     assert_login_and_mutation(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_uninitialized_admin_bootstrap_is_atomic() {
-    let database = TestDatabase::new_sqlite_source16_default("shared-auth-bootstrap.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-bootstrap.sqlite").await;
     assert_uninitialized_admin_bootstrap_uses_user_wallet_and_session(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_lost_one_time_password_requires_reset() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("shared-auth-publication.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-publication.sqlite").await;
     assert_publication_failure_is_recoverable(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_session_lifecycle_and_refresh_replay_are_user_scoped() {
-    let database = TestDatabase::new_sqlite_source16_default("shared-auth-sessions.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-sessions.sqlite").await;
     assert_session_lifecycle_is_user_scoped(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_password_change_admin_logout_and_reset_are_isolated() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("shared-auth-session-change.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-session-change.sqlite").await;
     assert_password_change_and_admin_logout_are_isolated(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_admin_totp_challenges_are_bound_and_single_use() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("shared-auth-totp-challenges.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-totp-challenges.sqlite").await;
     assert_admin_totp_challenges_are_bound_and_single_use(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_admin_recovery_replaces_codes_and_only_own_sessions() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("shared-auth-totp-recovery.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-totp-recovery.sqlite").await;
     assert_admin_recovery_replaces_codes_and_only_own_sessions(&database).await;
 }
 
 #[tokio::test]
-async fn sqlite_preserved_legacy_totp_can_recover() {
+async fn sqlite_unavailable_totp_can_recover() {
     let database =
-        TestDatabase::new_sqlite_source16_default("shared-auth-legacy-totp-recovery.sqlite").await;
-    assert_preserved_legacy_totp_can_recover(&database).await;
+        TestDatabase::new_sqlite_default("shared-auth-legacy-totp-recovery.sqlite").await;
+    assert_unavailable_totp_can_recover(&database).await;
 }
 
 #[tokio::test]
 async fn sqlite_self_totp_enrollment_keeps_approval_ownership() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("shared-auth-totp-enroll.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("shared-auth-totp-enroll.sqlite").await;
     assert_self_totp_enrollment_keeps_approval_ownership(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_shared_auth_uses_user_identity_and_password_cas() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_login_and_mutation(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_uninitialized_admin_bootstrap_is_atomic() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_uninitialized_admin_bootstrap_uses_user_wallet_and_session(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_lost_one_time_password_requires_reset() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_publication_failure_is_recoverable(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_session_lifecycle_and_refresh_replay_are_user_scoped() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_session_lifecycle_is_user_scoped(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_password_change_admin_logout_and_reset_are_isolated() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_password_change_and_admin_logout_are_isolated(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_admin_totp_challenges_are_bound_and_single_use() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_admin_totp_challenges_are_bound_and_single_use(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_admin_recovery_replaces_codes_and_only_own_sessions() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_admin_recovery_replaces_codes_and_only_own_sessions(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
-async fn postgres17_preserved_legacy_totp_can_recover() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
-    assert_preserved_legacy_totp_can_recover(&database).await;
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
+async fn postgres17_unavailable_totp_can_recover() {
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
+    assert_unavailable_totp_can_recover(&database).await;
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL 17 cyder_user_login_test"]
+#[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
 async fn postgres17_self_totp_enrollment_keeps_approval_ownership() {
-    let url = fixture::foundation::accounting::dedicated_postgres_url(fixture::POSTGRES_DATABASE);
-    TestDatabase::reset_dedicated_postgres17_schema(&url, fixture::POSTGRES_DATABASE, "postgres");
-    let database = TestDatabase::new_postgres_source16(&url).await;
+    let _resource = OwnedPostgres::new();
+    let database = TestDatabase::new_postgres(_resource.url()).await;
     assert_self_totp_enrollment_keeps_approval_ownership(&database).await;
 }

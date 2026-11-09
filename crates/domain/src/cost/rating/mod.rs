@@ -1,8 +1,7 @@
-//! Current multi-component Rating V4 contract.
+//! Frozen owner prices and independent request calculation.
 
-pub mod v22;
-pub mod v24;
-pub mod v4;
-pub mod v5;
-pub mod v6;
-pub mod v7;
+pub mod request;
+
+mod context;
+pub use context::*;
+pub(crate) mod owner;

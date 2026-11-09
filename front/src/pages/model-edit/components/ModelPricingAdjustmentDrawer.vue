@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { createPricingAdjustment } from "@/services/pricingAdjustments";
 import { toastController } from "@/services/uiFeedback";
-import { parseFactorPpm } from "@/pages/rate-card/composables/rateCardNumbers";
+import { parseFactorPermille } from "@/pages/rate-card/composables/rateCardNumbers";
 
 const props = defineProps<{
   open: boolean;
@@ -91,7 +91,7 @@ async function submit(): Promise<void> {
       model_id: props.modelId,
       name: form.name.trim(),
       description: form.description.trim() || null,
-      factor_ppm: parseFactorPpm(form.factor),
+      factor_permille: parseFactorPermille(form.factor),
       starts_at: startsAt,
       ends_at: endsAt,
     });

@@ -2,18 +2,10 @@ use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TerminalPersistOutcome {
-    #[cfg(test)]
-    Inserted {
-        request_record_id: i64,
-        credit_account: Option<CreditAccountSnapshot>,
-        user_account: Option<UserAccountSnapshot>,
-    },
-    NativeCommitted {
-        commit: cyder_database::terminal_v24::TerminalCommitV24,
+    Committed {
+        commit: cyder_database::terminal::TerminalCommit,
         already_persisted: bool,
     },
-    #[cfg(test)]
-    AlreadyPersisted,
     Conflict,
 }
 
@@ -32,95 +24,8 @@ impl TerminalPersistenceError {
         self.transient
     }
 
-    #[cfg(test)]
-    fn from_store(error: TerminalStoreV17Error) -> Self {
-        match error {
-            TerminalStoreV17Error::Persistence(error) => Self::from_persistence(error),
-            TerminalStoreV17Error::InvalidInput => Self {
-                category: EvidenceErrorCategory::Validation,
-                transient: false,
-            },
-            TerminalStoreV17Error::IdempotencyConflict
-            | TerminalStoreV17Error::InconsistentGraph
-            | TerminalStoreV17Error::CreditConflict => Self {
-                category: EvidenceErrorCategory::Invariant,
-                transient: false,
-            },
-        }
-    }
-
-    #[cfg(test)]
-    fn from_store_v18(error: TerminalStoreV18Error) -> Self {
-        match error {
-            TerminalStoreV18Error::Persistence(error) => Self::from_persistence(error),
-            TerminalStoreV18Error::InvalidInput => Self {
-                category: EvidenceErrorCategory::Validation,
-                transient: false,
-            },
-            TerminalStoreV18Error::IdempotencyConflict
-            | TerminalStoreV18Error::InconsistentGraph
-            | TerminalStoreV18Error::CreditConflict => Self {
-                category: EvidenceErrorCategory::Invariant,
-                transient: false,
-            },
-        }
-    }
-
-    #[cfg(test)]
-    fn from_store_v19(error: TerminalStoreV19Error) -> Self {
-        match error {
-            TerminalStoreV19Error::Persistence(error) => Self::from_persistence(error),
-            TerminalStoreV19Error::InvalidInput => Self {
-                category: EvidenceErrorCategory::Validation,
-                transient: false,
-            },
-            TerminalStoreV19Error::IdempotencyConflict
-            | TerminalStoreV19Error::InconsistentGraph
-            | TerminalStoreV19Error::CreditConflict => Self {
-                category: EvidenceErrorCategory::Invariant,
-                transient: false,
-            },
-        }
-    }
-
-    #[cfg(test)]
-    fn from_store_v20(error: TerminalStoreV20Error) -> Self {
-        match error {
-            TerminalStoreV20Error::Persistence(error) => Self::from_persistence(error),
-            TerminalStoreV20Error::Graph(error) => Self::from_store_v19(error),
-            TerminalStoreV20Error::InvalidInput => Self {
-                category: EvidenceErrorCategory::Validation,
-                transient: false,
-            },
-            TerminalStoreV20Error::OwnerMismatch | TerminalStoreV20Error::IdempotencyConflict => {
-                Self {
-                    category: EvidenceErrorCategory::Invariant,
-                    transient: false,
-                }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn from_store_v21(error: TerminalStoreV21Error) -> Self {
-        match error {
-            TerminalStoreV21Error::Persistence(error) => Self::from_persistence(error),
-            TerminalStoreV21Error::HistoricalShared(error) => Self::from_store_v19(error),
-            TerminalStoreV21Error::InvalidInput => Self {
-                category: EvidenceErrorCategory::Validation,
-                transient: false,
-            },
-            TerminalStoreV21Error::OwnerMismatch
-            | TerminalStoreV21Error::IdempotencyConflict
-            | TerminalStoreV21Error::InconsistentGraph
-            | TerminalStoreV21Error::CreditConflict => Self {
-                category: EvidenceErrorCategory::Invariant,
-                transient: false,
-            },
-        }
-    }
-    fn from_store_v24(error: cyder_database::terminal_v24::TerminalStoreV24Error) -> Self {
-        use cyder_database::terminal_v24::TerminalStoreV24Error as E;
+    fn from_store(error: cyder_database::terminal::TerminalStoreError) -> Self {
+        use cyder_database::terminal::TerminalStoreError as E;
         match error {
             E::Persistence(error) => Self::from_persistence(error),
             E::Database(error) => Self::from_persistence(error.into()),
@@ -128,10 +33,12 @@ impl TerminalPersistenceError {
                 category: EvidenceErrorCategory::Validation,
                 transient: false,
             },
-            E::Pricing(cyder_domain::cost::rating::v24::PricingV24Error::Context(_)) => Self {
-                category: EvidenceErrorCategory::Validation,
-                transient: false,
-            },
+            E::Pricing(cyder_domain::cost::rating::request::RequestPricingError::Context(_)) => {
+                Self {
+                    category: EvidenceErrorCategory::Validation,
+                    transient: false,
+                }
+            }
             _ => Self {
                 category: EvidenceErrorCategory::Invariant,
                 transient: false,
@@ -197,6 +104,7 @@ pub(super) trait EvidencePersister: Send + Sync {
     async fn persist(
         &self,
         input: &TerminalRequestInput,
+        stages: &[StageTiming],
     ) -> Result<TerminalPersistOutcome, TerminalPersistenceError>;
 }
 
@@ -210,6 +118,7 @@ impl EvidencePersister for RepositoryEvidencePersister {
     async fn persist(
         &self,
         input: &TerminalRequestInput,
+        stages: &[StageTiming],
     ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
         use crate::service::performance_log::{EventKind, Operation, Outcome, trace::TraceSpan};
         let mut trace = self.performance.as_ref().map(|logger| {
@@ -218,7 +127,7 @@ impl EvidencePersister for RepositoryEvidencePersister {
                 &self.database,
                 Operation::TerminalPersistence,
                 EventKind::Background,
-                uuid::Uuid::parse_str(input.request_id().as_str()).ok(),
+                uuid::Uuid::parse_str(input.terminal().input().record.request_id.as_str()).ok(),
             )
         });
         let future = self.persist_inner(input);
@@ -228,20 +137,23 @@ impl EvidencePersister for RepositoryEvidencePersister {
             future.await
         };
         if let Some(trace) = &mut trace {
-            trace.finish(match &result {
-                Ok(TerminalPersistOutcome::Conflict) => Outcome::Rejected,
-                Ok(_) => Outcome::Success,
-                Err(error)
-                    if error.category == EvidenceErrorCategory::OperationDeadline
-                        || error.category == EvidenceErrorCategory::AcquireTimeout =>
-                {
-                    Outcome::Timeout
-                }
-                Err(error) if error.category == EvidenceErrorCategory::RuntimeQueueFull => {
-                    Outcome::Busy
-                }
-                Err(_) => Outcome::Failure,
-            });
+            trace.finish_with_stages(
+                match &result {
+                    Ok(TerminalPersistOutcome::Conflict) => Outcome::Rejected,
+                    Ok(_) => Outcome::Success,
+                    Err(error)
+                        if error.category == EvidenceErrorCategory::OperationDeadline
+                            || error.category == EvidenceErrorCategory::AcquireTimeout =>
+                    {
+                        Outcome::Timeout
+                    }
+                    Err(error) if error.category == EvidenceErrorCategory::RuntimeQueueFull => {
+                        Outcome::Busy
+                    }
+                    Err(_) => Outcome::Failure,
+                },
+                stages,
+            );
         }
         result
     }
@@ -252,159 +164,20 @@ impl RepositoryEvidencePersister {
         &self,
         input: &TerminalRequestInput,
     ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
-        match input {
-            TerminalRequestInput::V24(value) => {
-                use cyder_database::terminal_v24::{
-                    TerminalPersistOutcomeV24, TerminalStoreV24, TerminalStoreV24Error,
-                };
-                match TerminalStoreV24::persist(self.database.as_ref(), (**value).clone()).await {
-                    Ok(TerminalPersistOutcomeV24::Inserted(commit)) => {
-                        Ok(TerminalPersistOutcome::NativeCommitted {
-                            commit,
-                            already_persisted: false,
-                        })
-                    }
-                    Ok(TerminalPersistOutcomeV24::Existing(commit)) => {
-                        Ok(TerminalPersistOutcome::NativeCommitted {
-                            commit,
-                            already_persisted: true,
-                        })
-                    }
-                    Err(TerminalStoreV24Error::IdempotencyConflict) => {
-                        Ok(TerminalPersistOutcome::Conflict)
-                    }
-                    Err(error) => Err(TerminalPersistenceError::from_store_v24(error)),
-                }
-            }
-            #[cfg(test)]
-            _ => self.persist_historical(input).await,
-        }
-    }
-
-    #[cfg(test)]
-    async fn persist_historical(
-        &self,
-        input: &TerminalRequestInput,
-    ) -> Result<TerminalPersistOutcome, TerminalPersistenceError> {
-        let outcome = match input {
-            #[cfg(test)]
-            TerminalRequestInput::V17(value) => {
-                match TerminalStoreV17::persist(self.database.as_ref(), value.clone()).await {
-                    Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Inserted) => {
-                        Ok(true)
-                    }
-                    Ok(cyder_database::terminal_v17::TerminalPersistOutcomeV17::Existing) => {
-                        Ok(false)
-                    }
-                    Err(TerminalStoreV17Error::IdempotencyConflict) => {
-                        return Ok(TerminalPersistOutcome::Conflict);
-                    }
-                    Err(error) => Err(TerminalPersistenceError::from_store(error)),
-                }
-            }
-            #[cfg(test)]
-            TerminalRequestInput::V18(value) => {
-                match TerminalStoreV18::persist(self.database.as_ref(), value.clone()).await {
-                    Ok(cyder_database::terminal_v18::TerminalPersistOutcomeV18::Inserted) => {
-                        Ok(true)
-                    }
-                    Ok(cyder_database::terminal_v18::TerminalPersistOutcomeV18::Existing) => {
-                        Ok(false)
-                    }
-                    Err(TerminalStoreV18Error::IdempotencyConflict) => {
-                        return Ok(TerminalPersistOutcome::Conflict);
-                    }
-                    Err(error) => Err(TerminalPersistenceError::from_store_v18(error)),
-                }
-            }
-            #[cfg(test)]
-            TerminalRequestInput::V19(value) => {
-                match TerminalStoreV19::persist(self.database.as_ref(), value.clone()).await {
-                    Ok(cyder_database::terminal_v19::TerminalPersistOutcomeV19::Inserted) => {
-                        Ok(true)
-                    }
-                    Ok(cyder_database::terminal_v19::TerminalPersistOutcomeV19::Existing) => {
-                        Ok(false)
-                    }
-                    Err(TerminalStoreV19Error::IdempotencyConflict) => {
-                        return Ok(TerminalPersistOutcome::Conflict);
-                    }
-                    Err(error) => Err(TerminalPersistenceError::from_store_v19(error)),
-                }
-            }
-            #[cfg(test)]
-            TerminalRequestInput::V20(value) => {
-                match TerminalStoreV20::persist(self.database.as_ref(), value.clone()).await {
-                    Ok(cyder_database::terminal_v20::TerminalPersistOutcomeV20::Inserted) => {
-                        Ok(true)
-                    }
-                    Ok(cyder_database::terminal_v20::TerminalPersistOutcomeV20::Existing) => {
-                        Ok(false)
-                    }
-                    Err(TerminalStoreV20Error::IdempotencyConflict) => {
-                        return Ok(TerminalPersistOutcome::Conflict);
-                    }
-                    Err(error) => Err(TerminalPersistenceError::from_store_v20(error)),
-                }
-            }
-            TerminalRequestInput::V24(_) => unreachable!("native input dispatched separately"),
-            TerminalRequestInput::V21(value) => {
-                match TerminalStoreV21::persist(self.database.as_ref(), value.clone()).await {
-                    Ok(cyder_database::terminal_v21::TerminalPersistOutcomeV21::Inserted) => {
-                        Ok(true)
-                    }
-                    Ok(cyder_database::terminal_v21::TerminalPersistOutcomeV21::Existing) => {
-                        Ok(false)
-                    }
-                    Err(TerminalStoreV21Error::IdempotencyConflict) => {
-                        return Ok(TerminalPersistOutcome::Conflict);
-                    }
-                    Err(error) => Err(TerminalPersistenceError::from_store_v21(error)),
-                }
-            }
+        use cyder_database::terminal::{
+            TerminalPersistOutcome as StoredPersistOutcome, TerminalStore, TerminalStoreError,
         };
-        match outcome {
-            Ok(true) => {
-                if let Some(user_id) = input.user_id() {
-                    let user_account =
-                        UserRepository::get_retiring_source28(self.database.as_ref(), user_id)
-                            .await
-                            .map_err(|_| TerminalPersistenceError {
-                                category: EvidenceErrorCategory::Invariant,
-                                transient: false,
-                            })?;
-                    return Ok(TerminalPersistOutcome::Inserted {
-                        request_record_id: input.record_id(),
-                        credit_account: None,
-                        user_account: Some(user_account),
-                    });
-                }
-                #[cfg(test)]
-                let credit_account = match input
-                    .request_record()
-                    .and_then(|record| record.execution.as_ref())
-                    .and_then(|execution| execution.credit.as_ref())
-                {
-                    Some(credit) => cyder_database::credit_account::CreditAccountRepository::load(
-                        self.database.as_ref(),
-                        credit.credit_account_id,
-                    )
-                    .await
-                    .map_err(|_| TerminalPersistenceError {
-                        category: EvidenceErrorCategory::Invariant,
-                        transient: false,
-                    })?,
-                    None => None,
-                };
-                #[cfg(test)]
-                Ok(TerminalPersistOutcome::Inserted {
-                    request_record_id: input.record_id(),
-                    credit_account,
-                    user_account: None,
-                })
-            }
-            Ok(false) => Ok(TerminalPersistOutcome::AlreadyPersisted),
-            Err(error) => Err(error),
+        match TerminalStore::persist(self.database.as_ref(), input.clone()).await {
+            Ok(StoredPersistOutcome::Inserted(commit)) => Ok(TerminalPersistOutcome::Committed {
+                commit,
+                already_persisted: false,
+            }),
+            Ok(StoredPersistOutcome::Existing(commit)) => Ok(TerminalPersistOutcome::Committed {
+                commit,
+                already_persisted: true,
+            }),
+            Err(TerminalStoreError::IdempotencyConflict) => Ok(TerminalPersistOutcome::Conflict),
+            Err(error) => Err(TerminalPersistenceError::from_store(error)),
         }
     }
 }
@@ -427,13 +200,19 @@ pub(super) async fn process_submission(
     persister: &dyn EvidencePersister,
     sleeper: &dyn RetrySleeper,
     mut submission: BufferedSubmission,
-    notification_sender: &mpsc::Sender<PostCommitNotification>,
 ) {
     let input = submission.take_input();
-    let request_id = input.request_id().as_str().to_string();
+    let request_id = input
+        .terminal()
+        .input()
+        .record
+        .request_id
+        .as_str()
+        .to_string();
     let config = submission.shared.config.clone();
     let mut attempt_count = 1_u32;
     let mut transient_categories = BTreeSet::new();
+    let mut stages = std::mem::take(&mut submission.resources.timings);
 
     loop {
         crate::debug_event!(
@@ -441,15 +220,13 @@ pub(super) async fn process_submission(
             request_id = &request_id,
             attempt = attempt_count,
         );
-        let attempt = AssertUnwindSafe(persister.persist(&input))
+        let attempt = AssertUnwindSafe(persister.persist(&input, &stages))
             .catch_unwind()
             .await;
+        stages.clear();
         let result = match attempt {
             Ok(result) => result,
             Err(_) => {
-                if let Some(lease) = submission.take_credit_lease() {
-                    lease.release().await;
-                }
                 submission.complete(
                     EvidenceSubmissionOutcome::Gap(EvidenceGapReason::WorkerPanicked),
                     attempt_count,
@@ -465,102 +242,26 @@ pub(super) async fn process_submission(
         };
 
         match result {
-            Ok(TerminalPersistOutcome::NativeCommitted {
+            Ok(TerminalPersistOutcome::Committed {
                 commit,
                 already_persisted,
             }) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
-                let credit_lease = submission.take_credit_lease();
-                let context = RequestRecordPersistedContext {
-                    request_record_id: commit.record_id,
-                    request_id: commit.request_id,
-                    api_key_id: input.api_key_id(),
-                    completed_at: input
-                        .received_at()
-                        .saturating_add(input.total_duration_ms()),
-                    #[cfg(test)]
-                    credit_account: None,
-                    #[cfg(test)]
-                    user_account: None,
-                    native_wallet: commit.wallet,
-                    #[cfg(test)]
-                    final_error_stage: None,
-                    #[cfg(test)]
-                    response_visibility: cyder_domain::enums::ResponseVisibility::Unknown,
-                };
-                dispatch_post_commit_notification(
-                    notification_sender,
-                    submission,
-                    attempt_count,
-                    context,
-                    credit_lease,
-                    already_persisted,
-                )
-                .await;
-                return;
-            }
-            #[cfg(test)]
-            Ok(TerminalPersistOutcome::Inserted {
-                request_record_id,
-                credit_account,
-                user_account,
-            }) => {
-                record_recoveries(&submission.shared, &transient_categories, attempt_count);
-                let credit_lease = submission.take_credit_lease();
-                let context = RequestRecordPersistedContext {
-                    request_record_id,
-                    request_id: request_id.clone(),
-                    api_key_id: input.api_key_id(),
-                    completed_at: input
-                        .received_at()
-                        .saturating_add(input.total_duration_ms()),
-                    credit_account,
-                    user_account,
-                    native_wallet: None,
-                    #[cfg(test)]
-                    final_error_stage: None,
-                    #[cfg(test)]
-                    response_visibility: cyder_domain::enums::ResponseVisibility::Unknown,
-                };
-                crate::debug_event!(
-                    "persistence.request_record_inserted",
-                    request_id = &request_id,
-                    attempt = attempt_count,
-                );
-                dispatch_post_commit_notification(
-                    notification_sender,
-                    submission,
-                    attempt_count,
-                    context,
-                    credit_lease,
-                    false,
-                )
-                .await;
-                return;
-            }
-            #[cfg(test)]
-            Ok(TerminalPersistOutcome::AlreadyPersisted) => {
-                record_recoveries(&submission.shared, &transient_categories, attempt_count);
-                if let Some(lease) = submission.take_credit_lease() {
-                    lease.release().await;
-                }
+                // The DB result owns the receipt and sequence barrier; no observer runs after it.
+                let _ = commit;
                 submission.complete(
-                    EvidenceSubmissionOutcome::AlreadyPersisted,
+                    if already_persisted {
+                        EvidenceSubmissionOutcome::AlreadyPersisted
+                    } else {
+                        EvidenceSubmissionOutcome::Inserted
+                    },
                     attempt_count,
                     None,
-                );
-                crate::debug_event!(
-                    "persistence.request_record_already_persisted",
-                    request_id = &request_id,
-                    attempt = attempt_count,
                 );
                 return;
             }
             Ok(TerminalPersistOutcome::Conflict) => {
                 record_recoveries(&submission.shared, &transient_categories, attempt_count);
-                if let Some(lease) = submission.take_credit_lease() {
-                    lease.release().await;
-                }
                 let reason = EvidenceGapReason::ConflictingTerminal;
                 submission.complete(
                     EvidenceSubmissionOutcome::Conflict(reason),
@@ -570,7 +271,6 @@ pub(super) async fn process_submission(
                 crate::warn_event!(
                     "persistence.request_record_conflict",
                     request_id = &request_id,
-                    schema_version = input.schema_version(),
                     reason = reason.as_str(),
                 );
                 return;
@@ -578,7 +278,11 @@ pub(super) async fn process_submission(
             Err(error) if error.is_transient() && attempt_count < config.max_persist_attempts => {
                 let category = error.category();
                 transient_categories.insert(category);
-                let delay = retry_delay(&config, input.request_id(), attempt_count);
+                let delay = retry_delay(
+                    &config,
+                    &input.terminal().input().record.request_id,
+                    attempt_count,
+                );
                 submission.shared.record_retry_scheduled(
                     submission.sequence,
                     category,
@@ -591,9 +295,6 @@ pub(super) async fn process_submission(
             Err(error) => {
                 let category = error.category();
                 let transient = error.is_transient();
-                if let Some(lease) = submission.take_credit_lease() {
-                    lease.release().await;
-                }
                 submission
                     .shared
                     .record_persistence_terminal_failure(transient);

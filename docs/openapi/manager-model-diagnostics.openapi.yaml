@@ -89,7 +89,7 @@ paths:
         Plans, proofs, queues, assertions and results are ephemeral; no database,
         Redis or browser-persistence diagnostic state is created or recovered.
         Formal execution creates no management operation record or audit barrier.
-        Each actual call follows normal V23 request/financial ownership with
+        Each actual call follows normal request/financial ownership with
         request_source ADMIN_DIAGNOSTIC. Closing results, leaving or connection
         failure stops queued and cancels in-flight work; collapsing preview does
         not cancel. Accepted remote work or charges cannot be undone.

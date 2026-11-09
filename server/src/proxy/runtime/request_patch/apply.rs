@@ -269,7 +269,6 @@ pub(crate) fn apply_request_patches(
         request_patches,
         RequestPatchProtectionContext {
             request_contract: ApiRequestContractId::Responses,
-            operation: RequestOperation::Conversation,
             multipart: false,
         },
     )
@@ -334,17 +333,17 @@ pub(crate) fn apply_request_patches_with_observer(
         if let Err(error) = result {
             if let Some(observer) = observer {
                 let (_, version, _) = runtime_patch_source_identity(&rule.source);
-                let failed = cyder_domain::request_evidence::v22::FactIdV22::try_new(version)
+                let failed = cyder_domain::request_evidence::facts::FactId::try_new(version)
                     .ok()
                     .zip(rule.source_rule_ordinal)
                     .map(|(version_id, rule_ordinal)| {
-                        cyder_domain::request_evidence::v22::PatchRuleReferenceV22 {
+                        cyder_domain::request_evidence::facts::PatchRuleReference {
                             version_id,
                             rule_ordinal,
                         }
                     });
-                observer.record_patch_application_v22(
-                    cyder_domain::request_evidence::v22::PatchApplicationResultV22::Failed,
+                observer.record_patch_application(
+                    cyder_domain::request_evidence::facts::PatchApplicationResult::Failed,
                     failed,
                 );
             }
@@ -359,19 +358,19 @@ pub(crate) fn apply_request_patches_with_observer(
         });
     if let Err(error) = identity_result {
         if let Some(observer) = observer {
-            observer.record_patch_application_v22(
-                cyder_domain::request_evidence::v22::PatchApplicationResultV22::Failed,
+            observer.record_patch_application(
+                cyder_domain::request_evidence::facts::PatchApplicationResult::Failed,
                 None,
             );
         }
         return Err(error);
     }
     if let Some(observer) = observer {
-        observer.record_patch_application_v22(
+        observer.record_patch_application(
             if request_patches.is_empty() {
-                cyder_domain::request_evidence::v22::PatchApplicationResultV22::NotNeeded
+                cyder_domain::request_evidence::facts::PatchApplicationResult::NotNeeded
             } else {
-                cyder_domain::request_evidence::v22::PatchApplicationResultV22::Applied
+                cyder_domain::request_evidence::facts::PatchApplicationResult::Applied
             },
             None,
         );

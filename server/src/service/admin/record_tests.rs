@@ -2,8 +2,8 @@ use super::*;
 use cyder_database::user_group::GroupDraft;
 use cyder_domain::{
     cost::{
-        pricing_schedule::{BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1},
-        rate_card::v5::PricingPayloadV5,
+        pricing_schedule::{BaseDayKind, BaseRule, MinuteInterval, PricingSchedulePayload},
+        rate_card::PricingPayload,
     },
     model::{BillingScene, ModelCapability, ModelCapabilitySet},
     operation_audit::records::RecordDetail,
@@ -27,17 +27,17 @@ fn records(url: &str) -> Vec<Value> {
 fn changes(row: &Value) -> &Value {
     &row["detail"]["content"]["changes"]
 }
-fn pricing() -> PricingPayloadV5 {
+fn pricing() -> PricingPayload {
     serde_json::from_value(json!({"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":0,"items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":1},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null})).unwrap()
 }
-fn calendar() -> PricingSchedulePayloadV1 {
-    PricingSchedulePayloadV1 {
+fn calendar() -> PricingSchedulePayload {
+    PricingSchedulePayload {
         timezone: "UTC".into(),
-        rules: vec![BaseRuleV1 {
+        rules: vec![BaseRule {
             rule_key: "every".into(),
             name: "Every day".into(),
-            day_kind: BaseDayKindV1::EveryDay,
-            intervals: vec![MinuteIntervalV1 {
+            day_kind: BaseDayKind::EveryDay,
+            intervals: vec![MinuteInterval {
                 start_minute: 0,
                 end_minute: 1440,
             }],
@@ -66,27 +66,15 @@ async fn target(state: &crate::service::app_state::AppState, provider_id: i64) -
 }
 
 #[tokio::test]
-async fn selected_patch_results_follow_actual_versions_noop_stale_preview_and_deletion_without_rule_payload()
+async fn selected_patch_results_follow_actual_versions_noop_rejection_and_deletion_without_rule_payload()
  {
     let (state, url, provider) = fixture("selected-patch-records.sqlite").await;
     let service = &state.admin().request_patch;
     let actor = actor(UserOperation::RequestPatchManagement);
     let input:cyder_domain::request_patch::RequestPatchVariantInput = serde_json::from_value(json!({"provider_id":provider,"request_contract":"CHAT_COMPLETIONS","model_id":null,"suffix":null,"enabled":true,"expose_in_models":false,"rules":[{"placement":"BODY","target":"/user","operation":"SET","value_json":"private-patch-payload-never-record","description":null}]})).unwrap();
-    let preview = service
-        .preview_create_public_names(provider, None, input.clone())
-        .await
-        .unwrap();
     assert!(records(&url).is_empty());
     let saved = service
-        .apply_create_audited(
-            &actor,
-            provider,
-            None,
-            preview.impact.root().id,
-            input.clone(),
-            preview.impact.contract_version(),
-            preview.state_fingerprint,
-        )
+        .create_variant_audited(&actor, provider, None, input.clone())
         .await
         .unwrap();
     assert_eq!(
@@ -100,10 +88,6 @@ async fn selected_patch_results_follow_actual_versions_noop_stale_preview_and_de
     assert_eq!(records(&url).len(), 1);
     let mut next = input;
     next.rules[0].value_json = Some(Some(json!("different private-patch-payload")));
-    let stale = service
-        .preview_replace_public_names(provider, None, saved.variant.id, next.clone())
-        .await
-        .unwrap();
     let changed = service
         .replace_variant_audited(&actor, provider, None, saved.variant.id, next.clone())
         .await
@@ -117,35 +101,21 @@ async fn selected_patch_results_follow_actual_versions_noop_stale_preview_and_de
         changes(&rows[1])["versions"][0]["after"],
         changed.variant.current_version_id.to_string()
     );
+    let mut invalid = next;
+    invalid.provider_id = -1;
     assert!(
         service
-            .apply_replace_audited(
-                &actor,
-                provider,
-                None,
-                saved.variant.id,
-                next,
-                stale.impact.contract_version(),
-                stale.state_fingerprint
-            )
+            .replace_variant_audited(&actor, provider, None, saved.variant.id, invalid)
             .await
             .is_err()
     );
     assert_eq!(records(&url)[2]["result"], "FAILED");
-    assert_eq!(records(&url)[2]["detail"]["content"]["reason"], "CONFLICT");
-    let delete = service
-        .preview_delete_public_names(provider, None, saved.variant.id)
-        .await
-        .unwrap();
+    assert_eq!(
+        records(&url)[2]["detail"]["content"]["reason"],
+        "BUSINESS_REJECTED"
+    );
     service
-        .apply_delete_audited(
-            &actor,
-            provider,
-            None,
-            saved.variant.id,
-            delete.impact.contract_version(),
-            delete.state_fingerprint,
-        )
+        .delete_variant_audited(&actor, provider, None, saved.variant.id)
         .await
         .unwrap();
     let rows = records(&url);
@@ -170,9 +140,9 @@ async fn selected_rate_card_and_calendar_results_separate_root_edits_publication
     let service = &state.admin().rate_card;
     let at = chrono::Utc::now().timestamp_millis() + 1000;
     let card = service
-        .create_v5_audited(
+        .create_audited(
             &actor,
-            rate_card::CreateRateCardV5Input {
+            rate_card::CreateRateCardInput {
                 name: "Recorded Rate".into(),
                 description: Some("private pricing description".into()),
                 scene: BillingScene::Conversation,
@@ -190,10 +160,10 @@ async fn selected_rate_card_and_calendar_results_separate_root_edits_publication
     ))
     .await;
     let future = service
-        .create_version_v5_audited(
+        .create_version_audited(
             &actor,
             card.id,
-            rate_card::CreateRateCardVersionV5Input {
+            rate_card::CreateRateCardVersionInput {
                 expected_revision: 0,
                 effective_from: at + 600_000,
                 schedule_id: None,
@@ -353,7 +323,7 @@ async fn selected_adjustments_record_immutable_owner_factor_interval_stop_delete
         model_id,
         name: "Private adjustment name".into(),
         description: Some("private adjustment description".into()),
-        factor_ppm: 800_000,
+        factor_permille: 800,
         starts_at: start,
         ends_at: at + 1_000_000,
     };
@@ -395,7 +365,7 @@ async fn selected_adjustments_record_immutable_owner_factor_interval_stop_delete
         changes(&rows[0])["owner"],
         json!({"kind":"PHYSICAL_MODEL","id":model_id.to_string()})
     );
-    assert_eq!(changes(&rows[0])["fields"][0]["change"]["after"], 800_000);
+    assert_eq!(changes(&rows[0])["fields"][0]["change"]["after"], 800);
     assert_eq!(changes(&rows[2])["lifecycle"], json!(["DELETED"]));
     assert_eq!(changes(&rows[4])["lifecycle"], json!(["STOPPED"]));
     assert_eq!(rows[5]["result"], "FAILED");
@@ -428,9 +398,10 @@ fn group(name: &str, enabled: bool, provider: i64) -> GroupDraft {
 async fn selected_groups_record_actual_rules_noop_and_both_default_clear_cascades() {
     let (state, url, provider) = fixture("selected-group-records.sqlite").await;
     let actor = actor(UserOperation::GroupManagement);
+    let anchor = chrono::Utc::now().timestamp_millis();
     let service = state.user_group_admin();
     let created = service
-        .create_audited(&actor, group("Selected Group", true, provider), 100)
+        .create_audited(&actor, group("Selected Group", true, provider), anchor + 0)
         .await
         .unwrap();
     let noop = service
@@ -439,7 +410,7 @@ async fn selected_groups_record_actual_rules_noop_and_both_default_clear_cascade
             created.state.id,
             0,
             group("Selected Group", true, provider),
-            101,
+            anchor + 1,
         )
         .await
         .unwrap();
@@ -447,7 +418,7 @@ async fn selected_groups_record_actual_rules_noop_and_both_default_clear_cascade
     assert_eq!(noop.state.revision, 1);
     let default = service.get_default().await.unwrap();
     service
-        .set_default_audited(&actor, default.revision, Some(created.state.id), 102)
+        .set_default_audited(&actor, default.revision, Some(created.state.id), anchor + 2)
         .await
         .unwrap();
     let disabled = service
@@ -456,7 +427,7 @@ async fn selected_groups_record_actual_rules_noop_and_both_default_clear_cascade
             created.state.id,
             1,
             group("Selected Group", false, provider),
-            103,
+            anchor + 3,
         )
         .await
         .unwrap();
@@ -484,7 +455,7 @@ async fn selected_groups_record_actual_rules_noop_and_both_default_clear_cascade
                 created.state.id,
                 0,
                 group("Stale", true, provider),
-                104
+                anchor + 4
             )
             .await
             .is_err()
@@ -496,17 +467,17 @@ async fn selected_groups_record_actual_rules_noop_and_both_default_clear_cascade
             created.state.id,
             disabled.state.revision,
             group("Selected Group", true, provider),
-            105,
+            anchor + 5,
         )
         .await
         .unwrap();
     let default = service.get_default().await.unwrap();
     service
-        .set_default_audited(&actor, default.revision, Some(created.state.id), 106)
+        .set_default_audited(&actor, default.revision, Some(created.state.id), anchor + 6)
         .await
         .unwrap();
     service
-        .delete_audited(&actor, created.state.id, enabled.state.revision, 107)
+        .delete_audited(&actor, created.state.id, enabled.state.revision, anchor + 7)
         .await
         .unwrap();
     let rows = records(&url);
@@ -532,17 +503,19 @@ async fn selected_groups_record_actual_rules_noop_and_both_default_clear_cascade
 
 #[tokio::test]
 async fn selected_memberships_keep_real_deltas_and_committed_access_publication_failure() {
-    use cyder_database::user::{CreateUserInput, UserRepository};
     use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
     let (state, url, provider) = fixture("selected-membership-records.sqlite").await;
-    let owner = UserRepository::create_with_account(
+    let owner = cyder_database::user_auth::UserAuthRepository::create_user(
         state.database(),
-        CreateUserInput {
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
             username: "membership_owner".into(),
             nickname: "Owner".into(),
             currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: 100,
+            now_ms: 100,
+
+            password_verifier: crate::native_test_support::PASSWORD_VERIFIER.into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
     )
     .await

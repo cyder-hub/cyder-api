@@ -1,4 +1,5 @@
 //! Native Responses image-generation tool request rewriting and result reduction.
+use cyder_domain::usage::observation::UsageProducerProfile;
 
 use std::collections::BTreeSet;
 
@@ -329,20 +330,20 @@ impl ResponsesImageToolReducer {
 
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ResponsesImageToolError> {
-        use cyder_domain::usage::v2::{
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ResponsesImageToolError>
+    {
+        use cyder_domain::usage::observation::{
             IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
-            UsageAccountingRole, UsageObservationSemantics, UsageProducerProfileV2,
-            UsageQuantitySource,
+            UsageAccountingRole, UsageObservationSemantics, UsageQuantitySource,
         };
         if !self.terminal {
             return Err(ResponsesImageToolError::InvalidResult);
         }
-        let mut usage = cyder_domain::usage::v2::UsageComponentObservation::new(
+        let mut usage = cyder_domain::usage::observation::UsageComponentObservation::new(
             identity,
-            UsageProducerProfileV2::HostedImageTool,
+            UsageProducerProfile::HostedImageTool,
         )
         .map_err(|_| ResponsesImageToolError::InvalidResult)?;
         if !self.calls.is_empty() {
@@ -519,10 +520,10 @@ fn stream_result_index(value: &Value) -> Result<u32, ResponsesImageToolError> {
 }
 
 fn observe_image_tokens(
-    observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+    observation: &mut cyder_domain::usage::observation::UsageComponentObservation,
     quantity: u64,
 ) -> Result<(), ResponsesImageToolError> {
-    use cyder_domain::usage::v2::{
+    use cyder_domain::usage::observation::{
         UsageAccountingRole, UsageCache, UsageDirection, UsageMeasure, UsageModality,
         UsageObservationScope, UsageObservationSemantics, UsagePurpose, UsageQuantityKey,
         UsageQuantitySource,
@@ -578,10 +579,10 @@ mod tests {
         }
     }
 
-    fn usage_identity() -> cyder_domain::usage::v2::UsageComponentIdentity {
-        cyder_domain::usage::v2::UsageComponentIdentity::new(
+    fn usage_identity() -> cyder_domain::usage::observation::UsageComponentIdentity {
+        cyder_domain::usage::observation::UsageComponentIdentity::new(
             2,
-            cyder_domain::usage::v2::UsageComponentRole::HostedImageTool,
+            cyder_domain::usage::observation::UsageComponentRole::HostedImageTool,
             cyder_domain::model::BillingScene::HostedImageTool,
             1,
             20,
@@ -593,11 +594,11 @@ mod tests {
     }
 
     fn freeze_tool_usage(
-        tool: cyder_domain::usage::v2::UsageComponentObservation,
-    ) -> cyder_domain::usage::v2::RequestUsageFact {
-        let primary_identity = cyder_domain::usage::v2::UsageComponentIdentity::new(
+        tool: cyder_domain::usage::observation::UsageComponentObservation,
+    ) -> cyder_domain::usage::observation::RequestUsageFact {
+        let primary_identity = cyder_domain::usage::observation::UsageComponentIdentity::new(
             1,
-            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::usage::observation::UsageComponentRole::Primary,
             cyder_domain::model::BillingScene::Conversation,
             1,
             10,
@@ -606,17 +607,17 @@ mod tests {
             "native-main",
         )
         .unwrap();
-        let mut primary = cyder_domain::usage::v2::UsageComponentObservation::new(
+        let mut primary = cyder_domain::usage::observation::UsageComponentObservation::new(
             primary_identity,
-            cyder_domain::usage::v2::UsageProducerProfileV2::ResponsesConversation,
+            cyder_domain::usage::observation::UsageProducerProfile::ResponsesConversation,
         )
         .unwrap();
         primary.observe_terminal();
-        let mut request = cyder_domain::usage::v2::RequestUsageObservation::default();
+        let mut request = cyder_domain::usage::observation::RequestUsageObservation::default();
         request.add_component(primary).unwrap();
         request.add_component(tool).unwrap();
         request
-            .freeze(cyder_domain::usage::v2::UsageFactFinality::Final)
+            .freeze(cyder_domain::usage::observation::UsageFactFinality::Final)
             .unwrap()
     }
 
@@ -646,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_image_tool_keeps_frozen_identity_without_sending_model() {
+    fn xai_image_tool_keeps_frozen_identity_without_sending_model() {
         for action in [None, Some("auto"), Some("generate"), Some("edit")] {
             let mut tool = json!({"type":"image_generation"});
             if let Some(action) = action {
@@ -676,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_image_tool_requires_real_final_image_bytes() {
+    fn xai_image_tool_requires_real_final_image_bytes() {
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/uWQAAAAASUVORK5CYII=";
         assert!(validate_xai_image_tool_response(&json!({"output":[{"type":"image_generation_call","id":"ig-1","status":"completed","result":png}]})).is_ok());
         assert!(validate_xai_image_tool_response(&json!({"output":[{"type":"image_generation_call","id":"ig-1","status":"completed","result":"AA=="}]})).is_err());
@@ -730,7 +731,7 @@ mod tests {
             let count = fact.components()[1]
                 .quantities()
                 .iter()
-                .find(|q| q.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+                .find(|q| q.key == cyder_domain::usage::observation::IMAGE_OUTPUT_FINAL)
                 .unwrap()
                 .value
                 .quantity();
@@ -768,7 +769,7 @@ mod tests {
     #[test]
     fn cumulative_completed_event_observes_nested_result_and_explicit_tool_tokens() {
         let event: Value = serde_json::from_slice(include_bytes!(
-            "transform/testdata/r106_r108/cliproxyapi-responses-image-tool.json"
+            "transform/testdata/cliproxy_siliconflow_sources/cliproxyapi-responses-image-tool.json"
         ))
         .unwrap();
         let mut reducer = ResponsesImageToolReducer::default();
@@ -780,8 +781,8 @@ mod tests {
         assert_eq!(fact.components()[1].final_image_count(), 1);
         assert_eq!(fact.components()[1].image_results().len(), 1);
         assert!(fact.components()[1].quantities().iter().any(|quantity| {
-            quantity.key.measure == cyder_domain::usage::v2::UsageMeasure::Token
-                && quantity.key.modality == cyder_domain::usage::v2::UsageModality::Image
+            quantity.key.measure == cyder_domain::usage::observation::UsageMeasure::Token
+                && quantity.key.modality == cyder_domain::usage::observation::UsageModality::Image
                 && quantity.value.quantity() == Some(240)
         }));
     }
@@ -843,7 +844,8 @@ mod tests {
             component
                 .image_results()
                 .iter()
-                .filter(|result| result.class == cyder_domain::usage::v2::ImageResultClass::Preview)
+                .filter(|result| result.class
+                    == cyder_domain::usage::observation::ImageResultClass::Preview)
                 .count(),
             1
         );
@@ -851,7 +853,8 @@ mod tests {
             component
                 .image_results()
                 .iter()
-                .filter(|result| result.class == cyder_domain::usage::v2::ImageResultClass::Final)
+                .filter(|result| result.class
+                    == cyder_domain::usage::observation::ImageResultClass::Final)
                 .count(),
             1
         );
@@ -860,7 +863,9 @@ mod tests {
             component
                 .quantities()
                 .iter()
-                .find(|quantity| quantity.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+                .find(
+                    |quantity| quantity.key == cyder_domain::usage::observation::IMAGE_OUTPUT_FINAL
+                )
                 .and_then(|quantity| quantity.value.quantity()),
             Some(1)
         );
@@ -891,7 +896,7 @@ mod tests {
         assert_eq!(component.image_results().len(), 1);
         assert_eq!(
             component.image_results()[0].class,
-            cyder_domain::usage::v2::ImageResultClass::Final
+            cyder_domain::usage::observation::ImageResultClass::Final
         );
     }
 
@@ -915,13 +920,15 @@ mod tests {
         assert_eq!(component.image_results().len(), 1);
         assert_eq!(
             component.image_results()[0].class,
-            cyder_domain::usage::v2::ImageResultClass::Preview
+            cyder_domain::usage::observation::ImageResultClass::Preview
         );
         assert_eq!(
             component
                 .quantities()
                 .iter()
-                .find(|quantity| quantity.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+                .find(
+                    |quantity| quantity.key == cyder_domain::usage::observation::IMAGE_OUTPUT_FINAL
+                )
                 .and_then(|quantity| quantity.value.quantity()),
             None
         );

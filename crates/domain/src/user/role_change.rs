@@ -46,9 +46,7 @@ impl UserRoot {
         if expected.credential_revision != credential.credential_revision() {
             return Err(UserError::CredentialRevisionConflict);
         }
-        if now_ms < self.updated_at
-            || (target_role == UserRole::Manager && !credential.has_password())
-        {
+        if now_ms < self.updated_at {
             return Err(UserError::InvalidState);
         }
         if self.role == target_role {

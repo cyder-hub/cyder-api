@@ -242,9 +242,9 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_image_fixture_materializes_and_counts_actual_output() {
+    fn xai_image_fixture_materializes_and_counts_actual_output() {
         let fixture: Value = serde_json::from_slice(include_bytes!(
-            "transform/testdata/r105_r109/xai-image-edit-request.json"
+            "transform/testdata/xai_newapi_sources/xai-image-edit-request.json"
         ))
         .unwrap();
         let request = ImagesRequest::parse_json(
@@ -258,7 +258,7 @@ mod tests {
             fixture["materialized"]
         );
         let fixture: Value = serde_json::from_slice(include_bytes!(
-            "transform/testdata/r105_r109/xai-images-response.json"
+            "transform/testdata/xai_newapi_sources/xai-images-response.json"
         ))
         .unwrap();
         let response =
@@ -270,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_image_request_boundaries_and_conflicting_fields() {
+    fn xai_image_request_boundaries_and_conflicting_fields() {
         for n in [1, 10] {
             let input = request(
                 ImagesOperation::Generation,
@@ -317,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_image_response_requires_every_result_to_be_usable() {
+    fn xai_image_response_requires_every_result_to_be_usable() {
         for body in [
             br#"{"created":1,"data":[]}"#.as_slice(),
             br#"{"created":1,"data":[{"url":"https://example.invalid/a.png"},{}]}"#,

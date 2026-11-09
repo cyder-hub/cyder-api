@@ -13,7 +13,7 @@ pub use matcher::{
     CompiledPolicy, ProtectionFailure, ProtectionResult, ProtectionStats, TextLimits,
 };
 pub use policy::*;
-pub use presets::{CATALOG_VERSION, PresetId, preset_catalog};
+pub use presets::{PresetId, preset_catalog};
 pub use replacement::{BudgetKind, ProcessingError};
 pub use restore::{PrefixRestoration, PrefixVisit, RestorationResult, RestoreMap};
 pub use summary::*;

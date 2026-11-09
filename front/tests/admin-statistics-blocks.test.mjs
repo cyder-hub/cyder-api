@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createAdminStatisticsState } from "../src/composables/adminStatisticsBlocks.ts";
 import { defaultAdminQuery, encodeAdminQuery, parseAdminQuery, adminCustomTime } from "../src/composables/adminStatisticsQuery.ts";
-import { ADMIN_STATISTICS_DEFINITION as definition } from "../src/services/types/adminStatistics.ts";
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function pending() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
@@ -25,7 +24,7 @@ function harness(raw = {}) {
   return { controller, calls, urls, measurements, of: kind => calls.filter(call => call.kind === kind), max: () => maximum, block: value => { blocked = value; }, generation: () => ++generation };
 }
 async function resolve(h, value = plan()) {
-  h.of("context").at(-1).work.resolve({ definition, timezone: "UTC", server_time_ms: value.as_of_ms }); await tick();
+  h.of("context").at(-1).work.resolve({ timezone: "UTC", server_time_ms: value.as_of_ms }); await tick();
   h.of("resolve").at(-1).work.resolve(value); await tick();
 }
 async function finish(h) {
@@ -113,11 +112,14 @@ test("option pagination uses the submitted search and invalidates with business 
   assert.equal(h.controller.state.options.KEY.data, null);
   h.controller.closeOptions("KEY"); h.controller.clear();
 });
-test("definition conflicts remain explicit and are never silently adopted or retried", async () => {
-  const h = harness(); h.of("context")[0].work.resolve({ definition: { ...definition, statistics_epoch: 5 } }); await tick();
-  assert.equal(h.controller.state.context.issue.reason, "DEFINITION_CONFLICT");
-  h.controller.retry("context"); h.controller.resume(); await tick();
-  assert.equal(h.of("context").length, 1); assert.equal(h.of("resolve").length, 0);
+test("ordinary context failure allows explicit retry and a native response without format metadata", async () => {
+  const h = harness(); h.of("context")[0].work.reject({ response: { status: 409, data: { msg: "request conflict" } } }); await tick();
+  assert.equal(h.controller.state.context.issue.reason, "UNAVAILABLE");
+  h.controller.resume(); await tick(); assert.equal(h.of("context").length, 1);
+  h.controller.retry("context"); assert.equal(h.of("context").length, 2);
+  await resolve(h); await finish(h);
+  assert.equal(h.controller.state.current.status, "success");
+  assert.equal(h.of("resolve").length, 1);
 });
 test("custom submission waits for server validation and leaves invalid DST selections correctable", async () => {
   const h=harness();await resolve(h);await finish(h);
@@ -155,4 +157,19 @@ test("an out-of-range model page corrects only that block and preserves the anch
   h.of("previous")[0].work.resolve({}); await tick();
   assert.equal(h.controller.state.models.status, "success");
   assert.equal(h.urls.at(-1).mode, "replace");
+});
+
+
+test("native statistics block inputs retain one anchor, exact IDs and independent request shapes", async () => {
+  const h = harness({st_user:"9007199254740993"}); await resolve(h); await finish(h);
+  h.controller.expand(true); h.controller.openOptions("KEY", "current");
+  const analysis = h.of("analysis").at(-1), options = h.of("options").at(-1);
+  for (const kind of ["current", "previous", "models", "analysis", "options"]) {
+    const request = h.of(kind).at(-1).input;
+    assert.equal(request.as_of_ms,10000);assert.equal(request.filters.user_id,"9007199254740993");
+    assert.equal(request.time.preset,"LAST_SEVEN_DAYS");
+  }
+  assert.deepEqual(Object.keys(h.of("current")[0].input).sort(),["as_of_ms","filters","time","view"]);
+  assert.equal(h.of("models")[0].input.grouping,"PROVIDER");assert.equal(options.input.kind,"KEY");
+  analysis.work.resolve({quality:{}});options.work.resolve({total:"0",items:[]});await tick();h.controller.clear();
 });

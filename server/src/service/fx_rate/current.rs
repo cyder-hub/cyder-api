@@ -7,17 +7,18 @@ use std::sync::{
 use async_trait::async_trait;
 use chrono::Utc;
 use cyder_database::{
-    fx_rate::v2::{FxMutationResultV2, FxRateRepositoryErrorV2, FxRateRepositoryV2 as Repository},
+    fx_rate::{FxMutationResult, FxRateRepository as Repository, FxRateRepositoryError},
     runtime::DatabaseRuntime,
 };
-use cyder_domain::fx::v2::{
-    FxControlStateV2, FxErrorV2, FxFactCandidateV2, FxRefreshErrorCodeV2, FxRefreshStatusV2,
-    FxStatePairV2,
+use cyder_domain::fx::{
+    FxAutomaticAttempt, FxControlState, FxError, FxFactCandidate, FxRateFact, FxRefreshErrorCode,
+    FxRefreshStatus, FxStatePair,
 };
 use reqwest::Client;
 use thiserror::Error;
 
 use super::{
+    coordination::{FxCoordination, FxSnapshotError},
     provider::FxProviderError,
     providers::ecb::{EcbRateProvider, parse_ecb_candidate},
 };
@@ -28,7 +29,7 @@ pub(crate) trait FxRateFetcher: Send + Sync {
         &self,
         client: Arc<Client>,
         attempted_at: i64,
-    ) -> Result<FxFactCandidateV2, FxProviderError>;
+    ) -> Result<FxFactCandidate, FxProviderError>;
 }
 
 #[async_trait]
@@ -37,15 +38,15 @@ impl FxRateFetcher for EcbRateProvider {
         &self,
         client: Arc<Client>,
         attempted_at: i64,
-    ) -> Result<FxFactCandidateV2, FxProviderError> {
+    ) -> Result<FxFactCandidate, FxProviderError> {
         parse_ecb_candidate(&self.fetch_body(&client).await?, attempted_at)
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FxRateState {
-    pub control: FxControlStateV2,
-    pub refresh: FxRefreshStatusV2,
+    pub control: FxControlState,
+    pub refresh: FxRefreshStatus,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,11 +58,11 @@ pub enum FxRefreshOutcome {
         state: FxRateState,
     },
     Succeeded {
-        result: FxMutationResultV2,
+        result: FxMutationResult,
         state: FxRateState,
     },
     Failed {
-        error_code: FxRefreshErrorCodeV2,
+        error_code: FxRefreshErrorCode,
         state: FxRateState,
     },
 }
@@ -69,11 +70,13 @@ pub enum FxRefreshOutcome {
 #[derive(Debug, Error)]
 pub enum FxRateServiceError {
     #[error(transparent)]
-    Repository(#[from] FxRateRepositoryErrorV2),
+    Repository(#[from] FxRateRepositoryError),
     #[error(transparent)]
-    Domain(#[from] FxErrorV2),
+    Domain(#[from] FxError),
     #[error("FX automatic refresh is already in progress")]
     RefreshInProgress,
+    #[error("FX state or owned operation is unavailable")]
+    Unavailable,
 }
 
 #[derive(Clone)]
@@ -82,13 +85,24 @@ pub struct FxRateService {
     client: Arc<Client>,
     fetcher: Arc<dyn FxRateFetcher>,
     in_progress: Arc<AtomicBool>,
-    status: Arc<Mutex<FxRefreshStatusV2>>,
+    status: Arc<Mutex<FxRefreshStatus>>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    coordination: Arc<FxCoordination>,
+    #[cfg(test)]
+    lose_committed_reply: Arc<AtomicBool>,
+    #[cfg(test)]
+    recovery_gate: Arc<Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>>,
+}
+
+enum FxMutation {
+    Manual(FxStatePair, FxFactCandidate),
+    Toggle(FxStatePair, bool),
+    Automatic(FxAutomaticAttempt, FxFactCandidate, i64),
 }
 
 struct RefreshGuard {
     in_progress: Arc<AtomicBool>,
-    status: Arc<Mutex<FxRefreshStatusV2>>,
+    status: Arc<Mutex<FxRefreshStatus>>,
     attempted_at: i64,
 }
 impl Drop for RefreshGuard {
@@ -113,6 +127,11 @@ impl FxRateService {
             in_progress: Arc::new(AtomicBool::new(false)),
             status: Arc::new(Mutex::new(Default::default())),
             clock: Arc::new(|| Utc::now().timestamp_millis()),
+            coordination: Arc::new(FxCoordination::default()),
+            #[cfg(test)]
+            lose_committed_reply: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            recovery_gate: Arc::new(Mutex::new(None)),
         }
     }
     #[cfg(test)]
@@ -128,16 +147,69 @@ impl FxRateService {
             ..Self::new(database, client)
         }
     }
+    #[cfg(test)]
+    pub(crate) fn pause_next_recovery_for_test(
+        &self,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    ) {
+        *self.recovery_gate.lock().unwrap() = Some((entered, release));
+    }
+    #[cfg(test)]
+    pub(crate) fn lose_next_committed_reply_for_test(&self) {
+        self.lose_committed_reply.store(true, Ordering::SeqCst);
+    }
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.clock = clock;
+        self
+    }
     pub(crate) fn now_ms(&self) -> i64 {
         (self.clock)()
     }
-    pub(crate) fn process_status(&self) -> FxRefreshStatusV2 {
+    pub(crate) fn process_status(&self) -> FxRefreshStatus {
         self.status.lock().expect("FX status mutex").clone()
     }
     pub(crate) async fn state(&self) -> Result<FxRateState, FxRateServiceError> {
-        Ok(self.snapshot(Repository::control(&self.database).await?))
+        let service = self.clone();
+        self.coordination
+            .owned(async move { service.recover_owned().await })
+            .await
+            .map_err(|_| FxRateServiceError::Unavailable)?
     }
-    fn snapshot(&self, control: FxControlStateV2) -> FxRateState {
+    async fn recover_owned(&self) -> Result<FxRateState, FxRateServiceError> {
+        let mut published = self.coordination.published.write().await;
+        *published = None;
+        let control = Repository::control(&self.database).await?;
+        self.coordination
+            .publish(&mut published, Some(control.clone()))
+            .map_err(|_| FxRateServiceError::Unavailable)?;
+        Ok(self.snapshot(control))
+    }
+    pub(crate) async fn freeze(&self) -> Result<(i64, FxRateFact), FxSnapshotError> {
+        self.coordination.freeze(|| self.now_ms()).await
+    }
+    pub(crate) async fn current_snapshot(
+        &self,
+    ) -> Result<(i64, Option<FxRateFact>), FxSnapshotError> {
+        let published = self.coordination.published.read().await;
+        let now = self.now_ms();
+        let control = published.as_ref().ok_or(FxSnapshotError::Unavailable)?;
+        if control
+            .current()
+            .is_some_and(|fact| fact.effective_at() > now)
+        {
+            return Err(FxSnapshotError::ClockRollback);
+        }
+        Ok((now, control.current().cloned()))
+    }
+    pub(crate) fn stop_writes(&self) {
+        self.coordination.stop_writes();
+    }
+    pub(crate) async fn close_and_drain_until(&self, deadline: tokio::time::Instant) -> bool {
+        self.coordination.close_and_drain_until(deadline).await
+    }
+    fn snapshot(&self, control: FxControlState) -> FxRateState {
         FxRateState {
             control,
             refresh: self.process_status(),
@@ -146,17 +218,91 @@ impl FxRateService {
 
     pub(crate) async fn manual(
         &self,
-        expected: FxStatePairV2,
-        target: FxFactCandidateV2,
-    ) -> Result<FxMutationResultV2, FxRateServiceError> {
-        Ok(Repository::manual(&self.database, expected, target, (self.clock)()).await?)
+        expected: FxStatePair,
+        target: FxFactCandidate,
+    ) -> Result<FxMutationResult, FxRateServiceError> {
+        let service = self.clone();
+        self.coordination
+            .owned(async move {
+                service
+                    .mutate_owned(FxMutation::Manual(expected, target))
+                    .await
+                    .map(|(result, _)| result)
+            })
+            .await
+            .map_err(|_| FxRateServiceError::Unavailable)?
     }
     pub(crate) async fn toggle(
         &self,
-        expected: FxStatePairV2,
+        expected: FxStatePair,
         enabled: bool,
-    ) -> Result<FxMutationResultV2, FxRateServiceError> {
-        Ok(Repository::toggle(&self.database, expected, enabled, (self.clock)()).await?)
+    ) -> Result<FxMutationResult, FxRateServiceError> {
+        let service = self.clone();
+        self.coordination
+            .owned(async move {
+                service
+                    .mutate_owned(FxMutation::Toggle(expected, enabled))
+                    .await
+                    .map(|(result, _)| result)
+            })
+            .await
+            .map_err(|_| FxRateServiceError::Unavailable)?
+    }
+    async fn mutate_owned(
+        &self,
+        mutation: FxMutation,
+    ) -> Result<(FxMutationResult, i64), FxRateServiceError> {
+        let mut published = self.coordination.published.write().await;
+        let adopted_at = self.now_ms();
+        if let FxMutation::Automatic(_, _, attempted_at) = &mutation {
+            if adopted_at < *attempted_at {
+                return Err(FxError::InvalidRefreshTransition.into());
+            }
+        }
+        // A panic or an uncertain DB reply must never expose a stale trusted state.
+        *published = None;
+        let result = match mutation {
+            FxMutation::Manual(expected, target) => {
+                Repository::manual(&self.database, expected, target, adopted_at).await
+            }
+            FxMutation::Toggle(expected, enabled) => {
+                Repository::toggle(&self.database, expected, enabled, adopted_at).await
+            }
+            FxMutation::Automatic(attempt, candidate, _) => {
+                Repository::publish_automatic(&self.database, attempt, candidate, adopted_at).await
+            }
+        };
+        #[cfg(test)]
+        let result = if result.is_ok() && self.lose_committed_reply.swap(false, Ordering::SeqCst) {
+            Err(FxRateRepositoryError::Persistence(
+                cyder_database::error::PersistenceError::ResultChannelClosed,
+            ))
+        } else {
+            result
+        };
+        match &result {
+            Ok(result) => self
+                .coordination
+                .publish(&mut published, Some(result.state.clone()))
+                .map_err(|_| FxRateServiceError::Unavailable)?,
+            Err(_) => {
+                #[cfg(test)]
+                {
+                    let gate = self.recovery_gate.lock().unwrap().take();
+                    if let Some((entered, release)) = gate {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                }
+                let recovered = Repository::control(&self.database).await.ok();
+                self.coordination
+                    .publish(&mut published, recovered)
+                    .map_err(|_| FxRateServiceError::Unavailable)?;
+            }
+        }
+        result
+            .map(|result| (result, adopted_at))
+            .map_err(Into::into)
     }
     pub(crate) async fn refresh(&self) -> Result<FxRefreshOutcome, FxRateServiceError> {
         self.refresh_at((self.clock)()).await
@@ -165,7 +311,7 @@ impl FxRateService {
         &self,
         attempted_at: i64,
     ) -> Result<FxRefreshOutcome, FxRateServiceError> {
-        let control = Repository::control(&self.database).await?;
+        let control = self.state().await?.control;
         if !control.automatic_enabled() {
             return Ok(FxRefreshOutcome::Disabled {
                 state: self.snapshot(control),
@@ -175,7 +321,7 @@ impl FxRateService {
         self.in_progress
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| FxRateServiceError::RefreshInProgress)?;
-        let _guard = RefreshGuard {
+        let guard = RefreshGuard {
             in_progress: self.in_progress.clone(),
             status: self.status.clone(),
             attempted_at,
@@ -185,29 +331,37 @@ impl FxRateService {
             .expect("FX status mutex")
             .begin(attempted_at)?;
         let fetched = self.fetcher.fetch(self.client.clone(), attempted_at).await;
-        // Adoption is stamped after validation/fetch, never from provider date
-        // or the time the request began. A backwards process clock publishes
-        // nothing and releases the in-flight guard.
-        let adopted_at = (self.clock)();
+        let service = self.clone();
+        self.coordination
+            .owned(async move {
+                let _guard = guard;
+                service.finish_refresh(attempt, fetched, attempted_at).await
+            })
+            .await
+            .map_err(|_| FxRateServiceError::Unavailable)?
+    }
+    async fn finish_refresh(
+        &self,
+        attempt: FxAutomaticAttempt,
+        fetched: Result<FxFactCandidate, FxProviderError>,
+        attempted_at: i64,
+    ) -> Result<FxRefreshOutcome, FxRateServiceError> {
+        let adopted_at = self.now_ms();
         if adopted_at < attempted_at {
-            return Err(FxErrorV2::InvalidRefreshTransition.into());
+            return Err(FxError::InvalidRefreshTransition.into());
         }
         match fetched {
             Ok(candidate) => {
-                let result = match Repository::publish_automatic(
-                    &self.database,
-                    attempt,
-                    candidate,
-                    adopted_at,
-                )
-                .await
+                let (result, adopted_at) = match self
+                    .mutate_owned(FxMutation::Automatic(attempt, candidate, attempted_at))
+                    .await
                 {
                     Ok(result) => result,
                     Err(error) => {
                         self.status
                             .lock()
                             .expect("FX status mutex")
-                            .failed(adopted_at, FxRefreshErrorCodeV2::Persistence)?;
+                            .failed(adopted_at, FxRefreshErrorCode::Persistence)?;
                         return Err(error.into());
                     }
                 };
@@ -235,13 +389,20 @@ impl FxRateService {
                 })
             }
             Err(error) => {
-                let current = match Repository::control(&self.database).await {
+                let current = match self
+                    .coordination
+                    .published
+                    .read()
+                    .await
+                    .clone()
+                    .ok_or(FxRateServiceError::Unavailable)
+                {
                     Ok(current) => current,
                     Err(error) => {
                         self.status
                             .lock()
                             .expect("FX status mutex")
-                            .failed(adopted_at, FxRefreshErrorCodeV2::Persistence)?;
+                            .failed(adopted_at, FxRefreshErrorCode::Persistence)?;
                         return Err(error.into());
                     }
                 };
@@ -273,12 +434,10 @@ impl FxRateService {
     }
 }
 
-fn refresh_error_code(error: FxProviderError) -> FxRefreshErrorCodeV2 {
+fn refresh_error_code(error: FxProviderError) -> FxRefreshErrorCode {
     use FxProviderError as P;
-    use FxRefreshErrorCodeV2 as C;
+    use FxRefreshErrorCode as C;
     match error {
-        P::Registry => C::ProviderRegistryInvalid,
-        P::ProviderUnavailable => C::ProviderUnavailable,
         P::Timeout => C::FetchTimeout,
         P::Transport => C::FetchTransport,
         P::Redirect => C::FetchRedirect,

@@ -4,31 +4,16 @@
 FROM cyderhub/cyder-api-base@sha256:4c7089fa3bb10a31405f4dbb7773e54b4f37f3d4261afedc8487f013dd88a144 AS base
 WORKDIR /work
 
-# Rust dependency planner and builder.
-FROM base AS chef
-RUN cargo install cargo-chef --locked
-
-FROM chef AS planner
-COPY Cargo.toml Cargo.lock ./
-COPY server ./server
-COPY crates ./crates
-RUN cargo chef prepare --recipe-path recipe.json
-
-FROM chef AS rust-builder
+# BuildKit retains Cargo dependencies and compiled targets across source changes.
+FROM base AS rust-builder
 ARG TARGETPLATFORM
-COPY --from=planner /work/recipe.json recipe.json
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
-RUN --mount=type=cache,id=cyder-cargo-registry-v1,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cyder-cargo-git-v1,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=cyder-cargo-target-${TARGETPLATFORM}-release-v1,target=/work/target,sharing=locked \
-    cargo chef cook --release --recipe-path recipe.json
-
 COPY Cargo.toml Cargo.lock ./
 COPY server ./server
 COPY crates ./crates
-RUN --mount=type=cache,id=cyder-cargo-registry-v1,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=cyder-cargo-git-v1,target=/usr/local/cargo/git,sharing=locked \
-    --mount=type=cache,id=cyder-cargo-target-${TARGETPLATFORM}-release-v1,target=/work/target,sharing=locked \
+RUN --mount=type=cache,id=cyder-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cyder-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=cyder-cargo-target-${TARGETPLATFORM}-release,target=/work/target,sharing=locked \
     cargo build --locked -p cyder-api --release --bin cyder-api && \
     mkdir -p /opt/cyder/bin && \
     cp /work/target/release/cyder-api /opt/cyder/bin/cyder-api

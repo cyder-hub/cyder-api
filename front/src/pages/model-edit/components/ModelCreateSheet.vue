@@ -74,7 +74,7 @@ async function loadCards(scene: BillingScene): Promise<void> {
     current.cards = compatibleRateCards(await getRateCardList({ scene }), scene);
     current.loaded = true;
   } catch {
-    current.loadError = t("rateCardV2.errors.loadCards");
+    current.loadError = t("rateCard.errors.loadCards");
   } finally {
     current.loading = false;
   }
@@ -145,7 +145,7 @@ async function handleSave(): Promise<void> {
     return;
   }
   if (scenes.value.some((scene) => requiresWallet(policy(scene).mode) && policy(scene).rateCardId === "NONE")) {
-    error.value = t("rateCardV2.errors.meteredBinding");
+    error.value = t("rateCard.errors.meteredBinding");
     return;
   }
   isSaving.value = true;
@@ -209,30 +209,30 @@ async function handleSave(): Promise<void> {
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         <ModelBaseInfoForm v-model:editing-data="draft" :models="modelStore.models" :channel-type="channelType" :provider-key="providerKey" />
         <section v-if="scenes.length" class="mt-5 space-y-3 rounded-xl border border-gray-200 p-4" data-create-accounting>
-          <h3 class="text-sm font-semibold text-gray-900">{{ t("rateCardV2.modelBillingTitle") }}</h3>
-          <HelpHint :label="$t('common.details')" :content="t('rateCardV2.modelBillingHint')" />
+          <h3 class="text-sm font-semibold text-gray-900">{{ t("rateCard.modelBillingTitle") }}</h3>
+          <HelpHint :label="$t('common.details')" :content="t('rateCard.modelBillingHint')" />
           <article v-for="scene in scenes" :key="scene" class="space-y-3 border-t border-gray-100 pt-3">
             <h4 class="text-sm font-medium">{{ t(`modelCapabilities.items.${scene}.label`) }}</h4>
             <div class="flex items-start justify-between gap-3">
               <div>
-                <Label :for="`create-wallet-${scene}`">{{ t("rateCardV2.walletDebit") }}</Label>
-                <HelpHint :label="$t('common.details')" :content="t('rateCardV2.walletDebitHint')" />
+                <Label :for="`create-wallet-${scene}`">{{ t("rateCard.walletDebit") }}</Label>
+                <HelpHint :label="$t('common.details')" :content="t('rateCard.walletDebitHint')" />
               </div>
               <Switch :id="`create-wallet-${scene}`" :model-value="requiresWallet(policy(scene).mode)" @update:model-value="setWallet(scene, $event)" />
             </div>
             <div class="flex items-start justify-between gap-3">
               <div>
-                <Label :for="`create-cost-${scene}`">{{ t("rateCardV2.includeCost") }}</Label>
-                <HelpHint :label="$t('common.details')" :content="t('rateCardV2.includeCostHint')" />
+                <Label :for="`create-cost-${scene}`">{{ t("rateCard.includeCost") }}</Label>
+                <HelpHint :label="$t('common.details')" :content="t('rateCard.includeCostHint')" />
               </div>
               <Switch :id="`create-cost-${scene}`" :model-value="includesCost(policy(scene).mode)" @update:model-value="setCost(scene, $event)" />
             </div>
             <div>
-              <Label>{{ t("rateCardV2.rateCard") }}</Label>
+              <Label>{{ t("rateCard.rateCard") }}</Label>
               <Select :model-value="policy(scene).rateCardId" @update:model-value="policy(scene).rateCardId = String($event)">
                 <SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="NONE">{{ t("rateCardV2.unbound") }}</SelectItem>
+                  <SelectItem value="NONE">{{ t("rateCard.unbound") }}</SelectItem>
                   <SelectItem v-for="card in policy(scene).cards" :key="card.id" :value="String(card.id)">{{ card.name }} · {{ card.currency_code }}</SelectItem>
                 </SelectContent>
               </Select>

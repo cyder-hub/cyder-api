@@ -7,17 +7,11 @@ use crate::service::{
     fx_rate::{FxRateService, FxRateServiceError, FxRateState, FxRefreshOutcome},
     operation_audit::{CommittedChanges, ResultFailure, ResultRecord, VerifiedOperationActor},
 };
-use cyder_database::fx_rate::v2::{
-    FxFactCursorV2, FxRateRepositoryErrorV2, FxRateRepositoryV2 as Repository,
+use cyder_database::fx_rate::{
+    FxFactCursor, FxRateRepository as Repository, FxRateRepositoryError,
 };
 use cyder_domain::{
-    cost::rate_card::CurrencyCode,
-    fx::{
-        FxRatio,
-        v2::{
-            FxControlStateV2, FxErrorV2, FxFactCandidateV2, FxRateFactV2, FxSourceV2, FxStatePairV2,
-        },
-    },
+    fx::{FxControlState, FxError, FxFactCandidate, FxRateFact, FxRatio, FxSource, FxStatePair},
     system_setting::SystemSettingError,
     user::UserOperation,
 };
@@ -50,7 +44,7 @@ pub enum FxRateAdminError {
     #[error("FX operation is forbidden")]
     PermissionDenied,
     #[error("FX configuration was saved; read current state before retrying")]
-    CommittedSourceUnavailable { pair: FxStatePairV2 },
+    CommittedSourceUnavailable { pair: FxStatePair },
     #[error(transparent)]
     Persistence(cyder_database::error::PersistenceError),
     #[error("invalid FX manager command: {0}")]
@@ -68,19 +62,19 @@ pub enum FxRateAdminError {
     #[error("FX manager mutation task failed")]
     MutationTask,
 }
-impl From<FxRateRepositoryErrorV2> for FxRateAdminError {
-    fn from(error: FxRateRepositoryErrorV2) -> Self {
+impl From<FxRateRepositoryError> for FxRateAdminError {
+    fn from(error: FxRateRepositoryError) -> Self {
         match error {
-            FxRateRepositoryErrorV2::Domain(
-                FxErrorV2::StateConflict | FxErrorV2::Setting(SystemSettingError::RevisionConflict),
+            FxRateRepositoryError::Domain(
+                FxError::StateConflict | FxError::Setting(SystemSettingError::RevisionConflict),
             ) => Self::SourceStateConflict,
-            FxRateRepositoryErrorV2::Domain(_) => Self::Internal,
-            FxRateRepositoryErrorV2::InvalidQuery => {
+            FxRateRepositoryError::Domain(_) => Self::Internal,
+            FxRateRepositoryError::InvalidQuery => {
                 Self::Validation("FX query limit or timestamp is invalid".into())
             }
-            FxRateRepositoryErrorV2::CursorNotFound => Self::CursorNotFound,
-            FxRateRepositoryErrorV2::Persistence(error) => Self::Persistence(error),
-            FxRateRepositoryErrorV2::Setting(_) | FxRateRepositoryErrorV2::Database(_) => {
+            FxRateRepositoryError::CursorNotFound => Self::CursorNotFound,
+            FxRateRepositoryError::Persistence(error) => Self::Persistence(error),
+            FxRateRepositoryError::Setting(_) | FxRateRepositoryError::Database(_) => {
                 Self::Internal
             }
         }
@@ -90,17 +84,18 @@ impl From<FxRateServiceError> for FxRateAdminError {
     fn from(error: FxRateServiceError) -> Self {
         match error {
             FxRateServiceError::Repository(error) => error.into(),
-            FxRateServiceError::Domain(error) => FxRateRepositoryErrorV2::Domain(error).into(),
+            FxRateServiceError::Domain(error) => FxRateRepositoryError::Domain(error).into(),
             FxRateServiceError::RefreshInProgress => Self::RefreshInProgress,
+            FxRateServiceError::Unavailable => Self::Unavailable,
         }
     }
 }
-fn domain(error: FxErrorV2) -> FxRateAdminError {
+fn domain(error: FxError) -> FxRateAdminError {
     match error {
-        FxErrorV2::StateConflict | FxErrorV2::Setting(SystemSettingError::RevisionConflict) => {
+        FxError::StateConflict | FxError::Setting(SystemSettingError::RevisionConflict) => {
             FxRateAdminError::SourceStateConflict
         }
-        FxErrorV2::Setting(_) => FxRateAdminError::Internal,
+        FxError::Setting(_) => FxRateAdminError::Internal,
         other => FxRateAdminError::Validation(other.to_string()),
     }
 }
@@ -234,7 +229,7 @@ impl FxRateAdminService {
     ) -> Result<FxRateFactPageView, FxRateAdminError> {
         let page = Repository::list(
             &self.mutation_runner.database(),
-            cursor.map(|c| FxFactCursorV2 {
+            cursor.map(|c| FxFactCursor {
                 effective_at: c.effective_at,
                 id: c.id,
             }),
@@ -254,8 +249,11 @@ impl FxRateAdminService {
             .map(project_fact))
     }
     pub async fn current(&self) -> Result<FxCurrentRatesView, FxRateAdminError> {
-        let as_of = self.fx_rate.now_ms();
-        let fact = Repository::effective_at(&self.mutation_runner.database(), as_of).await?;
+        let (as_of, fact) = self
+            .fx_rate
+            .current_snapshot()
+            .await
+            .map_err(|_| FxRateAdminError::Unavailable)?;
         Ok(FxCurrentRatesView {
             as_of,
             current: fact.as_ref().map(project_fact),
@@ -309,12 +307,12 @@ impl FxRateAdminService {
         &self,
         command: RecordManualFxRateCommand,
     ) -> Result<ManualFxRateResult, FxRateAdminError> {
-        let expected = FxStatePairV2::try_new(command.expected_revision, command.expected_fact_id)
+        let expected = FxStatePair::try_new(command.expected_revision, command.expected_fact_id)
             .map_err(domain)?;
         let ratio = FxRatio::try_new(command.rate_picos, RATE_PICOS_DENOMINATOR)
             .map_err(|e| FxRateAdminError::Validation(e.to_string()))?;
         let candidate =
-            FxFactCandidateV2::manual(ratio, command.reason.as_deref()).map_err(domain)?;
+            FxFactCandidate::manual(ratio, command.reason.as_deref()).map_err(domain)?;
         let result = self.fx_rate.manual(expected, candidate).await?;
         if let Some(record) = &self.record {
             if result.changed {
@@ -393,7 +391,7 @@ impl FxRateAdminService {
         &self,
         command: ConfigureAutomaticFxSourceCommand,
     ) -> Result<FxRefreshResult, FxRateAdminError> {
-        let expected = FxStatePairV2::try_new(command.expected_revision, command.expected_fact_id)
+        let expected = FxStatePair::try_new(command.expected_revision, command.expected_fact_id)
             .map_err(domain)?;
         // control() locks setting then reads fact in one transaction. A complete
         // target linearizes at that read. A change is checked again under the
@@ -484,7 +482,7 @@ impl FxRateAdminService {
         .map_err(|_| FxRateAdminError::MutationTask)?
     }
 
-    fn project_control(&self, control: FxControlStateV2) -> FxRateStatus {
+    fn project_control(&self, control: FxControlState) -> FxRateStatus {
         project_status(
             &FxRateState {
                 control,
@@ -556,7 +554,7 @@ impl FxRateAdminService {
             .await;
     }
 }
-fn project_fact(fact: &FxRateFactV2) -> FxRateFactView {
+fn project_fact(fact: &FxRateFact) -> FxRateFactView {
     FxRateFactView {
         id: fact.id(),
         base_currency: "USD".into(),
@@ -582,7 +580,7 @@ fn project_status(state: &FxRateState, now: i64) -> FxRateStatus {
             FxSourceHealth::Missing
         }
     } else if !state.control.automatic_enabled() {
-        if current.is_some_and(|f| f.candidate().source() == FxSourceV2::Manual) {
+        if current.is_some_and(|f| f.candidate().source() == FxSource::Manual) {
             FxSourceHealth::ManualOverride
         } else {
             FxSourceHealth::Disabled

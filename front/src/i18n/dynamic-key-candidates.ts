@@ -16,23 +16,29 @@ export interface DynamicI18nFallbackException {
 
 export const DYNAMIC_I18N_KEY_SOURCES = [
   {
-    "id": "record-v23-diagnostics",
+    id: "logical-registry-diagnostic",
+    keyTemplates: ["logicalModelPage.registry.diagnostic.{kind}"],
+    values: ["invalid_base_name", "invalid_suffix", "invalid_public_name", "public_name_conflict", "missing_target_model", "missing_provider", "invalid_patch_scope", "duplicate_patch_scope"],
+    placeholders: { kind: ["invalid_base_name", "invalid_suffix", "invalid_public_name", "public_name_conflict", "missing_target_model", "missing_provider", "invalid_patch_scope", "duplicate_patch_scope"] },
+    valueSource: "front/src/services/types/publicNames.ts LogicalPublicNameDiagnosticKind",
+  },
+
+  {
+    "id": "record-diagnostics",
     "keyTemplates": [
-      "recordV23.availability.{availability}",
-      "recordV23.availabilityHelp.{availability}",
-      "recordV23.reasons.{reason}",
-      "recordV23.actions.{action}",
-      "recordV23.impacts.{impact}",
-      "recordV23.parameters.{key}"
+      "recordDiagnosticLabels.availability.{availability}",
+      "recordDiagnosticLabels.availabilityHelp.{availability}",
+      "recordDiagnosticLabels.reasons.{reason}",
+      "recordDiagnosticLabels.actions.{action}",
+      "recordDiagnosticLabels.impacts.{impact}",
+      "recordDiagnosticLabels.parameters.{key}"
     ],
     "values": [
-      "HISTORICAL_NOT_COLLECTED",
       "COMPLETE",
       "PARTIAL",
       "UNAVAILABLE",
       "COLLECTION_FAILED",
       "OBSERVATION_FAILED",
-      "ENCODING_FAILED",
       "MISSING_SAVED_DIAGNOSTIC",
       "INVALID_SAVED_DIAGNOSTIC",
       "SUPPLEMENT",
@@ -55,7 +61,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     ],
     "placeholders": {
       "availability": [
-        "HISTORICAL_NOT_COLLECTED",
         "COMPLETE",
         "PARTIAL",
         "UNAVAILABLE"
@@ -63,7 +68,6 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       "reason": [
         "COLLECTION_FAILED",
         "OBSERVATION_FAILED",
-        "ENCODING_FAILED",
         "MISSING_SAVED_DIAGNOSTIC",
         "INVALID_SAVED_DIAGNOSTIC"
       ],
@@ -96,8 +100,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
   },
 
   {
-    id: "record-v23-statuses",
-    keyTemplates: ["recordV23.statuses.{value}"],
+    id: "record-statuses",
+    keyTemplates: ["recordDiagnosticLabels.statuses.{value}"],
     values: ["NOT_EXECUTED", "PASSTHROUGH", "CONVERTED", "LOSSY", "REJECTED", "ERROR", "UNKNOWN"],
     placeholders: { value: ["NOT_EXECUTED", "PASSTHROUGH", "CONVERTED", "LOSSY", "REJECTED", "ERROR", "UNKNOWN"] },
     valueSource: "front/src/services/types/records.ts REQUEST_TRANSFORM_STATUSES",
@@ -226,6 +230,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       contract: [
         "CHAT_COMPLETIONS",
         "RESPONSES",
+        "IMAGES_GENERATIONS",
+        "IMAGES_EDITS",
         "ANTHROPIC_MESSAGES",
         "GEMINI_GENERATE_CONTENT",
         "GEMINI_COUNT_TOKENS",
@@ -275,8 +281,8 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
     valueSource: "front/src/pages/rate-card/components/RateCardTimeline.vue",
   },
   {
-    id: "rate-card-v2-selector",
-    keyTemplates: ["rateCardV2.selectors.{selector}"],
+    id: "rate-card-selector",
+    keyTemplates: ["rateCard.selectors.{selector}"],
     values: [
       "request",
       "token_input_uncached",
@@ -307,7 +313,7 @@ export const DYNAMIC_I18N_KEY_SOURCES = [
       "front/src/pages/rate-card/composables/pricingProfileEditor.ts PRICE_SELECTOR_OPTIONS",
   },
   {
-    id: "pricing-adjustment-phase-v2",
+    id: "pricing-adjustment-phase",
     keyTemplates: ["pricingAdjustmentPage.phases.{phase}"],
     values: ["SCHEDULED", "ACTIVE", "STOPPED", "EXPIRED"],
     placeholders: {

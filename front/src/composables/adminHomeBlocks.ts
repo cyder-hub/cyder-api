@@ -1,7 +1,6 @@
 import { createPersonalReadQueue, readTerminal } from "../pages/personalRead.ts";
 import type { PersonalPageMeasurement, PersonalReadScope } from "../pages/personalRead.ts";
-import { createAdminReadBlock, assertAdminDefinition } from "./adminStatisticsRead.ts";
-import { ADMIN_STATISTICS_DEFINITION } from "../services/types/adminStatistics.ts";
+import { createAdminReadBlock } from "./adminStatisticsRead.ts";
 import type { AdminContext, AdminHome, AdminHomeInput, AdminOverview } from "../services/types/adminStatistics.ts";
 
 interface Dependencies<Fx> extends PersonalReadScope {
@@ -29,19 +28,19 @@ export function createAdminHomeState<Fx>(deps: Dependencies<Fx>, notify: () => v
   const today = createAdminReadBlock<AdminHome>(deps, changed, queue);
   const lifetime = createAdminReadBlock<AdminHome>(deps, changed, queue);
   const blocks = [context, overview, fx, today, lifetime];
-  function input(): AdminHomeInput { return { as_of_ms: context.state.data!.server_time_ms, expected_definition: ADMIN_STATISTICS_DEFINITION }; }
+  function input(): AdminHomeInput { return { as_of_ms: context.state.data!.server_time_ms }; }
   function readToday() { const request = input(); void today.read(signal => deps.today(request, signal, parent)); }
   function readLifetime() { const request = input(); void lifetime.read(signal => deps.lifetime(request, signal, parent)); }
   async function readContext() {
     const version = round;
-    await context.read(async signal => { const value = await deps.context(signal, parent); assertAdminDefinition(value.definition); return value; });
+    await context.read(async signal => { const value = await deps.context(signal, parent); return value; });
     if (version !== round || deps.blocked()) return;
     if (context.state.status === "success") { readToday(); readLifetime(); }
     else if (context.state.status === "failure") {
       for (const block of [today, lifetime]) if (block.state.status === "idle") block.reset("dependency");
     }
   }
-  function readOverview() { void overview.read(async signal => { const value = await deps.overview(signal, parent); assertAdminDefinition(value.definition); return value; }); }
+  function readOverview() { void overview.read(async signal => { const value = await deps.overview(signal, parent); return value; }); }
   function readFx() { void fx.read(signal => deps.fx(signal, parent)); }
   function resume() {
     if (deps.blocked()) return;
@@ -54,7 +53,7 @@ export function createAdminHomeState<Fx>(deps: Dependencies<Fx>, notify: () => v
   function retry(name: "context" | "overview" | "fx" | "today" | "lifetime") {
     if (deps.blocked()) return;
     const block = { context, overview, fx, today, lifetime }[name];
-    if (block.state.status !== "failure" || block.state.issue?.reason === "DEFINITION_CONFLICT") return;
+    if (block.state.status !== "failure") return;
     block.reset();
     if (name === "context") { for (const value of [today, lifetime]) if (value.state.status === "dependency") value.reset(); void readContext(); }
     else if (name === "overview") readOverview(); else if (name === "fx") readFx();

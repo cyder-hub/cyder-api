@@ -53,7 +53,7 @@ impl UserSelfCreditRepository {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<_, PersistenceError, _>(async move |conn| {
                     if postgres { diesel_async::RunQueryDsl::execute(diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"), &mut *conn).await?; }
-                    let wallet = diesel_async::RunQueryDsl::get_result::<WalletRowV2>(diesel::sql_query(WALLET).bind::<BigInt,_>(user_id), &mut *conn).await.optional()?.ok_or(PersistenceError::NotFound(None))?.decode().map_err(|_| integrity())?;
+                    let wallet = diesel_async::RunQueryDsl::get_result::<WalletRow>(diesel::sql_query(WALLET).bind::<BigInt,_>(user_id), &mut *conn).await.optional()?.ok_or(PersistenceError::NotFound(None))?.decode().map_err(|_| integrity())?;
                     crate::runtime::query_read::before_statement(conn).await?;
                     let mut rows = diesel_async::RunQueryDsl::load::<ChangeRow>(diesel::sql_query(
                         "WITH changes AS (

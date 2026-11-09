@@ -42,7 +42,7 @@
             <div>
               <Label class="text-gray-700">{{ t("requestPatchVariant.fields.expose") }}</Label>
             </div>
-            <Switch v-model="draft.expose_in_models" />
+            <Switch v-model="draft.expose_in_models" :disabled="!draft.enabled" />
           </div>
         </div>
 
@@ -98,34 +98,6 @@
           </div>
         </section>
 
-        <div v-if="previewResponse" class="space-y-3 rounded-lg border border-gray-200 bg-gray-50/60 p-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-semibold text-gray-900">{{ t("requestPatchVariant.preview.title") }}</h3>
-            <Badge :variant="previewResponse.classification === 'DESTRUCTIVE' ? 'destructive' : 'outline'" class="font-mono text-[10px]">
-              {{ t(`publicNameImpact.classification.${previewResponse.classification}`) }}
-            </Badge>
-          </div>
-          <div class="grid gap-3 text-xs text-gray-600 sm:grid-cols-3">
-            <div>
-              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("publicNameImpact.counts.added") }}</p>
-              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.impact.added_entries.length }}</p>
-            </div>
-            <div>
-              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("publicNameImpact.counts.removed") }}</p>
-              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.impact.removed_entries.length }}</p>
-            </div>
-            <div>
-              <p class="font-medium uppercase tracking-wide text-gray-500">{{ t("publicNameImpact.counts.diagnostics") }}</p>
-              <p class="mt-1 font-mono text-gray-900">{{ previewResponse.impact.diagnostics_after.length }}</p>
-            </div>
-          </div>
-          <div class="flex flex-wrap gap-1.5">
-            <Badge v-for="entry in [...previewResponse.impact.removed_entries, ...previewResponse.impact.added_entries]" :key="entry.public_name" variant="outline" class="max-w-full break-all font-mono text-[10px]">
-              {{ entry.public_name }}
-            </Badge>
-          </div>
-        </div>
-
         <p v-if="formError" class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm leading-5 text-red-700">
           {{ formError }}
         </p>
@@ -134,10 +106,6 @@
       <DrawerFooter class="border-t border-gray-100 px-4 py-4 sm:flex-row sm:justify-end sm:px-6">
         <Button variant="ghost" class="w-full text-gray-600 sm:w-auto" :disabled="isBusy" @click="emit('update:open', false)">
           {{ t("common.cancel") }}
-        </Button>
-        <Button variant="outline" class="w-full sm:w-auto" :disabled="isBusy" @click="handlePreview">
-          <Loader2 v-if="isPreviewing" class="mr-1.5 h-4 w-4 animate-spin" />
-          {{ t("requestPatchVariant.actions.preview") }}
         </Button>
         <Button class="w-full sm:w-auto" :disabled="isBusy" @click="handleSave">
           <Loader2 v-if="isSaving" class="mr-1.5 h-4 w-4 animate-spin" />
@@ -165,9 +133,11 @@
             <Select v-model="ruleForm.placement">
               <SelectTrigger class="w-full"><SelectValue :placeholder="t('requestPatchVariant.editor.selectPlacement')" /></SelectTrigger>
               <SelectContent>
+                <SelectGroup>
                 <SelectItem v-for="placement in placementOptions" :key="placement" :value="placement">
                   {{ t(`requestPatchVariant.placements.${placement}`) }}
                 </SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
           </div>
@@ -176,9 +146,11 @@
             <Select v-model="ruleForm.operation">
               <SelectTrigger class="w-full"><SelectValue :placeholder="t('requestPatchVariant.editor.selectOperation')" /></SelectTrigger>
               <SelectContent>
+                <SelectGroup>
                 <SelectItem v-for="operation in operationOptions" :key="operation" :value="operation">
                   {{ t(`requestPatchVariant.operations.${operation}`) }}
                 </SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
           </div>
@@ -188,6 +160,7 @@
           <Label class="text-gray-700">{{ t("requestPatchVariant.fields.target") }}</Label>
           <Input v-model="ruleForm.target" :placeholder="targetPlaceholder" class="font-mono text-sm" />
           <p class="text-xs leading-5 text-gray-500">{{ targetHelp }}</p>
+          <HelpHint v-if="requestContract === 'IMAGES_EDITS' && ruleForm.placement === 'BODY'" :label="t('common.details')" :content="t('requestPatchVariant.editor.multipartBodyHelp')" />
         </div>
 
         <div class="space-y-1.5">
@@ -222,7 +195,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useMediaQuery } from "@vueuse/core";
 import { Loader2, Pencil, Plus, Trash2 } from "lucide-vue-next";
@@ -237,6 +210,7 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import HelpHint from "@/components/HelpHint.vue";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -244,11 +218,12 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { normalizeError } from "@/utils/error";
+import { normalizeMutationError } from "@/composables/mutationErrors";
 import {
   buildRequestPatchRuleInput,
   buildRequestPatchVariantPayload,
@@ -258,7 +233,6 @@ import {
   variantEditorStateFromAggregate,
 } from "@/utils/requestPatch";
 import type {
-  RequestPatchMutationPreview,
   ApiRequestContractId,
   RequestPatchOperation,
   RequestPatchPlacement,
@@ -274,8 +248,8 @@ const props = defineProps<{
   initialSuffix?: string | null;
   variant: RequestPatchVariantAggregate | null;
   requireSuffix?: boolean;
-  onPreview: (payload: RequestPatchVariantInput) => Promise<RequestPatchMutationPreview>;
-  onSave: (payload: RequestPatchVariantInput, preview: RequestPatchMutationPreview) => Promise<boolean>;
+  canInheritRules?: boolean;
+  onSave: (payload: RequestPatchVariantInput) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
@@ -288,11 +262,11 @@ const draft = ref<RequestPatchVariantEditorState>(createEmptyVariant());
 const ruleForm = ref<RequestPatchRuleEditorState>(createEmptyRule());
 const activeRuleIndex = ref<number | null>(null);
 const isRuleEditorOpen = ref(false);
-const isPreviewing = ref(false);
 const isSaving = ref(false);
+let editorGeneration = 0;
+onScopeDispose(() => { ++editorGeneration; });
 const formError = ref<string | null>(null);
 const ruleError = ref<string | null>(null);
-const previewResponse = ref<RequestPatchMutationPreview | null>(null);
 
 const suffixText = computed({
   get: () => draft.value.suffix ?? "",
@@ -327,7 +301,6 @@ function resetDraft() {
   draft.value = props.variant
     ? variantEditorStateFromAggregate(props.variant)
     : createEmptyVariant();
-  previewResponse.value = null;
   formError.value = null;
   ruleError.value = null;
 }
@@ -335,15 +308,19 @@ function resetDraft() {
 watch(
   () => [props.open, props.variant?.variant.id, props.providerId, props.requestContract, props.modelId, props.initialSuffix],
   ([open]) => {
+    ++editorGeneration;
+    isSaving.value = false;
     if (open) resetDraft();
   },
   { immediate: true },
 );
 
+watch(() => draft.value.enabled, enabled => { if (!enabled) draft.value.expose_in_models = false; });
+
 const placementOptions: RequestPatchPlacement[] = ["HEADER", "QUERY", "BODY"];
 const operationOptions: RequestPatchOperation[] = ["SET", "REMOVE"];
 
-const isBusy = computed(() => isPreviewing.value || isSaving.value);
+const isBusy = computed(() => isSaving.value);
 const targetPlaceholder = computed(() => {
   switch (ruleForm.value.placement) {
     case "QUERY":
@@ -384,12 +361,10 @@ function saveRuleDraft() {
     draft.value.rules[activeRuleIndex.value] = { ...ruleForm.value, target: ruleForm.value.target.trim() };
   }
   isRuleEditorOpen.value = false;
-  previewResponse.value = null;
 }
 
 function removeRule(index: number) {
   draft.value.rules.splice(index, 1);
-  previewResponse.value = null;
 }
 
 function buildPayload(): { payload: RequestPatchVariantInput | null; error: string | null } {
@@ -403,56 +378,32 @@ function buildPayload(): { payload: RequestPatchVariantInput | null; error: stri
   if (props.requireSuffix && state.suffix === null) {
     return { payload: null, error: "suffixRequired" };
   }
-  return buildRequestPatchVariantPayload(state);
-}
-
-async function runPreview(payload: RequestPatchVariantInput): Promise<RequestPatchMutationPreview | null> {
-  isPreviewing.value = true;
-  formError.value = null;
-  try {
-    const result = await props.onPreview(payload);
-    previewResponse.value = result;
-    return result;
-  } catch (error: unknown) {
-    formError.value = normalizeError(error, t("common.unknownError")).message;
-    return null;
-  } finally {
-    isPreviewing.value = false;
-  }
-}
-
-async function handlePreview() {
-  const result = buildPayload();
-  if (result.error || !result.payload) {
-    formError.value = t(`requestPatchVariant.errors.${result.error ?? "invalid"}`);
-    return;
-  }
-  await runPreview(result.payload);
+  return buildRequestPatchVariantPayload(state, props.canInheritRules);
 }
 
 async function handleSave() {
+  if (isSaving.value) return;
   const result = buildPayload();
   if (result.error || !result.payload) {
     formError.value = t(`requestPatchVariant.errors.${result.error ?? "invalid"}`);
     return;
   }
-  const preview = await runPreview(result.payload);
-  if (!preview) return;
-  await commit(result.payload, preview);
+  await commit(result.payload);
 }
 
-async function commit(payload: RequestPatchVariantInput, preview: RequestPatchMutationPreview) {
+async function commit(payload: RequestPatchVariantInput) {
+  const generation = editorGeneration;
   isSaving.value = true;
   formError.value = null;
   try {
-    const saved = await props.onSave(payload, preview);
-    if (saved) {
+    const saved = await props.onSave(payload);
+    if (saved && generation === editorGeneration && props.open) {
       emit("update:open", false);
     }
   } catch (error: unknown) {
-    formError.value = normalizeError(error, t("common.unknownError")).message;
+    if (generation === editorGeneration) formError.value = normalizeMutationError(error, t("common.unknownError")).message;
   } finally {
-    isSaving.value = false;
+    if (generation === editorGeneration) isSaving.value = false;
   }
 }
 </script>

@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn r54_requested_namespace_uses_only_the_unmodified_persisted_name() {
+    fn requested_namespace_uses_only_the_unmodified_persisted_name() {
         let cases = [
             (None, RequestedModelNamespace::Unknown),
             (Some(""), RequestedModelNamespace::Unknown),
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn r54_requested_variant_preserves_empty_and_inconsistent_evidence_as_unknown() {
+    fn requested_variant_preserves_empty_and_inconsistent_evidence_as_unknown() {
         let cases = [
             ((None, None, None), RequestedModelVariant::Unknown),
             ((Some(""), None, None), RequestedModelVariant::Unknown),
@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn r54_requested_identity_is_strict_and_keeps_raw_snapshot_values() {
+    fn requested_identity_is_strict_and_keeps_raw_snapshot_values() {
         let identity = RequestedModelIdentity::from_persisted(
             Some("logical/fast".to_string()),
             Some("logical".to_string()),

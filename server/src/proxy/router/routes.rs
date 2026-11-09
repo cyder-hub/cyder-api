@@ -76,22 +76,12 @@ fn generation_route(downstream_protocol: DownstreamProtocol) -> MethodRouter<Arc
     })
 }
 
-fn openai_utility_route(
-    downstream_path: &'static str,
-    request_operation: RequestOperation,
-) -> MethodRouter<Arc<AppState>> {
+fn openai_utility_route(request_operation: RequestOperation) -> MethodRouter<Arc<AppState>> {
     post(move |State(app_state), request: Request<Body>| async move {
         let adapter = protocol_adapter(&request, DownstreamProtocol::Openai);
         let result = match parse_proxy_query(&request) {
             Ok(params) => {
-                openai_utility_handler(
-                    app_state,
-                    params,
-                    request,
-                    downstream_path,
-                    request_operation,
-                )
-                .await
+                openai_utility_handler(app_state, params, request, request_operation).await
             }
             Err(error) => Err(error),
         };
@@ -221,8 +211,8 @@ fn route_for_group(group: &BindingGroup) -> MethodRouter<Arc<AppState>> {
         [EndpointId::ChatCompletions | EndpointId::Responses | EndpointId::Messages] => {
             generation_route(protocol)
         }
-        [EndpointId::Embeddings] => openai_utility_route("embeddings", RequestOperation::Embedding),
-        [EndpointId::Rerank] => openai_utility_route("rerank", RequestOperation::Rerank),
+        [EndpointId::Embeddings] => openai_utility_route(RequestOperation::Embedding),
+        [EndpointId::Rerank] => openai_utility_route(RequestOperation::Rerank),
         [EndpointId::ImagesGenerations] => images_route(RequestOperation::ImageGeneration),
         [EndpointId::ImagesEdits] => images_route(RequestOperation::ImageEdit),
         ids if ids.iter().all(|id| {

@@ -64,13 +64,8 @@ async fn send(
 async fn state() -> (TestDatabase, Arc<AppState>) {
     let database = TestDatabase::new_sqlite_default("user-group-controller.sqlite").await;
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
-            database.database_url(),
-            Duration::from_secs(5),
-            database.runtime().id_generator().as_ref(),
-            cyder_domain::credit::AccountCurrency::Usd,
-        )
-        .unwrap(),
+        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
+            .unwrap(),
     );
     let state = create_test_app_state(database.clone()).await;
     (database, state)

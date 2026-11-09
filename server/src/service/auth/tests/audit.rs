@@ -6,17 +6,17 @@ use tokio::sync::Notify;
 async fn setup(
     database: &TestDatabase,
 ) -> (AuthService, UserAuthTokenPair, VerifiedOperationActor) {
-    candidate_with_case(
+    seed_options(
         database,
-        fixture::Case {
-            totp: fixture::TotpCase::Disabled,
-            ..fixture::Case::retained()
+        fixture::Seed {
+            totp: fixture::TotpSeed::Disabled,
+            ..fixture::Seed::default()
         },
     )
     .await;
     let service = service(database);
     let PasswordLoginResult::Authenticated(admin) = service
-        .login_user_password(SOURCE, "admin", "r103 synthetic manager password")
+        .login_user_password(SOURCE, "admin", "synthetic manager password")
         .await
         .unwrap()
     else {
@@ -47,8 +47,7 @@ fn create(name: &str) -> CreateLoginUser {
 }
 #[tokio::test]
 async fn create_finishes_owned_publication_after_cancellation_with_logging_unavailable() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("owned-user-create-audit.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("owned-user-create-audit.sqlite").await;
     let (mut service, _admin, actor) = setup(&database).await;
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -97,8 +96,7 @@ async fn create_finishes_owned_publication_after_cancellation_with_logging_unava
 
 #[tokio::test]
 async fn user_create_reports_saved_identity_and_keeps_commit_when_publication_fails() {
-    let database =
-        TestDatabase::new_sqlite_source16_default("user-create-saved-audit.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("user-create-saved-audit.sqlite").await;
     let (mut service, _admin, actor) = setup(&database).await;
     service.publish_user =
         Arc::new(|_| Box::pin(async { Err("synthetic publication failure".into()) }));
@@ -128,8 +126,7 @@ pub(super) fn selected_records(database: &TestDatabase) -> Vec<serde_json::Value
 #[tokio::test]
 async fn management_user_creation_and_password_reset_record_once_without_one_time_secret_or_log_dependency()
  {
-    let database =
-        TestDatabase::new_sqlite_source16_default("selected-auth-credentials.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("selected-auth-credentials.sqlite").await;
     let (mut service, _admin, actor) = setup(&database).await;
     database
         .execute_batch("DROP TRIGGER owned_user_log_fault;")
@@ -223,14 +220,17 @@ async fn management_user_creation_and_password_reset_record_once_without_one_tim
         .execute_batch("DROP TRIGGER selected_auth_fault;")
         .await
         .unwrap();
-    let passwordless = cyder_database::user::UserRepository::create_with_account(
+    let reset_owner = cyder_database::user_auth::UserAuthRepository::create_user(
         &database,
-        cyder_database::user::CreateUserInput {
-            username: "selected_passwordless".into(),
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
+            username: "selected_reset_owner".into(),
             nickname: "Passwordless".into(),
             currency: AccountCurrency::Usd,
             opening_balance: cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: NOW * 1000,
+            now_ms: NOW * 1000,
+
+            password_verifier: crate::native_test_support::PASSWORD_VERIFIER.into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
     )
     .await
@@ -239,8 +239,8 @@ async fn management_user_creation_and_password_reset_record_once_without_one_tim
         .reset_user_password_audited(
             &actor,
             ResetUserPassword {
-                user_id: passwordless.user.id(),
-                expected_credential_revision: passwordless.credential_revision,
+                user_id: reset_owner.user.id(),
+                expected_credential_revision: reset_owner.credential_revision,
             },
         )
         .await
@@ -249,7 +249,7 @@ async fn management_user_creation_and_password_reset_record_once_without_one_tim
     assert_eq!(records.len(), 5);
     assert_eq!(
         records[4]["detail"]["content"]["changes"]["secrets"][0]["action"],
-        "SET"
+        "REPLACED"
     );
     database.runtime().close_and_drain().await;
 }

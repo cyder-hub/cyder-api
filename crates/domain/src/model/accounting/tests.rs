@@ -54,28 +54,34 @@ fn all_four_modes_require_wallet_binding_and_scene_ownership() {
                 draft.validate_admin_binding().is_ok(),
                 !mode.requires_wallet() || id.is_some()
             );
-            if id.is_some() {
-                for scene in [BillingScene::Conversation, BillingScene::ImageGeneration] {
-                    for archived in [false, true] {
-                        let target = Some(AccountingRateCardBinding {
-                            id: 40,
-                            scene,
-                            archived,
-                        });
-                        assert_eq!(
-                            draft
-                                .validate_binding(BillingScene::Conversation, None, target)
-                                .is_ok(),
-                            scene == BillingScene::Conversation && !archived
-                        );
-                        assert_eq!(
-                            draft
-                                .validate_binding(BillingScene::Conversation, Some(40), target)
-                                .is_ok(),
-                            scene == BillingScene::Conversation
-                        );
+            for target in [
+                None,
+                Some(AccountingRateCardBinding {
+                    id: 40,
+                    scene: BillingScene::Conversation,
+                }),
+                Some(AccountingRateCardBinding {
+                    id: 41,
+                    scene: BillingScene::Conversation,
+                }),
+                Some(AccountingRateCardBinding {
+                    id: 40,
+                    scene: BillingScene::ImageGeneration,
+                }),
+            ] {
+                let owns_target = match (id, target) {
+                    (None, None) => true,
+                    (Some(id), Some(card)) => {
+                        id == card.id && card.scene == BillingScene::Conversation
                     }
-                }
+                    _ => false,
+                };
+                assert_eq!(
+                    draft
+                        .validate_binding(BillingScene::Conversation, target)
+                        .is_ok(),
+                    (!mode.requires_wallet() || id.is_some()) && owns_target
+                );
             }
         }
     }

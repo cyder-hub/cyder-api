@@ -16,11 +16,11 @@ pub mod xai_images;
 pub use context::TransformContext;
 pub use sse::SseEvent;
 pub use transform::diagnostics::{
-    CollectedTransformV23, TransformCollectorV23, TransformDiagnosticCollector,
-    TransformDiagnosticFact, TransformFailure, TransformIssueGroup, TransformIssueKey,
-    TransformIssueOmissionCounts, TransformOutcomeSummary, TransformResult, TransformRunFactV23,
-    TransformSafeSummary, TransformSeverity, TransformSideV23, TransformSuccess,
-    merge_transform_summaries, transform_failure,
+    CollectedTransform, TransformCollector, TransformDiagnosticCollector, TransformDiagnosticFact,
+    TransformFailure, TransformIssueGroup, TransformIssueKey, TransformIssueOmissionCounts,
+    TransformOutcomeSummary, TransformResult, TransformRunFact, TransformSafeSummary,
+    TransformSeverity, TransformSide, TransformSuccess, merge_transform_summaries,
+    transform_failure,
 };
 pub use transform::facade::{
     ResponseApplicationOutcome, ResponseTransformValue, finalize_request_data,

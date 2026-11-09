@@ -5,11 +5,14 @@ pub mod controller;
 mod current_statistics_fixture;
 #[cfg(test)]
 mod database_postgres_boundary_tests;
+#[cfg(test)]
+#[path = "../../crates/database/tests/support/diagnostics.rs"]
+mod diagnostic_fixture;
 pub mod ingress;
 pub mod logging;
-#[cfg(test)]
-#[path = "../../crates/database/tests/fixtures/server_persistence.rs"]
-mod persistence_fixture;
 pub mod proxy;
 pub mod service;
 pub mod utils;
+
+#[cfg(test)]
+mod native_test_support;

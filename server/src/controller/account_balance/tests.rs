@@ -17,19 +17,12 @@ use crate::{
     },
 };
 use cyder_database::TestDatabase;
-use cyder_domain::{credit::AccountCurrency, enums::Action};
-
-#[path = "../../../../crates/database/tests/fixtures/user_foundation_baseline/mod.rs"]
-#[allow(dead_code)]
-mod baseline;
-#[path = "../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod transition;
+use cyder_domain::credit::AccountCurrency;
 
 async fn candidate_state(file_name: &str) -> (TestDatabase, Arc<AppState>) {
     let database = TestDatabase::new_sqlite_default(file_name).await;
-    database.upgrade_to_current_boundary_for_test().unwrap();
-    transition::install_current_key_policy_for_test(&database, 100).await;
+
+    crate::native_test_support::set_key_limit(&database, 100).await;
     let state = create_test_app_state(database.clone()).await;
     (database, state)
 }

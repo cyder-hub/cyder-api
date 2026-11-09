@@ -1,0 +1,826 @@
+//! relational persistence for capability models, Logical policies, and
+//! scene-owned billing. This module has no retired kind discriminator or single-card
+//! projection.
+
+use std::collections::BTreeMap;
+
+mod accounting;
+mod model_directory;
+mod model_versions;
+pub mod rate_card;
+pub use model_directory::CurrentModelDirectoryName;
+
+use cyder_domain::{
+    cost::pricing_adjustment::PricingAdjustment,
+    logical_model::capability::{
+        CapabilityLogicalModelMutationPlan, VersionedCapabilityLogicalModel,
+    },
+    model::{
+        BillingScene, CapabilityModelMutationPlan, LogicalCapabilityPolicy, ModelCapability,
+        ModelCapabilitySet, VersionedCapabilityModel,
+    },
+};
+use diesel::{
+    QueryableByName,
+    backend::DieselReserveSpecialization,
+    serialize::ToSql,
+    sql_types::{BigInt, Binary, Bool, HasSqlType, Nullable, Text},
+};
+use thiserror::Error;
+
+use crate::{
+    error::PersistenceError,
+    runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
+};
+
+#[derive(Debug, Error)]
+pub enum CatalogPersistenceError {
+    #[error(transparent)]
+    Persistence(#[from] PersistenceError),
+    #[error("persisted catalog graph is inconsistent")]
+    Inconsistent,
+    #[error("catalog revision changed before commit")]
+    RevisionConflict,
+    #[error("catalog ownership or scene binding is invalid")]
+    InvalidBinding,
+}
+
+impl From<diesel::result::Error> for CatalogPersistenceError {
+    fn from(value: diesel::result::Error) -> Self {
+        Self::Persistence(value.into())
+    }
+}
+
+#[derive(QueryableByName)]
+struct ModelRow {
+    #[diesel(sql_type = BigInt)]
+    id: i64,
+    #[diesel(sql_type = BigInt)]
+    provider_id: i64,
+    #[diesel(sql_type = BigInt)]
+    current_version_id: i64,
+    #[diesel(sql_type = Text)]
+    current_public_name: String,
+    #[diesel(sql_type = BigInt)]
+    revision: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    deleted_at: Option<i64>,
+    #[diesel(sql_type = BigInt)]
+    created_at: i64,
+    #[diesel(sql_type = BigInt)]
+    updated_at: i64,
+    #[diesel(sql_type = BigInt)]
+    version_id: i64,
+    #[diesel(sql_type = Text)]
+    public_name: String,
+    #[diesel(sql_type = Text)]
+    upstream_model_name: String,
+    #[diesel(sql_type = Bool)]
+    is_enabled: bool,
+    #[diesel(sql_type = Bool)]
+    direct_access_enabled: bool,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    default_image_tool_model_id: Option<i64>,
+    #[diesel(sql_type = BigInt)]
+    version_created_at: i64,
+}
+
+#[derive(QueryableByName)]
+struct CapabilityRow {
+    #[diesel(sql_type = Text)]
+    capability: String,
+}
+
+#[derive(QueryableByName)]
+struct OwnedCapabilityRow {
+    #[diesel(sql_type = BigInt)]
+    owner_id: i64,
+    #[diesel(sql_type = Text)]
+    capability: String,
+}
+
+#[derive(QueryableByName)]
+struct CountRow {
+    #[diesel(sql_type = BigInt)]
+    count: i64,
+}
+
+#[derive(QueryableByName)]
+struct LogicalRow {
+    #[diesel(sql_type = BigInt)]
+    id: i64,
+    #[diesel(sql_type = BigInt)]
+    current_version_id: i64,
+    #[diesel(sql_type = Text)]
+    current_public_name: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    description: Option<String>,
+    #[diesel(sql_type = BigInt)]
+    revision: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    deleted_at: Option<i64>,
+    #[diesel(sql_type = BigInt)]
+    created_at: i64,
+    #[diesel(sql_type = BigInt)]
+    updated_at: i64,
+    #[diesel(sql_type = BigInt)]
+    version_id: i64,
+    #[diesel(sql_type = Text)]
+    public_name: String,
+    #[diesel(sql_type = BigInt)]
+    target_model_id: i64,
+    #[diesel(sql_type = Bool)]
+    is_enabled: bool,
+    #[diesel(sql_type = Text)]
+    capability_policy: String,
+    #[diesel(sql_type = BigInt)]
+    version_created_at: i64,
+}
+
+#[derive(QueryableByName)]
+struct AdjustmentRow {
+    #[diesel(sql_type = BigInt)]
+    id: i64,
+    #[diesel(sql_type = BigInt)]
+    model_id: i64,
+    #[diesel(sql_type = Text)]
+    name: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    description: Option<String>,
+    #[diesel(sql_type = BigInt)]
+    factor_permille: i64,
+    #[diesel(sql_type = BigInt)]
+    starts_at: i64,
+    #[diesel(sql_type = BigInt)]
+    ends_at: i64,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    stopped_at: Option<i64>,
+    #[diesel(sql_type = BigInt)]
+    created_at: i64,
+}
+
+pub struct CatalogRepository;
+
+impl CatalogRepository {
+    pub async fn list_models(
+        database: &DatabaseRuntime,
+        include_deleted: bool,
+    ) -> Result<Vec<VersionedCapabilityModel>, CatalogPersistenceError> {
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        let predicate = if include_deleted { "" } else { " WHERE m.deleted_at IS NULL" };
+                        let rows = diesel_async::RunQueryDsl::load::<ModelRow>(
+                            diesel::sql_query(format!("SELECT m.id,m.provider_id,m.current_version_id,m.current_public_name,m.revision,m.deleted_at,m.created_at,m.updated_at,v.id AS version_id,v.public_name,v.upstream_model_name,v.is_enabled,v.direct_access_enabled,v.default_image_tool_model_id,v.created_at AS version_created_at FROM model m JOIN model_version v ON v.model_id=m.id AND v.id=m.current_version_id{predicate} ORDER BY m.id")),
+                            &mut **conn,
+                        ).await.map_err(PersistenceError::from)?;
+                        let capabilities = diesel_async::RunQueryDsl::load::<OwnedCapabilityRow>(
+                            diesel::sql_query("SELECT model_version_id AS owner_id,capability FROM model_version_capability ORDER BY model_version_id,capability"),
+                            &mut **conn,
+                        ).await.map_err(PersistenceError::from)?;
+                        let mut by_version = BTreeMap::<i64, Vec<CapabilityRow>>::new();
+                        for row in capabilities {
+                            by_version.entry(row.owner_id).or_default().push(CapabilityRow { capability: row.capability });
+                        }
+                        rows.into_iter().map(|row| {
+                            let version_id = row.version_id;
+                            model_from_rows(row, by_version.remove(&version_id).unwrap_or_default())
+                        }).collect()
+                    })
+                })
+            })
+            .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn insert_model(
+        database: &DatabaseRuntime,
+        aggregate: VersionedCapabilityModel,
+    ) -> Result<(), CatalogPersistenceError> {
+        aggregate
+            .validate()
+            .map_err(|_| CatalogPersistenceError::Inconsistent)?;
+        let capabilities = aggregate.current.capabilities.iter().collect::<Vec<_>>();
+        database
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            insert_model_root_and_version(conn, &aggregate, &capabilities).await
+                        })
+                        .await
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn get_model(
+        database: &DatabaseRuntime,
+        model_id: i64,
+    ) -> Result<VersionedCapabilityModel, CatalogPersistenceError> {
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        let row = diesel_async::RunQueryDsl::get_result::<ModelRow>(
+                            diesel::sql_query(
+                                "SELECT m.id,m.provider_id,m.current_version_id,m.current_public_name,m.revision,m.deleted_at,m.created_at,m.updated_at,v.id AS version_id,v.public_name,v.upstream_model_name,v.is_enabled,v.direct_access_enabled,v.default_image_tool_model_id,v.created_at AS version_created_at FROM model m JOIN model_version v ON v.model_id=m.id AND v.id=m.current_version_id WHERE m.id=$1",
+                            )
+                            .bind::<BigInt, _>(model_id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(|error| match error {
+                            diesel::result::Error::NotFound => PersistenceError::NotFound(None),
+                            error => PersistenceError::from(error),
+                        })?;
+                        let capabilities = diesel_async::RunQueryDsl::load::<CapabilityRow>(
+                            diesel::sql_query("SELECT capability FROM model_version_capability WHERE model_version_id=$1 ORDER BY capability")
+                                .bind::<BigInt, _>(row.version_id),
+                            &mut **conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        model_from_rows(row, capabilities)
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn list_logical_models(
+        database: &DatabaseRuntime,
+        include_deleted: bool,
+    ) -> Result<Vec<VersionedCapabilityLogicalModel>, CatalogPersistenceError> {
+        database
+            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        let predicate = if include_deleted { "" } else { " WHERE l.deleted_at IS NULL" };
+                        let rows = diesel_async::RunQueryDsl::load::<LogicalRow>(
+                            diesel::sql_query(format!("SELECT l.id,l.current_version_id,l.current_public_name,l.description,l.revision,l.deleted_at,l.created_at,l.updated_at,v.id AS version_id,v.public_name,v.target_model_id,v.is_enabled,v.capability_policy,v.created_at AS version_created_at FROM logical_model l JOIN logical_model_version v ON v.logical_model_id=l.id AND v.id=l.current_version_id{predicate} ORDER BY l.id")),
+                            &mut **conn,
+                        ).await.map_err(PersistenceError::from)?;
+                        let capabilities = diesel_async::RunQueryDsl::load::<OwnedCapabilityRow>(
+                            diesel::sql_query("SELECT logical_model_version_id AS owner_id,capability FROM logical_model_version_capability ORDER BY logical_model_version_id,capability"),
+                            &mut **conn,
+                        ).await.map_err(PersistenceError::from)?;
+                        let mut by_version = BTreeMap::<i64, Vec<CapabilityRow>>::new();
+                        for row in capabilities {
+                            by_version.entry(row.owner_id).or_default().push(CapabilityRow { capability: row.capability });
+                        }
+                        rows.into_iter().map(|row| {
+                            let version_id = row.version_id;
+                            logical_from_rows(row, by_version.remove(&version_id).unwrap_or_default())
+                        }).collect()
+                    })
+                })
+            })
+            .await
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn commit_model(
+        database: &DatabaseRuntime,
+        plan: CapabilityModelMutationPlan,
+        now: i64,
+    ) -> Result<Option<i64>, CatalogPersistenceError> {
+        let CapabilityModelMutationPlan::AppendVersion {
+            expected_revision,
+            new_revision,
+            version,
+        } = plan
+        else {
+            return Ok(None);
+        };
+        let capabilities = version.capabilities.iter().collect::<Vec<_>>();
+        database
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query("UPDATE model SET current_version_id=$1,current_public_name=$2,revision=$3,updated_at=$4 WHERE id=$5 AND provider_id=$6 AND revision=$7 AND deleted_at IS NULL")
+                                    .bind::<BigInt, _>(version.id)
+                                    .bind::<Text, _>(&version.public_name)
+                                    .bind::<BigInt, _>(new_revision)
+                                    .bind::<BigInt, _>(now)
+                                    .bind::<BigInt, _>(version.model_id)
+                                    .bind::<BigInt, _>(version.provider_id)
+                                    .bind::<BigInt, _>(expected_revision),
+                                &mut *conn,
+                            ).await.map_err(PersistenceError::from)?;
+                            if affected != 1 { return Err(CatalogPersistenceError::RevisionConflict); }
+                            insert_model_version(conn, &version, &capabilities).await?;
+                            Ok(Some(version.id))
+                        }).await
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn delete_model(
+        database: &DatabaseRuntime,
+        model_id: i64,
+        expected_revision: i64,
+        now: i64,
+    ) -> Result<bool, CatalogPersistenceError> {
+        database
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let dependencies = diesel_async::RunQueryDsl::get_result::<CountRow>(
+                                diesel::sql_query(
+                                    "SELECT COUNT(*) AS count FROM (SELECT lm.id FROM logical_model lm JOIN logical_model_version lv ON lv.id=lm.current_version_id WHERE lm.deleted_at IS NULL AND lv.target_model_id=$1 UNION ALL SELECT m.id FROM model m JOIN model_version mv ON mv.id=m.current_version_id WHERE m.deleted_at IS NULL AND m.id<>$1 AND mv.default_image_tool_model_id=$1) dependency",
+                                )
+                                .bind::<BigInt, _>(model_id),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            if dependencies.count != 0 {
+                                return Err(CatalogPersistenceError::InvalidBinding);
+                            }
+                            let affected = diesel_async::RunQueryDsl::execute(
+                                diesel::sql_query(
+                                    "UPDATE model SET deleted_at=$1,revision=revision+1,updated_at=$1 WHERE id=$2 AND revision=$3 AND deleted_at IS NULL",
+                                )
+                                .bind::<BigInt, _>(now)
+                                .bind::<BigInt, _>(model_id)
+                                .bind::<BigInt, _>(expected_revision),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
+                            if affected == 0 {
+                                return Err(CatalogPersistenceError::RevisionConflict);
+                            }
+                            let _owner = diesel_async::RunQueryDsl::get_result::<CountRow>(diesel::sql_query("SELECT CAST(1 AS BIGINT) AS count FROM model WHERE id=$1").bind::<BigInt,_>(model_id), &mut *conn).await.map_err(PersistenceError::from)?;
+                            expected_revision.checked_add(1).ok_or(CatalogPersistenceError::Inconsistent)?;
+
+
+                            Ok(true)
+                        })
+                        .await
+                    })
+                })
+            })
+            .await
+    }
+
+    pub async fn insert_logical_model(
+        database: &DatabaseRuntime,
+        aggregate: VersionedCapabilityLogicalModel,
+        target: &VersionedCapabilityModel,
+    ) -> Result<(), CatalogPersistenceError> {
+        aggregate
+            .validate(target)
+            .map_err(|_| CatalogPersistenceError::Inconsistent)?;
+        let declared = declared_capabilities(&aggregate.current.capability_policy);
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+                    diesel_async::RunQueryDsl::execute(
+                        diesel::sql_query("INSERT INTO logical_model(id,current_version_id,current_public_name,description,revision,deleted_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                            .bind::<BigInt,_>(aggregate.root.id).bind::<BigInt,_>(aggregate.root.current_version_id)
+                            .bind::<Text,_>(&aggregate.root.current_public_name).bind::<Nullable<Text>,_>(aggregate.root.description.as_deref())
+                            .bind::<BigInt,_>(aggregate.root.revision).bind::<Nullable<BigInt>,_>(aggregate.root.deleted_at)
+                            .bind::<BigInt,_>(aggregate.root.created_at).bind::<BigInt,_>(aggregate.root.updated_at), &mut *conn
+                    ).await.map_err(PersistenceError::from)?;
+                    insert_logical_version(conn, &aggregate.current, &declared).await?;
+
+                    Ok(())
+                }).await
+            })
+        })).await
+    }
+
+    pub async fn get_logical_model(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+    ) -> Result<VersionedCapabilityLogicalModel, CatalogPersistenceError> {
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let row = diesel_async::RunQueryDsl::get_result::<LogicalRow>(diesel::sql_query("SELECT m.id,m.current_version_id,m.current_public_name,m.description,m.revision,m.deleted_at,m.created_at,m.updated_at,v.id AS version_id,v.public_name,v.target_model_id,v.is_enabled,v.capability_policy,v.created_at AS version_created_at FROM logical_model m JOIN logical_model_version v ON v.logical_model_id=m.id AND v.id=m.current_version_id WHERE m.id=$1").bind::<BigInt,_>(logical_model_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                let capabilities = diesel_async::RunQueryDsl::load::<CapabilityRow>(diesel::sql_query("SELECT capability FROM logical_model_version_capability WHERE logical_model_version_id=$1 ORDER BY capability").bind::<BigInt,_>(row.version_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                logical_from_rows(row, capabilities)
+            })
+        })).await
+    }
+
+    pub async fn commit_logical_model(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        plan: CapabilityLogicalModelMutationPlan,
+        now: i64,
+    ) -> Result<Option<i64>, CatalogPersistenceError> {
+        match plan {
+            CapabilityLogicalModelMutationPlan::Noop => Ok(None),
+            CapabilityLogicalModelMutationPlan::UpdateRootNote {
+                expected_revision,
+                new_revision,
+                description,
+            } => {
+                database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, write_transaction(CatalogPersistenceError), async move |conn| {
+                        let affected = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE logical_model SET description=$1,revision=$2,updated_at=$3 WHERE id=$4 AND revision=$5 AND deleted_at IS NULL")
+                            .bind::<Nullable<Text>,_>(description.as_deref()).bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(logical_model_id).bind::<BigInt,_>(expected_revision), &mut *conn).await.map_err(PersistenceError::from)?;
+                        if affected != 1 { return Err(CatalogPersistenceError::RevisionConflict); }
+
+                        Ok(None)
+                    })
+                })).await
+            }
+            CapabilityLogicalModelMutationPlan::AppendVersion {
+                expected_revision,
+                new_revision,
+                description,
+                version,
+            } => {
+                if version.logical_model_id != logical_model_id {
+                    return Err(CatalogPersistenceError::InvalidBinding);
+                }
+                let declared = declared_capabilities(&version.capability_policy);
+                database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+                            let affected = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE logical_model SET current_version_id=$1,current_public_name=$2,description=$3,revision=$4,updated_at=$5 WHERE id=$6 AND revision=$7 AND deleted_at IS NULL")
+                                .bind::<BigInt,_>(version.id).bind::<Text,_>(&version.public_name).bind::<Nullable<Text>,_>(description.as_deref())
+                                .bind::<BigInt,_>(new_revision).bind::<BigInt,_>(now).bind::<BigInt,_>(version.logical_model_id).bind::<BigInt,_>(expected_revision), &mut *conn).await.map_err(PersistenceError::from)?;
+                            if affected != 1 { return Err(CatalogPersistenceError::RevisionConflict); }
+                            insert_logical_version(conn, &version, &declared).await?;
+
+                            Ok(Some(version.id))
+                        }).await
+                    })
+                })).await
+            }
+        }
+    }
+
+    pub async fn delete_logical_model(
+        database: &DatabaseRuntime,
+        logical_model_id: i64,
+        expected_revision: i64,
+        now: i64,
+    ) -> Result<bool, CatalogPersistenceError> {
+        expected_revision
+            .checked_add(1)
+            .ok_or(CatalogPersistenceError::Inconsistent)?;
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, write_transaction(CatalogPersistenceError), async move |conn| {
+                let affected = diesel_async::RunQueryDsl::execute(
+                    diesel::sql_query("UPDATE logical_model SET deleted_at=$1,revision=revision+1,updated_at=$1 WHERE id=$2 AND revision=$3 AND deleted_at IS NULL")
+                        .bind::<BigInt,_>(now)
+                        .bind::<BigInt,_>(logical_model_id)
+                        .bind::<BigInt,_>(expected_revision),
+                    &mut *conn,
+                ).await.map_err(PersistenceError::from)?;
+                if affected != 1 { return Err(CatalogPersistenceError::RevisionConflict); }
+
+                Ok(true)
+            })
+        })).await
+    }
+
+    pub async fn insert_adjustment(
+        database: &DatabaseRuntime,
+        adjustment: PricingAdjustment,
+    ) -> Result<(), CatalogPersistenceError> {
+        adjustment
+            .validate()
+            .map_err(|_| CatalogPersistenceError::Inconsistent)?;
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+                let locked=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE model SET revision=revision WHERE id=$1 AND deleted_at IS NULL").bind::<BigInt,_>(adjustment.model_id),&mut *conn).await.map_err(PersistenceError::from)?;
+                if locked!=1{return Err(CatalogPersistenceError::InvalidBinding);}
+                let count = diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO pricing_adjustment(id,model_id,name,description,factor_permille,starts_at,ends_at,stopped_at,created_at) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9 WHERE NOT EXISTS (SELECT 1 FROM pricing_adjustment WHERE model_id=$2 AND $6 < COALESCE(stopped_at,ends_at) AND starts_at < COALESCE($8,$7))")
+                    .bind::<BigInt,_>(adjustment.id).bind::<BigInt,_>(adjustment.model_id).bind::<Text,_>(&adjustment.name)
+                    .bind::<Nullable<Text>,_>(adjustment.description.as_deref()).bind::<BigInt,_>(adjustment.factor_permille).bind::<BigInt,_>(adjustment.starts_at)
+                    .bind::<BigInt,_>(adjustment.ends_at).bind::<Nullable<BigInt>,_>(adjustment.stopped_at).bind::<BigInt,_>(adjustment.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
+                if count != 1 { return Err(CatalogPersistenceError::InvalidBinding); }
+
+
+
+                    Ok(())
+                }).await
+            })
+        })).await
+    }
+
+    pub async fn list_adjustments(
+        database: &DatabaseRuntime,
+        model_id: Option<i64>,
+    ) -> Result<Vec<PricingAdjustment>, CatalogPersistenceError> {
+        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                let rows = diesel_async::RunQueryDsl::load::<AdjustmentRow>(diesel::sql_query("SELECT id,model_id,name,description,factor_permille,starts_at,ends_at,stopped_at,created_at FROM pricing_adjustment WHERE ($1 IS NULL OR model_id=$1) ORDER BY starts_at,id").bind::<Nullable<BigInt>,_>(model_id), &mut **conn).await.map_err(PersistenceError::from)?;
+                let values = rows.into_iter().map(|row| PricingAdjustment { id: row.id, model_id: row.model_id, name: row.name, description: row.description, factor_permille: row.factor_permille, starts_at: row.starts_at, ends_at: row.ends_at, stopped_at: row.stopped_at, created_at: row.created_at }).collect::<Vec<_>>();
+                cyder_domain::cost::pricing_adjustment::validate_pricing_adjustments(&values).map_err(|_| CatalogPersistenceError::Inconsistent)?;
+                Ok(values)
+            })
+        })).await
+    }
+
+    pub async fn stop_adjustment(
+        database: &DatabaseRuntime,
+        adjustment_id: i64,
+        stopped_at: i64,
+    ) -> Result<(), CatalogPersistenceError> {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+            async_db_execute!(connection as conn, no_models, {
+                use diesel_async::AsyncConnection;
+                conn.transaction(async move |conn| {
+let locked=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE model SET revision=revision WHERE id=(SELECT model_id FROM pricing_adjustment WHERE id=$1)").bind::<BigInt,_>(adjustment_id),&mut *conn).await.map_err(PersistenceError::from)?;
+if locked!=1{return Err(CatalogPersistenceError::InvalidBinding);}
+let _actual = diesel_async::RunQueryDsl::get_result::<AdjustmentRow>(diesel::sql_query("SELECT id,model_id,name,description,factor_permille,starts_at,ends_at,stopped_at,created_at FROM pricing_adjustment WHERE id=$1").bind::<BigInt,_>(adjustment_id), &mut *conn).await.optional().map_err(PersistenceError::from)?.ok_or(CatalogPersistenceError::InvalidBinding)?;
+                let affected = diesel_async::RunQueryDsl::execute(
+                    diesel::sql_query("UPDATE pricing_adjustment SET stopped_at=$1 WHERE id=$2 AND stopped_at IS NULL AND starts_at <= $1 AND $1 < ends_at")
+                        .bind::<BigInt,_>(stopped_at)
+                        .bind::<BigInt,_>(adjustment_id),
+                    &mut *conn,
+                ).await.map_err(PersistenceError::from)?;
+                if affected != 1 { return Err(CatalogPersistenceError::InvalidBinding); }
+
+
+
+                    Ok(())
+                }).await
+            })
+        })).await
+    }
+
+    pub async fn delete_adjustment(
+        database: &DatabaseRuntime,
+        adjustment_id: i64,
+        now: i64,
+    ) -> Result<(), CatalogPersistenceError> {
+        let delete_query = "DELETE FROM pricing_adjustment WHERE id=$1 AND starts_at>$2 AND stopped_at IS NULL AND NOT EXISTS(SELECT 1 FROM request_record_data WHERE pricing_adjustment_id=$1) AND NOT EXISTS(SELECT 1 FROM request_record_tool WHERE pricing_adjustment_id=$1)";
+        database
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
+                Box::pin(async move {
+                    async_db_execute!(connection as conn, no_models, {
+                        use diesel_async::AsyncConnection;
+                        conn.transaction(async move |conn| {
+let locked=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE model SET revision=revision WHERE id=(SELECT model_id FROM pricing_adjustment WHERE id=$1)").bind::<BigInt,_>(adjustment_id),&mut *conn).await.map_err(PersistenceError::from)?;
+if locked!=1{return Err(CatalogPersistenceError::InvalidBinding);}
+let _actual = diesel_async::RunQueryDsl::get_result::<AdjustmentRow>(diesel::sql_query("SELECT id,model_id,name,description,factor_permille,starts_at,ends_at,stopped_at,created_at FROM pricing_adjustment WHERE id=$1").bind::<BigInt,_>(adjustment_id), &mut *conn).await.optional().map_err(PersistenceError::from)?.ok_or(CatalogPersistenceError::InvalidBinding)?;
+                        let affected = diesel_async::RunQueryDsl::execute(
+                            diesel::sql_query(delete_query)
+                            .bind::<BigInt, _>(adjustment_id)
+                            .bind::<BigInt, _>(now),
+                            &mut *conn,
+                        )
+                        .await
+                        .map_err(PersistenceError::from)?;
+                        if affected != 1 { return Err(CatalogPersistenceError::InvalidBinding); }
+
+
+
+                        Ok(())
+                        }).await
+                    })
+                })
+            })
+            .await
+    }
+}
+
+async fn insert_model_root_and_version<C>(
+    conn: &mut C,
+    aggregate: &VersionedCapabilityModel,
+    capabilities: &[ModelCapability],
+) -> Result<(), CatalogPersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: 'static
+        + DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend>,
+{
+    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,deleted_at,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+        .bind::<BigInt,_>(aggregate.root.id).bind::<BigInt,_>(aggregate.root.provider_id).bind::<BigInt,_>(aggregate.root.current_version_id)
+        .bind::<Text,_>(&aggregate.root.current_public_name).bind::<BigInt,_>(aggregate.root.revision).bind::<Nullable<BigInt>,_>(aggregate.root.deleted_at)
+        .bind::<BigInt,_>(aggregate.root.created_at).bind::<BigInt,_>(aggregate.root.updated_at), conn).await.map_err(PersistenceError::from)?;
+    insert_model_version(conn, &aggregate.current, capabilities).await
+}
+
+async fn insert_model_version<C>(
+    conn: &mut C,
+    version: &cyder_domain::model::CapabilityModelVersion,
+    capabilities: &[ModelCapability],
+) -> Result<(), CatalogPersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend>,
+{
+    for capability in capabilities {
+        diesel_async::RunQueryDsl::execute(
+            diesel::sql_query(
+                "INSERT INTO model_version_capability(model_version_id,capability) VALUES($1,$2)",
+            )
+            .bind::<BigInt, _>(version.id)
+            .bind::<Text, _>(capability_str(*capability)),
+            &mut *conn,
+        )
+        .await
+        .map_err(PersistenceError::from)?;
+    }
+    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO model_version(id,model_id,provider_id,public_name,upstream_model_name,is_enabled,direct_access_enabled,default_image_tool_model_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+        .bind::<BigInt,_>(version.id).bind::<BigInt,_>(version.model_id).bind::<BigInt,_>(version.provider_id)
+        .bind::<Text,_>(&version.public_name).bind::<Text,_>(&version.upstream_model_name).bind::<Bool,_>(version.is_enabled).bind::<Bool,_>(version.direct_access_enabled)
+        .bind::<Nullable<BigInt>,_>(version.default_image_tool_model_id).bind::<BigInt,_>(version.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
+    Ok(())
+}
+
+async fn insert_logical_version<C>(
+    conn: &mut C,
+    version: &cyder_domain::logical_model::capability::CapabilityLogicalModelVersion,
+    capabilities: &[ModelCapability],
+) -> Result<(), CatalogPersistenceError>
+where
+    C: diesel_async::AsyncConnection + Send,
+    for<'a> &'a mut C: diesel_async::RunQueryDsl<C>,
+    C::Backend: DieselReserveSpecialization
+        + HasSqlType<BigInt>
+        + HasSqlType<Binary>
+        + HasSqlType<Bool>
+        + HasSqlType<Text>,
+    i64: ToSql<BigInt, C::Backend>,
+    bool: ToSql<Bool, C::Backend>,
+    str: ToSql<Text, C::Backend>,
+    Vec<u8>: ToSql<Binary, C::Backend>,
+{
+    let policy = match version.capability_policy {
+        LogicalCapabilityPolicy::FollowTarget => "FOLLOW_TARGET",
+        LogicalCapabilityPolicy::AllowOnly(_) => "ALLOW_ONLY",
+    };
+    for capability in capabilities {
+        diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO logical_model_version_capability(logical_model_version_id,capability) VALUES($1,$2)").bind::<BigInt,_>(version.id).bind::<Text,_>(capability_str(*capability)), &mut *conn).await.map_err(PersistenceError::from)?;
+    }
+    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO logical_model_version(id,logical_model_id,public_name,target_model_id,is_enabled,capability_policy,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)")
+        .bind::<BigInt,_>(version.id).bind::<BigInt,_>(version.logical_model_id).bind::<Text,_>(&version.public_name)
+        .bind::<BigInt,_>(version.target_model_id).bind::<Bool,_>(version.is_enabled).bind::<Text,_>(policy).bind::<BigInt,_>(version.created_at), &mut *conn).await.map_err(PersistenceError::from)?;
+    Ok(())
+}
+
+fn model_from_rows(
+    row: ModelRow,
+    capabilities: Vec<CapabilityRow>,
+) -> Result<VersionedCapabilityModel, CatalogPersistenceError> {
+    let value = VersionedCapabilityModel {
+        root: cyder_domain::model::CapabilityModelRoot {
+            id: row.id,
+            provider_id: row.provider_id,
+            current_version_id: row.current_version_id,
+            current_public_name: row.current_public_name,
+            revision: row.revision,
+            deleted_at: row.deleted_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        },
+        current: cyder_domain::model::CapabilityModelVersion {
+            id: row.version_id,
+            model_id: row.id,
+            provider_id: row.provider_id,
+            public_name: row.public_name,
+            upstream_model_name: row.upstream_model_name,
+            is_enabled: row.is_enabled,
+            direct_access_enabled: row.direct_access_enabled,
+            capabilities: ModelCapabilitySet::try_from_vec(
+                capabilities
+                    .into_iter()
+                    .map(|row| parse_capability(&row.capability))
+                    .collect::<Result<_, _>>()?,
+            )
+            .map_err(|_| CatalogPersistenceError::Inconsistent)?,
+            default_image_tool_model_id: row.default_image_tool_model_id,
+            created_at: row.version_created_at,
+        },
+    };
+    value
+        .validate()
+        .map_err(|_| CatalogPersistenceError::Inconsistent)?;
+    Ok(value)
+}
+
+fn logical_from_rows(
+    row: LogicalRow,
+    capabilities: Vec<CapabilityRow>,
+) -> Result<VersionedCapabilityLogicalModel, CatalogPersistenceError> {
+    let declared = ModelCapabilitySet::try_from_vec(
+        capabilities
+            .into_iter()
+            .map(|row| parse_capability(&row.capability))
+            .collect::<Result<_, _>>()?,
+    )
+    .map_err(|_| CatalogPersistenceError::Inconsistent)?;
+    let policy = match row.capability_policy.as_str() {
+        "FOLLOW_TARGET" if declared.is_empty() => LogicalCapabilityPolicy::FollowTarget,
+        "ALLOW_ONLY" => LogicalCapabilityPolicy::AllowOnly(declared),
+        _ => return Err(CatalogPersistenceError::Inconsistent),
+    };
+    Ok(VersionedCapabilityLogicalModel {
+        root: cyder_domain::logical_model::capability::CapabilityLogicalModelRoot {
+            id: row.id,
+            current_version_id: row.current_version_id,
+            current_public_name: row.current_public_name,
+            description: row.description,
+            revision: row.revision,
+            deleted_at: row.deleted_at,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        },
+        current: cyder_domain::logical_model::capability::CapabilityLogicalModelVersion {
+            id: row.version_id,
+            logical_model_id: row.id,
+            public_name: row.public_name,
+            target_model_id: row.target_model_id,
+            is_enabled: row.is_enabled,
+            capability_policy: policy,
+            created_at: row.version_created_at,
+        },
+    })
+}
+
+fn declared_capabilities(policy: &LogicalCapabilityPolicy) -> Vec<ModelCapability> {
+    match policy {
+        LogicalCapabilityPolicy::FollowTarget => Vec::new(),
+        LogicalCapabilityPolicy::AllowOnly(values) => values.iter().collect(),
+    }
+}
+fn capability_str(value: ModelCapability) -> &'static str {
+    match value {
+        ModelCapability::Conversation => "CONVERSATION",
+        ModelCapability::ImageGeneration => "IMAGE_GENERATION",
+        ModelCapability::ImageEdit => "IMAGE_EDIT",
+        ModelCapability::Embedding => "EMBEDDING",
+        ModelCapability::Rerank => "RERANK",
+        ModelCapability::CountTokens => "COUNT_TOKENS",
+        ModelCapability::ConversationImageOutput => "CONVERSATION_IMAGE_OUTPUT",
+        ModelCapability::HostedImageTool => "HOSTED_IMAGE_TOOL",
+    }
+}
+fn parse_capability(value: &str) -> Result<ModelCapability, CatalogPersistenceError> {
+    Ok(match value {
+        "CONVERSATION" => ModelCapability::Conversation,
+        "IMAGE_GENERATION" => ModelCapability::ImageGeneration,
+        "IMAGE_EDIT" => ModelCapability::ImageEdit,
+        "EMBEDDING" => ModelCapability::Embedding,
+        "RERANK" => ModelCapability::Rerank,
+        "COUNT_TOKENS" => ModelCapability::CountTokens,
+        "CONVERSATION_IMAGE_OUTPUT" => ModelCapability::ConversationImageOutput,
+        "HOSTED_IMAGE_TOOL" => ModelCapability::HostedImageTool,
+        _ => return Err(CatalogPersistenceError::Inconsistent),
+    })
+}
+fn scene_str(value: BillingScene) -> &'static str {
+    match value {
+        BillingScene::Conversation => "CONVERSATION",
+        BillingScene::ImageGeneration => "IMAGE_GENERATION",
+        BillingScene::ImageEdit => "IMAGE_EDIT",
+        BillingScene::Embedding => "EMBEDDING",
+        BillingScene::Rerank => "RERANK",
+        BillingScene::CountTokens => "COUNT_TOKENS",
+        BillingScene::HostedImageTool => "HOSTED_IMAGE_TOOL",
+    }
+}
+fn parse_scene(value: &str) -> Result<BillingScene, CatalogPersistenceError> {
+    Ok(match value {
+        "CONVERSATION" => BillingScene::Conversation,
+        "IMAGE_GENERATION" => BillingScene::ImageGeneration,
+        "IMAGE_EDIT" => BillingScene::ImageEdit,
+        "EMBEDDING" => BillingScene::Embedding,
+        "RERANK" => BillingScene::Rerank,
+        "COUNT_TOKENS" => BillingScene::CountTokens,
+        "HOSTED_IMAGE_TOOL" => BillingScene::HostedImageTool,
+        _ => return Err(CatalogPersistenceError::Inconsistent),
+    })
+}

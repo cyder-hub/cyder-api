@@ -164,7 +164,7 @@ fn deserialize_fact_id<'de, D: serde::Deserializer<'de>>(
     Option::<i64>::deserialize(deserializer)
 }
 fn validate_pair(revision: i64, fact_id: Option<i64>) -> Result<(), FxRateHttpError> {
-    cyder_domain::fx::v2::FxStatePairV2::try_new(revision,fact_id)
+    cyder_domain::fx::FxStatePair::try_new(revision,fact_id)
         .map(|_|()).map_err(|_|FxRateHttpError::validation("expected_revision must be non-negative and expected_fact_id must be positive or null"))
 }
 

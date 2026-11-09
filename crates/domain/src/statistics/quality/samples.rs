@@ -6,7 +6,7 @@ use crate::{
         StatisticsArithmeticError,
         operations::{OperationsComponent, OperationsRequestCounts},
     },
-    usage::v2::{UsageComponentRole, UsageFactFinality},
+    usage::observation::{UsageComponentRole, UsageFactFinality},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -37,29 +37,7 @@ pub struct CacheApiKey {
     pub expires_at: Option<i64>,
 }
 
-#[cfg(test)]
-/// Unified API key cache snapshot used by request admission.
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
-pub struct HistoricalCacheApiKey {
-    pub id: i64,
-    pub version_id: i64,
-    pub credential_id: i64,
-    pub revision: i64,
-    pub api_key_hash: String,
-    pub key_prefix: String,
-    pub key_last4: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub is_enabled: bool,
-    pub expires_at: Option<i64>,
-    pub rate_limit_rpm: Option<i32>,
-    pub max_concurrent_requests: Option<i32>,
-    pub quota_daily_requests: Option<i64>,
-    pub quota_daily_tokens: Option<i64>,
-    pub quota_monthly_tokens: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CacheModelRateCardBinding {
     pub billing_scene: String,
     pub profile_id: i64,
@@ -69,7 +47,7 @@ pub struct CacheModelRateCardBinding {
 }
 
 /// Cached model with only fields needed by selection and execution.
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CacheModel {
     pub id: i64,
     pub version_id: i64,
@@ -85,7 +63,7 @@ pub struct CacheModel {
 
 /// Runtime Logical Model identity. Physical execution facts remain owned by
 /// `CacheModel` and are resolved through `target_model_id`.
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CacheLogicalModel {
     pub id: i64,
     pub version_id: i64,
@@ -107,7 +85,6 @@ pub struct CachePublishedVersionRef {
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
 pub struct CacheRateCardTimeline {
     pub rate_card_id: i64,
-    pub state: String,
     pub billing_scene: String,
     pub currency_code: String,
     pub versions: Vec<CachePublishedVersionRef>,
@@ -121,7 +98,7 @@ pub struct CachePricingAdjustmentEntry {
     pub model_id: i64,
     pub name: String,
     pub description: Option<String>,
-    pub factor_ppm: i64,
+    pub factor_permille: i64,
     pub starts_at: i64,
     pub ends_at: i64,
     pub stopped_at: Option<i64>,
@@ -131,18 +108,6 @@ pub struct CachePricingAdjustmentEntry {
 impl CachePricingAdjustmentEntry {
     pub fn effective_end(&self) -> i64 {
         self.stopped_at.unwrap_or(self.ends_at)
-    }
-
-    pub fn try_into_snapshot(
-        self,
-        _pricing_at: i64,
-    ) -> Result<cyder_domain::cost::rating::v4::FrozenPricingAdjustmentV2, String> {
-        cyder_domain::cost::rating::v4::FrozenPricingAdjustmentV2::try_new(
-            self.id,
-            self.model_id,
-            self.factor_ppm,
-        )
-        .map_err(|error| error.to_string())
     }
 }
 
@@ -209,16 +174,14 @@ pub struct CachePublishedVersionSnapshot {
     pub billing_scene: String,
     pub currency_code: String,
     pub effective_from: i64,
-    pub pricing_schema_version: u32,
     pub pricing_payload: String,
     pub schedule_id: Option<i64>,
-    pub payload_hash: Vec<u8>,
 }
 
 impl CachePublishedVersionSnapshot {
     pub fn from_persisted(
-        root: &cyder_domain::cost::rate_card::v5::RateCardRootV5,
-        version: &cyder_domain::cost::rate_card::v5::RateCardVersionV5,
+        root: &cyder_domain::cost::rate_card::RateCardRoot,
+        version: &cyder_domain::cost::rate_card::RateCardVersion,
     ) -> Self {
         Self {
             rate_card_id: root.id,
@@ -226,27 +189,18 @@ impl CachePublishedVersionSnapshot {
             billing_scene: billing_scene_name(root.scene).to_string(),
             currency_code: root.currency_code.as_str().to_string(),
             effective_from: version.effective_from,
-            pricing_schema_version: version.pricing_schema_version,
             pricing_payload: version.pricing_payload.clone(),
             schedule_id: version.schedule_id,
-            payload_hash: version.payload_hash.as_bytes().to_vec(),
         }
     }
 
     pub fn try_into_rating_snapshot(
         self,
-    ) -> Result<cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5, String> {
+    ) -> Result<cyder_domain::cost::rate_card::ValidatedPricingPayload, String> {
         let currency = cyder_domain::cost::rate_card::CurrencyCode::parse(&self.currency_code)
             .map_err(|e| e.to_string())?;
-        cyder_domain::cost::rate_card::v5::validate_pricing_currency(&currency)
+        cyder_domain::cost::rate_card::validate_pricing_currency(&currency)
             .map_err(|e| e.to_string())?;
-        let digest = cyder_domain::canonical::ContentDigest::try_from_slice(&self.payload_hash)
-            .map_err(|error| error.to_string())?;
-        if self.pricing_schema_version
-            != cyder_domain::cost::rate_card::v5::PRICING_V5_SCHEMA_VERSION
-        {
-            return Err("unsupported cached Pricing schema version".to_string());
-        }
         let scene = match self.billing_scene.as_str() {
             "CONVERSATION" => cyder_domain::model::BillingScene::Conversation,
             "IMAGE_GENERATION" => cyder_domain::model::BillingScene::ImageGeneration,
@@ -257,19 +211,17 @@ impl CachePublishedVersionSnapshot {
             "HOSTED_IMAGE_TOOL" => cyder_domain::model::BillingScene::HostedImageTool,
             _ => return Err("invalid cached BillingScene".to_string()),
         };
-        cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5::decode(
+        cyder_domain::cost::rate_card::ValidatedPricingPayload::from_json(
             scene,
-            self.pricing_schema_version,
             self.schedule_id,
             &self.pricing_payload,
-            digest,
         )
         .map_err(|error| error.to_string())
     }
 }
 
 /// Cached provider with only essential fields
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CacheProvider {
     pub id: i64,
     pub version_id: i64,
@@ -277,13 +229,12 @@ pub struct CacheProvider {
     pub name: String,
     pub provider_api_key_mode: ProviderApiKeyMode,
     pub channel_type: ChannelType,
-    pub config_structure_version: u32,
     pub channel_config: ChannelConfig,
     pub is_enabled: bool,
 }
 
-/// Cached aggregate catalog used by `/models` style listing endpoints
-#[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode)]
+/// Process-owned catalog snapshot used by `/models` listing and execution
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CacheModelsCatalog {
     pub providers: Vec<CacheProvider>,
     pub models: Vec<CacheModel>,
@@ -294,8 +245,8 @@ pub struct CacheModelsCatalog {
     pub request_patch_variants: Vec<CatalogRequestPatchVariant>,
 }
 
-/// Cached provider API key selection. Secret material remains encrypted at rest and in cache.
-#[derive(Clone, Serialize, Deserialize, Encode, Decode)]
+/// Process-owned provider credential selection. Secret material remains encrypted.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CacheProviderKey {
     pub id: i64,
     pub provider_id: i64,
@@ -308,7 +259,7 @@ pub struct CacheProviderKey {
     pub updated_at: i64,
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
-    pub secret_format_version: i32,
+
     pub secret_key_fingerprint: String,
 }
 
@@ -332,7 +283,6 @@ impl CacheProviderKey {
         crate::service::secret_encryption::EncryptedSecret::from_parts(
             self.secret_ciphertext.clone(),
             self.secret_nonce.clone(),
-            self.secret_format_version,
             self.secret_key_fingerprint.clone(),
         )
     }
@@ -363,7 +313,7 @@ pub(crate) fn catalog_request_patch_variant(
                 value_json: rule.value_json,
                 description: rule.description,
                 created_at: rule.created_at,
-                updated_at: rule.updated_at,
+                updated_at: rule.created_at,
             })
             .collect(),
     }
@@ -524,17 +474,10 @@ mod tests {
         CachePricingAdjustmentTimeline, CacheProvider, CachePublishedVersionRef,
         CachePublishedVersionSnapshot, CacheRateCardTimeline,
     };
-    use cyder_domain::channel::{
-        CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig,
-    };
+    use cyder_domain::channel::{ChannelConfig, ChannelType, KnownApiRootConfig};
     use cyder_domain::cost::rate_card::{
-        ChargeTrigger,
-        v2::PriceSelectorV2,
-        v5::{
-            PRICING_V5_SCHEMA_VERSION, PriceProfileV5, PricingPayloadV5, TierModeV5,
-            ValidatedPricingPayloadV5,
-        },
-        v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
+        ChargeTrigger, PriceBand, PriceItem, PriceProfile, PriceSelector, PricingPayload, TierMode,
+        UnitPrice, ValidatedPricingPayload,
     };
     use cyder_domain::{enums::ProviderApiKeyMode, model::BillingScene};
 
@@ -548,7 +491,7 @@ mod tests {
                     model_id: 42,
                     name: "first".to_string(),
                     description: None,
-                    factor_ppm: 900_000,
+                    factor_permille: 900,
                     starts_at: 100,
                     ends_at: 200,
                     stopped_at: None,
@@ -559,7 +502,7 @@ mod tests {
                     model_id: 42,
                     name: "second".to_string(),
                     description: Some("scheduled".to_string()),
-                    factor_ppm: 800_000,
+                    factor_permille: 800,
                     starts_at: 200,
                     ends_at: 300,
                     stopped_at: None,
@@ -603,14 +546,9 @@ mod tests {
             is_enabled: true,
             is_direct_access_enabled: false,
         };
-        let encoded = bincode::encode_to_vec(&model, bincode::config::standard())
-            .expect("cache model should encode");
-        let (decoded, consumed) =
-            bincode::decode_from_slice::<CacheModel, _>(&encoded, bincode::config::standard())
-                .expect("cache model should decode");
-
+        let decoded: CacheModel =
+            serde_json::from_value(serde_json::to_value(&model).unwrap()).unwrap();
         assert_eq!(decoded, model);
-        assert_eq!(consumed, encoded.len());
     }
 
     #[test]
@@ -622,7 +560,6 @@ mod tests {
             name: "OpenAI".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig {
                 generation_api_policy: cyder_domain::channel::GenerationApiPolicy::initial(
                     cyder_domain::channel::ChannelType::Openai,
@@ -632,12 +569,9 @@ mod tests {
             }),
             is_enabled: true,
         };
-        let encoded = bincode::encode_to_vec(&provider, bincode::config::standard()).unwrap();
-        let (decoded, consumed) =
-            bincode::decode_from_slice::<CacheProvider, _>(&encoded, bincode::config::standard())
-                .unwrap();
+        let decoded: CacheProvider =
+            serde_json::from_value(serde_json::to_value(&provider).unwrap()).unwrap();
         assert_eq!(decoded, provider);
-        assert_eq!(consumed, encoded.len());
         for config in [
             ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
                 options: cyder_domain::channel::OpencodeGoOptions {
@@ -650,11 +584,9 @@ mod tests {
             let mut current = provider.clone();
             current.channel_type = config.channel_type();
             current.channel_config = config;
-            let bytes = bincode::encode_to_vec(&current, bincode::config::standard()).unwrap();
-            let (decoded, read): (CacheProvider, usize) =
-                bincode::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+            let decoded: CacheProvider =
+                serde_json::from_value(serde_json::to_value(&current).unwrap()).unwrap();
             assert_eq!(decoded, current);
-            assert_eq!(read, bytes.len());
         }
     }
 
@@ -662,7 +594,6 @@ mod tests {
     fn rate_card_cache_dtos_roundtrip_and_reuse_domain_timeline_resolution() {
         let timeline = CacheRateCardTimeline {
             rate_card_id: 10,
-            state: "ARCHIVED".to_string(),
             billing_scene: "CONVERSATION".to_string(),
             currency_code: "USD".to_string(),
             versions: vec![
@@ -690,17 +621,17 @@ mod tests {
         assert_eq!(decoded.resolve(200).unwrap().version_id, 102);
         assert!(decoded.resolve(99).is_err());
 
-        let pricing = ValidatedPricingPayloadV5::try_new(
+        let pricing = ValidatedPricingPayload::try_new(
             BillingScene::Conversation,
             None,
-            PricingPayloadV5 {
-                standard: Some(PriceProfileV5 {
-                    tier_mode: TierModeV5::None,
-                    base: PriceBandV5 {
+            PricingPayload {
+                standard: Some(PriceProfile {
+                    tier_mode: TierMode::None,
+                    base: PriceBand {
                         min_basis_quantity: 0,
-                        items: vec![PriceItemV5 {
-                            selector: PriceSelectorV2::RequestCount,
-                            unit_price: UnitPriceV5::Flat { amount_picos: 25 },
+                        items: vec![PriceItem {
+                            selector: PriceSelector::RequestCount,
+                            unit_price: UnitPrice::Flat { amount_picos: 25 },
                             charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
                         }],
                     },
@@ -716,10 +647,8 @@ mod tests {
             billing_scene: "CONVERSATION".to_string(),
             currency_code: "USD".to_string(),
             effective_from: 200,
-            pricing_schema_version: PRICING_V5_SCHEMA_VERSION,
             schedule_id: None,
             pricing_payload: pricing.canonical().to_string(),
-            payload_hash: pricing.digest().as_bytes().to_vec(),
         };
         let encoded = bincode::encode_to_vec(&snapshot, bincode::config::standard()).unwrap();
         let (decoded, consumed) = bincode::decode_from_slice::<CachePublishedVersionSnapshot, _>(
@@ -733,13 +662,30 @@ mod tests {
         let domain = decoded.clone().try_into_rating_snapshot().unwrap();
         assert_eq!(domain.scene(), BillingScene::Conversation);
         assert_eq!(domain.payload(), pricing.payload());
+        let fields = serde_json::to_value(&snapshot).unwrap();
+        assert_eq!(fields.as_object().unwrap().len(), 7);
+        assert_eq!(fields["version_id"], 102);
+        assert_eq!(fields["schedule_id"], serde_json::Value::Null);
+        for invalid_currency in ["POINTS", "EUR", ""] {
+            let mut invalid = snapshot.clone();
+            invalid.currency_code = invalid_currency.into();
+            assert!(invalid.try_into_rating_snapshot().is_err());
+        }
+        let mut invalid = snapshot.clone();
+        invalid.billing_scene = "UNKNOWN".into();
+        assert!(invalid.try_into_rating_snapshot().is_err());
+        let mut invalid = snapshot.clone();
+        invalid.pricing_payload = "{}".into();
+        assert!(invalid.try_into_rating_snapshot().is_err());
+        let mut invalid = snapshot.clone();
+        invalid.schedule_id = Some(9);
+        assert!(invalid.try_into_rating_snapshot().is_err());
     }
 }
 
 impl From<cyder_database::provider::ProviderApiKeySelection> for CacheProviderKey {
     fn from(db: cyder_database::provider::ProviderApiKeySelection) -> Self {
-        let (secret_ciphertext, secret_nonce, secret_format_version, secret_key_fingerprint) =
-            db.secret.into_parts();
+        let (secret_ciphertext, secret_nonce, secret_key_fingerprint) = db.secret.into_parts();
         Self {
             id: db.id,
             provider_id: db.provider_id,
@@ -752,7 +698,6 @@ impl From<cyder_database::provider::ProviderApiKeySelection> for CacheProviderKe
             updated_at: db.updated_at,
             secret_ciphertext,
             secret_nonce,
-            secret_format_version,
             secret_key_fingerprint,
         }
     }
@@ -767,7 +712,6 @@ impl From<&cyder_domain::provider::ProviderCatalogAggregate> for CacheProvider {
             name: db.root.name.clone(),
             provider_api_key_mode: db.current.credential_selection_mode.clone(),
             channel_type: db.current.channel_type,
-            config_structure_version: db.current.config_structure_version,
             channel_config: db.current.channel_config.clone(),
             is_enabled: db.current.is_enabled,
         }

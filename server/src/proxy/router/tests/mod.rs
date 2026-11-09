@@ -1,5 +1,3 @@
-use super::*;
-
 #[test]
 fn proxy_router_surface_uses_published_bindings() {
     let groups = crate::proxy::endpoint_contract::binding_groups();

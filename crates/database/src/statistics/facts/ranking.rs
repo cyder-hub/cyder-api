@@ -9,7 +9,7 @@ use super::{
 use crate::statistics::{StatisticsOperationsOrder, StatisticsOperationsQuery};
 use cyder_domain::statistics::{
     operations::*,
-    v24::{StatisticsGroupV24, StatisticsGroupingV24},
+    request::{StatisticsGroup, StatisticsGrouping},
 };
 use diesel::{
     QueryableByName,
@@ -51,23 +51,23 @@ pub(in crate::statistics) fn group(
         _ => return Err(integrity("rank group identity")),
     })
 }
-pub(in crate::statistics) fn group_v24(
+pub(in crate::statistics) fn group_for_admin(
     kind: &str,
     id: i64,
-) -> Result<StatisticsGroupV24, PersistenceError> {
+) -> Result<StatisticsGroup, PersistenceError> {
     Ok(match (kind, id) {
-        ("PROVIDER", id) if id > 0 => StatisticsGroupV24::Provider(id),
-        ("PHYSICAL", id) if id > 0 => StatisticsGroupV24::Physical(id),
-        ("LOGICAL", id) if id > 0 => StatisticsGroupV24::Logical(id),
-        ("PHYSICAL_DIRECT", 0) => StatisticsGroupV24::PhysicalDirect,
-        ("UNKNOWN", 0) => StatisticsGroupV24::Unknown,
-        _ => return Err(integrity("V24 rank group identity")),
+        ("PROVIDER", id) if id > 0 => StatisticsGroup::Provider(id),
+        ("PHYSICAL", id) if id > 0 => StatisticsGroup::Physical(id),
+        ("LOGICAL", id) if id > 0 => StatisticsGroup::Logical(id),
+        ("PHYSICAL_DIRECT", 0) => StatisticsGroup::PhysicalDirect,
+        ("UNKNOWN", 0) => StatisticsGroup::Unknown,
+        _ => return Err(integrity("native rank group identity")),
     })
 }
 /// Raw owner rows feed the exact limb sum without first adding i64 values.
 /// In REQUEST every owner inherits the parent's group; COMPONENT owns its model.
 pub(super) fn membership(
-    grouping: StatisticsGroupingV24,
+    grouping: StatisticsGrouping,
     selection: OperationsSelection,
     source: &SourceSelection,
     from: &str,
@@ -80,15 +80,15 @@ pub(super) fn membership(
         "tmv.model_id"
     };
     let (kind, id) = match grouping {
-        StatisticsGroupingV24::Provider => (
+        StatisticsGrouping::Provider => (
             "CASE WHEN r.provider_id IS NULL THEN 'UNKNOWN' ELSE 'PROVIDER' END".into(),
             "COALESCE(r.provider_id,0)".into(),
         ),
-        StatisticsGroupingV24::Physical => (
+        StatisticsGrouping::Physical => (
             format!("CASE WHEN {model} IS NULL THEN 'UNKNOWN' ELSE 'PHYSICAL' END"),
             format!("COALESCE({model},0)"),
         ),
-        StatisticsGroupingV24::Logical => (
+        StatisticsGrouping::Logical => (
             format!(
                 "CASE WHEN r.logical_model_id IS NOT NULL THEN 'LOGICAL' WHEN {model} IS NOT NULL THEN 'PHYSICAL_DIRECT' ELSE 'UNKNOWN' END"
             ),
@@ -120,16 +120,16 @@ pub(in crate::statistics) fn query(
         query,
         query.plan.selection.grouping.into(),
         match query.order {
-            StatisticsOperationsOrder::Requests => FactRankMetricV24::Requests,
-            StatisticsOperationsOrder::OutputTokens => FactRankMetricV24::OutputTokens,
+            StatisticsOperationsOrder::Requests => FactRankMetric::Requests,
+            StatisticsOperationsOrder::OutputTokens => FactRankMetric::OutputTokens,
             StatisticsOperationsOrder::Money => {
-                FactRankMetricV24::Money(query.plan.selection.money_metric)
+                FactRankMetric::Money(query.plan.selection.money_metric)
             }
         },
     )
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FactRankMetricV24 {
+pub enum FactRankMetric {
     Requests,
     TotalTokens,
     OutputTokens,
@@ -137,10 +137,10 @@ pub enum FactRankMetricV24 {
 }
 pub(in crate::statistics) fn query_grouped(
     query: &StatisticsOperationsQuery,
-    grouping: StatisticsGroupingV24,
-    metric: FactRankMetricV24,
+    grouping: StatisticsGrouping,
+    metric: FactRankMetric,
 ) -> Result<StatementPage, PersistenceError> {
-    query_native(&FactRankQueryV24 {
+    query_native(&FactRankQuery {
         selection: query.plan.selection,
         current: query.plan.current,
         previous: query.plan.previous,
@@ -150,17 +150,17 @@ pub(in crate::statistics) fn query_grouped(
         descending: true,
     })
 }
-pub(in crate::statistics) struct FactRankQueryV24 {
+pub(in crate::statistics) struct FactRankQuery {
     pub selection: OperationsSelection,
     pub current: cyder_domain::statistics::StatisticsRange,
     pub previous: Option<cyder_domain::statistics::StatisticsRange>,
     pub page: crate::statistics::StatisticsOperationsPage,
-    pub grouping: StatisticsGroupingV24,
-    pub metric: FactRankMetricV24,
+    pub grouping: StatisticsGrouping,
+    pub metric: FactRankMetric,
     pub descending: bool,
 }
 pub(in crate::statistics) fn query_native(
-    query: &FactRankQueryV24,
+    query: &FactRankQuery,
 ) -> Result<StatementPage, PersistenceError> {
     let (selection, grouping, metric) = (query.selection, query.grouping, query.metric);
     let source = SourceSelection::new(selection)?;
@@ -189,14 +189,14 @@ pub(in crate::statistics) fn query_native(
     let owner = |primary| {
         let alias = if primary { "d" } else { "t" };
         let value = match metric {
-            FactRankMetricV24::Requests => "CAST(0 AS BIGINT)".into(),
-            FactRankMetricV24::OutputTokens => {
+            FactRankMetric::Requests => "CAST(0 AS BIGINT)".into(),
+            FactRankMetric::OutputTokens => {
                 format!("CASE WHEN ({alias}.usage_flags&16)<>0 THEN {alias}.output_tokens END")
             }
-            FactRankMetricV24::TotalTokens => {
+            FactRankMetric::TotalTokens => {
                 format!("CASE WHEN ({alias}.usage_flags&4)<>0 THEN {alias}.token_lower_bound END")
             }
-            FactRankMetricV24::Money(money_metric) => match money_metric {
+            FactRankMetric::Money(money_metric) => match money_metric {
                 OperationsMoneyMetric::Valuation => format!(
                     "CASE WHEN {alias}.pricing_currency_code IS NOT NULL THEN {alias}.usd_amount_picos END"
                 ),
@@ -228,7 +228,7 @@ pub(in crate::statistics) fn query_native(
             format!("raw AS ({raw})"),
         ],
         source.scope,
-        metric == FactRankMetricV24::Requests,
+        metric == FactRankMetric::Requests,
         query.page.limit,
         query.page.offset,
         query.descending,
@@ -315,12 +315,12 @@ fn exact_page_ordered(
 
 #[cfg(any(test, feature = "test-support"))]
 impl crate::statistics::StatisticsRepository {
-    pub async fn operations_v24_fact_rank_probe(
+    pub async fn operations_fact_rank_probe_with_metric(
         database: &crate::runtime::DatabaseRuntime,
         query: StatisticsOperationsQuery,
-        grouping: StatisticsGroupingV24,
-        metric: FactRankMetricV24,
-    ) -> Result<(i64, Vec<StatisticsGroupV24>), PersistenceError> {
+        grouping: StatisticsGrouping,
+        metric: FactRankMetric,
+    ) -> Result<(i64, Vec<StatisticsGroup>), PersistenceError> {
         use crate::runtime::{DatabaseWorkload, db_execute as async_db_execute};
         query.validate()?;
         let page = query_grouped(&query, grouping, metric)?;
@@ -337,12 +337,12 @@ impl crate::statistics::StatisticsRepository {
                         let mut groups = Vec::new();
                         for row in rows {
                             if row.exceeded != 0 {
-                                return Err(integrity("V24 exact rank overflow"));
+                                return Err(integrity("native exact rank overflow"));
                             }
                             match (row.kind, row.id) {
-                                (Some(kind), Some(id)) => groups.push(group_v24(&kind, id)?),
+                                (Some(kind), Some(id)) => groups.push(group_for_admin(&kind, id)?),
                                 (None, None) => (),
-                                _ => return Err(integrity("V24 partial rank identity")),
+                                _ => return Err(integrity("native partial rank identity")),
                             }
                         }
                         Ok((total, groups))

@@ -111,12 +111,14 @@ impl ProxyQuery {
         Ok(found)
     }
 
+    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.pairs
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
+    #[cfg(test)]
     pub(crate) fn byte_offset(&self, index: usize) -> Option<usize> {
         self.byte_offsets.get(index).copied()
     }

@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) struct WriterRuntimeState {
+    pub(super) reservations_open: bool,
+    pub(super) reservations_active: usize,
     pub(super) lifecycle: EvidenceWriterLifecycle,
     pub(super) drain_started: bool,
     pub(super) last_assigned_sequence: u64,
@@ -26,10 +28,6 @@ pub(super) struct WriterRuntimeState {
     pub(super) gaps_by_reason: BTreeMap<EvidenceGapReason, u64>,
     pub(super) recent_gaps: VecDeque<EvidenceGapSample>,
     pub(super) worker_panics: u64,
-    pub(super) notification_pending: usize,
-    pub(super) notification_completed: u64,
-    pub(super) notification_deferred: u64,
-    pub(super) notification_failed: u64,
     pub(super) finalizations_active: usize,
     pub(super) finalizations_high_water: usize,
     pub(super) last_success_at: Option<i64>,
@@ -127,6 +125,8 @@ impl EvidenceLogThrottle {
 impl Default for WriterRuntimeState {
     fn default() -> Self {
         Self {
+            reservations_open: true,
+            reservations_active: 0,
             lifecycle: EvidenceWriterLifecycle::Open,
             drain_started: false,
             last_assigned_sequence: 0,
@@ -152,10 +152,6 @@ impl Default for WriterRuntimeState {
             gaps_by_reason: BTreeMap::new(),
             recent_gaps: VecDeque::with_capacity(RECENT_EVIDENCE_GAP_LIMIT),
             worker_panics: 0,
-            notification_pending: 0,
-            notification_completed: 0,
-            notification_deferred: 0,
-            notification_failed: 0,
             finalizations_active: 0,
             finalizations_high_water: 0,
             last_success_at: None,
@@ -168,15 +164,41 @@ impl Default for WriterRuntimeState {
 }
 
 pub(super) struct WriterShared {
+    #[cfg(test)]
+    pub(super) persistence_gate: Mutex<Option<Arc<Semaphore>>>,
+    pub(super) performance: Option<Arc<crate::service::performance_log::PerformanceLog>>,
     pub(super) config: EvidenceWriterConfig,
     pub(super) state: Mutex<WriterRuntimeState>,
     pub(super) log_throttle: Mutex<EvidenceLogThrottle>,
     pub(super) changed: tokio::sync::Notify,
     pub(super) persistence_task_reporter: Option<TaskReporter>,
-    pub(super) post_commit_task_reporter: Option<TaskReporter>,
 }
 
 impl WriterShared {
+    pub(super) fn record_stage(
+        &self,
+        request_id: &str,
+        stage: crate::service::performance_log::Stage,
+        started: Instant,
+        outcome: crate::service::performance_log::Outcome,
+    ) {
+        use crate::service::performance_log::{
+            EventKind, Operation, PerformanceEvent, StageTiming,
+        };
+        if let Some(logger) = &self.performance {
+            let duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            let mut event =
+                PerformanceEvent::summary(Operation::TerminalPersistence, duration_us, outcome);
+            event.kind = EventKind::Background;
+            event.parent_id = uuid::Uuid::parse_str(request_id).ok();
+            event.stages.push(StageTiming {
+                stage,
+                duration_us,
+                count: 1,
+            });
+            logger.record(event);
+        }
+    }
     pub(super) fn next_sequence(&self) -> SubmissionSequence {
         let mut state = self
             .state
@@ -217,10 +239,6 @@ impl WriterShared {
             gap_total: state.gap_total,
             gaps_by_reason: state.gaps_by_reason.clone(),
             recent_gaps: state.recent_gaps.iter().cloned().collect(),
-            notification_pending: state.notification_pending,
-            notification_completed: state.notification_completed,
-            notification_deferred: state.notification_deferred,
-            notification_failed: state.notification_failed,
             finalizations_active: state.finalizations_active,
             finalizations_high_water: state.finalizations_high_water,
             worker_panics: state.worker_panics,
@@ -370,12 +388,10 @@ impl WriterShared {
         outcome: EvidenceSubmissionOutcome,
         attempt_count: u32,
         error_category: Option<EvidenceErrorCategory>,
-        post_commit_notification: bool,
     ) {
         let now = now_ms();
         let mut gap_reason = None;
         let mut task_tick_succeeded = false;
-        let mut completes_sequence = !post_commit_notification;
         let mut state = self
             .state
             .lock()
@@ -395,7 +411,6 @@ impl WriterShared {
                 Self::update_barriers(&mut state, sequence, |totals| {
                     totals.inserted = totals.inserted.saturating_add(1);
                 });
-                completes_sequence = false;
                 task_tick_succeeded = true;
             }
             EvidenceSubmissionOutcome::AlreadyPersisted => {
@@ -452,9 +467,7 @@ impl WriterShared {
         if let Some(reason) = gap_reason {
             self.log_gap(reason, now);
         }
-        if completes_sequence {
-            self.mark_sequence_completed(sequence);
-        }
+        self.mark_sequence_completed(sequence);
         self.changed.notify_waiters();
     }
 
@@ -564,67 +577,6 @@ impl WriterShared {
                 suppressed = suppressed,
             );
         }
-        self.changed.notify_waiters();
-    }
-
-    pub(super) fn mark_notification_pending(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .expect("evidence writer state lock poisoned");
-        state.notification_pending = state.notification_pending.saturating_add(1);
-        drop(state);
-        self.changed.notify_waiters();
-    }
-
-    pub(super) fn complete_notification(
-        &self,
-        sequence: SubmissionSequence,
-        outcome: NotificationOutcome,
-        was_pending: bool,
-    ) {
-        {
-            let mut state = self
-                .state
-                .lock()
-                .expect("evidence writer state lock poisoned");
-            if was_pending {
-                state.notification_pending = state.notification_pending.saturating_sub(1);
-            }
-            match outcome {
-                NotificationOutcome::Completed => {
-                    state.notification_completed = state.notification_completed.saturating_add(1);
-                    Self::update_barriers(&mut state, sequence, |totals| {
-                        totals.notification_completed =
-                            totals.notification_completed.saturating_add(1);
-                    });
-                }
-                NotificationOutcome::Deferred => {
-                    state.notification_deferred = state.notification_deferred.saturating_add(1);
-                    Self::update_barriers(&mut state, sequence, |totals| {
-                        totals.notification_deferred =
-                            totals.notification_deferred.saturating_add(1);
-                    });
-                }
-                NotificationOutcome::Failed => {
-                    state.notification_failed = state.notification_failed.saturating_add(1);
-                    Self::update_barriers(&mut state, sequence, |totals| {
-                        totals.notification_failed = totals.notification_failed.saturating_add(1);
-                    });
-                }
-            }
-        }
-        if let Some(reporter) = self.post_commit_task_reporter.as_ref() {
-            match outcome {
-                NotificationOutcome::Completed => {
-                    reporter.tick_succeeded();
-                }
-                NotificationOutcome::Deferred | NotificationOutcome::Failed => {
-                    reporter.tick_failed();
-                }
-            }
-        }
-        self.mark_sequence_completed(sequence);
         self.changed.notify_waiters();
     }
 

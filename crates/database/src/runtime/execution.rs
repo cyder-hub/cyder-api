@@ -71,6 +71,22 @@ impl DatabaseRuntime {
         self.run_domain(workload, operation).await?
     }
 
+    pub(crate) async fn run_write_db<R, F>(
+        &self,
+        workload: DatabaseWorkload,
+        operation: F,
+    ) -> crate::DbResult<R>
+    where
+        R: Send + 'static,
+        F: for<'connection> FnOnce(
+                &'connection mut RuntimeConnection,
+            ) -> BoxFuture<'connection, crate::DbResult<R>>
+            + Send
+            + 'static,
+    {
+        self.run_write_domain_error(workload, operation).await
+    }
+
     pub(crate) async fn run_domain_error<R, E, F>(
         &self,
         workload: DatabaseWorkload,
@@ -90,10 +106,47 @@ impl DatabaseRuntime {
             .map_err(E::from)?
     }
 
+    pub(crate) async fn run_write_domain_error<R, E, F>(
+        &self,
+        workload: DatabaseWorkload,
+        operation: F,
+    ) -> Result<R, E>
+    where
+        R: Send + 'static,
+        E: From<PersistenceError> + Send + 'static,
+        F: for<'connection> FnOnce(
+                &'connection mut RuntimeConnection,
+            ) -> BoxFuture<'connection, Result<R, E>>
+            + Send
+            + 'static,
+    {
+        self.run_domain_access(workload, operation, true)
+            .await
+            .map_err(E::from)?
+    }
+
     async fn run_domain<R, E, F>(
         &self,
         workload: DatabaseWorkload,
         operation: F,
+    ) -> Result<Result<R, E>, PersistenceError>
+    where
+        R: Send + 'static,
+        E: Send + 'static,
+        F: for<'connection> FnOnce(
+                &'connection mut RuntimeConnection,
+            ) -> BoxFuture<'connection, Result<R, E>>
+            + Send
+            + 'static,
+    {
+        self.run_domain_access(workload, operation, false).await
+    }
+
+    async fn run_domain_access<R, E, F>(
+        &self,
+        workload: DatabaseWorkload,
+        operation: F,
+        write: bool,
     ) -> Result<Result<R, E>, PersistenceError>
     where
         R: Send + 'static,
@@ -110,7 +163,7 @@ impl DatabaseRuntime {
             timing.finish(DatabaseObservationOutcome::Rejected);
             return Err(PersistenceError::NestedOperation);
         }
-        let admission = match self.admit(workload).await {
+        let admission = match self.admit(workload, write).await {
             Ok(admission) => admission,
             Err(error) => {
                 timing.finish(observation_error(&error));

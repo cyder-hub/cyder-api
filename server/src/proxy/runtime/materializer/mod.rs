@@ -33,10 +33,10 @@ use crate::{
 };
 use cyder_domain::{
     channel::ChannelApiId,
-    cost::{preflight::KnownDispatchPriceFactV3, rate_card::v2::PriceSelectorV2},
+    cost::{rate_card::PriceSelector, rating::KnownDispatchPriceFact},
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
     request_patch::{RequestPatchProtectionContext, RuntimeResolvedRequestPatch},
-    usage::v2::{
+    usage::observation::{
         IMAGE_OUTPUT_FINAL, ImageSpec, ImageSpecSource, ImageSpecValue, NamespacedImageSpecValue,
     },
 };
@@ -61,7 +61,7 @@ pub(in crate::proxy) struct MaterializedRequest {
     pub response_mode: ProxyResponseMode,
     pub usage_profile: WireUsageProfile,
     pub input_image_count: i64,
-    pub known_price_facts: Vec<KnownDispatchPriceFactV3>,
+    pub known_price_facts: Vec<KnownDispatchPriceFact>,
     pub channel_target: ChannelRequestTarget,
 }
 
@@ -74,7 +74,7 @@ pub(in crate::proxy) struct PreparedGenerationRequest {
     response_mode: ProxyResponseMode,
     usage_profile: WireUsageProfile,
     input_image_count: i64,
-    known_price_facts: Vec<KnownDispatchPriceFactV3>,
+    known_price_facts: Vec<KnownDispatchPriceFact>,
     channel_target: ChannelRequestTarget,
 }
 impl PreparedGenerationRequest {
@@ -255,6 +255,7 @@ fn build_headers(
     let mut headers = HeaderMap::new();
     for (name, value) in original {
         if name != HOST
+            && name != "content-encoding"
             && name != CONTENT_LENGTH
             && name != ACCEPT_ENCODING
             && name != TRANSFER_ENCODING
@@ -276,6 +277,7 @@ fn build_headers(
         }
     }
     remove_unsupported_observability_headers(&mut headers);
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     headers
 }
 
@@ -326,13 +328,6 @@ pub(in crate::proxy) async fn materialize_generation_request(
     let prepared = prepare_generation_request(target, is_stream, original_headers).await?;
     let bytes = serialize_body(&prepared.body)?;
     Ok(prepared.finish(bytes))
-}
-pub(in crate::proxy) async fn prepare_generation_request(
-    target: &ExecutionTarget,
-    is_stream: bool,
-    original_headers: &HeaderMap,
-) -> Result<PreparedGenerationRequest, ProxyError> {
-    prepare_generation_request_observed(target, is_stream, original_headers, None).await
 }
 
 pub(in crate::proxy) async fn prepare_generation_request_observed(
@@ -385,7 +380,6 @@ pub(in crate::proxy) async fn prepare_generation_request_observed(
         &patches,
         RequestPatchProtectionContext {
             request_contract,
-            operation: RequestOperation::Conversation,
             multipart: false,
         },
         observer,
@@ -499,9 +493,9 @@ pub(in crate::proxy) async fn prepare_generation_request_observed(
             tool_body.get("quality").and_then(Value::as_str),
             "responses.image_generation",
         )?;
-        known_price_facts.push(KnownDispatchPriceFactV3 {
+        known_price_facts.push(KnownDispatchPriceFact {
             component_id: 2,
-            selector: PriceSelectorV2::Usage {
+            selector: PriceSelector::Usage {
                 key: IMAGE_OUTPUT_FINAL,
             },
             tier_basis_quantity: None,
@@ -614,6 +608,7 @@ pub(in crate::proxy) async fn materialize_utility_request(
     })
 }
 
+#[cfg(test)]
 pub(in crate::proxy) async fn materialize_images_request(
     target: &ExecutionTarget,
     request: &ImagesRequest,
@@ -664,8 +659,8 @@ pub(in crate::proxy) async fn materialize_images_request_observed(
     let newapi = target.provider.channel_type == cyder_domain::channel::ChannelType::NewApi;
     if let Some(observer) = observer {
         observer.record_transform_run_fact(
-            cyder_transform::TransformSideV23::Request,
-            cyder_transform::TransformRunFactV23::Entered,
+            cyder_transform::TransformSide::Request,
+            cyder_transform::TransformRunFact::Entered,
         );
     }
     let materialized_result = (|| {
@@ -726,8 +721,8 @@ pub(in crate::proxy) async fn materialize_images_request_observed(
         Ok(materialized) => {
             if let Some(observer) = observer {
                 observer.record_transform_run_fact(
-                    cyder_transform::TransformSideV23::Request,
-                    cyder_transform::TransformRunFactV23::ConversionCompleted,
+                    cyder_transform::TransformSide::Request,
+                    cyder_transform::TransformRunFact::ConversionCompleted,
                 );
             }
             materialized
@@ -742,8 +737,7 @@ pub(in crate::proxy) async fn materialize_images_request_observed(
                     None,
                 );
                 let _ = observer.record_transform_diagnostics(
-                    cyder_domain::request_evidence::TransformSegmentV3::Request,
-                    false,
+                    cyder_domain::request_evidence::TransformSegment::Request,
                     &failure.summary,
                     Some(&failure),
                 );
@@ -790,12 +784,6 @@ pub(in crate::proxy) async fn materialize_images_request_observed(
         &patches,
         RequestPatchProtectionContext {
             request_contract: target.channel_api.request_contract(),
-            operation: match request.operation {
-                cyder_transform::images::ImagesOperation::Generation => {
-                    RequestOperation::ImageGeneration
-                }
-                cyder_transform::images::ImagesOperation::Edit => RequestOperation::ImageEdit,
-            },
             multipart,
         },
         observer,
@@ -905,9 +893,9 @@ pub(in crate::proxy) async fn materialize_images_request_observed(
         },
         usage_profile,
         input_image_count: i64::try_from(request.images.len()).unwrap_or(i64::MAX),
-        known_price_facts: vec![KnownDispatchPriceFactV3 {
+        known_price_facts: vec![KnownDispatchPriceFact {
             component_id: 1,
-            selector: PriceSelectorV2::Usage {
+            selector: PriceSelector::Usage {
                 key: IMAGE_OUTPUT_FINAL,
             },
             // The image count does not establish the V4 input-token total.
@@ -1000,3 +988,12 @@ fn is_gemini_image_part(part: &Value) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(in crate::proxy) async fn prepare_generation_request(
+    target: &ExecutionTarget,
+    is_stream: bool,
+    original_headers: &HeaderMap,
+) -> Result<PreparedGenerationRequest, ProxyError> {
+    prepare_generation_request_observed(target, is_stream, original_headers, None).await
+}

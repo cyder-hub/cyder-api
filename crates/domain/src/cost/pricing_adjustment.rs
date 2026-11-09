@@ -1,17 +1,107 @@
-//! Current lifecycle rules. Historical V2 wire/canonical remain unchanged.
-use super::rate_card::v2::{PricingAdjustmentV2, RateCardV2Error};
-impl PricingAdjustmentV2 {
-    pub fn validate_current_create(&self) -> Result<(), RateCardV2Error> {
+//! Model-owned adjustment lifecycle.
+use crate::cost::rate_card::PriceDefinitionError;
+use serde::{Deserialize, Serialize};
+pub const MAX_ADJUSTMENT_FACTOR_PERMILLE: i64 = 1_000_000;
+pub const ADJUSTMENT_FACTOR_ONE: i64 = 1_000;
+
+/// Parse a multiplier without floating point or rounding excess precision.
+pub fn parse_multiplier_to_permille(value: &str) -> Result<i64, PriceDefinitionError> {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+        Some(_) => return Err(PriceDefinitionError::InvalidAdjustment),
+        None => (value, ""),
+    };
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || fraction.len() > 3
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(PriceDefinitionError::InvalidAdjustment);
+    }
+    let factor = whole
+        .parse::<i64>()
+        .ok()
+        .and_then(|n| n.checked_mul(ADJUSTMENT_FACTOR_ONE))
+        .and_then(|n| {
+            let part = if fraction.is_empty() {
+                0
+            } else {
+                fraction.parse::<i64>().ok()?
+            };
+            n.checked_add(part * 10_i64.pow(3 - fraction.len() as u32))
+        })
+        .filter(|n| (0..=MAX_ADJUSTMENT_FACTOR_PERMILLE).contains(n));
+    factor.ok_or(PriceDefinitionError::InvalidAdjustment)
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PricingAdjustment {
+    pub id: i64,
+    pub model_id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    pub factor_permille: i64,
+    pub starts_at: i64,
+    pub ends_at: i64,
+    pub stopped_at: Option<i64>,
+    pub created_at: i64,
+}
+
+impl PricingAdjustment {
+    pub fn validate(&self) -> Result<(), PriceDefinitionError> {
+        if self.id <= 0
+            || self.model_id <= 0
+            || self.name.trim().is_empty()
+            || self.name.trim() != self.name
+            || self.name.len() > 120
+            || self.name.chars().any(char::is_control)
+            || self.description.as_ref().is_some_and(|description| {
+                description.len() > 1_000 || description.chars().any(char::is_control)
+            })
+            || !(0..=MAX_ADJUSTMENT_FACTOR_PERMILLE).contains(&self.factor_permille)
+            || self.created_at < 0
+            || self.starts_at < self.created_at
+            || self.ends_at <= self.starts_at
+            || self
+                .stopped_at
+                .is_some_and(|stopped| stopped < self.starts_at || stopped >= self.ends_at)
+        {
+            Err(PriceDefinitionError::InvalidAdjustment)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub fn validate_pricing_adjustments(
+    adjustments: &[PricingAdjustment],
+) -> Result<(), PriceDefinitionError> {
+    for adjustment in adjustments {
+        adjustment.validate()?;
+    }
+    for (index, current) in adjustments.iter().enumerate() {
+        if adjustments[..index].iter().any(|previous| {
+            previous.model_id == current.model_id
+                && current.starts_at < previous.stopped_at.unwrap_or(previous.ends_at)
+                && previous.starts_at < current.stopped_at.unwrap_or(current.ends_at)
+        }) {
+            return Err(PriceDefinitionError::InvalidAdjustment);
+        }
+    }
+    Ok(())
+}
+
+impl PricingAdjustment {
+    pub fn validate_current_create(&self) -> Result<(), PriceDefinitionError> {
         self.validate()?;
         if self.stopped_at.is_some() {
-            return Err(RateCardV2Error::InvalidAdjustment);
+            return Err(PriceDefinitionError::InvalidAdjustment);
         }
         Ok(())
     }
-    pub fn plan_stop_at(&self, now: i64) -> Result<Self, RateCardV2Error> {
+    pub fn plan_stop_at(&self, now: i64) -> Result<Self, PriceDefinitionError> {
         self.validate()?;
         if now < 0 || self.stopped_at.is_some() || now < self.starts_at || now >= self.ends_at {
-            return Err(RateCardV2Error::InvalidAdjustment);
+            return Err(PriceDefinitionError::InvalidAdjustment);
         }
         let mut stopped = self.clone();
         stopped.stopped_at = Some(now);
@@ -21,10 +111,10 @@ impl PricingAdjustmentV2 {
         &self,
         now: i64,
         has_cost_references: bool,
-    ) -> Result<(), RateCardV2Error> {
+    ) -> Result<(), PriceDefinitionError> {
         self.validate()?;
         if now < 0 || now >= self.starts_at || self.stopped_at.is_some() || has_cost_references {
-            return Err(RateCardV2Error::InvalidAdjustment);
+            return Err(PriceDefinitionError::InvalidAdjustment);
         }
         Ok(())
     }
@@ -32,13 +122,13 @@ impl PricingAdjustmentV2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn adjustment() -> PricingAdjustmentV2 {
-        PricingAdjustmentV2 {
+    fn adjustment() -> PricingAdjustment {
+        PricingAdjustment {
             id: 1,
             model_id: 2,
             name: "Adjustment".into(),
             description: None,
-            factor_ppm: 500_000,
+            factor_permille: 500,
             starts_at: 100,
             ends_at: 200,
             stopped_at: None,
@@ -67,108 +157,75 @@ mod tests {
         for (at, refs) in [(-1, false), (99, true), (100, false), (200, false)] {
             assert!(a.validate_future_delete(at, refs).is_err());
         }
-        for factor in [0, 10_000_000] {
+        for factor in [0, 1_000_000] {
             let mut x = a.clone();
-            x.factor_ppm = factor;
+            x.factor_permille = factor;
             x.validate_current_create().unwrap();
         }
-        for factor in [-1, 10_000_001] {
+        for factor in [-1, 1_000_001] {
             let mut x = a.clone();
-            x.factor_ppm = factor;
+            x.factor_permille = factor;
             assert!(x.validate_current_create().is_err());
         }
     }
+
     #[test]
-    fn same_millisecond_stop_preserves_frozen_request_pricing() {
-        use crate::cost::{
-            accounting::AccountingMode,
-            rating::{
-                v4::FrozenPricingAdjustmentV2,
-                v6::tests::usage,
-                v7::{
-                    FrozenComponentPricingV2, RatingContextV6, rate_cost_fact_v7, tests::context,
-                },
-            },
-        };
-        let original = context(AccountingMode::WalletAndCost, 101);
-        let at = original.pricing_at();
-        let mut component = original.components()[0].clone();
-        let adjustment = PricingAdjustmentV2 {
-            model_id: component.identity.model_id,
-            starts_at: at,
-            ends_at: at + 100,
-            created_at: at - 1,
-            ..adjustment()
-        };
-        let FrozenComponentPricingV2::Ready(price) = &mut component.pricing else {
-            panic!("ready price fixture")
-        };
-        price.adjustment = Some(
-            FrozenPricingAdjustmentV2::try_new(
-                adjustment.id,
-                adjustment.model_id,
-                adjustment.factor_ppm,
-            )
-            .unwrap(),
-        );
-        let frozen = RatingContextV6::try_new(
-            original.request_id(),
-            at,
-            original.account_currency().cloned(),
-            vec![component],
-        )
-        .unwrap();
-        let observed = usage(Some(7), Some(3));
-        let cost = rate_cost_fact_v7(&observed, &frozen).unwrap();
-        let stopped = adjustment.plan_stop_at(at).unwrap();
-        assert_eq!(stopped.stopped_at, Some(at));
-        assert_eq!(
-            (stopped.starts_at, stopped.ends_at, stopped.factor_ppm),
-            (
-                adjustment.starts_at,
-                adjustment.ends_at,
-                adjustment.factor_ppm
-            )
-        );
-        assert_eq!(rate_cost_fact_v7(&observed, &frozen).unwrap(), cost);
-        assert_eq!(cost.components()[0].adjusted_amount_picos, Some(4));
+    fn multipliers_use_exact_thousandths_and_reject_excess_precision() {
+        for (input, factor) in [
+            ("0", 0),
+            ("0.001", 1),
+            ("0.5", 500),
+            ("1", 1000),
+            ("1.001", 1001),
+            ("10", 10000),
+            ("1000", 1000000),
+            ("1000.000", 1000000),
+        ] {
+            assert_eq!(parse_multiplier_to_permille(input), Ok(factor), "{input}");
+        }
+        for input in [
+            "",
+            "-1",
+            "+1",
+            "1e0",
+            "1.0001",
+            "0.0000",
+            "1000.001",
+            "1.",
+            ".5",
+            " 1",
+            "1 ",
+            "1..0",
+            "NaN",
+            "9223372036854775807",
+        ] {
+            assert!(parse_multiplier_to_permille(input).is_err(), "{input}");
+        }
     }
+
     #[test]
-    fn zero_adjustment_does_not_make_unknown_usage_known_or_free() {
-        use crate::cost::{
-            accounting::AccountingMode,
-            rating::{
-                v4::FrozenPricingAdjustmentV2,
-                v6::tests::usage,
-                v7::{
-                    FrozenComponentPricingV2, RatingContextV6, rate_cost_fact_v7, tests::context,
-                },
-            },
-        };
-        for factor in [0, 10_000_000] {
-            let existing = context(AccountingMode::CostOnly, 101);
-            let mut component = existing.components()[0].clone();
-            let FrozenComponentPricingV2::Ready(price) = &mut component.pricing else {
-                panic!()
-            };
-            price.adjustment = Some(
-                FrozenPricingAdjustmentV2::try_new(90, component.identity.model_id, factor)
-                    .unwrap(),
-            );
-            let ctx = RatingContextV6::try_new(
-                existing.request_id(),
-                existing.pricing_at(),
-                None,
-                vec![component],
-            )
-            .unwrap();
-            let unknown = rate_cost_fact_v7(&usage(None, Some(0)), &ctx).unwrap();
-            assert!(unknown.components()[0].adjusted_amount_picos.is_none());
-            let known = rate_cost_fact_v7(&usage(Some(7), Some(3)), &ctx).unwrap();
-            assert_eq!(
-                known.components()[0].adjusted_amount_picos,
-                Some(if factor == 0 { 0 } else { 70 })
-            );
+    fn coefficient_boundaries_and_owner_sum_round_once_without_narrowing_first() {
+        use crate::cost::price_calculation::apply_pricing_adjustment;
+        for (amount, factor, expected) in [
+            (1_i128, 500, 1),
+            (100, 900, 90),
+            (1, 1, 0),
+            (500, 1, 1),
+            (1, 1000, 1),
+            (1, 1000000, 1000),
+            (i64::MAX as i128, 0, 0),
+            (i64::MAX as i128, 1000, i64::MAX),
+            (i64::MAX as i128 + 1, 500, 4_611_686_018_427_387_904),
+        ] {
+            assert_eq!(apply_pricing_adjustment(amount, factor), Ok(expected));
+        }
+        for (amount, factor) in [
+            (-1_i128, 1000),
+            (1, -1),
+            (1, 1000001),
+            (i64::MAX as i128, 1001),
+        ] {
+            assert!(apply_pricing_adjustment(amount, factor).is_err());
         }
     }
 }

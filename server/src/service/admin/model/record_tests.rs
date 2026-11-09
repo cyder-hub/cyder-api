@@ -167,7 +167,7 @@ async fn selected_models_keep_exact_physical_and_scene_versions_noop_conflict_an
         serde_json::json!(["DELETED"])
     );
     // References still resolve to immutable history after the current root is deleted.
-    let saved = CatalogV2Repository::get_model(state.database(), created.id)
+    let saved = CatalogRepository::get_model(state.database(), created.id)
         .await
         .unwrap();
     assert_eq!(saved.current.id, renamed.version_id);

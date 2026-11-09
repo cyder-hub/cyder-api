@@ -225,8 +225,6 @@ pub(crate) async fn build_plan(
                     .model_diagnostics()
                     .authority()
                     .issue(DiagnosticExecutionCredential {
-                        schema_version: 0,
-                        template_version: 0,
                         manager_id: input.manager_id,
                         issued_at,
                         expires_at: 0,

@@ -1,34 +1,31 @@
 use super::*;
 use crate::proxy::cancellation::{DispatchPermissionTestHook, ProxyCancellationContext};
 use cyder_database::{
-    catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as RateCardJsonRepository,
-    credit_account::CreditAccountRepository, pricing_schedule::PricingScheduleRepository,
+    catalog::rate_card::RateCardPricingRepository as RateCardJsonRepository,
+    pricing_schedule::PricingScheduleRepository,
 };
 use cyder_domain::cost::{
-    pricing_schedule::v2::{
-        PricingScheduleAggregateV2, PricingScheduleRootV2, PricingScheduleVersionV2,
-    },
     pricing_schedule::{
-        BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1,
-        ValidatedPricingScheduleV1,
+        BaseDayKind, BaseRule, MinuteInterval, PricingSchedulePayload, ValidatedPricingSchedule,
     },
+    pricing_schedule::{PricingScheduleAggregate, PricingScheduleRoot, PricingScheduleVersion},
     rate_card::{
         ChargeTrigger, CurrencyCode,
-        v5::{
-            RateCardAggregateV5, RateCardRootV5, RateCardVersionV5, ScheduledPricingV5,
-            ValidatedPricingPayloadV5,
+        {
+            RateCardAggregate, RateCardRoot, RateCardVersion, ScheduledPricing,
+            ValidatedPricingPayload,
         },
     },
 };
 
-pub(super) fn profile(amount_picos: i64) -> PriceProfileV5 {
-    PriceProfileV5 {
-        tier_mode: TierModeV5::None,
-        base: PriceBandV5 {
+pub(super) fn profile(amount_picos: i64) -> PriceProfile {
+    PriceProfile {
+        tier_mode: TierMode::None,
+        base: PriceBand {
             min_basis_quantity: 0,
-            items: vec![PriceItemV5 {
-                selector: PriceSelectorV2::RequestCount,
-                unit_price: UnitPriceV5::Flat { amount_picos },
+            items: vec![PriceItem {
+                selector: PriceSelector::RequestCount,
+                unit_price: UnitPrice::Flat { amount_picos },
                 charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
             }],
         },
@@ -36,18 +33,18 @@ pub(super) fn profile(amount_picos: i64) -> PriceProfileV5 {
     }
 }
 
-pub(super) fn schedule_payload(exclude_today: bool) -> ValidatedPricingScheduleV1 {
+pub(super) fn schedule_payload(exclude_today: bool) -> ValidatedPricingSchedule {
     let today = chrono::Utc::now()
         .date_naive()
         .format("%Y-%m-%d")
         .to_string();
-    ValidatedPricingScheduleV1::try_new(PricingSchedulePayloadV1 {
+    ValidatedPricingSchedule::try_new(PricingSchedulePayload {
         timezone: "UTC".into(),
-        rules: vec![BaseRuleV1 {
+        rules: vec![BaseRule {
             rule_key: "all".into(),
             name: "All".into(),
-            day_kind: BaseDayKindV1::EveryDay,
-            intervals: vec![MinuteIntervalV1 {
+            day_kind: BaseDayKind::EveryDay,
+            intervals: vec![MinuteInterval {
                 start_minute: 0,
                 end_minute: 1440,
             }],
@@ -71,8 +68,8 @@ pub(super) async fn install_periodic_card(fixture: &ImageRouterFixture) -> (i64,
     let first = schedule_payload(false);
     PricingScheduleRepository::insert_with_initial_version(
         runtime,
-        PricingScheduleAggregateV2 {
-            root: PricingScheduleRootV2 {
+        PricingScheduleAggregate {
+            root: PricingScheduleRoot {
                 id: schedule_id,
                 name: "Route periodic".into(),
                 description: None,
@@ -81,28 +78,27 @@ pub(super) async fn install_periodic_card(fixture: &ImageRouterFixture) -> (i64,
                 updated_at: 1,
                 archived_at: None,
             },
-            versions: vec![PricingScheduleVersionV2 {
+            versions: vec![PricingScheduleVersion {
                 id: schedule_version_id,
                 schedule_id,
                 effective_from: 20,
                 created_at: 1,
                 cancelled_at: None,
                 cancellation_reason: None,
-                schema_version: 1,
+
                 canonical_payload: first.canonical().into(),
-                payload_digest: first.digest(),
             }],
         },
         10,
     )
     .await
     .unwrap();
-    let pricing = ValidatedPricingPayloadV5::try_new(
+    let pricing = ValidatedPricingPayload::try_new(
         BillingScene::Conversation,
         Some(schedule_id),
-        PricingPayloadV5 {
+        PricingPayload {
             standard: None,
-            scheduled: Some(ScheduledPricingV5 {
+            scheduled: Some(ScheduledPricing {
                 default_profile: profile(20),
                 alternate_profile: profile(30),
             }),
@@ -111,27 +107,26 @@ pub(super) async fn install_periodic_card(fixture: &ImageRouterFixture) -> (i64,
     .unwrap();
     RateCardJsonRepository::insert_with_initial_version(
         runtime,
-        RateCardAggregateV5 {
-            root: RateCardRootV5 {
+        RateCardAggregate {
+            root: RateCardRoot {
                 id: card_id,
                 name_key: "route periodic card".into(),
                 name: "Route periodic card".into(),
                 description: None,
                 scene: BillingScene::Conversation,
                 currency_code: CurrencyCode::parse("USD").unwrap(),
-                archived_at: None,
                 revision: 0,
                 created_at: 1,
                 updated_at: 1,
             },
-            versions: vec![RateCardVersionV5 {
+            versions: vec![RateCardVersion {
                 id: card_version_id,
                 rate_card_id: card_id,
                 effective_from: 20,
-                pricing_schema_version: 5,
+
                 schedule_id: Some(schedule_id),
                 pricing_payload: pricing.canonical().into(),
-                payload_hash: pricing.digest(),
+
                 cancelled_at: None,
                 cancellation_reason: None,
                 created_at: 1,
@@ -288,9 +283,9 @@ async fn periodic_publication_reprices_waiting_send_but_not_inflight_stream() {
         (&inflight_id, old_version_id, 30, true, true),
     ] {
         fixture
-            .assert_v24(request_id, "CONVERSATION", "SUCCESS", true)
+            .assert_native_terminal(request_id, "CONVERSATION", "SUCCESS", true)
             .await;
-        let saved = cyder_database::query_v2::v24::RequestQueryRepositoryV24::get_detail(
+        let saved = cyder_database::query::RequestQueryRepository::get_detail(
             fixture.database(),
             request_id.to_string(),
         )

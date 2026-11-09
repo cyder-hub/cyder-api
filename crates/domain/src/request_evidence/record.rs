@@ -442,12 +442,14 @@ fn validate_target(input: &RequestRecordInput) -> Result<(), RequestRecordValida
                 .implemented_operations()
                 .contains(&input.operation)
             || !identity
-                .rules_definition()
-                .is_ok_and(|rules| rules.supports_operation(input.operation))
+                .api()
+                .channel_type
+                .definition()
+                .supports_operation(input.operation)
             || (input.stream_mode == RequestStreamMode::Streaming
                 && !identity
-                    .rules_definition()
-                    .and_then(|rules| rules.api(identity.api().api_id))
+                    .api()
+                    .definition()
                     .map(|api| api.supports_streaming)
                     .unwrap_or(false))
         {

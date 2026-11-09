@@ -7,9 +7,6 @@ pub(super) struct BarrierTotals {
     pub(super) conflicts: u64,
     pub(super) gaps: u64,
     pub(super) retry_attempts: u64,
-    pub(super) notification_completed: u64,
-    pub(super) notification_deferred: u64,
-    pub(super) notification_failed: u64,
 }
 
 pub(super) struct FlushBarrierState {
@@ -105,9 +102,6 @@ impl WriterShared {
             conflicts: state.conflicts,
             gaps: state.gap_total,
             retry_attempts: state.retry_attempts,
-            notification_completed: state.notification_completed,
-            notification_deferred: state.notification_deferred,
-            notification_failed: state.notification_failed,
         }
     }
 

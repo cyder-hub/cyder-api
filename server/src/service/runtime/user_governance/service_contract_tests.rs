@@ -9,7 +9,8 @@ use std::{
 use async_trait::async_trait;
 use cyder_database::{
     TestDatabase,
-    user::{CreateUserInput, UserRepository},
+    user::UserRepository,
+    user_auth::{CreateAuthenticatedUserInput, UserAuthRepository},
 };
 use cyder_domain::{
     credit::{AccountCurrency, ManagerAmountMicros},
@@ -80,14 +81,16 @@ impl UserRuntimeStore for FailOnceStore {
 pub(super) async fn publication_and_load_failures_preserve_state(inner: Arc<dyn UserRuntimeStore>) {
     let database = TestDatabase::new_sqlite_default("user_governance_service.sqlite").await;
     let now = 1_744_000_000_000;
-    let created = UserRepository::create_with_account(
+    let created = UserAuthRepository::create_user(
         database.runtime().as_ref(),
-        CreateUserInput {
+        CreateAuthenticatedUserInput {
             username: "policy_user".into(),
             nickname: "Policy User".into(),
             currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
+            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: now,
         },
     )
     .await
@@ -209,14 +212,16 @@ async fn committed_user_policy_publish_failure_fences_admission_until_reconciled
 async fn policy_update_fence_orders_existing_lease_and_new_limit() {
     let database = TestDatabase::new_sqlite_default("user_governance_order.sqlite").await;
     let now = 1_744_000_000_000;
-    let created = UserRepository::create_with_account(
+    let created = UserAuthRepository::create_user(
         database.runtime().as_ref(),
-        CreateUserInput {
+        CreateAuthenticatedUserInput {
             username: "ordered_user".into(),
             nickname: "Ordered User".into(),
             currency: AccountCurrency::Cny,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
+            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: now,
         },
     )
     .await
@@ -273,14 +278,16 @@ async fn policy_update_fence_orders_existing_lease_and_new_limit() {
 async fn lease_guard_covers_long_stream_and_releases_on_finish_or_cancellation() {
     let database = TestDatabase::new_sqlite_default("user_governance_stream_guard.sqlite").await;
     let now = 1_744_000_000_000;
-    let created = UserRepository::create_with_account(
+    let created = UserAuthRepository::create_user(
         database.runtime().as_ref(),
-        CreateUserInput {
+        CreateAuthenticatedUserInput {
             username: "stream_user".into(),
             nickname: "Stream User".into(),
             currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            created_at: now,
+            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: now,
         },
     )
     .await
@@ -337,21 +344,14 @@ async fn lease_guard_covers_long_stream_and_releases_on_finish_or_cancellation()
 #[tokio::test]
 async fn selected_user_update_keeps_committed_fields_when_policy_publication_fails() {
     use crate::service::{
-        admin::user::{
-            CreateUserRequest, UpdateUserRequest, UserAdminError, UserAdminService,
-            UserSavedFailure,
-        },
+        admin::user::{UpdateUserRequest, UserAdminError, UserAdminService, UserSavedFailure},
         catalog::CatalogService,
         operation_audit::VerifiedOperationActor,
-        runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore},
         secret_encryption::SecretEncryptionService,
     };
     use cyder_database::user_auth::AuthRequestContext;
     use cyder_domain::user::{UserOperation, UserRole, Username};
-    let db = crate::service::admin::model::audit_tests::current_database(
-        "selected-user-policy-publish.sqlite",
-    )
-    .await;
+    let db = TestDatabase::new_sqlite_default("selected-user-policy-publish.sqlite").await;
     let runtime = db.runtime();
     let store = Arc::new(FailOnceStore {
         inner: Arc::new(MemoryUserRuntimeStore::default()),
@@ -361,28 +361,30 @@ async fn selected_user_update_keeps_committed_fields_when_policy_publication_fai
         runtime.clone(),
         store.clone(),
     ));
-    let service = UserAdminService::new(
+    let service = UserAdminService::new_for_test(
         runtime.clone(),
         Arc::new(CatalogService::new(runtime.clone(), true).await),
         governance,
-        Arc::new(CreditRuntimeService::new(
-            runtime.clone(),
-            Arc::new(MemoryCreditRuntimeStore::default()),
-        )),
         Arc::new(SecretEncryptionService::from_config(
             &crate::config::SecretEncryptionConfig::default(),
         )),
         chrono_tz::UTC,
     );
-    let user = service
-        .create_user(CreateUserRequest {
+    let created = UserAuthRepository::create_user(
+        &runtime,
+        CreateAuthenticatedUserInput {
             username: "selected_policy_commit".into(),
             nickname: "Before".into(),
-            currency_code: AccountCurrency::Usd,
-            opening_balance_micros: 0,
-        })
-        .await
-        .unwrap();
+            currency: AccountCurrency::Usd,
+            opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
+            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: chrono::Utc::now().timestamp_millis(),
+        },
+    )
+    .await
+    .unwrap();
+    let user = service.get_user(created.user_id).await.unwrap();
     store.fail_next_publish.store(true, Ordering::SeqCst);
     let actor = VerifiedOperationActor::from_test_context(
         &AuthRequestContext {

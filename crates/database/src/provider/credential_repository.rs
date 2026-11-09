@@ -2,7 +2,7 @@ use super::*;
 use cyder_domain::provider::{
     ProviderContractError, ProviderCredentialIdentity, ProviderCredentialMetadata,
 };
-use diesel::sql_types::{BigInt, Binary, Bool, Integer, Nullable, Text};
+use diesel::sql_types::{BigInt, Binary, Bool, Nullable, Text};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -156,7 +156,7 @@ impl ProviderCredentialRepository {
         ProviderCredentialIdentity::validate_description(input.description.as_deref())?;
 
         let input = input.clone();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             provider_async_transaction!(connection as conn, no_models, {
                 let owner = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE provider SET revision=revision WHERE id=$1 AND deleted_at IS NULL").bind::<BigInt,_>(input.provider_id), &mut *conn).await?;
                 if owner != 1 { return Err(PersistenceError::NotFound(Some("live Provider credential owner not found".into())).into()); }
@@ -164,13 +164,13 @@ impl ProviderCredentialRepository {
                 struct ChannelRow { #[diesel(sql_type = Text)] channel_type: DbChannelType }
                 let channel = diesel_async::RunQueryDsl::get_result::<ChannelRow>(diesel::sql_query("SELECT v.channel_type FROM provider p JOIN provider_version v ON v.id=p.current_version_id AND v.provider_id=p.id WHERE p.id=$1 AND p.deleted_at IS NULL").bind::<BigInt,_>(input.provider_id), &mut *conn).await?;
                 state.validate_channel_applicability(channel.channel_type.into()).map_err(|_| ProviderContractError::InvalidValue)?;
-                let row = diesel_async::RunQueryDsl::get_result::<CredentialRow>(diesel::sql_query(format!("INSERT INTO provider_credential(id,provider_id,credential_form,description,key_mask,revision,is_enabled,created_at,updated_at,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,secret_hmac) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING {COLUMNS}"))
+                let row = diesel_async::RunQueryDsl::get_result::<CredentialRow>(diesel::sql_query(format!("INSERT INTO provider_credential(id,provider_id,credential_form,description,key_mask,revision,is_enabled,created_at,updated_at,secret_ciphertext,secret_nonce,secret_key_fingerprint,secret_hmac) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8,$9,$10,$11,$12) RETURNING {COLUMNS}"))
                     .bind::<BigInt,_>(input.id).bind::<BigInt,_>(input.provider_id)
                     .bind::<Text,_>(DbChannelCredentialForm::from(input.credential_form))
                     .bind::<Nullable<Text>,_>(input.description).bind::<Text,_>(input.key_mask)
                     .bind::<Bool,_>(input.is_enabled).bind::<BigInt,_>(input.created_at).bind::<BigInt,_>(input.updated_at)
                     .bind::<Binary,_>(input.encrypted_secret.ciphertext().to_vec()).bind::<Binary,_>(input.encrypted_secret.nonce().to_vec())
-                    .bind::<Integer,_>(input.encrypted_secret.format_version()).bind::<Text,_>(input.encrypted_secret.key_fingerprint())
+                    .bind::<Text,_>(input.encrypted_secret.key_fingerprint())
                     .bind::<Text,_>(input.secret_hmac), &mut *conn).await.map_err(|error| map_provider_api_key_write_error("insert", error))?;
 
                 Ok(row.metadata())
@@ -265,7 +265,7 @@ impl ProviderCredentialRepository {
         expected_revision: i64,
         update: Option<UpdateProviderCredentialMetadata>,
     ) -> Result<ProviderCredentialMetadata, ProviderCredentialRepositoryError> {
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             provider_async_transaction!(connection as conn, no_models, {
                 // A write lock also linearizes no-op reads against concurrent writers.
                 let locked = diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE provider_credential SET revision=revision WHERE id=$1 AND provider_id=$2 AND deleted_at IS NULL AND revision=$3")
@@ -295,7 +295,7 @@ impl ProviderCredentialRepository {
 
 
                 let sql = if next.deleted_at.is_some() {
-                    format!("UPDATE provider_credential SET description=$1,is_enabled=$2,revision=$3,updated_at=$4,deleted_at=$4,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id=$5 AND provider_id=$6 AND revision=$7 AND deleted_at IS NULL RETURNING {COLUMNS}")
+                    format!("UPDATE provider_credential SET description=$1,is_enabled=$2,revision=$3,updated_at=$4,deleted_at=$4,secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL,secret_hmac=NULL WHERE id=$5 AND provider_id=$6 AND revision=$7 AND deleted_at IS NULL RETURNING {COLUMNS}")
                 } else {
                     format!("UPDATE provider_credential SET description=$1,is_enabled=$2,revision=$3,updated_at=$4 WHERE id=$5 AND provider_id=$6 AND revision=$7 AND deleted_at IS NULL RETURNING {COLUMNS}")
                 };

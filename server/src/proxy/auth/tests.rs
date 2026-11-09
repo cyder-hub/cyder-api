@@ -1,13 +1,13 @@
 use super::{
-    ApiKeyCheckResult, ApiKeyPosition, ProxyErrorCode, api_key_governance_error_to_proxy_error,
-    authentication_error, check_system_api_key, classify_inactive_api_key_row,
-    extract_proxy_api_key, governance_diagnostic_detail, governance_error,
-    log_auth_request_accepted, log_auth_request_rejected,
+    ApiKeyCheckResult, ApiKeyPosition, ProxyErrorCode, authentication_error, check_system_api_key,
+    classify_inactive_api_key_row, extract_proxy_api_key, governance_error,
+    log_auth_request_accepted, log_auth_request_rejected, user_governance_diagnostic_detail,
+    user_governance_error_to_proxy_error,
 };
 use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
 use chrono::Utc;
 use cyder_domain::request_evidence::{
-    DiagnosticCollectorV5, DiagnosticDetailV5, GovernanceDimensionV1, RequestRecordId,
+    DiagnosticCollector, DiagnosticDetail, GovernanceDimension, RequestRecordId,
 };
 use std::{sync::Arc, time::Duration};
 
@@ -18,38 +18,36 @@ use crate::service::app_state::create_test_app_state;
 use crate::service::cache::types::CacheApiKey;
 use crate::service::secret_encryption::SecretEncryptionService;
 use cyder_database::TestDatabase;
-use cyder_database::api_key::CreateApiKeyPayload;
-use cyder_domain::api_key::{ApiKey, ApiKeyGovernanceAdmissionError};
-use cyder_domain::enums::{Action, DownstreamProtocol, ExecutionStage};
-
-#[path = "../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod user_transition;
+use cyder_domain::api_key::ApiKey;
+use cyder_domain::enums::{DownstreamProtocol, ExecutionStage};
+use cyder_domain::user::UserGovernanceAdmissionError;
+use cyder_domain::user::UserIdentity;
 
 #[tokio::test]
 async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_key_cache() {
     use cyder_database::{
         api_key::ApiKeyIssuance,
-        user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
+        user::{CreateUserKeyInput, UserKeyRepository, UserRepository},
     };
     use cyder_domain::{
         credit::{AccountCurrency, ManagerAmountMicros},
         user::UserUpdateDraft,
     };
 
-    let database =
-        TestDatabase::new_sqlite_source16_default("user-foundation-auth-owner.sqlite").await;
-    assert!(user_transition::apply(&database, false).unwrap());
-    user_transition::upgrade_current_for_key_tests(&database).await;
-    user_transition::install_current_key_policy_for_test(&database, 100).await;
-    let user = UserRepository::create_with_account(
+    let database = TestDatabase::new_sqlite_default("user-foundation-auth-owner.sqlite").await;
+
+    crate::native_test_support::set_key_limit(&database, 100).await;
+    let user = cyder_database::user_auth::UserAuthRepository::create_user(
         database.runtime().as_ref(),
-        CreateUserInput {
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
             username: "auth_owner".into(),
             nickname: "Auth Owner".into(),
             currency: AccountCurrency::Cny,
             opening_balance: ManagerAmountMicros::try_new(1).unwrap(),
-            created_at: 1_700_000_000_000,
+            now_ms: 1_700_000_000_000,
+
+            password_verifier: crate::native_test_support::PASSWORD_VERIFIER.into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
     )
     .await
@@ -77,9 +75,7 @@ async fn user_foundation_auth_freezes_owner_and_rejects_disabled_user_with_warm_
     let accepted = check_system_api_key(&app_state, secret, ApiKeyPosition::AuthorizationHeader)
         .await
         .unwrap();
-    let identity = accepted
-        .user_identity
-        .expect("authenticated Key must freeze a User identity");
+    let identity = accepted.user_identity;
     assert_eq!(identity.user_id(), user.user.id());
     assert_eq!(identity.username().as_str(), "auth_owner");
 
@@ -136,7 +132,11 @@ async fn auth_events_attach_identity_and_emit_only_the_strict_typed_fields() {
             &ApiKeyCheckResult {
                 api_key: Arc::new(governance_cache_api_key()),
                 position: ApiKeyPosition::AuthorizationHeader,
-                user_identity: None,
+                user_identity: UserIdentity::try_new(
+                    governance_cache_api_key().user_id,
+                    "auth_owner",
+                )
+                .unwrap(),
             },
             &accepted_observation,
         );
@@ -212,36 +212,55 @@ async fn auth_events_attach_identity_and_emit_only_the_strict_typed_fields() {
     );
 }
 
-fn persisted_api_key_payload(
+async fn persisted_key(
+    database: &TestDatabase,
     name: &str,
     is_enabled: bool,
     expires_at: Option<i64>,
-) -> CreateApiKeyPayload {
-    CreateApiKeyPayload {
-        name: name.to_string(),
-        description: None,
-        default_action: Some(Action::Allow),
-        is_enabled: Some(is_enabled),
-        expires_at,
-        acl_rules: None,
-        rate_limit_rpm: None,
-        max_concurrent_requests: None,
-        quota_daily_requests: None,
-        quota_daily_tokens: None,
-        quota_monthly_tokens: None,
-        credit_account:
-            cyder_database::api_key::CreateApiKeyCreditAccountPayload::zero_balance_for_test(
-                cyder_domain::credit::AccountCurrency::Cny,
-            ),
-    }
+) -> (cyder_database::user::UserKeySnapshot, String) {
+    let now = Utc::now().timestamp_millis();
+    let user = cyder_database::user_auth::UserAuthRepository::create_user(
+        database,
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
+            username: format!("auth_{name}"),
+            nickname: name.into(),
+            currency: cyder_domain::credit::AccountCurrency::Cny,
+            opening_balance: cyder_domain::credit::ManagerAmountMicros::try_new(0).unwrap(),
+            password_verifier: crate::native_test_support::PASSWORD_VERIFIER.into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
+            now_ms: now,
+        },
+    )
+    .await
+    .unwrap();
+    let secret = format!("synthetic-auth-{name}");
+    let key = cyder_database::user::UserKeyRepository::issue(
+        database,
+        cyder_database::user::CreateUserKeyInput {
+            user_id: user.user_id,
+            name: name.into(),
+            description: None,
+            is_enabled,
+            expires_at,
+            created_at: now,
+        },
+        &cyder_database::api_key::ApiKeyIssuance::new(
+            database.id_generator().generate_id(),
+            &secret,
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    (key, secret)
 }
 
 #[test]
 fn governance_reset_facts_map_to_proxy_hints_without_guessing_unknown_times() {
     let api_key = governance_cache_api_key();
-    let rate_error = api_key_governance_error_to_proxy_error(
+    let rate_error = user_governance_error_to_proxy_error(
         &api_key,
-        ApiKeyGovernanceAdmissionError::RateLimited {
+        UserGovernanceAdmissionError::RateLimited {
             limit: 1,
             current: 1,
             retry_after: Duration::from_millis(1),
@@ -256,9 +275,9 @@ fn governance_reset_facts_map_to_proxy_hints_without_guessing_unknown_times() {
         Some(1)
     );
 
-    let concurrency_error = api_key_governance_error_to_proxy_error(
+    let concurrency_error = user_governance_error_to_proxy_error(
         &api_key,
-        ApiKeyGovernanceAdmissionError::ConcurrencyLimited {
+        UserGovernanceAdmissionError::ConcurrencyLimited {
             limit: 1,
             current: 1,
         },
@@ -269,11 +288,11 @@ fn governance_reset_facts_map_to_proxy_hints_without_guessing_unknown_times() {
         "concurrency recovery depends on another request completing"
     );
 
-    let acl_error = governance_error(ProxyErrorCode::PermissionError, "denied by ACL");
+    let acl_error = governance_error(ProxyErrorCode::PermissionError, "denied by User Group");
     assert_eq!(
         acl_error.response_hints().retry_after(),
         None,
-        "ACL rejection is a configuration fact, not a recovery timer"
+        "Group rejection is a configuration fact, not a recovery timer"
     );
 }
 
@@ -282,64 +301,38 @@ fn governance_diagnostic_mapping_covers_all_dimensions_without_message_parsing()
     let retry = Duration::from_millis(1_500);
     let cases = [
         (
-            ApiKeyGovernanceAdmissionError::RateLimited {
+            UserGovernanceAdmissionError::RateLimited {
                 limit: 10,
                 current: 11,
                 retry_after: retry,
             },
-            GovernanceDimensionV1::Rpm,
+            GovernanceDimension::Rpm,
             10,
             11,
             Some(1_500),
         ),
         (
-            ApiKeyGovernanceAdmissionError::ConcurrencyLimited {
+            UserGovernanceAdmissionError::ConcurrencyLimited {
                 limit: 2,
                 current: 2,
             },
-            GovernanceDimensionV1::Concurrency,
+            GovernanceDimension::Concurrency,
             2,
             2,
             None,
         ),
         (
-            ApiKeyGovernanceAdmissionError::DailyRequestQuotaExceeded {
-                limit: 100,
-                current: 100,
-                retry_after: retry,
-            },
-            GovernanceDimensionV1::DailyRequests,
-            100,
-            100,
-            Some(1_500),
-        ),
-        (
-            ApiKeyGovernanceAdmissionError::DailyTokenQuotaExceeded {
-                limit: 200,
-                current: 201,
-                retry_after: retry,
-            },
-            GovernanceDimensionV1::DailyTokens,
-            200,
-            201,
-            Some(1_500),
-        ),
-        (
-            ApiKeyGovernanceAdmissionError::MonthlyTokenQuotaExceeded {
-                limit: 300,
-                current: 301,
-                retry_after: retry,
-            },
-            GovernanceDimensionV1::MonthlyTokens,
-            300,
-            301,
-            Some(1_500),
+            UserGovernanceAdmissionError::Disabled,
+            GovernanceDimension::UserEnabled,
+            1,
+            0,
+            None,
         ),
     ];
 
     for (error, dimension, limit, observed, retry_after_ms) in cases {
-        let mapped = governance_diagnostic_detail(&error);
-        let mut collector = DiagnosticCollectorV5::new(
+        let mapped = user_governance_diagnostic_detail(&error);
+        let mut collector = DiagnosticCollector::new(
             RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
                 .expect("test request ID should be valid"),
         );
@@ -348,7 +341,7 @@ fn governance_diagnostic_mapping_covers_all_dimensions_without_message_parsing()
                 .try_record(ExecutionStage::Governance, 0, mapped.clone())
                 .expect("mapped governance detail should satisfy the sealed contract")
         );
-        let DiagnosticDetailV5::GovernanceRejected(detail) = mapped else {
+        let DiagnosticDetail::GovernanceRejected(detail) = mapped else {
             panic!("admission rejection must map to GovernanceRejected")
         };
         assert_eq!(detail.dimension, dimension);
@@ -361,10 +354,10 @@ fn governance_diagnostic_mapping_covers_all_dimensions_without_message_parsing()
 #[test]
 fn governance_internal_failure_maps_to_stable_kind_without_raw_message() {
     const PRIVATE_MESSAGE: &str = "redis://secret@example.invalid/private";
-    let detail = governance_diagnostic_detail(&ApiKeyGovernanceAdmissionError::Internal(
+    let detail = user_governance_diagnostic_detail(&UserGovernanceAdmissionError::Internal(
         PRIVATE_MESSAGE.to_string(),
     ));
-    let mut collector = DiagnosticCollectorV5::new(
+    let mut collector = DiagnosticCollector::new(
         RequestRecordId::parse("a01cc9e5-12f7-45eb-a020-71a0b742fef0")
             .expect("test request ID should be valid"),
     );
@@ -374,7 +367,7 @@ fn governance_internal_failure_maps_to_stable_kind_without_raw_message() {
             .expect("mapped governance failure should satisfy the sealed contract")
     );
 
-    assert!(matches!(detail, DiagnosticDetailV5::GovernanceFailed(_)));
+    assert!(matches!(detail, DiagnosticDetail::GovernanceFailed(_)));
     let serialized = serde_json::to_string(&detail).expect("diagnostic detail should serialize");
     assert!(!serialized.contains(PRIVATE_MESSAGE));
     assert!(serialized.contains("RUNTIME_STATE_UNAVAILABLE"));
@@ -589,78 +582,55 @@ fn inactive_api_key_row_classifies_expired_key() {
 #[tokio::test]
 async fn async_auth_cache_and_database_failure_contracts_are_stable() {
     let database =
-        TestDatabase::new_sqlite_source16_default("proxy-auth-async-database-contract.sqlite")
-            .await;
+        TestDatabase::new_sqlite_default("proxy-auth-async-database-contract.sqlite").await;
     (async {
-        let active = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
+        let active = persisted_key(&database, "active", true, None).await;
+        let disabled = persisted_key(&database, "disabled", false, None).await;
+        let expired = persisted_key(
             &database,
-            &persisted_api_key_payload("active", true, None),
+            "expired",
+            true,
+            Some(Utc::now().timestamp_millis() + 100),
+        )
+        .await;
+        let deleted = persisted_key(&database, "deleted", true, None).await;
+        cyder_database::user::UserKeyRepository::revoke(
+            &database,
+            deleted.0.id,
+            deleted.0.revision,
+            Utc::now().timestamp_millis(),
         )
         .await
-        .expect("active api key should create");
-        let disabled = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &persisted_api_key_payload("disabled", false, None),
-        )
-        .await
-        .expect("disabled api key should create");
-        let expired = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &persisted_api_key_payload("expired", true, Some(Utc::now().timestamp_millis() + 100)),
-        )
-        .await
-        .expect("expired api key should create");
-        let deleted = cyder_database::api_key::ApiKeyRepository::create_test_aggregate(
-            &database,
-            &persisted_api_key_payload("deleted", true, None),
-        )
-        .await
-        .expect("deleted api key should create");
-        cyder_database::api_key::ApiKeyRepository::delete(&database, deleted.detail.id)
-            .await
-            .expect("api key should soft delete");
+        .expect("api key should soft delete");
 
         tokio::time::sleep(Duration::from_millis(120)).await;
 
         let app_state = create_test_app_state(database.clone()).await;
         app_state.catalog().clear_cache().await;
 
-        check_system_api_key(
-            &app_state,
-            &active.reveal.api_key,
-            ApiKeyPosition::AuthorizationHeader,
-        )
-        .await
-        .expect("cold active key should load through DatabaseRuntime");
+        check_system_api_key(&app_state, &active.1, ApiKeyPosition::AuthorizationHeader)
+            .await
+            .expect("cold active key should load through DatabaseRuntime");
 
-        let disabled_error = check_system_api_key(
-            &app_state,
-            &disabled.reveal.api_key,
-            ApiKeyPosition::AuthorizationHeader,
-        )
-        .await
-        .err()
-        .expect("disabled key should fail closed");
+        let disabled_error =
+            check_system_api_key(&app_state, &disabled.1, ApiKeyPosition::AuthorizationHeader)
+                .await
+                .err()
+                .expect("disabled key should fail closed");
         assert_eq!(disabled_error.code(), ProxyErrorCode::ApiKeyDisabledError);
 
-        let expired_error = check_system_api_key(
-            &app_state,
-            &expired.reveal.api_key,
-            ApiKeyPosition::AuthorizationHeader,
-        )
-        .await
-        .err()
-        .expect("expired key should fail closed");
+        let expired_error =
+            check_system_api_key(&app_state, &expired.1, ApiKeyPosition::AuthorizationHeader)
+                .await
+                .err()
+                .expect("expired key should fail closed");
         assert_eq!(expired_error.code(), ProxyErrorCode::ApiKeyExpiredError);
 
-        let deleted_error = check_system_api_key(
-            &app_state,
-            &deleted.reveal.api_key,
-            ApiKeyPosition::AuthorizationHeader,
-        )
-        .await
-        .err()
-        .expect("deleted key should remain invalid");
+        let deleted_error =
+            check_system_api_key(&app_state, &deleted.1, ApiKeyPosition::AuthorizationHeader)
+                .await
+                .err()
+                .expect("deleted key should remain invalid");
         assert_eq!(deleted_error.code(), ProxyErrorCode::AuthenticationError);
 
         database
@@ -668,14 +638,11 @@ async fn async_auth_cache_and_database_failure_contracts_are_stable() {
             .await
             .expect("api key table should become unavailable");
 
-        let warm_error = check_system_api_key(
-            &app_state,
-            &active.reveal.api_key,
-            ApiKeyPosition::AuthorizationHeader,
-        )
-        .await
-        .err()
-        .expect("User ownership must fail closed when the Key table is unavailable");
+        let warm_error =
+            check_system_api_key(&app_state, &active.1, ApiKeyPosition::AuthorizationHeader)
+                .await
+                .err()
+                .expect("User ownership must fail closed when the Key table is unavailable");
         assert_eq!(warm_error.code(), ProxyErrorCode::ServerError);
 
         let unavailable_error = check_system_api_key(
@@ -805,25 +772,25 @@ let admin = Arc::new(AdminServices::new(
 }
 
 #[tokio::test]
-async fn phase1_key_root_authentication_rechecks_live_state_after_warm_cache_and_rotation() {
+async fn key_root_authentication_rechecks_live_state_after_warm_cache_and_rotation() {
     use cyder_database::api_key::ApiKeyIssuance;
-    use cyder_database::user::{
-        CreateUserInput, CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository, UserRepository,
-    };
+    use cyder_database::user::{CreateUserKeyInput, UpdateUserKeyInput, UserKeyRepository};
     use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
     let now = chrono::Utc::now().timestamp_millis();
-    let database =
-        TestDatabase::new_sqlite_phase1_for_test("phase1-auth-key-root.sqlite", now).await;
-    database.upgrade_to_current_boundary_for_test().unwrap();
+    let database = TestDatabase::new_sqlite_default("auth-key-root.sqlite").await;
+
     let runtime = database.runtime();
-    let owner = UserRepository::create_with_account(
+    let owner = cyder_database::user_auth::UserAuthRepository::create_user(
         &runtime,
-        CreateUserInput {
+        cyder_database::user_auth::CreateAuthenticatedUserInput {
             username: "current_key_owner".into(),
             nickname: "Current Key Owner".into(),
             currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(3).unwrap(),
-            created_at: now,
+            now_ms: now,
+
+            password_verifier: crate::native_test_support::PASSWORD_VERIFIER.into(),
+            credential_epoch: uuid::Uuid::new_v4().to_string(),
         },
     )
     .await
@@ -921,7 +888,7 @@ async fn phase1_key_root_authentication_rechecks_live_state_after_warm_cache_and
         .unwrap();
     assert_eq!(accepted.api_key.id, key.id);
     assert_eq!(accepted.api_key.credential_id, rotated.credential_id);
-    assert_eq!(accepted.user_identity.unwrap().user_id(), owner.user.id());
+    assert_eq!(accepted.user_identity.user_id(), owner.user.id());
     let balance = state
         .account_balance()
         .query(&state, new_secret)

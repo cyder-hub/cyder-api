@@ -10,19 +10,18 @@ use serde::Deserialize;
 
 use crate::{
     service::{
-        admin::rate_card::{CreateRateCardV5Input, CreateRateCardVersionV5Input, RateCardDetail},
+        admin::rate_card::{CreateRateCardInput, CreateRateCardVersionInput, RateCardDetail},
         app_state::{AppState, StateRouter, create_state_router},
     },
     utils::HttpResult,
 };
-use cyder_domain::{cost::rate_card::v5::PricingPayloadV5, model::BillingScene};
+use cyder_domain::{cost::rate_card::PricingPayload, model::BillingScene};
 
 use super::ManagerApiError;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateRateCardRequest {
-    pricing_schema_version: u32,
     name: String,
     description: Option<String>,
     scene: BillingScene,
@@ -30,18 +29,17 @@ struct CreateRateCardRequest {
     effective_from: i64,
     schedule_id: Option<i64>,
     #[serde(deserialize_with = "crate::service::rating_context::wire::deserialize")]
-    pricing: PricingPayloadV5,
+    pricing: PricingPayload,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateVersionRequest {
-    pricing_schema_version: u32,
     expected_revision: i64,
     effective_from: i64,
     schedule_id: Option<i64>,
     #[serde(deserialize_with = "crate::service::rating_context::wire::deserialize")]
-    pricing: PricingPayloadV5,
+    pricing: PricingPayload,
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,18 +90,14 @@ async fn create_rate_card(
     payload: Result<Json<CreateRateCardRequest>, JsonRejection>,
 ) -> Result<HttpResult<RateCardDetail>, ManagerApiError> {
     let request = json(payload)?;
-    if request.pricing_schema_version != 5 {
-        return Err(ManagerApiError::ParamInvalid(Some(
-            "new Rate Card versions require pricing_schema_version=5".into(),
-        )));
-    }
+
     Ok(HttpResult::new(
         app_state
             .admin()
             .rate_card
-            .create_v5_audited(
+            .create_audited(
                 &actor,
-                CreateRateCardV5Input {
+                CreateRateCardInput {
                     name: request.name,
                     description: request.description,
                     scene: request.scene,
@@ -131,19 +125,15 @@ async fn create_version(
     payload: Result<Json<CreateVersionRequest>, JsonRejection>,
 ) -> Result<HttpResult<RateCardDetail>, ManagerApiError> {
     let request = json(payload)?;
-    if request.pricing_schema_version != 5 {
-        return Err(ManagerApiError::ParamInvalid(Some(
-            "new Rate Card versions require pricing_schema_version=5".into(),
-        )));
-    }
+
     Ok(HttpResult::new(
         app_state
             .admin()
             .rate_card
-            .create_version_v5_audited(
+            .create_version_audited(
                 &actor,
                 id,
-                CreateRateCardVersionV5Input {
+                CreateRateCardVersionInput {
                     expected_revision: request.expected_revision,
                     effective_from: request.effective_from,
                     schedule_id: request.schedule_id,
@@ -197,7 +187,7 @@ mod tests {
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode, header},
     };
-    use cyder_database::TestDatabase;
+
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
@@ -233,7 +223,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rate_card_routes_require_v4_and_roundtrip_independent_schedule_binding() {
+    async fn rate_card_routes_roundtrip_current_prices_and_independent_calendar_binding() {
         let db = crate::service::admin::model::audit_tests::current_database(
             "rate-card-v4-routes.sqlite",
         )
@@ -242,40 +232,33 @@ mod tests {
         let profile = json!({"tier_mode":"NONE","base":{"min_basis_quantity":"0","items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":"10"},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]});
         let effective = chrono::Utc::now().timestamp_millis() + 600_000;
         let initial_generation = state.catalog().pricing_generation();
-        let mut body = json!({"pricing_schema_version":3,"name":"Current card","scene":"CONVERSATION","currency_code":"USD","effective_from":effective,"schedule_id":null,"pricing":{"standard":profile.clone(),"scheduled":null}});
-        let (status, rejected) = send(&state, Method::POST, "/rate-card", Some(body.clone())).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
-        body["pricing_schema_version"] = json!(5);
-        let mut retired_base = body.clone();
-        retired_base["pricing"]["standard"]["base"]["items"][0]["unit_price"]["pricing_quantity"] =
+        let mut body = json!({"name":"Current card","scene":"CONVERSATION","currency_code":"USD","effective_from":effective,"schedule_id":null,"pricing":{"standard":profile.clone(),"scheduled":null}});
+        let mut unknown_field = body.clone();
+        unknown_field["unexpected_property"] = json!(true);
+        assert_eq!(
+            send(&state, Method::POST, "/rate-card", Some(unknown_field))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        let mut invalid_units = body.clone();
+        invalid_units["pricing"]["standard"]["base"]["items"][0]["unit_price"]["pricing_quantity"] =
             json!(1);
         assert_eq!(
-            send(&state, Method::POST, "/rate-card", Some(retired_base))
+            send(&state, Method::POST, "/rate-card", Some(invalid_units))
                 .await
                 .0,
             StatusCode::BAD_REQUEST
         );
-        let mut old_format = body.clone();
-        old_format["pricing_schema_version"] = json!(4);
-        assert_eq!(
-            send(&state, Method::POST, "/rate-card", Some(old_format))
-                .await
-                .0,
-            StatusCode::BAD_REQUEST
-        );
-        for retired in ["version_no", "current_version_id", "name_key"] {
-            let mut invalid = body.clone();
-            invalid[retired] = json!(1);
-            let (status, error) = send(&state, Method::POST, "/rate-card", Some(invalid)).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-        }
         let (status, created) = send(&state, Method::POST, "/rate-card", Some(body.clone())).await;
         assert_eq!(status, StatusCode::OK, "{created}");
         assert!(state.catalog().pricing_generation() > initial_generation);
         let card = &created["data"];
         let id = card["id"].as_i64().unwrap();
         let vid = card["versions"][0]["id"].as_i64().unwrap();
-        assert_eq!(card["versions"][0]["pricing_schema_version"], 5);
+
+        assert!(card["versions"][0].get("payload_hash").is_none());
+        assert!(card.get("archived_at").is_none());
         assert!(card["versions"][0].get("version_no").is_none());
         assert!(card.get("current_version_id").is_none());
         assert_eq!(
@@ -285,7 +268,7 @@ mod tests {
         let (status, detail) = send(&state, Method::GET, &format!("/rate-card/{id}"), None).await;
         assert_eq!(status, StatusCode::OK, "{detail}");
         assert_eq!(detail["data"], *card);
-        let next = json!({"pricing_schema_version":5,"expected_revision":0,"effective_from":effective+1000,"schedule_id":null,"pricing":{"standard":profile.clone(),"scheduled":null}});
+        let next = json!({"expected_revision":0,"effective_from":effective+1000,"schedule_id":null,"pricing":{"standard":profile.clone(),"scheduled":null}});
         let (status, rejected) = send(
             &state,
             Method::POST,
@@ -336,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_card_openapi_requires_current_v5_without_retired_counter_or_scan() {
+    fn rate_card_openapi_matches_native_payload_versions_and_price_simulation() {
         let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
             "../../../docs/openapi/manager-rate-card.openapi.yaml"
         ))
@@ -356,24 +339,25 @@ mod tests {
         }
         let schemas = &document["components"]["schemas"];
         assert_eq!(
-            schemas["CreateRateCardRequest"]["properties"]["pricing_schema_version"]["const"]
-                .as_u64(),
-            Some(5)
-        );
-        assert_eq!(schemas["CreateRateCardVersionRequest"]["properties"]["pricing_schema_version"]["const"].as_u64(), Some(5));
-        assert_eq!(
-            schemas["RateCardVersion"]["properties"]["pricing_schema_version"]["enum"]
-                .as_sequence()
+            schemas["RateCard"]["properties"]
+                .as_mapping()
                 .unwrap()
-                .iter()
-                .filter_map(serde_yaml::Value::as_u64)
-                .collect::<Vec<_>>(),
-            vec![5]
+                .len(),
+            7
         );
-        assert!(schemas["PricingPayloadV5"]["properties"]["scheduled"].is_mapping());
+        assert_eq!(
+            schemas["RateCardVersion"]["properties"]
+                .as_mapping()
+                .unwrap()
+                .len(),
+            7
+        );
+        assert!(schemas["RateCardVersion"]["properties"]["payload_hash"].is_null());
+        assert!(schemas["RateCard"]["properties"]["archived_at"].is_null());
+        assert!(schemas["PricingPayload"]["properties"]["scheduled"].is_mapping());
         assert!(document["paths"]["/api/admin/rate-card/legacy-schedule-check"].is_null());
         assert!(schemas["RateCardVersion"]["properties"]["version_no"].is_null());
-        assert!(schemas["ScheduledPricingV5"]["properties"]["schedule_id"].is_null());
+        assert!(schemas["ScheduledPricing"]["properties"]["schedule_id"].is_null());
         assert!(
             schemas["UnitPrice"]["oneOf"]
                 .as_sequence()
@@ -385,9 +369,5 @@ mod tests {
             schemas["BillingScene"]["enum"].as_sequence().unwrap().len(),
             7
         );
-        let serialized = serde_yaml::to_string(&document).unwrap();
-        for retired in ["pricing_schema_version: 1", "with-version"] {
-            assert!(!serialized.contains(retired));
-        }
     }
 }

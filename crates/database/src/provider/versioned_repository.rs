@@ -80,7 +80,6 @@ type ProviderCatalogRow = (
     bool,
     DbProviderApiKeyMode,
     DbChannelType,
-    i32,
     String,
     i64,
 );
@@ -89,10 +88,8 @@ fn provider_from_row(
     row: ProviderCatalogRow,
 ) -> Result<ProviderCatalogAggregate, ProviderVersionedRepositoryError> {
     let channel_type = row.12.into();
-    let config_structure_version =
-        u32::try_from(row.13).map_err(|_| ProviderContractError::InvalidValue)?;
-    let channel_config = ChannelConfig::from_json(channel_type, config_structure_version, &row.14)
-        .map_err(ProviderContractError::from)?;
+    let channel_config =
+        ChannelConfig::from_json(channel_type, &row.13).map_err(ProviderContractError::from)?;
     let aggregate = ProviderCatalogAggregate {
         root: ProviderRoot {
             id: row.0,
@@ -110,9 +107,9 @@ fn provider_from_row(
             is_enabled: row.10,
             credential_selection_mode: row.11.into(),
             channel_type,
-            config_structure_version,
+
             channel_config,
-            created_at: row.15,
+            created_at: row.14,
         },
     };
     aggregate.validate()?;
@@ -125,7 +122,6 @@ type ProviderVersionRow = (
     bool,
     DbProviderApiKeyMode,
     DbChannelType,
-    i32,
     String,
     i64,
 );
@@ -133,19 +129,17 @@ fn version_from_row(
     row: ProviderVersionRow,
 ) -> Result<ProviderVersion, ProviderVersionedRepositoryError> {
     let channel_type = row.4.into();
-    let config_structure_version =
-        u32::try_from(row.5).map_err(|_| ProviderContractError::InvalidValue)?;
-    let channel_config = ChannelConfig::from_json(channel_type, config_structure_version, &row.6)
-        .map_err(ProviderContractError::from)?;
+    let channel_config =
+        ChannelConfig::from_json(channel_type, &row.5).map_err(ProviderContractError::from)?;
     let version = ProviderVersion {
         id: row.0,
         provider_id: row.1,
         is_enabled: row.2,
         credential_selection_mode: row.3.into(),
         channel_type,
-        config_structure_version,
+
         channel_config,
-        created_at: row.7,
+        created_at: row.6,
     };
     version.validate()?;
     Ok(version)
@@ -167,7 +161,6 @@ macro_rules! provider_catalog_projection {
             provider_version::dsl::is_enabled,
             provider_version::dsl::credential_selection_mode,
             provider_version::dsl::channel_type,
-            provider_version::dsl::config_structure_version,
             provider_version::dsl::config_json,
             provider_version::dsl::created_at,
         )
@@ -214,11 +207,8 @@ macro_rules! insert_provider_version {
             .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
         $version
             .channel_config
-            .validate_version($version.channel_type, $version.config_structure_version)
+            .validate_for($version.channel_type)
             .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
-        let structure = i32::try_from($version.config_structure_version).map_err(|_| {
-            PersistenceError::ParamInvalid(Some("invalid Provider config structure version".into()))
-        })?;
         diesel_async::RunQueryDsl::execute(
             diesel::insert_into(provider_version::table).values((
                 provider_version::dsl::id.eq($version.id),
@@ -228,7 +218,6 @@ macro_rules! insert_provider_version {
                     &$version.credential_selection_mode,
                 )),
                 provider_version::dsl::channel_type.eq(DbChannelType::from($version.channel_type)),
-                provider_version::dsl::config_structure_version.eq(structure),
                 provider_version::dsl::config_json.eq(config_json),
                 provider_version::dsl::created_at.eq($version.created_at),
             )),
@@ -312,7 +301,6 @@ impl ProviderVersionedRepository {
                                     provider_version::dsl::is_enabled,
                                     provider_version::dsl::credential_selection_mode,
                                     provider_version::dsl::channel_type,
-                                    provider_version::dsl::config_structure_version,
                                     provider_version::dsl::config_json,
                                     provider_version::dsl::created_at,
                                 ))
@@ -350,7 +338,6 @@ impl ProviderVersionedRepository {
                                     provider_version::dsl::is_enabled,
                                     provider_version::dsl::credential_selection_mode,
                                     provider_version::dsl::channel_type,
-                                    provider_version::dsl::config_structure_version,
                                     provider_version::dsl::config_json,
                                     provider_version::dsl::created_at,
                                 )),
@@ -376,12 +363,12 @@ impl ProviderVersionedRepository {
         database: &DatabaseRuntime,
         aggregate: ProviderCatalogAggregate,
     ) -> Result<VersionedWriteOutcome, ProviderVersionedRepositoryError> {
-        aggregate.validate_for_create()?;
+        aggregate.validate()?;
 
         let provider_id = aggregate.root.id;
         let version_id = aggregate.current.id;
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         use diesel_async::AsyncConnection;
@@ -462,7 +449,7 @@ impl ProviderVersionedRepository {
         ProviderVersionedRepositoryError,
     > {
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, {
                         use diesel_async::AsyncConnection;

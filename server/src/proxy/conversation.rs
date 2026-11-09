@@ -55,7 +55,7 @@ pub(super) async fn execute_conversation_proxy(
         request_context,
         parsed_request,
     } = input;
-    let ParsedProxyRequest { data, body: _body } = parsed_request;
+    let ParsedProxyRequest { data: _, body: _ } = parsed_request;
 
     execute_generation(
         app_state,
@@ -67,7 +67,6 @@ pub(super) async fn execute_conversation_proxy(
             is_stream,
             original_headers,
             request_context,
-            data,
         },
     )
     .await

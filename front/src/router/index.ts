@@ -148,10 +148,6 @@ const router = createRouter({
           },
         },
         {
-          path: "api_key",
-          redirect: (to) => ({ name: RouteName.User, query: to.query }),
-        },
-        {
           path: "rate-card",
           name: RouteName.RateCard,
           component: () => import("@/pages/rate-card/RateCardPage.vue"),

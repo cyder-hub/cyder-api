@@ -20,14 +20,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_wallet_default_is_usd_while_historical_migration_default_stays_cny() {
+    fn new_wallet_default_is_usd() {
         assert_eq!(
             WalletConfig::default().default_currency,
             AccountCurrency::Usd
-        );
-        assert_eq!(
-            cyder_domain::credit::DEFAULT_ACCOUNT_CURRENCY,
-            AccountCurrency::Cny
         );
     }
 }

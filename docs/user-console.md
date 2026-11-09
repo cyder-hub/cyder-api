@@ -31,12 +31,10 @@ through a target's silent denial, but an explicit Provider or physical Model
 a Logical grant never opens physical direct access or independently authorizes
 an image tool. Rebinding follows the new target for new requests while dispatched
 requests retain their frozen identity. A User with no
-active Group is denied model access. Current authorization never reads the
-retained historical per-Key ACL rows.
+active Group is denied model access. Authorization is owned by User Groups.
 
 New Users join the currently selected enabled default Group atomically at
-creation. Migrated and other existing Users receive no membership
-automatically. Changing or clearing the default affects only future Users;
+creation. Existing Users receive no membership automatically. Changing or clearing the default affects only future Users;
 memberships already created remain. Disabling or deleting a Group clears it
 as the default if selected, but retains membership rows. Because neither its
 rules nor its default action then contribute, access can shrink **or expand**
@@ -180,7 +178,7 @@ Account changes cancel reads and clear the dialog and its cursors.
 
 Existing read-only summary, transaction and cycle APIs remain available, but
 are not separate personal pages. Saving a plan does not enable it; User and
-plan enable flags remain separate. See [upgrade behavior](database-refactor-phase2-upgrade.md).
+plan enable flags remain separate.
 
 Account overview copies four base URLs: aggregate `/ai`, `/ai/openai`, `/ai/anthropic`,
 and `/ai/gemini`. It uses configured `manager_auth.browser_origin` when valid,
@@ -227,7 +225,7 @@ pricing/settlement statuses are hidden. Protection appears below pricing only
 when retained facts contain matches or replacements.
 
 A missing record and another User's record both return 404. Token and wallet
-evidence retain explicit unknown states. Native V24 detail returns saved `billing`
+evidence retain explicit unknown states. Request detail returns saved `billing`
 usage, request charge and every permitted tool by ordinal in `billing.tools`, rather than the old
 `wallet_pricing_components` array. Non-wallet prices and internal cost are hidden.
 Saved price items/adjustments explain the request's wallet charge; converted
@@ -394,7 +392,7 @@ Admin and manager also use this personal page only for their own User. See
 limits, restoration ambiguity and the distinction between policy encryption and
 Artifact storage.
 
-For deployment and migration, see [Deployment](deployment.md) and
+For installation, see [Deployment](deployment.md) and
 [User foundation](user-foundation.md). API details, response shapes and errors
 are in [self account OpenAPI](openapi/self-account.openapi.yaml).
 
@@ -444,8 +442,13 @@ Raw messages, arbitrary action URLs, upstream bodies, routes, other Users and
 internal adjustment notes are excluded. See the
 [self error contracts](openapi/self-account.openapi.yaml).
 
-## Current identity, pricing and upgrade behavior
+## Saved identity and pricing
 
 Personal Key lists show a compact table with name, `key_mask`, description, Key-root creation time, expiry, status and actions. The usage/capacity count shares the top action bar. Rotation preserves the root creation time and changes only the credential. The API also includes the Key Root revision. Historical records display that request's saved Credential mask alongside the current Key name; rotation, renaming and revocation cannot substitute a newer Credential. Personal responses contain no upstream mask. Model/pricing reads carry `access_state_id`, an opaque process-local equality token. Personal model billing labels describe wallet policy: non-wallet modes are Free even without an effective price; cost and valuation completeness remain independent. Metered price details show one compact table for the effective card: names occupy the first column, base and tier prices the following columns. Periodic cells show the default amount above the periodic amount, with exact unit amounts. Only an information icon reveals the calendar name and optional description; intervals, dates and timezone are not displayed directly. A scene without an effective price remains visible as `/`, with its unavailable state explained through an information icon. Model names use distinct physical/logical colors and copy their exact callable name on click, including multiple logical aliases. Connection guides keep a compact stable viewport-bounded height, wrap long code and use the top close icon. Personal Key expiry uses the shared calendar, disables dates before today, and saves the selected local date at 23:59:59. Text previews open in a centered dialog.
 
-Step 29 clears its approved old request/financial history, zeros balances, disables retained plans and revokes every old browser session. Passwords/TOTP and Source28 model modes/card bindings remain. Current31 converts supported no-tool Source30 V22/V23 records to native V24 and retains saved debits, enabled plans, sessions and bodies. Normal readers/writers accept V24 only; no reset, rerating or new debit occurs. Source30 tool rows or incompatible saved USD reject the upgrade atomically. No effective USD/CNY fact blocks model dispatch until FX is initialized. Details and matched program/UI/DB/object/Secret recovery limits are in the [phase-three upgrade guide](database-refactor-phase3-upgrade.md); [phase one](database-refactor-phase1-upgrade.md) describes only its historical boundary. An absent sensitive-content summary cannot prove whether protection was enabled, checked or executed.
+Every retained request keeps its saved Credential, model identity, prices and
+posted debit. Current names, policies and price changes do not rerate it. Initialize
+an effective USD/CNY fact before dispatching new requests, including requests in
+non-wallet modes. An absent sensitive-content summary cannot establish whether
+protection was enabled, checked or executed. Installation and storage requirements
+are in [Deployment](deployment.md).

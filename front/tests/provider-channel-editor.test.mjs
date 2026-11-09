@@ -83,9 +83,7 @@ function definition(channelType) {
     rerank: "COMPATIBLE_RERANK",
   })[id];
   return {
-    config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 7,
     options_shape: channelType === "OPENROUTER" ? "OPENROUTER_PARAMETER_SUPPORT" : channelType === "OPENCODE_GO" ? "OPENCODE_GO_FIXED_SESSION" : "NONE",
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
@@ -109,6 +107,8 @@ function definition(channelType) {
                 ? "https://api.commandcode.ai/provider/v1"
             : `https://${channelType.toLowerCase()}.example/v1`,
     allows_base_url_override: !vertex,
+    model_discovery: { supported: true, public_catalog: false },
+    generation_api_priority: apiIds.filter((id) => ["responses", "chat_completions", "messages", "generate_content"].includes(id)),
     apis: apiIds.map((id, index) => ({
         id,
         request_contract: requestContract(id),
@@ -146,6 +146,12 @@ function validDraft(item) {
 test("all eighteen server definitions build their exact typed save payload", () => {
   assert.deepEqual(definitions.map((item) => item.channel_type), channelTypes);
   for (const item of definitions) {
+    assert.deepEqual(Object.keys(item).sort(), [
+      "channel_type", "credential_form", "config_shape", "options_shape",
+      "default_base_url", "allows_base_url_override", "model_discovery",
+      "apis", "generation_api_priority",
+    ].sort());
+    assert.equal(defaultGenerationApi(item)?.id, item.generation_api_priority[0]);
     const draft = validDraft(item);
     assert.equal(validateChannelConfigDraft(draft, item), null);
     const config = buildChannelConfig(draft, item);
@@ -321,7 +327,6 @@ test("bootstrap hydration preserves the separate model list and credential form 
       updated_at: 1,
       credential_selection_mode: "QUEUE",
       channel_type: "OPENAI",
-      config_structure_version: 2,
       channel_config: { channel_type: "OPENAI", config: { base_url_override: null, use_proxy: false } },
     },
     created_credential: {

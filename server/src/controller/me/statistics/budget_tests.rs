@@ -74,15 +74,9 @@ async fn wait_state(state: &AppState, expected: (usize, usize)) {
 async fn actual_manager_usage_personal_usage_and_context_share_one_bounded_owner_budget() {
     let database = TestDatabase::new_sqlite_default("personal-statistics-api-budget.sqlite").await;
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
-            database.database_url(),
-            Duration::from_secs(5),
-            database.runtime().id_generator(),
-            AccountCurrency::Usd,
-        )
-        .unwrap(),
+        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
+            .unwrap(),
     );
-    database.refresh_statistics_schema_boundary();
     let state = Arc::new(
         TestAppStateBuilder::new(database.clone())
             .query_read_config(crate::config::QueryReadConfig { timeout_seconds: 3 })

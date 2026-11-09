@@ -1,15 +1,12 @@
-//! Pure R7.6 credit-account, billing, settlement, and replenishment contracts.
+//! User wallet money, adjustment and replenishment contracts.
 //!
 //! This module intentionally has no SQL, HTTP, cache, or worker dependencies.
 
-mod ledger;
 mod money;
+mod operation;
 mod plan;
 mod schedule;
-mod settlement_current;
-pub mod settlement_v2;
-pub mod settlement_v3;
-pub mod v2;
+pub mod wallet;
 
 use std::{fmt, str::FromStr};
 
@@ -18,45 +15,24 @@ use thiserror::Error;
 use crate::cost::rate_card::CurrencyCode;
 
 pub use crate::enums::{
-    AccountCurrency, BillingMode, CostNonBillableReason, CreditAccountStatus,
-    CreditReplenishmentInterval, CreditReplenishmentMode, CreditSettlementStatus,
+    AccountCurrency, CreditReplenishmentInterval, CreditReplenishmentMode, CreditSettlementStatus,
     CreditTransactionKind,
 };
-pub use ledger::{
-    CreditAdjustmentPlan, CreditAdjustmentReceiptFact, CreditLedgerEntry, CreditLedgerError,
-    CreditSettlementProjectionEntry, MAX_CREDIT_REASON_SCALARS, RebuiltCreditBalanceProjection,
-    adjustment_transaction_kind, canonical_credit_reason, parse_credit_operation_id,
-    rebuild_credit_balance,
-};
 pub use money::{
-    CreditAdjustmentOperation, CreditAdjustmentOutcome, CreditAmountError, CreditBalanceProjection,
+    CreditAdjustmentOperation, CreditAdjustmentOutcome, CreditAmountError,
     MAX_MANAGER_AMOUNT_MICROS, ManagerAmountMicros, PICOS_PER_UNIT, format_picos_decimal,
 };
+pub use operation::{
+    CreditOperationIdError, adjustment_transaction_kind, parse_credit_operation_id,
+};
 pub use plan::{
-    CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION, CreditReplenishmentPlanPayload,
-    CreditReplenishmentPlanValidationError, ValidatedCreditReplenishmentPlan,
+    CreditReplenishmentPlanPayload, CreditReplenishmentPlanValidationError,
+    ValidatedCreditReplenishmentPlan,
 };
 pub use schedule::{
     CreditCycleBoundary, CreditReplenishmentTerms, CreditScheduleError, UserDueCycleDecision,
     cycle_containing, next_cycle, user_due_cycle_decision,
 };
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct CreditTransactionDraft {
-    pub kind: CreditTransactionKind,
-    pub amount_picos: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct CreditProjectionMutationDraft {
-    pub available_amount_delta_picos: i64,
-    pub consumed_amount_delta_picos: i64,
-    pub unknown_exposure_delta: u64,
-}
-
-/// Existing Manager account-creation default. Maintenance uses this only when
-/// the old Key has no account; an explicitly stored currency is never replaced.
-pub const DEFAULT_ACCOUNT_CURRENCY: AccountCurrency = AccountCurrency::Cny;
-
 impl AccountCurrency {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -103,15 +79,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn account_creation_default_is_cny_and_zero_balance_has_no_funds_or_exposure() {
-        assert_eq!(DEFAULT_ACCOUNT_CURRENCY, AccountCurrency::Cny);
-        let balance = CreditBalanceProjection::default();
-        assert_eq!(balance.available_amount_picos, 0);
-        assert_eq!(balance.consumed_amount_picos, 0);
-        assert_eq!(balance.unknown_exposure_count, 0);
-    }
-
-    #[test]
     fn account_currency_is_a_strict_subset_of_the_rate_card_registry() {
         assert_eq!(" cny ".parse::<AccountCurrency>(), Ok(AccountCurrency::Cny));
         assert_eq!("usd".parse::<AccountCurrency>(), Ok(AccountCurrency::Usd));
@@ -139,10 +106,7 @@ mod tests {
             }};
         }
 
-        assert_registry!(BillingMode, ["FREE", "METERED"]);
         assert_registry!(AccountCurrency, ["CNY", "USD"]);
-        assert_registry!(CostNonBillableReason, ["MODEL_FREE", "COUNT_TOKENS"]);
-        assert_registry!(CreditAccountStatus, ["OPEN", "CLOSED"]);
         assert_registry!(
             CreditTransactionKind,
             [

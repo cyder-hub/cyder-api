@@ -371,7 +371,7 @@ mod tests {
         );
     }
     #[test]
-    fn phase1_model_versions_logical_content_requires_positive_real_identity() {
+    fn logical_content_requires_positive_real_identity() {
         let mut value = CapabilityLogicalModelVersion {
             id: 90,
             logical_model_id: 9,

@@ -2,14 +2,13 @@ use cyder_domain::channel::ApiRequestContractId;
 use thiserror::Error;
 
 use crate::error::PersistenceError;
+#[cfg(any(test, feature = "test-support"))]
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
+#[cfg(any(test, feature = "test-support"))]
 use cyder_domain::request_patch::{
     RequestPatchScopeState, RequestPatchVariantRoot, RequestPatchVersionMutationPlan,
     VersionedRequestPatchVariant,
 };
-
-pub(crate) mod _postgres_model {}
-pub(crate) mod _sqlite_model {}
 
 #[derive(Debug, Error)]
 pub enum RequestPatchVersionedWriteError {
@@ -42,6 +41,7 @@ pub(super) fn contract_storage_name(
         ApiRequestContractId::AnthropicMessages => Ok("ANTHROPIC_MESSAGES"),
         ApiRequestContractId::GeminiGenerateContent => Ok("GEMINI_GENERATE_CONTENT"),
         ApiRequestContractId::SiliconflowImages => Ok("SILICONFLOW_IMAGES"),
+        ApiRequestContractId::OpenrouterImages => Ok("OPENROUTER_IMAGES"),
         _ => Err(RequestPatchVersionedWriteError::InvalidScope),
     }
 }
@@ -93,12 +93,7 @@ macro_rules! insert_version {
                 request_patch_variant_version::dsl::suffix.eq(&$version.suffix),
                 request_patch_variant_version::dsl::is_enabled.eq($version.is_enabled),
                 request_patch_variant_version::dsl::expose_in_models.eq($version.expose_in_models),
-                request_patch_variant_version::dsl::rules_schema_version
-                    .eq(i16::try_from($version.rules_schema_version)
-                        .map_err(|_| RequestPatchVersionedWriteError::InvalidAggregate)?),
                 request_patch_variant_version::dsl::rules_payload.eq(&$version.rules_payload),
-                request_patch_variant_version::dsl::payload_hash
-                    .eq($version.payload_hash.as_bytes().as_slice()),
                 request_patch_variant_version::dsl::created_at.eq($version.created_at),
             )),
             &mut *$conn,
@@ -271,7 +266,7 @@ impl RequestPatchVersionedWriter {
         aggregate: VersionedRequestPatchVariant,
     ) -> Result<(), RequestPatchVersionedWriteError> {
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,
@@ -294,7 +289,7 @@ impl RequestPatchVersionedWriter {
         now: i64,
     ) -> Result<Option<i64>, RequestPatchVersionedWriteError> {
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,
@@ -316,7 +311,7 @@ impl RequestPatchVersionedWriter {
         now: i64,
     ) -> Result<(), RequestPatchVersionedWriteError> {
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,
@@ -332,5 +327,3 @@ impl RequestPatchVersionedWriter {
             .await
     }
 }
-#[cfg(test)]
-mod tests;

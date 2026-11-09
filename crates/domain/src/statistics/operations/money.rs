@@ -89,7 +89,7 @@ pub enum OperationsMoneyAmount {
     /// A saved owner USD share has no independent original-currency subtotal.
     RecordedUsd {
         picos: Option<i64>,
-        status: crate::request_evidence::v22::PricingStatusV22,
+        status: crate::request_evidence::facts::PricingStatus,
     },
     Known {
         currency: CurrencyCode,
@@ -111,7 +111,7 @@ impl OperationsMoneyObservation {
     pub fn validate(&self) -> Result<(), OperationsError> {
         match &self.amount {
             OperationsMoneyAmount::RecordedUsd { picos, status } => {
-                use crate::request_evidence::v22::PricingStatusV22::*;
+                use crate::request_evidence::facts::PricingStatus::*;
                 let valid = match status {
                     Rated | PartiallyRated => picos.is_some_and(|p| p >= 0),
                     NotBillable => *picos == Some(0),
@@ -218,7 +218,7 @@ impl OperationsMoneyTotals {
         let mut gaps = OperationsMoneyGaps::default();
         let mut incomplete = false;
         for (index, observation) in observations.into_iter().enumerate() {
-            if index >= crate::usage::v2::MAX_USAGE_COMPONENTS {
+            if index >= crate::usage::observation::MAX_USAGE_COMPONENTS {
                 return Err(OperationsError::InvalidComponents);
             }
             observation.validate()?;
@@ -230,9 +230,9 @@ impl OperationsMoneyTotals {
                 observation.amount,
                 OperationsMoneyAmount::Unknown
                     | OperationsMoneyAmount::RecordedUsd {
-                        status: crate::request_evidence::v22::PricingStatusV22::PartiallyRated
-                            | crate::request_evidence::v22::PricingStatusV22::Unrated
-                            | crate::request_evidence::v22::PricingStatusV22::RatingFailed,
+                        status: crate::request_evidence::facts::PricingStatus::PartiallyRated
+                            | crate::request_evidence::facts::PricingStatus::Unrated
+                            | crate::request_evidence::facts::PricingStatus::RatingFailed,
                         ..
                     }
             );

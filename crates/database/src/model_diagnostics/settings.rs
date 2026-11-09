@@ -96,7 +96,7 @@ impl DiagnosticSettingsRepository {
             .into());
         }
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,
@@ -144,7 +144,7 @@ mod tests {
         let owner = UserAuthRepository::create_user(database, CreateAuthenticatedUserInput {
             username: name.replace(' ', "_"), nickname: name.into(), currency: AccountCurrency::Usd,
             opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+            password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ".into(),
             credential_epoch: uuid::Uuid::new_v4().to_string(), now_ms: now,
         }).await.unwrap();
         let id = database.runtime().id_generator().generate_id();
@@ -313,17 +313,10 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires dedicated loopback PostgreSQL17 phase3 database"]
+    #[ignore = "requires dedicated loopback PostgreSQL17 database"]
     async fn postgres17_diagnostic_settings_match_sqlite_contract() {
-        let database_url = std::env::var("CYDER_TEST_POSTGRES_URL").expect(
-            "CYDER_TEST_POSTGRES_URL must target the dedicated PostgreSQL 17 test database",
-        );
-        crate::test_support::source29::postgres::validate_url(&database_url).unwrap();
-        TestDatabase::reset_dedicated_postgres17_schema(
-            &database_url,
-            crate::test_support::source29::postgres::DATABASE,
-            "postgres",
-        );
+        let resource = crate::test_support::fresh::OwnedPostgres::new();
+        let database_url = resource.url().to_owned();
         let database = TestDatabase::new_postgres(&database_url).await;
         exercise_settings_contract(&database).await;
     }

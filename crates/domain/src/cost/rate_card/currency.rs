@@ -6,7 +6,7 @@ use thiserror::Error;
 /// Publication date declared by the authoritative SIX ISO 4217 List One XML.
 pub const CURRENCY_REGISTRY_PUBLISHED_AT: &str = "2026-01-01";
 
-/// Date on which R7.3 froze the authoritative List One snapshot in source.
+/// Date on which froze the authoritative List One snapshot in source.
 pub const CURRENCY_REGISTRY_SNAPSHOT_AT: &str = "2026-08-23";
 
 /// Active ISO 4217 currency, fund, and precious-metal codes frozen from SIX

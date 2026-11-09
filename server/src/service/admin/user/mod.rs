@@ -2,11 +2,7 @@
 
 use std::sync::Arc;
 
-#[cfg(test)]
-use cyder_database::credit_replenishment::CreditReplenishmentRepositoryError;
-#[cfg(test)]
-use cyder_database::user::CreateUserInput;
-use cyder_database::user::v2::UserSnapshotV2;
+use cyder_database::user::UserSnapshot;
 use cyder_database::{
     api_key::{ApiKeyIssuance, ApiKeyRepository, generate_api_key_secret},
     error::PersistenceError,
@@ -21,7 +17,6 @@ use cyder_domain::{
     credit::{
         AccountCurrency, CreditAdjustmentOperation, ManagerAmountMicros, parse_credit_operation_id,
     },
-    enums::Action,
     user::UserUpdateDraft,
 };
 use serde::{Deserialize, Serialize};
@@ -31,7 +26,6 @@ use crate::{
     config::DownstreamSecretMode,
     service::{
         catalog::CatalogService,
-        runtime::credit::CreditRuntimeService,
         runtime::user_governance::{UserGovernanceService, UserPolicyUpdateError},
         secret_encryption::{
             EncryptedSecret, SecretDomain, SecretEncryptionService, SensitiveSecret,
@@ -43,6 +37,8 @@ use crate::{
 use super::await_cancellation_safe;
 #[cfg(test)]
 use cyder_domain::credit::CreditReplenishmentPlanPayload;
+#[cfg(test)]
+mod key_contract_tests;
 mod plan;
 mod record;
 #[cfg(test)]
@@ -51,7 +47,7 @@ use crate::service::operation_audit::{
     CommittedChanges, OperationAuditService, ResultFailure, ResultRecord, VerifiedOperationActor,
 };
 use cyder_domain::operation_audit::records::{FailureReason, OperationKind, UnknownReason};
-pub use plan::{SaveUserPlanRequestV2, UserPlanViewV2};
+pub use plan::{SaveUserPlanRequest, UserPlanView};
 
 #[derive(Clone, Copy, Debug)]
 pub enum UserSavedResource {
@@ -67,11 +63,11 @@ pub enum UserSavedFailure {
 }
 
 #[derive(Debug, Error)]
-pub enum UserAdminError {
+pub(crate) enum UserAdminError {
     #[error("the authorized operation does not permit this User command")]
     PermissionDenied,
     #[error(transparent)]
-    Plan(#[from] cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2),
+    Plan(#[from] cyder_database::credit_replenishment::PlanRepositoryError),
     #[error("User {user_id} revision {revision} saved; read back current state")]
     SavedUser {
         user_id: i64,
@@ -86,19 +82,14 @@ pub enum UserAdminError {
         revision: i64,
         failure: UserSavedFailure,
     },
-    #[cfg(not(test))]
     #[error(transparent)]
     Credential(#[from] crate::service::auth::CredentialMutationError),
-    #[cfg(not(test))]
     #[error(transparent)]
     AuthRepository(#[from] cyder_database::user_auth::UserAuthRepositoryError),
     #[error(transparent)]
     Repository(#[from] UserRepositoryError),
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
-    #[cfg(test)]
-    #[error(transparent)]
-    Replenishment(#[from] CreditReplenishmentRepositoryError),
     #[error(transparent)]
     Policy(#[from] UserPolicyUpdateError),
     #[error(transparent)]
@@ -107,6 +98,7 @@ pub enum UserAdminError {
     InvalidInput(String),
     #[error("User mutation task failed before publishing its state")]
     MutationTask,
+    #[cfg(test)]
     #[error("User {user_id} committed but runtime policy publication failed: {cause}")]
     CommittedButUnpublished { user_id: i64, cause: String },
     #[error("failed to protect API Key credential")]
@@ -196,7 +188,6 @@ pub struct UserWalletView {
     pub updated_at: i64,
     pub available_amount_picos: String,
     pub consumed_amount_picos: String,
-    pub unknown_exposure_count: i64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -215,7 +206,6 @@ pub struct UserView {
     pub nickname: String,
     pub is_enabled: bool,
     pub role: cyder_domain::user::UserRole,
-    pub has_password: bool,
     pub credential_revision: i64,
     pub rate_limit_rpm: Option<i32>,
     pub max_concurrent_requests: Option<i32>,
@@ -227,7 +217,7 @@ pub struct UserView {
 }
 
 impl UserView {
-    fn from_snapshot(snapshot: UserSnapshotV2) -> Result<Self, UserAdminError> {
+    fn from_snapshot(snapshot: UserSnapshot) -> Result<Self, UserAdminError> {
         let state = snapshot.user.state();
         let wallet = snapshot.wallet;
         if wallet.user_id() != state.id {
@@ -239,7 +229,6 @@ impl UserView {
             nickname: state.nickname,
             is_enabled: state.is_enabled,
             role: state.role,
-            has_password: snapshot.has_password,
             credential_revision: snapshot.credential_revision,
             rate_limit_rpm: snapshot.admission_policy.governance().rate_limit_rpm(),
             max_concurrent_requests: snapshot
@@ -257,20 +246,17 @@ impl UserView {
                 updated_at: wallet.updated_at(),
                 available_amount_picos: wallet.amounts().available().to_string(),
                 consumed_amount_picos: wallet.amounts().consumed().to_string(),
-                unknown_exposure_count: wallet.amounts().unknown_exposure_count(),
             },
         })
     }
 }
 
-#[cfg(not(test))]
 #[derive(Serialize)]
 pub struct UserCreatedResponse {
     pub user: UserView,
     pub password: String,
 }
 
-#[cfg(not(test))]
 #[derive(Serialize)]
 pub struct UserPasswordResetResponse {
     pub user_id: i64,
@@ -316,21 +302,18 @@ pub struct UserKeyIssued {
 }
 
 #[derive(Clone)]
-pub struct UserAdminService {
+pub(crate) struct UserAdminService {
     database: Arc<DatabaseRuntime>,
     operation_records: Arc<OperationAuditService>,
     record: Option<CommittedChanges>,
     catalog: Arc<CatalogService>,
     governance: Arc<UserGovernanceService>,
-    credit_runtime: Arc<CreditRuntimeService>,
     secret_encryption: Arc<SecretEncryptionService>,
     timezone: chrono_tz::Tz,
-    #[cfg(not(test))]
     auth: Arc<crate::service::auth::AuthService>,
 }
 
 impl UserAdminService {
-    #[cfg(not(test))]
     pub(crate) async fn mutate_user_security(
         &self,
         actor: &crate::service::operation_audit::VerifiedOperationActor,
@@ -355,12 +338,10 @@ impl UserAdminService {
             .await
     }
 
-    #[cfg(not(test))]
     pub fn default_currency(&self) -> AccountCurrency {
         self.auth.default_currency()
     }
 
-    #[cfg(not(test))]
     pub async fn reset_login_user_password(
         &self,
         actor: &crate::service::operation_audit::VerifiedOperationActor,
@@ -384,7 +365,6 @@ impl UserAdminService {
         })
     }
 
-    #[cfg(not(test))]
     pub async fn create_login_user(
         &self,
         actor: &VerifiedOperationActor,
@@ -419,14 +399,38 @@ impl UserAdminService {
         .await
     }
 
+    #[cfg(test)]
+    pub(crate) fn new_for_test(
+        database: Arc<DatabaseRuntime>,
+        catalog: Arc<CatalogService>,
+        governance: Arc<UserGovernanceService>,
+        secret_encryption: Arc<SecretEncryptionService>,
+        timezone: chrono_tz::Tz,
+    ) -> Self {
+        let auth = Arc::new(crate::service::auth::AuthService::new(
+            Arc::clone(&database),
+            AccountCurrency::Usd,
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+            b"native-user-test-jwt-root-secret-at-least-32-bytes",
+            Arc::clone(&secret_encryption),
+        ));
+        Self::new(
+            database,
+            catalog,
+            governance,
+            secret_encryption,
+            timezone,
+            auth,
+        )
+    }
+
     pub fn new(
         database: Arc<DatabaseRuntime>,
         catalog: Arc<CatalogService>,
         governance: Arc<UserGovernanceService>,
-        credit_runtime: Arc<CreditRuntimeService>,
         secret_encryption: Arc<SecretEncryptionService>,
         timezone: chrono_tz::Tz,
-        #[cfg(not(test))] auth: Arc<crate::service::auth::AuthService>,
+        auth: Arc<crate::service::auth::AuthService>,
     ) -> Self {
         let operation_records = Arc::new(OperationAuditService::new(Arc::clone(&database)));
         Self {
@@ -435,10 +439,8 @@ impl UserAdminService {
             record: None,
             catalog,
             governance,
-            credit_runtime,
             secret_encryption,
             timezone,
-            #[cfg(not(test))]
             auth,
         }
     }
@@ -500,20 +502,6 @@ impl UserAdminService {
             .with_committed_changes(self.record.clone())
     }
 
-    async fn publish_wallet(&self, account: &UserSnapshotV2) -> Result<(), UserAdminError> {
-        self.credit_runtime
-            .publish_wallet(&account.wallet)
-            .await
-            .map_err(|error| UserAdminError::CommittedButUnpublished {
-                user_id: account.user.id(),
-                cause: format!(
-                    "User wallet {} runtime publication failed: {error}",
-                    account.wallet.user_id()
-                ),
-            })?;
-        Ok(())
-    }
-
     #[cfg(test)]
     pub async fn create_user(
         &self,
@@ -530,19 +518,16 @@ impl UserAdminService {
         &self,
         request: CreateUserRequest,
     ) -> Result<UserView, UserAdminError> {
-        let opening_balance = ManagerAmountMicros::try_new(request.opening_balance_micros)
-            .map_err(|error| UserAdminError::InvalidInput(error.to_string()))?;
-        let snapshot = UserRepository::create_with_account(
-            &self.database,
-            CreateUserInput {
+        let issued = self
+            .auth
+            .create_user(crate::service::auth::CreateLoginUser {
                 username: request.username,
                 nickname: request.nickname,
-                currency: request.currency_code,
-                opening_balance,
-                created_at: chrono::Utc::now().timestamp_millis().max(0),
-            },
-        )
-        .await?;
+                currency: Some(request.currency_code),
+                opening_balance_micros: request.opening_balance_micros,
+            })
+            .await?;
+        let snapshot = UserRepository::get(&self.database, issued.user_id).await?;
         self.governance
             .reconcile_user(snapshot.user.id())
             .await
@@ -550,7 +535,6 @@ impl UserAdminService {
                 user_id: snapshot.user.id(),
                 cause: error.to_string(),
             })?;
-        self.publish_wallet(&snapshot).await?;
         UserView::from_snapshot(snapshot)
     }
 
@@ -626,20 +610,12 @@ impl UserAdminService {
             revision: result.receipt.balance_revision(),
             failure,
         };
-        let synchronized = async {
-            let account = UserRepository::get(&self.database, user_id).await?;
-            self.publish_wallet(&account).await?;
-            Ok::<_, UserAdminError>(account)
-        }
-        .await;
-        let wallet = UserView::from_snapshot(synchronized.map_err(|error| {
-            saved(match error {
-                UserAdminError::CommittedButUnpublished { .. } => UserSavedFailure::Publication,
-                _ => UserSavedFailure::ResultRead,
-            })
-        })?)
-        .map_err(|_| saved(UserSavedFailure::ResultRead))?
-        .wallet;
+        let account = UserRepository::get(&self.database, user_id)
+            .await
+            .map_err(|_| saved(UserSavedFailure::ResultRead))?;
+        let wallet = UserView::from_snapshot(account)
+            .map_err(|_| saved(UserSavedFailure::ResultRead))?
+            .wallet;
         Ok(UserWalletAdjustmentView {
             operation_id: result.receipt.input().operation_id().to_string(),
             created: result.created,
@@ -658,10 +634,10 @@ impl UserAdminService {
         user_id: i64,
         expected_revision: i64,
         payload: CreditReplenishmentPlanPayload,
-    ) -> Result<UserPlanViewV2, UserAdminError> {
-        use cyder_database::credit_replenishment::v2::{PlanRepositoryV2, PlanSaveV2};
-        let prior = PlanRepositoryV2::get(&self.database, user_id).await?;
-        let rules = cyder_domain::credit::v2::CreditPlanInputV2 {
+    ) -> Result<UserPlanView, UserAdminError> {
+        use cyder_database::credit_replenishment::{PlanRepository, PlanSave};
+        let prior = PlanRepository::get(&self.database, user_id).await?;
+        let rules = cyder_domain::credit::wallet::CreditPlanInput {
             mode: payload.mode,
             interval: payload.interval,
             grant_amount_micros: payload.grant_amount_micros,
@@ -669,41 +645,14 @@ impl UserAdminService {
             target_amount_micros: payload.target_amount_micros,
         }
         .validate(self.timezone)
-        .map_err(cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2::from)?;
-        let write = PlanRepositoryV2::save(
+        .map_err(cyder_database::credit_replenishment::PlanRepositoryError::from)?;
+        let write = PlanRepository::save(
             &self.database,
-            PlanSaveV2 {
+            PlanSave {
                 user_id,
                 expected_revision: prior.as_ref().map(|_| expected_revision),
                 initial_enabled: prior.is_none().then_some(true),
                 rules,
-                now: chrono::Utc::now().timestamp_millis(),
-            },
-        )
-        .await?;
-        self.credit_runtime
-            .publish_wallet(&write.wallet)
-            .await
-            .map_err(|e| UserAdminError::CommittedButUnpublished {
-                user_id,
-                cause: e.to_string(),
-            })?;
-        Ok(write.snapshot.into())
-    }
-    #[cfg(test)]
-    pub async fn disable_plan(
-        &self,
-        user_id: i64,
-        expected_revision: i64,
-    ) -> Result<UserPlanViewV2, UserAdminError> {
-        use cyder_database::credit_replenishment::v2::{PlanRepositoryV2, PlanToggleV2};
-        let write = PlanRepositoryV2::set_enabled(
-            &self.database,
-            PlanToggleV2 {
-                user_id,
-                expected_revision,
-                enabled: false,
-                server_timezone: self.timezone,
                 now: chrono::Utc::now().timestamp_millis(),
             },
         )
@@ -800,27 +749,6 @@ impl UserAdminService {
         };
         self.capture_user_update(&previous, &updated);
         let revision = updated.user.revision();
-        // A no-op still refreshes the current wallet publication.
-        let changed = updated.changed;
-        if !changed {
-            let snapshot = UserRepository::get(&self.database, user_id).await?;
-            self.publish_wallet(&snapshot).await?;
-            return self.get_user(user_id).await;
-        }
-        let synchronized = async {
-            let snapshot = UserRepository::get(&self.database, user_id).await?;
-            self.publish_wallet(&snapshot).await
-        }
-        .await;
-
-        synchronized.map_err(|error| UserAdminError::SavedUser {
-            user_id,
-            revision,
-            failure: match error {
-                UserAdminError::CommittedButUnpublished { .. } => UserSavedFailure::Publication,
-                _ => UserSavedFailure::ResultRead,
-            },
-        })?;
         self.get_user(user_id)
             .await
             .map_err(|_| UserAdminError::SavedUser {
@@ -832,7 +760,7 @@ impl UserAdminService {
 
     fn capture_user_update(
         &self,
-        before: &cyder_database::user::v2::UserSnapshotV2,
+        before: &cyder_database::user::UserSnapshot,
         after: &cyder_database::user::UserUpdateResult,
     ) {
         if let Some(record) = &self.record {
@@ -864,13 +792,6 @@ impl UserAdminService {
 
     pub async fn get_key(&self, user_id: i64, key_id: i64) -> Result<UserKeyView, UserAdminError> {
         Ok(self.key_view(UserKeyRepository::get_for_user(&self.database, user_id, key_id).await?))
-    }
-
-    /// Resolve a legacy Key deep link without exposing a global Key management surface.
-    pub async fn get_key_owner(&self, key_id: i64) -> Result<i64, UserAdminError> {
-        Ok(UserKeyRepository::get_by_id(&self.database, key_id)
-            .await?
-            .user_id)
     }
 
     pub async fn get_key_detail(
@@ -1397,21 +1318,11 @@ impl UserAdminService {
 }
 
 #[cfg(test)]
-#[path = "../../../../../crates/database/tests/fixtures/user_foundation_baseline/mod.rs"]
-#[allow(dead_code)]
-mod baseline;
-#[cfg(test)]
-#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod transition;
-
-#[cfg(test)]
 mod tests {
 
     use super::*;
     use crate::config::SecretEncryptionConfig;
-    use crate::service::runtime::credit::MemoryCreditRuntimeStore;
-    use baseline::accounting::snapshot::rows;
+
     use cyder_database::TestDatabase;
     use cyder_domain::credit::{CreditReplenishmentInterval, CreditReplenishmentMode};
     use std::sync::Arc;
@@ -1452,12 +1363,7 @@ mod tests {
 
     #[tokio::test]
     async fn user_foundation_manager_owner_creates_users_and_shared_keys() {
-        let database =
-            TestDatabase::new_sqlite_source16_default("user-foundation-admin-service.sqlite").await;
-        baseline::seed_current_upgrade_source(&database).await;
-        assert!(transition::apply(&database, false).unwrap());
-        transition::upgrade_current_for_key_tests(&database).await;
-        transition::install_current_key_policy_for_test(&database, 100).await;
+        let database = TestDatabase::new_sqlite_default("native-user-admin.sqlite").await;
         let runtime = database.runtime();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
         let catalog_for_test = Arc::clone(&catalog);
@@ -1465,18 +1371,8 @@ mod tests {
         let secrets = Arc::new(SecretEncryptionService::from_config(
             &SecretEncryptionConfig::default(),
         ));
-        let credit_runtime = Arc::new(CreditRuntimeService::new(
-            Arc::clone(&runtime),
-            Arc::new(MemoryCreditRuntimeStore::default()),
-        ));
-        let service = UserAdminService::new(
-            runtime,
-            catalog,
-            governance,
-            credit_runtime,
-            secrets,
-            chrono_tz::UTC,
-        );
+        let service =
+            UserAdminService::new_for_test(runtime, catalog, governance, secrets, chrono_tz::UTC);
         let created = service
             .create_user(CreateUserRequest {
                 username: "new_manager_user".into(),
@@ -1537,12 +1433,16 @@ mod tests {
                 .unwrap()
                 .created
         );
-        let other_user = rows(
-            &database,
-            "SELECT CAST(user_id AS TEXT) AS value FROM api_key WHERE id=50",
-        )[0]
-        .parse::<i64>()
-        .unwrap();
+        let other_user = service
+            .create_user(CreateUserRequest {
+                username: "other_wallet_owner".into(),
+                nickname: "Other".into(),
+                currency_code: AccountCurrency::Usd,
+                opening_balance_micros: 0,
+            })
+            .await
+            .unwrap()
+            .id;
         assert!(service.adjust_wallet(other_user, operation).await.is_err());
         let balance_after_enable = service
             .get_user(created.id)
@@ -1705,13 +1605,7 @@ mod tests {
 
     #[tokio::test]
     async fn user_foundation_recoverable_key_reveal_tracks_current_credential() {
-        let database =
-            TestDatabase::new_sqlite_source16_default("user-foundation-recoverable-key.sqlite")
-                .await;
-        baseline::seed_current_upgrade_source(&database).await;
-        assert!(transition::apply(&database, false).unwrap());
-        transition::upgrade_current_for_key_tests(&database).await;
-        transition::install_current_key_policy_for_test(&database, 100).await;
+        let database = TestDatabase::new_sqlite_default("native-user-admin.sqlite").await;
         let runtime = database.runtime();
         let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
         let governance = Arc::new(UserGovernanceService::new_memory(Arc::clone(&runtime)));
@@ -1719,18 +1613,8 @@ mod tests {
             "downstream_mode: recoverable\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
         ).unwrap();
         let secrets = Arc::new(SecretEncryptionService::from_config(&config));
-        let credit_runtime = Arc::new(CreditRuntimeService::new(
-            Arc::clone(&runtime),
-            Arc::new(MemoryCreditRuntimeStore::default()),
-        ));
-        let service = UserAdminService::new(
-            runtime,
-            catalog,
-            governance,
-            credit_runtime,
-            secrets,
-            chrono_tz::UTC,
-        );
+        let service =
+            UserAdminService::new_for_test(runtime, catalog, governance, secrets, chrono_tz::UTC);
         let user = service
             .create_user(CreateUserRequest {
                 username: "recoverable_user".into(),
@@ -1777,7 +1661,7 @@ mod tests {
                 .api_key,
             rotated.api_key
         );
-        let stored = rows(
+        let stored = cyder_database::test_support::fresh::rows(
             &database,
             &format!(
                 "SELECT CAST(COUNT(*) AS TEXT) AS value FROM api_key_credential WHERE api_key_id={} AND revoked_at IS NOT NULL",

@@ -4,7 +4,7 @@ import type {
   RateCardVersionPhase,
   RateCardVersionProjection,
 } from "../../../services/types/index";
-import type { PricingProfileV5EditorState } from "./pricingProfileV5Editor.ts";
+import type { PricingEditorState } from "./pricingEditor.ts";
 
 export interface RateCardLifecycleCapabilities {
   canCreateVersion: boolean;
@@ -45,7 +45,7 @@ export function buildRateCardLifecycleCapabilities(
     .map(({ version }) => version);
   return {
     canCreateVersion:
-      detail.archived_at === null && futureVersions.length === 0,
+      futureVersions.length === 0,
     cancellableVersionIds: futureVersions.map((version) => version.id),
     currentVersion:
       versions.find(({ phase }) => phase === "CURRENT")?.version ?? null,
@@ -69,7 +69,7 @@ function normalize(value: unknown): unknown {
 }
 
 export function buildRateCardEditorSnapshot(
-  editor: PricingProfileV5EditorState,
+  editor: PricingEditorState,
 ): string {
   return JSON.stringify(normalize(editor));
 }

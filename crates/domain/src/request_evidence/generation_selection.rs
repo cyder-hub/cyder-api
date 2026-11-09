@@ -8,42 +8,32 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    channel::{
-        CHANNEL_RULES_VERSION, ChannelApiId, ChannelRulesVersion, ChannelType,
-        FrozenChannelApiIdentity, GenerationApiPolicy, channel_rules_definition,
-    },
+    channel::{ChannelApiId, ChannelType, FrozenChannelApiIdentity, GenerationApiPolicy},
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
     model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind, diagnostic_case},
 };
 
-pub const GENERATION_API_POLICY_SNAPSHOT_VERSION: u32 = 1;
-pub const DIAGNOSTIC_API_SELECTION_PROOF_VERSION: u32 = 1;
-
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FrozenGenerationApiPolicyInput {
-    pub schema_version: u32,
     pub provider_id: i64,
     pub provider_version_id: i64,
     pub channel_type: ChannelType,
-    pub rules_version: ChannelRulesVersion,
     pub policy: GenerationApiPolicy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "FrozenGenerationApiPolicyInput")]
 pub struct FrozenGenerationApiPolicy {
-    schema_version: u32,
     provider_id: i64,
     provider_version_id: i64,
     channel_type: ChannelType,
-    rules_version: ChannelRulesVersion,
     policy: GenerationApiPolicy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum GenerationSelectionEvidenceError {
-    #[error("generation policy snapshot version or ownership is invalid")]
+    #[error("generation policy snapshot ownership is invalid")]
     InvalidPolicySnapshot,
     #[error("generation selection candidates are incomplete, duplicated or inconsistent")]
     InvalidCandidates,
@@ -56,21 +46,16 @@ pub enum GenerationSelectionEvidenceError {
 impl TryFrom<FrozenGenerationApiPolicyInput> for FrozenGenerationApiPolicy {
     type Error = GenerationSelectionEvidenceError;
     fn try_from(input: FrozenGenerationApiPolicyInput) -> Result<Self, Self::Error> {
-        let rules = channel_rules_definition(input.channel_type, input.rules_version)
-            .map_err(|_| Self::Error::InvalidPolicySnapshot)?;
-        if input.schema_version != GENERATION_API_POLICY_SNAPSHOT_VERSION
-            || input.provider_id <= 0
+        if input.provider_id <= 0
             || input.provider_version_id <= 0
-            || input.policy.validate_for_rules(&rules).is_err()
+            || input.policy.validate_for(input.channel_type).is_err()
         {
             return Err(Self::Error::InvalidPolicySnapshot);
         }
         Ok(Self {
-            schema_version: input.schema_version,
             provider_id: input.provider_id,
             provider_version_id: input.provider_version_id,
             channel_type: input.channel_type,
-            rules_version: input.rules_version,
             policy: input.policy,
         })
     }
@@ -90,11 +75,9 @@ impl FrozenGenerationApiPolicy {
         policy: GenerationApiPolicy,
     ) -> Result<Self, GenerationSelectionEvidenceError> {
         Self::try_from(FrozenGenerationApiPolicyInput {
-            schema_version: GENERATION_API_POLICY_SNAPSHOT_VERSION,
             provider_id,
             provider_version_id,
             channel_type,
-            rules_version: CHANNEL_RULES_VERSION,
             policy,
         })
     }
@@ -104,9 +87,6 @@ impl FrozenGenerationApiPolicy {
     pub const fn channel_type(&self) -> ChannelType {
         self.channel_type
     }
-    pub const fn rules_version(&self) -> ChannelRulesVersion {
-        self.rules_version
-    }
     pub fn validate_target(
         &self,
         identity: FrozenChannelApiIdentity,
@@ -114,7 +94,6 @@ impl FrozenGenerationApiPolicy {
         if self.provider_id != identity.provider_id()
             || self.provider_version_id != identity.provider_version_id()
             || self.channel_type != identity.api().channel_type
-            || self.rules_version != identity.rules_version()
         {
             return Err(GenerationSelectionEvidenceError::InconsistentSelection);
         }
@@ -139,7 +118,6 @@ pub enum DiagnosticSelectionException {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiagnosticApiSelectionProofInput {
-    pub schema_version: u32,
     pub entry_kind: DiagnosticEntryKind,
     pub case_id: DiagnosticCaseId,
     pub identity: FrozenChannelApiIdentity,
@@ -157,7 +135,6 @@ pub struct DiagnosticApiSelectionProofInput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "DiagnosticApiSelectionProofInput")]
 pub struct DiagnosticApiSelectionProof {
-    schema_version: u32,
     entry_kind: DiagnosticEntryKind,
     case_id: DiagnosticCaseId,
     identity: FrozenChannelApiIdentity,
@@ -174,7 +151,7 @@ pub struct DiagnosticApiSelectionProof {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum DiagnosticSelectionEvidenceError {
-    #[error("diagnostic selection proof has an invalid version or identity")]
+    #[error("diagnostic selection proof has an invalid identity")]
     InvalidIdentity,
     #[error("diagnostic case is incompatible with the selected operation or stream mode")]
     IncompatibleCase,
@@ -190,8 +167,7 @@ impl TryFrom<DiagnosticApiSelectionProofInput> for DiagnosticApiSelectionProof {
     type Error = DiagnosticSelectionEvidenceError;
 
     fn try_from(input: DiagnosticApiSelectionProofInput) -> Result<Self, Self::Error> {
-        if input.schema_version != DIAGNOSTIC_API_SELECTION_PROOF_VERSION
-            || input.credential_id <= 0
+        if input.credential_id <= 0
             || input
                 .original_policy
                 .validate_target(input.identity)
@@ -205,8 +181,8 @@ impl TryFrom<DiagnosticApiSelectionProofInput> for DiagnosticApiSelectionProof {
         }
         let api = input
             .identity
-            .rules_definition()
-            .and_then(|rules| rules.api(input.identity.api().api_id))
+            .api()
+            .definition()
             .map_err(|_| Self::Error::UnsupportedApi)?;
         if !api.operations.contains(&input.operation)
             || (input.is_stream && !api.supports_streaming)
@@ -249,7 +225,6 @@ impl TryFrom<DiagnosticApiSelectionProofInput> for DiagnosticApiSelectionProof {
         }
 
         Ok(Self {
-            schema_version: input.schema_version,
             entry_kind: input.entry_kind,
             case_id: input.case_id,
             identity: input.identity,
@@ -302,7 +277,6 @@ impl DiagnosticApiSelectionProof {
             exceptions.insert(DiagnosticSelectionException::DisabledApi);
         }
         Self::try_from(DiagnosticApiSelectionProofInput {
-            schema_version: DIAGNOSTIC_API_SELECTION_PROOF_VERSION,
             entry_kind,
             case_id,
             identity,
@@ -611,14 +585,8 @@ fn select_generation_candidates(
     candidates: &mut [GenerationCandidateEvidence],
 ) -> Result<(ChannelApiId, GenerationSelectionReason), GenerationSelectionEvidenceError> {
     let channel = policy.channel_type();
-    let rules = channel_rules_definition(channel, policy.rules_version())
-        .map_err(|_| GenerationSelectionEvidenceError::InvalidPolicySnapshot)?;
-    let priority = rules
-        .apis()
-        .iter()
-        .filter(|api| api.operations.contains(&RequestOperation::Conversation))
-        .map(|api| api.api_id)
-        .collect::<Vec<_>>();
+    let rules = channel.definition();
+    let priority = rules.generation_api_priority;
     if candidates.len() != priority.len() {
         return Err(GenerationSelectionEvidenceError::InvalidCandidates);
     }
@@ -844,14 +812,12 @@ mod tests {
     }
 
     #[test]
-    fn retained_v3_policy_and_selection_use_the_frozen_registry() {
+    fn captured_policy_and_selection_bind_business_versions_and_current_api_registry() {
         let policy = FrozenGenerationApiPolicy::try_from(FrozenGenerationApiPolicyInput {
-            schema_version: GENERATION_API_POLICY_SNAPSHOT_VERSION,
             provider_id: 1,
             provider_version_id: 11,
             channel_type: C::Openai,
-            rules_version: ChannelRulesVersion(3),
-            policy: GenerationApiPolicy::historical_initial(I::Responses),
+            policy: GenerationApiPolicy::initial(C::Openai),
         })
         .unwrap();
         let proof = FrozenGenerationSelection::try_new(
@@ -865,7 +831,6 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(proof.policy().rules_version(), ChannelRulesVersion(3));
         assert_eq!(proof.selected_api(), I::ChatCompletions);
 
         let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
@@ -878,7 +843,6 @@ mod tests {
                 api_id: I::ChatCompletions,
             },
             request_contract: ApiRequestContractId::ChatCompletions,
-            rules_version: ChannelRulesVersion(3),
         })
         .unwrap();
         proof
@@ -897,12 +861,12 @@ mod tests {
             Some(proof),
         )
         .unwrap();
-        let detail = crate::request_evidence::diagnostic::ChannelApiSelectedDetailV3::capture(
+        let detail = crate::request_evidence::diagnostic::ChannelApiSelectedDetail::capture(
             &snapshot,
             DownstreamProtocol::Openai,
         )
         .unwrap();
-        crate::request_evidence::diagnostic::DiagnosticDetailV5::ChannelApiSelected(detail)
+        crate::request_evidence::diagnostic::DiagnosticDetail::ChannelApiSelected(detail)
             .validate()
             .unwrap();
     }
@@ -1025,9 +989,8 @@ mod tests {
                 api_id: I::ChatCompletions,
             },
             request_contract: ApiRequestContractId::ChatCompletions,
-            rules_version: CHANNEL_RULES_VERSION,
         };
-        let identity = FrozenChannelApiIdentity::try_new_current(base).unwrap();
+        let identity = FrozenChannelApiIdentity::try_from(base).unwrap();
         assert!(
             proof
                 .validate_target(
@@ -1065,7 +1028,7 @@ mod tests {
             assert!(
                 proof
                     .validate_target(
-                        FrozenChannelApiIdentity::try_new_current(changed).unwrap(),
+                        FrozenChannelApiIdentity::try_from(changed).unwrap(),
                         DownstreamProtocol::Openai,
                         GenerationSelectionReason::ProtocolMatch
                     )
@@ -1091,7 +1054,7 @@ mod tests {
                 .is_err()
         );
         let mut json = serde_json::to_value(proof.policy()).unwrap();
-        json["schema_version"] = 99.into();
+        json["unexpected"] = true.into();
         assert!(serde_json::from_value::<FrozenGenerationApiPolicy>(json).is_err());
     }
 

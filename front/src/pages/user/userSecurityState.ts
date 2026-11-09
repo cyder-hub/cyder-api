@@ -4,8 +4,8 @@ import { mayPerformUserOperation } from "../../router/management-permissions.ts"
 import type { ExpectedUserSecurityRevisions, User, UserSecurityMutationResult } from "../../services/types/users.ts";
 
 export type UserSecurityAction = "role" | "totp";
-export type UserSecurityNotice = "changed" | "noop" | "conflict" | "verification" | "committed" | "unknown" | "unavailable" | "passwordRequired";
-type Target = Pick<User, "id" | "role" | "revision" | "credential_revision" | "has_password">;
+export type UserSecurityNotice = "changed" | "noop" | "conflict" | "verification" | "committed" | "unknown" | "unavailable";
+type Target = Pick<User, "id" | "role" | "revision" | "credential_revision">;
 interface Dependencies {
   actor: () => AccountSubject | null;
   target: () => Target | null;
@@ -63,10 +63,6 @@ export function createUserSecurityActions(deps: Dependencies) {
     const operation = action === "role" ? "USER_ROLE_CHANGE" : "USER_TOTP_CLEAR";
     if (disposed || busy.value || inspectionRequired.value || !target || target.role === "admin"
       || !mayPerformUserOperation(deps.actor(), operation) || (action === "role" && !role)) return;
-    if (action === "role" && role === "manager" && !target.has_password) {
-      notice.value = "passwordRequired";
-      return;
-    }
     const generation = currentAccountGeneration();
     const started = incarnation;
     const id = target.id;

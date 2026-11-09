@@ -8,7 +8,7 @@ use crate::{
         operations::*,
         self_statistics::{SelfStatisticsUsageQuantity, SelfStatisticsUsageRole},
     },
-    usage::v2::{
+    usage::observation::{
         TOKEN_OUTPUT_STANDARD, UsageComponentRole, UsageFactFinality, UsageQuantitySource,
         UsageQuantityValue,
     },
@@ -38,7 +38,7 @@ fn component(role: UsageComponentRole, quantity: Option<u64>) -> OperationsCompo
             role: SelfStatisticsUsageRole::Chargeable,
             value: quantity.map_or(
                 UsageQuantityValue::Unknown {
-                    reason: crate::usage::v2::UsageUnknownReason::NotObserved,
+                    reason: crate::usage::observation::UsageUnknownReason::NotObserved,
                 },
                 |quantity| UsageQuantityValue::Known {
                     quantity,
@@ -189,16 +189,19 @@ fn merged_quantiles_use_counts_instead_of_average_of_percentiles() {
 }
 
 #[test]
-fn persisted_histograms_reject_bad_version_counts_ranges_and_moments() {
+fn histograms_reject_unknown_fields_bad_counts_ranges_and_moments() {
     let source = histogram([0, 1, 1000, 86_400_001]);
     assert_eq!(
         QualityHistogram::try_from_snapshot(source.snapshot().clone()).unwrap(),
         source
     );
-    for mode in 0..8 {
+    let mut old = serde_json::to_value(source.snapshot()).unwrap();
+    assert!(old.get("version").is_none());
+    old["version"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<QualityHistogramSnapshot>(old).is_err());
+    for mode in 1..8 {
         let mut value = source.snapshot().clone();
         match mode {
-            0 => value.version += 1,
             1 => value.count += 1,
             2 => value.sum_ms = 0,
             3 => value.min_ms = None,
@@ -224,7 +227,6 @@ fn persisted_histograms_reject_bad_version_counts_ranges_and_moments() {
 #[test]
 fn histogram_and_quality_merges_fail_atomically_on_overflow() {
     let mut full = QualityHistogram::try_from_snapshot(QualityHistogramSnapshot {
-        version: 1,
         buckets: [(0, u64::MAX)].into(),
         count: u64::MAX,
         sum_ms: 0,

@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Badge } from "@/components/ui/badge";
-import type { PricingPayloadV5, RateCardVersionDetail } from "@/services/types";
+import type { PricingPayload, RateCardVersionDetail } from "@/services/types";
 import RateCardPriceMatrix from "./RateCardPriceMatrix.vue";
 
 const props = defineProps<{
   version?: RateCardVersionDetail;
-  pricing?: PricingPayloadV5;
+  pricing?: PricingPayload;
   scheduleId?: number | null;
   currency: string;
 }>();
@@ -23,7 +23,7 @@ const payload = computed(() => props.pricing ?? props.version?.pricing ?? null);
       <Badge variant="outline">{{ currency }}</Badge
       ><Badge v-if="version" variant="outline">{{ new Date(version.effective_from).toLocaleString() }}</Badge
       ><span class="text-xs text-gray-500">{{
-        $t("rateCardV2.previewExact")
+        $t("rateCard.previewExact")
       }}</span>
     </div>
     <RateCardPriceMatrix :pricing="payload" :schedule-id="scheduleId ?? version?.schedule_id" :currency="currency" />

@@ -272,12 +272,8 @@ async fn elapsed_runtime_deadline_and_closed_admission_keep_real_outcomes() {
 #[tokio::test]
 #[ignore = "requires guarded loopback PostgreSQL 17 cyder_facts_observation_test"]
 async fn postgres17_real_sql_parallel_scope_and_connection_reuse() {
-    let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL URL");
-    TestDatabase::reset_dedicated_postgres17_schema(
-        &url,
-        "cyder_facts_observation_test",
-        "postgres",
-    );
+    let resource = crate::test_support::fresh::OwnedPostgres::new();
+    let url = resource.url().to_owned();
     let database = TestDatabase::new_postgres(&url).await;
     parallel_scopes(&database.runtime()).await;
     let capture = Arc::new(Capture::default());

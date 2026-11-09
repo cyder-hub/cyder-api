@@ -199,10 +199,7 @@ impl FrozenRequestPatchSnapshot {
 mod tests {
     use super::*;
     use crate::{
-        channel::{
-            CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
-            FrozenChannelApiIdentityInput,
-        },
+        channel::{ChannelApiId, ChannelApiIdentity, ChannelType, FrozenChannelApiIdentityInput},
         enums::{RequestPatchOperation, RequestPatchPlacement},
         request_patch::{
             CatalogRequestPatchRule, CatalogRequestPatchVariant,
@@ -221,7 +218,6 @@ mod tests {
                 api_id: ChannelApiId::Responses,
             },
             request_contract: ApiRequestContractId::Responses,
-            rules_version: CHANNEL_RULES_VERSION,
         })
         .unwrap()
     }
@@ -471,7 +467,6 @@ mod tests {
                 api_id: ChannelApiId::Embeddings,
             },
             request_contract: ApiRequestContractId::OpenaiEmbeddings,
-            rules_version: CHANNEL_RULES_VERSION,
         })
         .unwrap();
         assert_eq!(

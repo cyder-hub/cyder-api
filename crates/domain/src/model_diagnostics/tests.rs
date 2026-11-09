@@ -1,14 +1,10 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    channel::{
-        ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
-        FrozenChannelApiIdentity, FrozenChannelApiIdentityInput, GenerationApiPolicy,
-    },
+    channel::{ChannelApiId, ChannelType},
     cost::rate_card::CurrencyCode,
-    enums::{RequestOperation, RequestRecordStatus},
+    enums::RequestRecordStatus,
     model::{ModelCapability, ModelCapabilitySet},
-    request_evidence::{DiagnosticApiSelectionProof, FrozenGenerationApiPolicy, RequestRecordId},
 };
 
 use super::*;
@@ -22,7 +18,7 @@ fn api(channel: ChannelType, api: ChannelApiId) -> &'static crate::channel::Chan
 }
 
 #[test]
-fn r105_r109_native_image_diagnostics_follow_the_selected_api_and_binding() {
+fn native_image_diagnostics_follow_the_selected_api_and_binding() {
     let image = capabilities(&[
         ModelCapability::Conversation,
         ModelCapability::ConversationImageOutput,
@@ -93,93 +89,10 @@ fn r105_r109_native_image_diagnostics_follow_the_selected_api_and_binding() {
     );
 }
 
-fn diagnostic_selection() -> DiagnosticApiSelectionProof {
-    let api = ChannelApiIdentity {
-        channel_type: ChannelType::Openai,
-        api_id: ChannelApiId::Responses,
-    };
-    let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
-        provider_id: 1,
-        provider_version_id: 11,
-        model_id: 2,
-        model_version_id: 22,
-        api,
-        request_contract: ApiRequestContractId::Responses,
-        rules_version: CHANNEL_RULES_VERSION,
-    })
-    .unwrap();
-    DiagnosticApiSelectionProof::capture(
-        DiagnosticEntryKind::ModelAdvanced,
-        DiagnosticCaseId::ConversationToolNonStreaming,
-        identity,
-        RequestOperation::Conversation,
-        false,
-        30,
-        true,
-        true,
-        true,
-        true,
-        FrozenGenerationApiPolicy::capture(
-            1,
-            11,
-            ChannelType::Openai,
-            GenerationApiPolicy::initial(ChannelType::Openai),
-        )
-        .unwrap(),
-    )
-    .unwrap()
-}
-
-#[test]
-fn request_context_is_canonical_bounded_and_step_bound_to_the_selection() {
-    let request_id = RequestRecordId::parse("12000000-0000-4000-8000-000000000099").unwrap();
-    let context = DiagnosticRequestContext::try_new(DiagnosticRequestContextInput {
-        schema_version: DIAGNOSTIC_REQUEST_CONTEXT_SCHEMA_VERSION,
-        request_id: request_id.clone(),
-        entry_kind: DiagnosticEntryKind::ModelAdvanced,
-        case_id: DiagnosticCaseId::ConversationToolNonStreaming,
-        template_version: DIAGNOSTIC_TEMPLATE_VERSION,
-        step_ordinal: 2,
-        selection: diagnostic_selection(),
-    })
-    .unwrap();
-    let payload = context.canonical_payload().unwrap();
-    assert!(payload.len() <= MAX_DIAGNOSTIC_REQUEST_CONTEXT_BYTES);
-    assert_eq!(DiagnosticRequestContext::decode(&payload).unwrap(), context);
-    assert_eq!(context.request_id(), &request_id);
-    assert_eq!(context.content_digest().unwrap().as_bytes().len(), 32);
-
-    for version in [1, 2, DIAGNOSTIC_TEMPLATE_VERSION] {
-        let mut historical: DiagnosticRequestContextInput = serde_json::from_str(&payload).unwrap();
-        historical.template_version = version;
-        let historical = DiagnosticRequestContext::try_new(historical).unwrap();
-        let encoded = historical.canonical_payload().unwrap();
-        assert_eq!(
-            DiagnosticRequestContext::decode(&encoded).unwrap(),
-            historical
-        );
-    }
-    for version in [0, DIAGNOSTIC_TEMPLATE_VERSION + 1] {
-        let mut invalid: DiagnosticRequestContextInput = serde_json::from_str(&payload).unwrap();
-        invalid.template_version = version;
-        assert!(DiagnosticRequestContext::try_new(invalid).is_err());
-    }
-
-    let mut wrong_case: serde_json::Value = serde_json::from_str(&payload).unwrap();
-    wrong_case["case_id"] = serde_json::json!("CONVERSATION_TEXT_NON_STREAMING");
-    assert!(
-        DiagnosticRequestContext::decode(&serde_json::to_string(&wrong_case).unwrap()).is_err()
-    );
-    let mut bad_step: serde_json::Value = serde_json::from_str(&payload).unwrap();
-    bad_step["step_ordinal"] = serde_json::json!(3);
-    assert!(DiagnosticRequestContext::decode(&serde_json::to_string(&bad_step).unwrap()).is_err());
-    assert!(DiagnosticRequestContext::decode(&format!(" {payload}")).is_err());
-}
-
 #[test]
 fn registry_is_closed_and_quick_priority_matches_the_product_contract() {
     assert_eq!(DiagnosticCaseId::ALL.len(), DIAGNOSTIC_CASES.len());
-    assert_eq!(DIAGNOSTIC_TEMPLATE_VERSION, 3);
+    assert_eq!(DiagnosticCaseId::ALL.len(), 14);
     let ids = DIAGNOSTIC_CASES
         .iter()
         .map(|definition| definition.id)

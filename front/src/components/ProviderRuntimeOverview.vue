@@ -43,11 +43,11 @@ const load = async () => {
 const summary = computed(() => {
   const items = snapshot.value?.items ?? [];
   return [
-    { key: "providers", label: t("providerRuntimeV2.providers"), value: items.length },
-    { key: "requests", label: t("providerRuntimeV2.requests"), value: items.reduce((sum, item) => sum + item.request_count, 0) },
-    { key: "success", label: t("providerRuntimeV2.success"), value: items.reduce((sum, item) => sum + item.success_count, 0) },
-    { key: "errors", label: t("providerRuntimeV2.errors"), value: items.reduce((sum, item) => sum + item.error_count, 0) },
-    { key: "cancelled", label: t("providerRuntimeV2.cancelled"), value: items.reduce((sum, item) => sum + item.cancelled_count, 0) },
+    { key: "providers", label: t("providerRuntime.providers"), value: items.length },
+    { key: "requests", label: t("providerRuntime.requests"), value: items.reduce((sum, item) => sum + item.request_count, 0) },
+    { key: "success", label: t("providerRuntime.success"), value: items.reduce((sum, item) => sum + item.success_count, 0) },
+    { key: "errors", label: t("providerRuntime.errors"), value: items.reduce((sum, item) => sum + item.error_count, 0) },
+    { key: "cancelled", label: t("providerRuntime.cancelled"), value: items.reduce((sum, item) => sum + item.cancelled_count, 0) },
   ];
 });
 const date = (value: number | null) => value == null ? t("common.notAvailable") : formatTimestamp(value, locale.value) || t("common.notAvailable");
@@ -80,12 +80,12 @@ onMounted(load);
         <section class="border-t border-border">
           <div v-if="snapshot.items.length" class="divide-y divide-border md:hidden">
             <article v-for="item in snapshot.items" :key="item.provider_id" class="w-full p-4 text-left">
-              <RouterLink class="text-sm font-semibold underline-offset-4 hover:underline" :to="{ name: RouteName.ProviderDetail, params: { id: item.provider_id } }">{{ t("providerRuntimeV2.provider", { id: item.provider_id }) }}</RouterLink>
+              <RouterLink class="text-sm font-semibold underline-offset-4 hover:underline" :to="{ name: RouteName.ProviderDetail, params: { id: item.provider_id } }">{{ t("providerRuntime.provider", { id: item.provider_id }) }}</RouterLink>
               <dl class="mt-3 grid grid-cols-2 gap-3 text-xs">
-                <div><dt class="text-muted-foreground">{{ t("providerRuntimeV2.requests") }}</dt><dd class="mt-1 font-mono">{{ item.request_count }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ t("providerRuntimeV2.errors") }}</dt><dd class="mt-1 font-mono">{{ item.error_count }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ t("providerRuntimeV2.lastRequest") }}</dt><dd class="mt-1">{{ date(item.last_request_at) }}</dd></div>
-                <div><dt class="text-muted-foreground">{{ t("providerRuntimeV2.lastError") }}</dt><dd class="mt-1">{{ date(item.last_error_at) }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ t("providerRuntime.requests") }}</dt><dd class="mt-1 font-mono">{{ item.request_count }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ t("providerRuntime.errors") }}</dt><dd class="mt-1 font-mono">{{ item.error_count }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ t("providerRuntime.lastRequest") }}</dt><dd class="mt-1">{{ date(item.last_request_at) }}</dd></div>
+                <div><dt class="text-muted-foreground">{{ t("providerRuntime.lastError") }}</dt><dd class="mt-1">{{ date(item.last_error_at) }}</dd></div>
               </dl>
               <div class="mt-3 flex flex-wrap gap-2">
                 <Button as-child variant="outline" size="sm"><RouterLink :to="statisticsLink(item.provider_id)">{{ t('operationsStatistics.openStatistics') }}</RouterLink></Button>
@@ -94,10 +94,10 @@ onMounted(load);
             </article>
           </div>
           <div v-if="snapshot.items.length" class="app-table-region hidden md:block">
-            <Table scroll><TableHeader sticky><TableRow><TableHead>{{ t("providerRuntimeV2.providerId") }}</TableHead><TableHead>{{ t("providerRuntimeV2.requests") }}</TableHead><TableHead>{{ t("providerRuntimeV2.success") }}</TableHead><TableHead>{{ t("providerRuntimeV2.errors") }}</TableHead><TableHead>{{ t("providerRuntimeV2.cancelled") }}</TableHead><TableHead>{{ t("providerRuntimeV2.lastRequest") }}</TableHead><TableHead>{{ t("providerRuntimeV2.lastError") }}</TableHead><TableHead>{{ t("operationsStatistics.drilldown") }}</TableHead></TableRow></TableHeader>
+            <Table scroll><TableHeader sticky><TableRow><TableHead>{{ t("providerRuntime.providerId") }}</TableHead><TableHead>{{ t("providerRuntime.requests") }}</TableHead><TableHead>{{ t("providerRuntime.success") }}</TableHead><TableHead>{{ t("providerRuntime.errors") }}</TableHead><TableHead>{{ t("providerRuntime.cancelled") }}</TableHead><TableHead>{{ t("providerRuntime.lastRequest") }}</TableHead><TableHead>{{ t("providerRuntime.lastError") }}</TableHead><TableHead>{{ t("operationsStatistics.drilldown") }}</TableHead></TableRow></TableHeader>
             <TableBody><TableRow v-for="item in snapshot.items" :key="item.provider_id" tabindex="0" class="cursor-pointer" @click="router.push({ name: RouteName.ProviderDetail, params: { id: item.provider_id } })" @keydown.enter="router.push({ name: RouteName.ProviderDetail, params: { id: item.provider_id } })"><TableCell class="font-mono"><RouterLink :to="{ name: RouteName.ProviderDetail, params: { id: item.provider_id } }" @click.stop @keydown.stop>{{ item.provider_id }}</RouterLink></TableCell><TableCell>{{ item.request_count }}</TableCell><TableCell>{{ item.success_count }}</TableCell><TableCell>{{ item.error_count }}</TableCell><TableCell>{{ item.cancelled_count }}</TableCell><TableCell>{{ date(item.last_request_at) }}</TableCell><TableCell>{{ date(item.last_error_at) }}</TableCell><TableCell><div class="flex gap-2" @click.stop @keydown.stop><Button as-child variant="outline" size="sm"><RouterLink :to="statisticsLink(item.provider_id)">{{ t("operationsStatistics.openStatistics") }}</RouterLink></Button><Button as-child variant="ghost" size="sm"><RouterLink :to="recordsLink(item.provider_id)">{{ t("operationsStatistics.recordsAndCost") }}</RouterLink></Button></div></TableCell></TableRow></TableBody></Table>
           </div>
-          <p v-else class="p-8 text-center text-sm text-muted-foreground">{{ t("providerRuntimeV2.empty") }}</p>
+          <p v-else class="p-8 text-center text-sm text-muted-foreground">{{ t("providerRuntime.empty") }}</p>
         </section>
       </template>
 </div>

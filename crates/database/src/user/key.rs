@@ -1,10 +1,10 @@
-//! Candidate-Schema downstream Key child. The User owns the account; issuing
+//! Downstream Key child. The User owns the account; issuing
 //! or revoking a Key never creates, closes, or changes that account.
 
 use diesel::{
     QueryableByName,
     result::{DatabaseErrorKind, Error as DieselError},
-    sql_types::{BigInt, Binary, Bool, Integer, Nullable, Text},
+    sql_types::{BigInt, Binary, Bool, Nullable, Text},
 };
 
 use crate::{
@@ -210,7 +210,7 @@ macro_rules! check_key_capacity {
     }};
 }
 
-const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,c.id AS credential_id,k.revision,k.name,k.description,c.key_mask,k.is_enabled,k.expires_at,k.created_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_format_version IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL AND ";
+const KEY_SELECT: &str = "SELECT k.id,k.user_id,u.username,u.is_enabled AS user_enabled,c.id AS credential_id,k.revision,k.name,k.description,c.key_mask,k.is_enabled,k.expires_at,k.created_at,CASE WHEN c.secret_ciphertext IS NOT NULL AND c.secret_nonce IS NOT NULL AND c.secret_key_fingerprint IS NOT NULL THEN TRUE ELSE FALSE END AS secret_tuple_complete,c.secret_key_fingerprint FROM api_key k JOIN users u ON u.id=k.user_id JOIN api_key_credential c ON c.api_key_id=k.id AND c.revoked_at IS NULL WHERE k.revoked_at IS NULL AND ";
 
 fn map_key_error(error: DieselError) -> UserRepositoryError {
     match error {
@@ -244,7 +244,7 @@ impl UserKeyRepository {
                 "invalid Key metadata".into(),
             ));
         }
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<UserKeySnapshot, UserRepositoryError, _>(async move |conn| {
@@ -338,11 +338,10 @@ impl UserKeyRepository {
             (
                 value.ciphertext().to_vec(),
                 value.nonce().to_vec(),
-                value.format_version(),
                 value.key_fingerprint().to_owned(),
             )
         });
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 use diesel_async::AsyncConnection;
                 conn.transaction::<UserKeySnapshot, UserRepositoryError, _>(async move |conn| {
@@ -357,19 +356,19 @@ impl UserKeyRepository {
                     if current.revision != expected_revision { return Err(UserRepositoryError::RevisionConflict); }
                     let next_revision = expected_revision.checked_add(1).ok_or(UserRepositoryError::RevisionConflict)?;
                     let revoked = diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("UPDATE api_key_credential SET api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,revoked_at=$1 WHERE id=$2 AND api_key_id=$3 AND revoked_at IS NULL AND created_at<=$1")
+                        diesel::sql_query("UPDATE api_key_credential SET api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL,revoked_at=$1 WHERE id=$2 AND api_key_id=$3 AND revoked_at IS NULL AND created_at<=$1")
                             .bind::<BigInt,_>(now).bind::<BigInt,_>(current.credential_id).bind::<BigInt,_>(key_id), &mut *conn,
                     ).await?;
                     if revoked != 1 { return Err(UserRepositoryError::RevisionConflict); }
-                    let (ciphertext,nonce,format_version,fingerprint) = encrypted
-                        .map(|(c,n,v,f)| (Some(c),Some(n),Some(v),Some(f)))
-                        .unwrap_or((None,None,None,None));
+                    let (ciphertext,nonce,fingerprint) = encrypted
+                        .map(|(c,n,f)| (Some(c),Some(n),Some(f)))
+                        .unwrap_or((None,None,None));
                     diesel_async::RunQueryDsl::execute(
-                        diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)")
+                        diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,secret_ciphertext,secret_nonce,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULL)")
                             .bind::<BigInt,_>(credential_id).bind::<BigInt,_>(key_id).bind::<Text,_>(&hash)
                             .bind::<Text,_>(&mask)
                             .bind::<Nullable<Binary>,_>(ciphertext).bind::<Nullable<Binary>,_>(nonce)
-                            .bind::<Nullable<Integer>,_>(format_version).bind::<Nullable<Text>,_>(fingerprint)
+                            .bind::<Nullable<Text>,_>(fingerprint)
                             .bind::<BigInt,_>(now), &mut *conn,
                     ).await.map_err(map_key_error)?;
                     let changed = diesel_async::RunQueryDsl::execute(
@@ -549,11 +548,10 @@ impl UserKeyRepository {
             (
                 value.ciphertext().to_vec(),
                 value.nonce().to_vec(),
-                value.format_version(),
                 value.key_fingerprint().to_owned(),
             )
         });
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 async_db_execute!(connection as conn, no_models, {
                     use diesel_async::AsyncConnection;
@@ -573,15 +571,15 @@ impl UserKeyRepository {
                                 .bind::<Bool,_>(input.is_enabled).bind::<Nullable<BigInt>,_>(input.expires_at)
                                 .bind::<BigInt,_>(input.created_at), &mut *conn,
                         ).await.map_err(map_key_error)?;
-                        let (ciphertext,nonce,format_version,fingerprint) = encrypted
-                            .map(|(c,n,v,f)| (Some(c),Some(n),Some(v),Some(f)))
-                            .unwrap_or((None,None,None,None));
+                        let (ciphertext,nonce,fingerprint) = encrypted
+                            .map(|(c,n,f)| (Some(c),Some(n),Some(f)))
+                            .unwrap_or((None,None,None));
                         diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$1,$2,$3,$4,$5,$6,$7,$8,NULL)")
+                            diesel::sql_query("INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,secret_ciphertext,secret_nonce,secret_key_fingerprint,created_at,revoked_at) VALUES($1,$1,$2,$3,$4,$5,$6,$7,NULL)")
                                 .bind::<BigInt,_>(key_id).bind::<Text,_>(&key_hash)
                                 .bind::<Text,_>(&mask)
                                 .bind::<Nullable<Binary>,_>(ciphertext).bind::<Nullable<Binary>,_>(nonce)
-                                .bind::<Nullable<Integer>,_>(format_version).bind::<Nullable<Text>,_>(fingerprint)
+                                .bind::<Nullable<Text>,_>(fingerprint)
                                 .bind::<BigInt,_>(input.created_at), &mut *conn,
                         ).await.map_err(map_key_error)?;
                         let row = diesel_async::RunQueryDsl::get_result::<KeyRow>(
@@ -653,7 +651,7 @@ impl UserKeyRepository {
                 "invalid revocation input".into(),
             ));
         }
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
                 async_db_execute!(connection as conn, no_models, {
                     use diesel_async::AsyncConnection;
@@ -673,7 +671,7 @@ impl UserKeyRepository {
                         ).await?;
                         if changed != 1 { return Err(UserRepositoryError::RevisionConflict); }
                         let revoked = diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("UPDATE api_key_credential SET api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_format_version=NULL,secret_key_fingerprint=NULL,revoked_at=$1 WHERE api_key_id=$2 AND revoked_at IS NULL AND created_at<=$1")
+                            diesel::sql_query("UPDATE api_key_credential SET api_key_hash=NULL,secret_ciphertext=NULL,secret_nonce=NULL,secret_key_fingerprint=NULL,revoked_at=$1 WHERE api_key_id=$2 AND revoked_at IS NULL AND created_at<=$1")
                                 .bind::<BigInt,_>(now).bind::<BigInt,_>(key_id), &mut *conn,
                         ).await?;
                         if revoked != 1 { return Err(UserRepositoryError::Inconsistent); }

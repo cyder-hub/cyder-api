@@ -1,4 +1,4 @@
-use std::{net::IpAddr, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Extension, Json,
@@ -24,16 +24,11 @@ use crate::{
     utils::{HttpResult, auth::extract_bearer_token_from_headers},
 };
 
-const AUTH_REQUEST_HEADER: &str = "x-cyder-auth";
-const COOKIE_PRODUCTION: &str = "__Secure-cyder_session";
-const COOKIE_DEVELOPMENT: &str = "cyder_session_dev";
-const COOKIE_PATH: &str = "/api/auth";
-const REFRESH_ABSOLUTE_SEC: u64 = 30 * 24 * 3600;
-const BODY_LIMIT: usize = 4096;
+#[path = "web_auth/cookie.rs"]
+mod cookie;
 
-#[cfg(test)]
-#[path = "../../../crates/database/tests/fixtures/user_login_baseline/mod.rs"]
-mod fixture;
+const AUTH_REQUEST_HEADER: &str = "x-cyder-auth";
+const BODY_LIMIT: usize = 4096;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -251,7 +246,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Result<&str, Response> {
 
 pub(crate) fn authorize_secret_governance_command(
     _state: &AppState,
-    context: &crate::utils::auth::ManagerAuthContext,
+    context: &crate::utils::auth::ManagementAuthContext,
 ) -> Result<(), Response> {
     if context
         .role
@@ -268,49 +263,15 @@ pub(crate) fn authorize_secret_governance_command(
     }
 }
 
-fn cookie_policy(state: &AppState) -> (&'static str, bool) {
-    let secure = state
-        .manager_auth_browser_origin()
-        .and_then(|origin| origin.parse::<Uri>().ok())
-        .and_then(|uri| uri.host().map(str::to_owned))
-        .is_some_and(|host| !is_loopback_host(&host));
-    (
-        if secure {
-            COOKIE_PRODUCTION
-        } else {
-            COOKIE_DEVELOPMENT
-        },
-        secure,
-    )
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim_matches(['[', ']']);
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-}
-
 fn set_cookie(state: &AppState, response: &mut Response, value: Option<&str>) {
-    let (name, secure) = cookie_policy(state);
-    let secure_suffix = if secure { "; Secure" } else { "" };
-    let cookie = match value {
-        Some(value) => format!(
-            "{name}={value}; Path={COOKIE_PATH}; Max-Age={REFRESH_ABSOLUTE_SEC}; HttpOnly; SameSite=Strict{secure_suffix}"
-        ),
-        None => format!(
-            "{name}=; Path={COOKIE_PATH}; Max-Age=0; HttpOnly; SameSite=Strict{secure_suffix}"
-        ),
-    };
     response.headers_mut().append(
         header::SET_COOKIE,
-        HeaderValue::from_str(&cookie).expect("generated cookie must be header-safe"),
+        cookie::header(state.manager_auth_browser_origin(), value),
     );
 }
 
 fn mediator_cookie<'a>(state: &AppState, headers: &'a HeaderMap) -> Result<&'a str, Response> {
-    let (cookie_name, _) = cookie_policy(state);
+    let (cookie_name, _) = cookie::policy(state.manager_auth_browser_origin());
     let mut found = None;
     for header_value in headers.get_all(header::COOKIE) {
         let raw = header_value
@@ -792,7 +753,7 @@ fn browser_origin_allowed(state: &AppState, client: &ClientIdentity, headers: &H
         if !matches!(scheme, "http" | "https")
             || origin != format!("{scheme}://{authority}")
             || !client.peer_addr.ip().is_loopback()
-            || !is_loopback_host(host)
+            || !cookie::is_loopback_host(host)
         {
             return false;
         }
@@ -823,8 +784,8 @@ mod tests {
         body::{Body, to_bytes},
         http::Request,
     };
-    use cyder_database::{CandidateFailure, TestDatabase};
-    use cyder_domain::credit::AccountCurrency;
+    use cyder_database::TestDatabase;
+
     use tower::ServiceExt;
 
     fn client_identity() -> ClientIdentity {
@@ -872,34 +833,6 @@ mod tests {
     async fn assert_web_auth_bootstrap_login_me_and_logout_use_user_identity(
         database: TestDatabase,
     ) {
-        fixture::install(
-            &database,
-            fixture::Case {
-                with_users: false,
-                initialized: false,
-                totp: fixture::TotpCase::Disabled,
-                admin_name_collision: false,
-            },
-        )
-        .await;
-        assert!(
-            database
-                .apply_candidate_user_login(
-                    AccountCurrency::Usd,
-                    1_800_000_000_000,
-                    CandidateFailure::None
-                )
-                .unwrap()
-        );
-        drop(
-            cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
-                database.database_url(),
-                std::time::Duration::from_secs(5),
-                database.runtime().id_generator().as_ref(),
-                AccountCurrency::Usd,
-            )
-            .expect("web auth command fixture should use the current group schema"),
-        );
         let state = Arc::new(AppState::new_for_test(database.clone()).await);
         let status = send(&state, request(Method::GET, "/auth/bootstrap/status", None)).await;
         assert_eq!(status.status(), StatusCode::OK);
@@ -924,6 +857,7 @@ mod tests {
             .unwrap();
         assert!(cookie.starts_with("cyder_session_dev="));
         assert!(cookie.contains("Path=/api/auth"));
+        assert!(cookie.contains("Max-Age=2592000"));
         assert!(cookie.contains("HttpOnly; SameSite=Strict"));
         let bootstrap_body = response_json(bootstrap).await;
         let access = bootstrap_body["data"]["access_token"].as_str().unwrap();
@@ -1093,7 +1027,7 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_web_auth_bootstrap_login_me_and_logout_use_user_identity() {
-        let database = TestDatabase::new_sqlite_source16_default("web-auth-http.sqlite").await;
+        let database = TestDatabase::new_sqlite_default("web-auth-http.sqlite").await;
         assert_web_auth_bootstrap_login_me_and_logout_use_user_identity(database).await;
     }
 
@@ -1105,7 +1039,7 @@ mod tests {
         assert_eq!(document["openapi"].as_str(), Some("3.1.0"));
         assert_eq!(
             document["x-cyder-mediator-cookie"]["path"].as_str(),
-            Some(COOKIE_PATH)
+            Some(cookie::PATH)
         );
         assert_eq!(
             document["x-cyder-browser-boundary"]["requiredHeaders"]["X-Cyder-Auth"].as_str(),
@@ -1151,16 +1085,48 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase2_test"]
+    #[ignore = "requires an owned loopback PostgreSQL resource; run serially"]
     async fn postgres17_web_auth_bootstrap_login_me_and_logout_use_user_identity() {
-        let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL URL");
-        cyder_database::test_support::phase2_source28_postgres::validate_url(&url).unwrap();
-        TestDatabase::reset_dedicated_postgres17_schema(
-            &url,
-            cyder_database::test_support::phase2_source28_postgres::DATABASE,
-            "postgres",
-        );
-        let database = TestDatabase::new_postgres_source16(&url).await;
+        let _owner = cyder_database::test_support::fresh::OwnedPostgres::new();
+        let database = TestDatabase::new_postgres(_owner.url()).await;
         assert_web_auth_bootstrap_login_me_and_logout_use_user_identity(database).await;
+    }
+    #[tokio::test]
+    async fn current_session_errors_keep_closed_codes_no_store_and_no_cookie_clear() {
+        for (error, status, code) in [
+            (UserSessionError::Invalid, StatusCode::UNAUTHORIZED, 1410),
+            (UserSessionError::Replay, StatusCode::UNAUTHORIZED, 1410),
+            (UserSessionError::Forbidden, StatusCode::FORBIDDEN, 1411),
+            (
+                UserSessionError::SecondFactorRequired,
+                StatusCode::FORBIDDEN,
+                1411,
+            ),
+            (
+                UserSessionError::PasswordPolicy,
+                StatusCode::BAD_REQUEST,
+                1412,
+            ),
+            (UserSessionError::Busy, StatusCode::TOO_MANY_REQUESTS, 1413),
+            (
+                UserSessionError::Unavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+                1414,
+            ),
+            (
+                UserSessionError::OutcomeUnknown,
+                StatusCode::SERVICE_UNAVAILABLE,
+                1414,
+            ),
+        ] {
+            let response = session_error(error);
+            assert_eq!(response.status(), status);
+            assert_eq!(
+                response.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-store"
+            );
+            assert!(response.headers().get(header::SET_COOKIE).is_none());
+            assert_eq!(response_json(response).await["code"], code);
+        }
     }
 }

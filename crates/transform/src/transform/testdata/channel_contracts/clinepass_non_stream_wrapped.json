@@ -1,0 +1,40 @@
+{
+  "data": {
+    "id": "gen_channel_synthetic",
+    "generationId": "gen_channel_synthetic",
+    "object": "chat.completion",
+    "created": 1789701478,
+    "model": "deepseek/synthetic-flash",
+    "choices": [{
+      "index": 0,
+      "finish_reason": "stop",
+      "logprobs": null,
+      "message": {
+        "role": "assistant",
+        "content": "Hello! How can I help you today?",
+        "reasoning": "A synthetic greeting needs a brief answer.",
+        "reasoning_details": [{"format":"unknown","index":0,"text":"A synthetic greeting needs a brief answer.","type":"reasoning.text"}],
+        "provider_metadata": {
+          "gateway": {
+            "cost": "0.0000618",
+            "routing": {"originalModelId":"deepseek/synthetic-flash","modelAttemptCount":1,"totalProviderAttemptCount":1}
+          }
+        }
+      }
+    }],
+    "usage": {
+      "prompt_tokens": 38,
+      "completion_tokens": 42,
+      "total_tokens": 80,
+      "prompt_tokens_details": {"audio_tokens":0,"cached_tokens":0,"video_tokens":0},
+      "completion_tokens_details": {"image_tokens":0,"reasoning_tokens":32},
+      "cache_creation_input_tokens": 0,
+      "cost": 0.0000309,
+      "gateway_cost": 0.0000618,
+      "market_cost": 0.0000618,
+      "is_byok": false,
+      "cost_details": null
+    }
+  },
+  "success": true
+}

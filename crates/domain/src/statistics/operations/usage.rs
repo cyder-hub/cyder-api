@@ -1,6 +1,6 @@
 use super::super::{KnownQuantity, self_statistics::SelfStatisticsUsageRole};
 use super::{OperationsError, SelfStatisticsUsageQuantity, StatisticsArithmeticError};
-use crate::usage::v2::{UsageQuantityKey, UsageQuantityValue};
+use crate::usage::observation::{UsageQuantityKey, UsageQuantityValue};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// All explicit effective leaves, including images and non-text token units.

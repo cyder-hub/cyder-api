@@ -41,8 +41,6 @@ mod routes;
 mod surface;
 
 use surface::ProtocolSurface;
-#[cfg(test)]
-pub(crate) use surface::public_proxy_cors_layer;
 
 #[cfg(test)]
 pub fn create_proxy_router(client_identity_resolver: Arc<ClientIdentityResolver>) -> StateRouter {

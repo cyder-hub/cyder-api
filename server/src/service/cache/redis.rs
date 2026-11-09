@@ -31,9 +31,8 @@ pub enum RedisCacheError {
 #[derive(Encode, Decode)]
 struct CacheValue<T: Clone + Serialize + DeserializeOwned>(Arc<CacheEntry<T>>);
 
-// Reject bytes written by earlier cache schemas even if bincode could decode
-// a shorter payload as the current shape.
-const CACHE_WIRE_MAGIC: &[u8] = b"cyder-cache-v2\0";
+// The fixed envelope and complete consumption check delimit cached values.
+const CACHE_WIRE_MAGIC: &[u8] = b"cyder-cache\0";
 
 impl<T: Clone + Serialize + DeserializeOwned + bincode::Encode> ToRedisArgs for CacheValue<T> {
     fn write_redis_args<W>(&self, out: &mut W)
@@ -272,7 +271,17 @@ mod tests {
         assert!(CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(old)).is_err());
 
         let wire = CacheValue(entry).to_redis_args().remove(0);
-        assert!(wire.starts_with(b"cyder-cache-v2\0"));
+        assert!(wire.starts_with(b"cyder-cache\0"));
+        let mut old_magic = b"cyder-cache-v2\0".to_vec();
+        old_magic.extend_from_slice(&wire[b"cyder-cache\0".len()..]);
+        assert!(CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(old_magic)).is_err());
+        let negative = CacheValue::<Vec<String>>(Arc::new(CacheEntry::Negative))
+            .to_redis_args()
+            .remove(0);
+        let decoded_negative =
+            CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(negative)).unwrap();
+        assert!(matches!(&*decoded_negative.0, CacheEntry::Negative));
+
         let decoded =
             CacheValue::<Vec<String>>::from_redis_value(Value::BulkString(wire.clone())).unwrap();
         assert!(matches!(&*decoded.0, CacheEntry::Positive(values) if values[0] == "current"));

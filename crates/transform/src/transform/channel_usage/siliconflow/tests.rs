@@ -72,7 +72,9 @@ fn profiles_are_owned_by_all_five_siliconflow_api_contracts() {
 
 #[test]
 fn chat_fixture_reconciles_cache_aliases_without_double_counting_reasoning() {
-    let body = include_bytes!("../../testdata/r106_r108/siliconflow-chat-response.json");
+    let body = include_bytes!(
+        "../../testdata/cliproxy_siliconflow_sources/siliconflow-chat-response.json"
+    );
     let observation =
         observe_generation_bytes(WireUsageProfile::SiliconflowChatConversation, body, true)
             .unwrap()
@@ -146,7 +148,9 @@ fn chat_missing_malformed_overflow_and_literal_duplicates_never_become_zero() {
 
 #[test]
 fn messages_fixture_preserves_four_disjoint_platform_partitions() {
-    let body = include_bytes!("../../testdata/r106_r108/siliconflow-messages-response.json");
+    let body = include_bytes!(
+        "../../testdata/cliproxy_siliconflow_sources/siliconflow-messages-response.json"
+    );
     let observation = observe_generation_bytes(
         WireUsageProfile::SiliconflowMessagesConversation,
         body,
@@ -163,7 +167,9 @@ fn messages_fixture_preserves_four_disjoint_platform_partitions() {
 
 #[test]
 fn embedding_requires_prompt_tokens_and_uses_total_only_as_a_cross_check() {
-    let body = include_bytes!("../../testdata/r106_r108/siliconflow-embeddings-response.json");
+    let body = include_bytes!(
+        "../../testdata/cliproxy_siliconflow_sources/siliconflow-embeddings-response.json"
+    );
     let observed = observe_utility_bytes(WireUsageProfile::SiliconflowEmbedding, body).unwrap();
     assert_eq!(known(&observed, M::TokenUncachedInput), Some(8));
     for body in [
@@ -179,7 +185,9 @@ fn embedding_requires_prompt_tokens_and_uses_total_only_as_a_cross_check() {
 
 #[test]
 fn rerank_trusts_only_meta_tokens_input_and_ignores_billed_units() {
-    let body = include_bytes!("../../testdata/r106_r108/siliconflow-rerank-response.json");
+    let body = include_bytes!(
+        "../../testdata/cliproxy_siliconflow_sources/siliconflow-rerank-response.json"
+    );
     let observed = observe_utility_bytes(WireUsageProfile::SiliconflowRerank, body).unwrap();
     assert_eq!(known(&observed, M::TokenUncachedInput), Some(150));
     assert_eq!(known(&observed, M::TokenOutput), None);
@@ -214,7 +222,9 @@ fn utility_malformed_overflow_and_duplicate_paths_degrade_only_input() {
 
 #[test]
 fn images_count_only_valid_finals_and_never_seed_or_timings() {
-    let body = include_bytes!("../../testdata/r106_r108/siliconflow-images-response.json");
+    let body = include_bytes!(
+        "../../testdata/cliproxy_siliconflow_sources/siliconflow-images-response.json"
+    );
     let observed = observe_images_bytes(body).unwrap();
     assert_eq!(known(&observed, M::ImageOutputCount), Some(2));
     assert_eq!(known(&observed, M::TokenUncachedInput), None);

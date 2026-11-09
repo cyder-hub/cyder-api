@@ -524,7 +524,7 @@ fn test_update_session_from_item_lifecycle_events_tracks_item_and_part_indices()
 }
 
 #[test]
-fn r104_r107_chat_image_deltas_count_as_output_images() {
+fn chat_image_deltas_count_as_output_images() {
     let mut openai = StreamTransformer::new(
         &crate::test_transform_context(),
         UpstreamProtocol::Openai,

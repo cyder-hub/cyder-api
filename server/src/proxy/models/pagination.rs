@@ -30,13 +30,13 @@ impl PaginationError {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum AnthropicCursor {
+pub(in crate::proxy) enum AnthropicCursor {
     After(String),
     Before(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ListOptions {
+pub(in crate::proxy) enum ListOptions {
     Openai,
     Anthropic {
         limit: usize,

@@ -7,7 +7,7 @@ use crate::runtime::{
 use cyder_domain::{
     auth::{
         UserCredentialRecord, UserCredentialState, UserCredentialStateError,
-        validate_manager_credential_epoch,
+        validate_credential_epoch,
     },
     user::{
         ExpectedUserRevisions, UserError, UserRole, UserRoleChangePlan, UserRoot, UserRootState,
@@ -15,7 +15,7 @@ use cyder_domain::{
 };
 use diesel::{
     QueryableByName,
-    sql_types::{BigInt, Bool, Nullable, Text},
+    sql_types::{BigInt, Bool, Text},
 };
 use std::str::FromStr;
 
@@ -91,8 +91,8 @@ struct SecurityRow {
     created_at: i64,
     #[diesel(sql_type=BigInt)]
     updated_at: i64,
-    #[diesel(sql_type=Nullable<Text>)]
-    password_verifier: Option<String>,
+    #[diesel(sql_type=Text)]
+    password_verifier: String,
     #[diesel(sql_type=Text)]
     credential_epoch: String,
     #[diesel(sql_type=BigInt)]
@@ -182,11 +182,11 @@ async fn security_mutation(
     if input.user_id <= 0 || input.now_ms < 0 {
         return Err(UserAuthRepositoryError::Inconsistent);
     }
-    validate_manager_credential_epoch(&input.new_epoch).map_err(|_| {
+    validate_credential_epoch(&input.new_epoch).map_err(|_| {
         UserAuthRepositoryError::InvalidCredential(UserCredentialStateError::InvalidEpoch)
     })?;
     let backend = database.backend();
-    database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+    database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
         async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
             let mut sql="SELECT u.id,u.username,u.nickname,u.role,u.is_enabled,u.revision,u.created_at,u.updated_at,u.password_verifier,u.credential_epoch,u.credential_revision FROM users u WHERE u.id=$1".to_owned();
             if backend==DatabaseBackendKind::Postgres { sql.push_str(" FOR UPDATE OF u"); }

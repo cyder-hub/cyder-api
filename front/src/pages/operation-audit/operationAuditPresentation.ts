@@ -3,7 +3,7 @@ import { OPERATION_KINDS, OPERATION_RESULTS, TARGET_KINDS, ITEM_OUTCOMES, FAILUR
 import type { AccountSubject } from "../../services/accountScope.ts";
 import { mayPerformUserOperation, type UserOperation } from "../../router/management-permissions.ts";
 
-export const FIELD_KEYS = ["NAME", "NICKNAME", "PROVIDER_KEY", "PUBLIC_NAME", "PATCH_SUFFIX", "ENABLED", "ROLE", "ADMISSION_RPM", "ADMISSION_CONCURRENCY", "KEY_EXPIRES_AT", "DEFAULT_GROUP", "MAX_KEYS", "DIAGNOSTIC_CONSUMER_KEY", "FX_AUTOMATIC_ENABLED", "GROUP_DEFAULT_ACTION", "ADJUSTMENT_FACTOR_PPM", "STARTS_AT", "ENDS_AT", "DESCRIPTION_EDITED"] as const;
+export const FIELD_KEYS = ["NAME", "NICKNAME", "PROVIDER_KEY", "PUBLIC_NAME", "PATCH_SUFFIX", "ENABLED", "ROLE", "ADMISSION_RPM", "ADMISSION_CONCURRENCY", "KEY_EXPIRES_AT", "DEFAULT_GROUP", "MAX_KEYS", "DIAGNOSTIC_CONSUMER_KEY", "FX_AUTOMATIC_ENABLED", "GROUP_DEFAULT_ACTION", "ADJUSTMENT_FACTOR_PERMILLE", "STARTS_AT", "ENDS_AT", "DESCRIPTION_EDITED"] as const;
 export const SET_KEYS = ["MODEL_CAPABILITIES", "USER_GROUPS", "GROUP_RULES"] as const;
 const categories = {
   kinds: OPERATION_KINDS, results: OPERATION_RESULTS, targets: TARGET_KINDS, outcomes: ITEM_OUTCOMES,
@@ -119,7 +119,7 @@ function fieldValue(field: FieldChange["field"], value: unknown, associations: O
       const target: OperationTarget = { kind: field === "DEFAULT_GROUP" ? "USER_GROUP" : "USER_KEY", id: value };
       const association = relatedAssociation(target, associations); return association ? associationLabel(association, t) : targetLabel(target, t);
     }
-    case "ADJUSTMENT_FACTOR_PPM": return typeof value === "number" ? `${new Intl.NumberFormat(locale).format(value / 1_000_000)}×` : t("operationAudit.unavailable");
+    case "ADJUSTMENT_FACTOR_PERMILLE": return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 1_000_000 ? `${new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }).format(value / 1_000)}×` : t("operationAudit.unavailable");
     case "ADMISSION_RPM": case "ADMISSION_CONCURRENCY": case "MAX_KEYS": return typeof value === "number" ? new Intl.NumberFormat(locale).format(value) : t("operationAudit.unavailable");
     default: return t("operationAudit.unavailable");
   }
@@ -160,14 +160,15 @@ export function financialRows(financial: FinancialReference[], t: AppTranslate, 
     switch (value.kind) {
       case "WALLET_ADJUSTMENT": return [{ label: operationLabel("financial", value.kind, t), value: exact(value.adjustment_receipt_id) }, ...(value.transaction_id ? [{ label: t("operationAudit.transaction"), value: exact(`#${value.transaction_id}`) }] : [])];
       case "MANUAL_FX": return [{ label: operationLabel("financial", value.kind, t), value: exact(`#${value.fact_id}`) }];
-      case "PLAN_GRANT": return [{ label: operationLabel("financial", value.kind, t), value: exact(`#${value.cycle_id}`) }, ...(value.transaction_id ? [{ label: t("operationAudit.transaction"), value: exact(`#${value.transaction_id}`) }] : [])];
+      case "PLAN_GRANT": return isAuditEntityId(value.cycle_id) && isAuditEntityId(value.transaction_id)
+        ? [{ label: operationLabel("financial", value.kind, t), value: exact(`#${value.cycle_id}`) }, { label: t("operationAudit.transaction"), value: exact(`#${value.transaction_id}`) }]
+        : [{ label: operationLabel("financial", value.kind, t), value: t("operationAudit.unavailable") }];
       default: return [];
     }
   });
 }
-export function knownChanges(value: RecordContent | BatchItemOutcome): Changes | null {
-  if ("kind" in value) return value.kind === "APPLIED" ? value.changes : value.kind === "UNKNOWN" ? value.known_changes ?? null : null;
-  return value.outcome === "APPLIED" ? value.changes : value.outcome === "UNKNOWN" ? value.known_changes ?? null : null;
+export function appliedChanges(value: RecordContent | BatchItemOutcome): Changes | null {
+  return value.kind === "APPLIED" ? value.changes : null;
 }
 
 export function batchCountLabel(counts: BatchCounts, t: AppTranslate): string {

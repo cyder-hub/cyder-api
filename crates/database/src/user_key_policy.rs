@@ -88,7 +88,7 @@ impl UserKeyPolicyRepository {
         now_ms: i64,
     ) -> Result<UserKeyPolicyCommit, UserKeyPolicyRepositoryError> {
         let requested = UserKeyPolicy::try_new(max_keys_per_user, expected_revision)?;
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserKeyPolicyRepositoryError), async move |conn| {
                 let current = crate::system_setting::lock_setting!(conn, cyder_domain::system_setting::SystemSettingKey::UserMaxKeysPerUser);
                 let next = crate::system_setting::write_setting!(conn, current, expected_revision, now_ms,

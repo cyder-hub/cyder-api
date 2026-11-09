@@ -16,7 +16,7 @@ interface Dependencies {
 }
 export function connectionCellKey(cell: SelfConnectionCell): string { return `${cell.protocol}:${cell.operation}`; }
 function fingerprint(value: SelfModelConnection): string {
-  return JSON.stringify([value.format_version, value.route_contract_version, value.base_name, value.suffix, value.identity, value.versions, value.cells]);
+  return JSON.stringify([value.base_name, value.suffix, value.identity, value.versions, value.cells]);
 }
 function missing(error: unknown): boolean {
   const value = error as { status?: number; code?: number; response?: { status?: number; data?: { code?: number } } };
@@ -58,7 +58,6 @@ export function createConnectionGuideState(deps: Dependencies, notify: () => voi
       const value = await deps.fetch(name, current.signal);
       if (!valid()) return;
       if (value.versions.group_access !== deps.accessStateId()) { state.error = "changed"; resetSelections(); lastFingerprint = null; return; }
-      if (value.format_version !== 1 || value.route_contract_version !== 1) { state.error = "changed"; resetSelections(); lastFingerprint = null; return; }
       if (value.name !== name || !value.cells.length) { state.error = "unavailable"; resetSelections(); lastFingerprint = null; return; }
       const nextFingerprint = fingerprint(value);
       if (lastFingerprint !== null && lastFingerprint !== nextFingerprint) {

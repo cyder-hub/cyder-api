@@ -45,7 +45,6 @@ const view = (revision = 0) => ({
     default_suffix: "_END",
   })),
   policy: {
-    format_version: 1,
     presets: ids.map((rule_id) => ({
       rule_id,
       enabled: false,

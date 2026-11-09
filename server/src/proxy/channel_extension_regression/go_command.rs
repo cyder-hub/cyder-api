@@ -1,5 +1,5 @@
 use super::*;
-use cyder_domain::channel::{CHANNEL_RULES_VERSION, ChannelConfig, GenerationApiPolicy};
+use cyder_domain::channel::{ChannelConfig, GenerationApiPolicy};
 
 const ENTRIES: [(ChannelType, ChannelApiId); 7] = [
     (ChannelType::OpencodeGo, ChannelApiId::ChatCompletions),
@@ -132,7 +132,7 @@ async fn go_command_fixed_session_overrides_patch_set_remove_and_duplicates_only
                     "{channel:?}/{fixed}/{patch:?}: {body}"
                 );
                 fixture
-                    .assert_v24(&id, "CONVERSATION", "SUCCESS", true)
+                    .assert_native_terminal(&id, "CONVERSATION", "SUCCESS", true)
                     .await;
             }
             let expected = if channel == ChannelType::OpencodeGo && fixed {
@@ -262,7 +262,7 @@ fn native_protocol(api: ChannelApiId) -> DownstreamProtocol {
 }
 
 #[tokio::test]
-async fn go_command_http_and_200_error_envelopes_keep_one_dispatch_and_failed_v24() {
+async fn go_command_http_and_200_error_envelopes_keep_one_dispatch_and_failed_native() {
     for (channel, api) in ENTRIES {
         for status in [
             StatusCode::BAD_REQUEST,
@@ -302,7 +302,9 @@ async fn go_command_http_and_200_error_envelopes_keep_one_dispatch_and_failed_v2
                 status == StatusCode::OK,
                 "{channel:?}/{api:?}/{status}: {body}"
             );
-            fixture.assert_v24(&id, "CONVERSATION", "ERROR", true).await;
+            fixture
+                .assert_native_terminal(&id, "CONVERSATION", "ERROR", true)
+                .await;
             let terminal = fixture.committed_terminal(&id).await;
             assert_eq!(terminal.input().record.api_id, Some(api));
             assert_eq!(
@@ -357,7 +359,9 @@ async fn go_command_stream_error_eof_and_client_cancellation_never_retry_or_wait
             let (response, id) =
                 dispatch_public_conversation(&fixture, native_protocol(api), true).await;
             let (_, body) = consume(response).await;
-            fixture.assert_v24(&id, "CONVERSATION", "ERROR", true).await;
+            fixture
+                .assert_native_terminal(&id, "CONVERSATION", "ERROR", true)
+                .await;
             let terminal = fixture.committed_terminal(&id).await;
             assert_eq!(terminal.input().record.api_id, Some(api));
             assert_eq!(
@@ -466,8 +470,8 @@ fn cumulative_usage_prefix(api: ChannelApiId) -> Bytes {
 }
 
 #[tokio::test]
-async fn go_command_interrupted_cumulative_streams_preserve_latest_usage_in_v24() {
-    use cyder_domain::{model::BillingScene, usage::v2::TOKEN_OUTPUT_STANDARD};
+async fn go_command_interrupted_cumulative_streams_preserve_latest_usage_in_native_facts() {
+    use cyder_domain::{model::BillingScene, usage::observation::TOKEN_OUTPUT_STANDARD};
     use futures::StreamExt;
     use std::{sync::Arc, time::Duration};
 
@@ -533,7 +537,9 @@ async fn go_command_interrupted_cumulative_streams_preserve_latest_usage_in_v24(
                 consume(response).await;
             }
             let status = if cancelled { "CANCELLED" } else { "ERROR" };
-            fixture.assert_v24(&id, "CONVERSATION", status, true).await;
+            fixture
+                .assert_native_terminal(&id, "CONVERSATION", status, true)
+                .await;
             let terminal = fixture.committed_terminal(&id).await;
             let data = &terminal.input().data;
             assert!(
@@ -599,7 +605,7 @@ fn with_metadata(body: &[u8], stream: bool) -> Bytes {
 #[tokio::test]
 async fn go_command_usage_is_rated_once_and_remote_money_metadata_never_debits_the_wallet() {
     use cyder_database::user::{UserRepository, self_credit::UserSelfCreditRepository};
-    use cyder_domain::{model::BillingScene, usage::v2::TOKEN_INPUT_STANDARD};
+    use cyder_domain::{model::BillingScene, usage::observation::TOKEN_INPUT_STANDARD};
     for (channel, api) in ENTRIES {
         let responses = [false, true]
             .into_iter()
@@ -682,7 +688,7 @@ async fn go_command_usage_is_rated_once_and_remote_money_metadata_never_debits_t
 }
 
 #[tokio::test]
-async fn go_command_absent_usage_remains_unknown_in_native_v24() {
+async fn go_command_absent_usage_remains_unknown_in_native_facts() {
     for (channel, api) in ENTRIES {
         let (_, body) = go_command_upstream_response(api, false);
         let mut body: Value = serde_json::from_slice(&body).unwrap();
@@ -709,7 +715,7 @@ async fn go_command_absent_usage_remains_unknown_in_native_v24() {
             data.billing_json
                 .usage
                 .iter()
-                .filter(|row| row.measure == cyder_domain::usage::v2::UsageMeasure::Token)
+                .filter(|row| row.measure == cyder_domain::usage::observation::UsageMeasure::Token)
                 .all(|row| row.quantity.is_none())
         );
         assert_eq!(upstream.requests().await.len(), 1);
@@ -785,7 +791,7 @@ async fn go_command_native_tools_reasoning_and_image_input_keep_existing_wire_se
         let (status, body) = consume(response).await;
         assert_eq!(status, StatusCode::OK, "{channel:?}/{api:?}: {body}");
         fixture
-            .assert_v24(&id, "CONVERSATION", "SUCCESS", true)
+            .assert_native_terminal(&id, "CONVERSATION", "SUCCESS", true)
             .await;
         let saved = fixture.committed_terminal(&id).await;
         assert_eq!(saved.input().record.api_id, Some(api));
@@ -827,7 +833,7 @@ async fn go_command_gateway_stateless_history_refusal_and_opaque_business_json_a
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
             assert!(upstream.requests().await.is_empty());
             fixture
-                .assert_v24(&id, "CONVERSATION", "ERROR", false)
+                .assert_native_terminal(&id, "CONVERSATION", "ERROR", false)
                 .await;
             let (response,id)=fixture.post_json("/openai/v1/responses",json!({"model":fixture.requested_model(),"input":"hi","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"previous_response_id":{"const":"opaque-business-data"}}}}]})).await;
             let (status, body) = consume(response).await;
@@ -840,7 +846,7 @@ async fn go_command_gateway_stateless_history_refusal_and_opaque_business_json_a
                     .contains("opaque-business-data")
             );
             fixture
-                .assert_v24(&id, "CONVERSATION", "SUCCESS", true)
+                .assert_native_terminal(&id, "CONVERSATION", "SUCCESS", true)
                 .await;
             upstream.stop().await;
             fixture.close().await;
@@ -879,7 +885,9 @@ async fn go_command_undeclared_images_and_utilities_remain_zero_dispatch_refusal
             let (response, id) = fixture.post_json(route, payload).await;
             let (status, body) = consume(response).await;
             assert!(!status.is_success(), "{channel:?}/{operation}: {body}");
-            fixture.assert_v24(&id, operation, "ERROR", false).await;
+            fixture
+                .assert_native_terminal(&id, operation, "ERROR", false)
+                .await;
         }
         assert!(upstream.requests().await.is_empty());
         upstream.stop().await;
@@ -888,7 +896,7 @@ async fn go_command_undeclared_images_and_utilities_remain_zero_dispatch_refusal
 }
 
 #[tokio::test]
-async fn go_command_all_56_text_cells_pin_the_actual_entry_and_keep_native_v24_usage() {
+async fn go_command_all_56_text_cells_pin_the_actual_entry_and_keep_native_usage() {
     let mut cells = 0;
     for (channel, api) in ENTRIES {
         for stream in [false, true] {
@@ -921,7 +929,7 @@ async fn go_command_all_56_text_cells_pin_the_actual_entry_and_keep_native_v24_u
                 );
                 assert_text_and_terminal(protocol, stream, &body);
                 fixture
-                    .assert_v24(&id, "CONVERSATION", "SUCCESS", true)
+                    .assert_native_terminal(&id, "CONVERSATION", "SUCCESS", true)
                     .await;
                 let terminal = fixture.committed_terminal(&id).await;
                 let saved = terminal.input();
@@ -933,10 +941,6 @@ async fn go_command_all_56_text_cells_pin_the_actual_entry_and_keep_native_v24_u
                 assert_eq!(
                     saved.record.model_id.unwrap().get(),
                     fixture.physical_model_id()
-                );
-                assert_eq!(
-                    saved.data.detail_json.rules_version,
-                    Some(CHANNEL_RULES_VERSION.0)
                 );
                 assert_eq!(
                     saved.data.primary_input_tokens.get(),
@@ -968,7 +972,7 @@ async fn go_command_all_56_text_cells_pin_the_actual_entry_and_keep_native_v24_u
                 );
                 assert_eq!(
                     request.headers.get("authorization").unwrap(),
-                    "Bearer r102-image-provider-secret"
+                    "Bearer image-provider-secret"
                 );
                 assert!(!request.headers.contains_key("x-api-key"));
                 assert!(!request.headers.contains_key("x-goog-api-key"));

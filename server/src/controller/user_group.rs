@@ -268,7 +268,7 @@ pub(super) fn create_user_group_router() -> StateRouter {
 mod tests;
 
 #[cfg(test)]
-mod phase1_settings {
+mod settings {
     use super::*;
     #[test]
     fn membership_request_accepts_only_incremental_fields() {

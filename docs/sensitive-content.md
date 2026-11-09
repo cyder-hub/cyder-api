@@ -255,22 +255,17 @@ Retired snapshots return their reservation only when the last reference drops.
 Capacity held by in-flight requests causes an explicit unavailable result rather
 than unbounded growth. Presets are compiled once; a warm cached disabled policy
 does not compile/decrypt or run a matcher per request. Cancellation and draining
-remain within the existing request-cleanup ownership and fixed 10-task supervisor.
+remain within the existing request-cleanup ownership and fixed eight-task supervisor.
 
 ## Storage, evidence, and charging
 
-Historical migration 20 added the encrypted policy and request-summary tables;
-21/22 later added roles/TOTP and rebuilt historical projections. Current startup
-runs the31-step chain. Historical28/29 preserve encrypted policies but clear
-their approved old request graph, including summary rows. Step30 preserves
-Source29 summaries and policies; diagnostic-context retirement does not remove
-the sensitive-content summary table. New summaries are hit-only;
-normal restart does not clear them. Recovery requires the matching complete
-DB/configuration/Secret/Artifact set, not a destructive downgrade. See the
-[current procedure](database-refactor-phase3-upgrade.md).
+The User policy and hit-only request summary are part of the fresh database
+base. Normal restart preserves them. Use a consistent database, configuration,
+Secret and Artifact set for backup and recovery; see [Deployment](deployment.md).
 
-Policy format 1 uses the existing XChaCha20-Poly1305 Secret envelope, with AAD
-binding the User ID, logical revision, and payload format. The existing system
+The policy uses the XChaCha20-Poly1305 Secret envelope, with fixed AAD
+`cyder-secret:user-sensitive-content-policy:{user_id}:{policy_revision}`. The IDs
+use canonical decimal notation; the policy revision remains a business identity. The existing system
 encryption-key rotation validates and re-encrypts every saved policy, including
 disabled ones, in startup preparation. Revision and derived markers remain
 stable. An undecryptable saved policy stops startup preparation. Missing policy
@@ -305,7 +300,7 @@ second debit. Replacement can change upstream tokenization and therefore cost
 relative to an unprotected request.
 
 Both personal and administrator details expose the same immutable
-`SensitiveContentSummaryV1` only when real hit candidates exist and an applicable
+`SensitiveContentSummary` only when real hit candidates exist and an applicable
 frozen policy was captured. Counts come from actual matching/replacement/restoration;
 positive hits survive later cancellation, restoration failure or upstream failure.
 Disabled/excluded/non-applicable requests and evaluated zero-hit requests persist
@@ -315,10 +310,10 @@ The retained closed JSON enum does not imply every status is newly written.
 A saved summary contains frozen User/Provider, policy/catalog revision, safe rule
 IDs/actions and actual counts, never originals, target/marker text, affixes, restore
 maps or arbitrary text. Removing a current rule does not change its historical ID.
-Writer rejects zero-hit or fabricated summaries. Its digest and presence commit
-atomically with the native V24 graph; the independent adjunct digest and
-idempotency comparison bind its presence. Diagnostic context persistence is removed; retained request JSON and Artifact formats
-are unchanged. Diagnostics use the selected consumer User's policy.
+Writer rejects zero-hit or fabricated summaries. The validated summary commits
+atomically with the request graph and its wallet transaction. There is no separate
+summary digest; canonical shape, closed enums, counters and owner validation remain
+required. Diagnostics use the selected consumer User's policy.
 
 ## API and verification
 
@@ -334,48 +329,24 @@ Production-router verification uses synthetic text, real loopback upstreams,
 SQLite, Local four-stage Artifacts, and persisted evidence. It includes all
 **32** downstream × upstream × stream/non-stream cells, additional native tool,
 declared-JSON and late-signature cases, wallet charging, and Manager diagnostics.
-Dedicated PostgreSQL verification covers schema upgrade, CAS, rotation access,
-and atomic request/financial/diagnostic/summary rollback and idempotency. Real
+Dedicated PostgreSQL verification covers fresh-base constraints, CAS, rotation access,
+and atomic request/financial/summary rollback and idempotency. Real
 Chrome verifies configuration, preview, save uncertainty, mobile/i18n, historical
 details, and account isolation.
 
-Recorded development measurements are
-[domain scan/restore](benchmarks/sensitive-content-domain-20261001.json) and
-[protocol/stream projection](benchmarks/sensitive-content-transform-20261001.json).
-They contain 17 + 42 cases, nine samples per case, hardware/compiler/profile,
-p50/p95, allocation counts, cumulative requested bytes, peak request heap, and
-retained heap after release. The host is a shared Ryzen 7950X development machine,
-not dedicated benchmark hardware. These are component costs, not gateway SLOs.
-Domain 100 MiB is text; transform 100 MiB includes the JSON wrapper but excludes
-ingress parsing, transport, and policy compilation. Disabled-path throughput is
-nominal because the input is skipped. Allocator-requested peak is not RSS.
-All samples release request-owned measured heap; production-policy caching is
-outside that per-request baseline.
-
-Reproduce from the repository root using native commands:
+Run current correctness checks from the repository root:
 
 ```sh
 cargo test --locked -p cyder-domain sensitive_content
-cargo test --locked -p cyder-database --test sensitive_content_repository --test sensitive_content_migration
+cargo test --locked -p cyder-database --features test-support --test contracts sensitive::
 cargo test --locked -p cyder-api sensitive_content
-cargo test --locked -p cyder-api --test sensitive_content_proxy
+cargo test --locked -p cyder-api --test proxy_http
 cargo test --locked -p cyder-transform sensitive_content
-cargo bench --locked -p cyder-domain --bench sensitive_content
-cargo bench --locked -p cyder-transform --bench sensitive_content
-cargo test --locked --workspace
 cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick
 npm --prefix front test
-npm --prefix front run i18n:check
-npm --prefix front run security:check
-npm --prefix front run build
-cargo build --locked -p cyder-api
-node front/tests/browser/sensitive-content-smoke.mjs
+node front/tests/browser/console.mjs
 ```
 
-The dedicated PostgreSQL target additionally requires the existing
-`CYDER_TEST_POSTGRES_URL` pointing to the local dedicated test database named
-`cyder_sensitive_content_test`, then
-`cargo test --locked -p cyder-database --test sensitive_content_postgres -- --ignored`.
-An ignored external-environment test is not a successful verification. These
-checks do not establish real-model marker retention, attack recall, unsupported
-carrier protection, S3 behavior, or Artifact encryption.
+External PostgreSQL and S3 cases require independently owned test resources;
+ignored cases do not count as executed checks. Correctness checks do not
+establish real-model marker retention or unsupported carrier protection.

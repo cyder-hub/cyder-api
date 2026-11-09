@@ -304,13 +304,6 @@ impl UserRoot {
         })
     }
 
-    pub fn from_migrated_admin_state(state: UserRootState) -> Result<Self, UserError> {
-        if state.role != UserRole::Admin || state.username != "admin" {
-            return Err(UserError::InvalidRole);
-        }
-        Self::from_state(state)
-    }
-
     pub fn from_state(state: UserRootState) -> Result<Self, UserError> {
         let identity = UserIdentity::try_new(state.id, state.username)?;
         validate_nickname(&state.nickname)?;

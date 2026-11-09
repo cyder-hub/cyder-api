@@ -664,19 +664,14 @@ mod tests {
         let store = InMemoryObjectStore::default();
         let upload = store
             .create_multipart_blocking(ObjectWriteSpec::new(
-                key("objects/v1/pending.bin"),
+                key("objects/pending.bin"),
                 ObjectWriteCondition::IfAbsent,
             ))
             .unwrap();
         let page = store
             .scan_blocking(
-                ScanRequest::try_new(
-                    ScanSpace::Multipart,
-                    Some("objects/v1/".to_string()),
-                    None,
-                    10,
-                )
-                .unwrap(),
+                ScanRequest::try_new(ScanSpace::Multipart, Some("objects/".to_string()), None, 10)
+                    .unwrap(),
             )
             .unwrap();
         assert_eq!(page.examined, 1);

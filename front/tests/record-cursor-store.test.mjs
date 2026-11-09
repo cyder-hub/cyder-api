@@ -134,7 +134,6 @@ test("request and response transform status filters remain independent through U
   for (const request of statuses) for (const response of statuses) {
     const route = { request_transform_status:request, response_transform_status:response, request_source:"ADMIN_DIAGNOSTIC", request_id:"selected", record_tab:"diagnostics" };
     const parsed = parseRecordRouteState(route);
-    assert.deepEqual(parsed.retiredFilterKeys, []);
     const filters = parsed.filters;
     assert.equal(filters.request_transform_status,request);
     assert.equal(filters.response_transform_status,response);
@@ -156,7 +155,8 @@ test("request and response transform status filters remain independent through U
     assert.equal(parsed.filters.response_transform_status,"ALL");
   }
   const retired = parseRecordRouteState({transform_status:"LOSSY"});
-  assert.deepEqual(retired.retiredFilterKeys,["transform_status"]);
+  assert.equal(retired.filters.request_transform_status,"ALL");
+  assert.equal(retired.filters.response_transform_status,"ALL");
 });
 
 

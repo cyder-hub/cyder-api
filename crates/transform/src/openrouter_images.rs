@@ -853,12 +853,13 @@ impl OpenrouterImagesResponse {
         Ok(Bytes::from(body))
     }
 
-    /// Usage V2 observation for this buffered response.
+    /// Usage observation for this buffered response.
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, OpenrouterImagesError> {
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, OpenrouterImagesError>
+    {
         let mut observation = new_image_generation_observation(identity)?;
         observe_final_image_count(&mut observation, self.data.len())?;
         observe_usage(&mut observation, self.usage.as_ref())?;
@@ -867,7 +868,7 @@ impl OpenrouterImagesResponse {
                 &mut observation,
                 "openrouter.images.data",
                 index,
-                cyder_domain::usage::v2::ImageResultSource::ProviderResponse,
+                cyder_domain::usage::observation::ImageResultSource::ProviderResponse,
                 image_spec,
             )?;
         }
@@ -876,22 +877,22 @@ impl OpenrouterImagesResponse {
     }
 }
 
-/// One shared V2 component observation for the OpenRouter images operations.
+/// One shared component observation for the OpenRouter images operations.
 fn new_image_generation_observation(
-    identity: cyder_domain::usage::v2::UsageComponentIdentity,
-) -> Result<cyder_domain::usage::v2::UsageComponentObservation, OpenrouterImagesError> {
-    cyder_domain::usage::v2::UsageComponentObservation::new(
+    identity: cyder_domain::usage::observation::UsageComponentIdentity,
+) -> Result<cyder_domain::usage::observation::UsageComponentObservation, OpenrouterImagesError> {
+    cyder_domain::usage::observation::UsageComponentObservation::new(
         identity,
-        cyder_domain::usage::v2::UsageProducerProfileV2::OpenAiImages,
+        cyder_domain::usage::observation::UsageProducerProfile::OpenAiImages,
     )
     .map_err(|_| OpenrouterImagesError::InvalidUsage)
 }
 
 fn observe_final_image_count(
-    observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+    observation: &mut cyder_domain::usage::observation::UsageComponentObservation,
     count: usize,
 ) -> Result<(), OpenrouterImagesError> {
-    use cyder_domain::usage::v2::{
+    use cyder_domain::usage::observation::{
         IMAGE_OUTPUT_FINAL, UsageAccountingRole, UsageObservationSemantics, UsageQuantitySource,
     };
     observation
@@ -906,13 +907,13 @@ fn observe_final_image_count(
 }
 
 fn observe_final_image_result(
-    observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+    observation: &mut cyder_domain::usage::observation::UsageComponentObservation,
     namespace: &str,
     ordinal: usize,
-    source: cyder_domain::usage::v2::ImageResultSource,
-    image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
+    source: cyder_domain::usage::observation::ImageResultSource,
+    image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
 ) -> Result<(), OpenrouterImagesError> {
-    use cyder_domain::usage::v2::{ImageResultClass, ImageResultIdentity};
+    use cyder_domain::usage::observation::{ImageResultClass, ImageResultIdentity};
     observation
         .observe_image_result(
             ImageResultIdentity::new(namespace, (ordinal + 1).to_string())
@@ -983,9 +984,9 @@ impl OpenrouterImageUsage {
 
     fn observe(
         &self,
-        observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+        observation: &mut cyder_domain::usage::observation::UsageComponentObservation,
     ) -> Result<(), OpenrouterImagesError> {
-        use cyder_domain::usage::v2::{
+        use cyder_domain::usage::observation::{
             UsageAccountingRole, UsageCache, UsageDirection, UsageMeasure, UsageModality,
             UsageObservationScope, UsageObservationSemantics, UsagePurpose, UsageQuantityKey,
             UsageQuantitySource,
@@ -1098,7 +1099,7 @@ impl OpenrouterImageUsage {
 }
 
 fn observe_usage(
-    observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+    observation: &mut cyder_domain::usage::observation::UsageComponentObservation,
     usage: Option<&Value>,
 ) -> Result<(), OpenrouterImagesError> {
     match usage {
@@ -1326,14 +1327,15 @@ impl OpenrouterImagesStreamReducer {
         self.failed
     }
 
-    /// Usage V2 observation once the stream reached a terminal stage. Only the
+    /// Usage observation once the stream reached a terminal stage. Only the
     /// images actually delivered are counted, and the platform's cumulative
     /// usage is applied once.
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, OpenrouterImagesError> {
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, OpenrouterImagesError>
+    {
         if !self.terminal {
             return Err(OpenrouterImagesError::InvalidResponse);
         }
@@ -1347,7 +1349,7 @@ impl OpenrouterImagesStreamReducer {
                 &mut observation,
                 "openrouter.images.stream",
                 ordinal,
-                cyder_domain::usage::v2::ImageResultSource::StreamEvent,
+                cyder_domain::usage::observation::ImageResultSource::StreamEvent,
                 image_spec,
             )?;
         }

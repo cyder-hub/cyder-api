@@ -38,8 +38,14 @@ pub mod runtime;
 pub mod secret_encryption;
 pub(crate) mod self_account;
 pub(crate) mod sensitive_content;
-pub(crate) mod smtp;
 pub(crate) mod upstream_response;
 pub(crate) mod user_keys;
 pub(crate) mod user_model_access;
 pub mod vertex;
+
+#[cfg(feature = "test-support")]
+pub mod artifact_test_support {
+    pub async fn fixed_minio_artifact_end_to_end() {
+        super::artifact::s3::minio_conformance::run_fixed_minio_artifact_end_to_end().await;
+    }
+}

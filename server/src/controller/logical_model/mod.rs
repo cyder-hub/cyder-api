@@ -23,8 +23,7 @@ use crate::{
 };
 use cyder_domain::{
     logical_model::LogicalPublicNameRegistry,
-    logical_model::capability::CapabilityLogicalModelDraft,
-    model::{LogicalCapabilityPolicy, ModelCapabilitySet},
+    logical_model::capability::CapabilityLogicalModelDraft, model::LogicalCapabilityPolicy,
 };
 
 use super::ManagerApiError;

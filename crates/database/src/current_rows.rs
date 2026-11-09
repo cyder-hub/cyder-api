@@ -1,4 +1,4 @@
-//! Native Current31 row mappings; no defaults, conversions or compatibility reads.
+//! New-install ordinary row mappings; no defaults, conversions or compatibility reads.
 use diesel::prelude::*;
 
 macro_rules! current_rows {
@@ -64,7 +64,6 @@ macro_rules! current_rows {
         #[diesel(primary_key(request_record_id))]
         pub struct RequestRecordDataRow {
             pub request_record_id: i64,
-            pub record_format_version: i64,
             pub first_response_body_after_ms: Option<i64>,
             pub first_token_after_ms: Option<i64>,
             pub primary_usage_flags: i32,
@@ -86,6 +85,8 @@ macro_rules! current_rows {
             pub primary_wallet_settlement_status: String,
             pub accounting_flags: i32,
             pub pricing_flags: i32,
+            pub rate_card_version_id: Option<i64>,
+            pub pricing_adjustment_id: Option<i64>,
             pub request_transform_status: String,
             pub response_transform_status: String,
             pub detail_json: String,
@@ -154,6 +155,8 @@ macro_rules! current_rows {
             pub wallet_settlement_status: String,
             pub accounting_flags: i32,
             pub pricing_flags: i32,
+            pub rate_card_version_id: Option<i64>,
+            pub pricing_adjustment_id: Option<i64>,
             pub detail_json: String,
             pub billing_json: String,
         }
@@ -203,7 +206,6 @@ macro_rules! current_rows {
         #[diesel(primary_key(id))]
         pub struct FxRateFactRow {
             pub id: i64,
-            pub base_currency: String,
             pub quote_currency: String,
             pub rate_numerator: i64,
             pub rate_denominator: i64,
@@ -231,7 +233,6 @@ macro_rules! current_rows {
             pub currency_code: String,
             pub available_amount_picos: i64,
             pub consumed_amount_picos: i64,
-            pub unknown_exposure_count: i64,
             pub revision: i64,
             pub updated_at: i64,
         }

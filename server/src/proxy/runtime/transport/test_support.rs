@@ -124,7 +124,7 @@ impl Drop for PendingResolution {
 impl Resolve for ControlledResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_string();
-        if !host.starts_with("r3-") || !host.ends_with(".invalid") {
+        if !host.starts_with("") || !host.ends_with(".invalid") {
             return Box::pin(async move {
                 let addrs = tokio::net::lookup_host((host, 0)).await?;
                 Ok(Box::new(addrs) as Addrs)
@@ -404,7 +404,7 @@ mod tests {
             .expect("resolver test client should build");
 
         let error = client
-            .get("http://r3-dns-failure.invalid/")
+            .get("http://dns-failure.invalid/")
             .send()
             .await
             .expect_err("immediate resolver failure should fail the request");
@@ -421,7 +421,7 @@ mod tests {
             .build()
             .expect("resolver test client should build");
         let request_task =
-            tokio::spawn(async move { client.get("http://r3-dns-pending.invalid/").send().await });
+            tokio::spawn(async move { client.get("http://dns-pending.invalid/").send().await });
 
         resolver.wait_resolve().await;
         request_task.abort();

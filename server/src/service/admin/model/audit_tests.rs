@@ -32,14 +32,13 @@ pub(crate) fn actor(permission: UserOperation) -> VerifiedOperationActor {
 pub(crate) async fn current_database(name: &str) -> TestDatabase {
     let database = TestDatabase::new_sqlite_default(name).await;
     drop(
-        StartupDatabaseConnection::establish_with_id_generator(
+        StartupDatabaseConnection::establish(
             database.database_url(),
             std::time::Duration::from_secs(5),
-            database.runtime().id_generator(),
         )
         .unwrap(),
     );
-    database.refresh_statistics_schema_boundary();
+
     database
 }
 
@@ -264,14 +263,14 @@ async fn model_grants_atomic_versions_and_billing_publish_independently_of_loggi
             .models
             .is_empty()
     );
-    let deleted = CatalogV2Repository::get_model(state.database(), created.id)
+    let deleted = CatalogRepository::get_model(state.database(), created.id)
         .await
         .unwrap();
     assert_eq!(deleted.root.revision, 2);
     assert!(deleted.root.deleted_at.is_some());
     assert_eq!(deleted.current.id, changed.version_id);
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), Some(created.id))
+        CatalogRepository::list_accounting_profiles(state.database(), Some(created.id))
             .await
             .unwrap()[0]
             .current
@@ -325,7 +324,7 @@ async fn cancelled_import_finishes_owned_item_without_logging_or_starting_the_ne
     .await
     .unwrap();
     assert_no_logs(&url);
-    let names = CatalogV2Repository::current_model_directory_names(state.database(), provider)
+    let names = CatalogRepository::current_model_directory_names(state.database(), provider)
         .await
         .unwrap();
     assert_eq!(names.len(), 1);
@@ -391,12 +390,12 @@ async fn cancelled_batch_keeps_the_real_child_commit_and_leaves_unstarted_model_
     .await
     .unwrap();
     assert_no_logs(&url);
-    let first = CatalogV2Repository::get_model(state.database(), ids[0])
+    let first = CatalogRepository::get_model(state.database(), ids[0])
         .await
         .unwrap();
     assert_eq!(first.root.revision, 1);
     assert!(!first.current.is_enabled);
-    let second = CatalogV2Repository::get_model(state.database(), ids[1])
+    let second = CatalogRepository::get_model(state.database(), ids[1])
         .await
         .unwrap();
     assert_eq!(second.root.revision, 0);
@@ -475,7 +474,7 @@ async fn cancelled_patch_response_finishes_owned_publication_despite_log_failure
 }
 
 #[tokio::test]
-async fn patch_permissions_versions_preview_and_publication_ignore_log_failure() {
+async fn patch_permissions_versions_crud_and_publication_ignore_log_failure() {
     use crate::service::admin::request_patch::RequestPatchAdminError;
     let (state, url, provider) = fixture("patch-business-detached.sqlite").await;
     let service = state.admin().request_patch.clone();
@@ -483,13 +482,6 @@ async fn patch_permissions_versions_preview_and_publication_ignore_log_failure()
     let input: cyder_domain::request_patch::RequestPatchVariantInput = serde_json::from_value(json!({"provider_id":provider,"request_contract":"CHAT_COMPLETIONS","model_id":null,"suffix":null,"enabled":true,"expose_in_models":false,"rules":[{"placement":"BODY","target":"/temperature","operation":"SET","value_json":0.5,"description":null}]})).unwrap();
     let permitted = actor(UserOperation::RequestPatchManagement);
     let wrong = actor(UserOperation::ModelManagement);
-    let preview = service
-        .preview_create_public_names(provider, None, input.clone())
-        .await
-        .unwrap();
-    let id = preview.impact.root().id;
-    let version = preview.impact.contract_version();
-    let fingerprint = preview.state_fingerprint;
     assert!(matches!(
         service
             .create_variant_audited(&wrong, -1, None, input.clone())
@@ -503,21 +495,7 @@ async fn patch_permissions_versions_preview_and_publication_ignore_log_failure()
         Err(RequestPatchAdminError::PermissionDenied)
     ));
     assert!(matches!(
-        service
-            .apply_create_audited(&wrong, -1, None, -1, input.clone(), version, fingerprint)
-            .await,
-        Err(RequestPatchAdminError::PermissionDenied)
-    ));
-    assert!(matches!(
-        service
-            .apply_replace_audited(&wrong, -1, None, -1, input.clone(), version, fingerprint)
-            .await,
-        Err(RequestPatchAdminError::PermissionDenied)
-    ));
-    assert!(matches!(
-        service
-            .apply_delete_audited(&wrong, -1, None, -1, version, fingerprint)
-            .await,
+        service.delete_variant_audited(&wrong, -1, None, -1).await,
         Err(RequestPatchAdminError::PermissionDenied)
     ));
     assert!(
@@ -528,18 +506,11 @@ async fn patch_permissions_versions_preview_and_publication_ignore_log_failure()
             .is_empty()
     );
     let saved = service
-        .apply_create_audited(
-            &permitted,
-            provider,
-            None,
-            id,
-            input.clone(),
-            version,
-            fingerprint,
-        )
+        .create_variant_audited(&permitted, provider, None, input.clone())
         .await
         .unwrap();
-    assert_eq!(saved.variant.id, id);
+    let id = saved.variant.id;
+    assert!(id > 0);
     let noop = service
         .replace_variant_audited(&permitted, provider, None, id, input.clone())
         .await
@@ -582,10 +553,6 @@ async fn patch_permissions_versions_preview_and_publication_ignore_log_failure()
         .unwrap()
         .batch_execute("DROP TRIGGER patch_version_failure;")
         .unwrap();
-    let stale = service
-        .preview_replace_public_names(provider, None, id, changed.clone())
-        .await
-        .unwrap();
     let replaced = service
         .replace_variant_audited(&permitted, provider, None, id, changed.clone())
         .await
@@ -595,19 +562,13 @@ async fn patch_permissions_versions_preview_and_publication_ignore_log_failure()
         replaced.variant.current_version_id,
         saved.variant.current_version_id
     );
-    assert!(
-        service
-            .apply_replace_audited(
-                &permitted,
-                provider,
-                None,
-                id,
-                changed.clone(),
-                stale.impact.contract_version(),
-                stale.state_fingerprint
-            )
-            .await
-            .is_err()
+    let repeated = service
+        .replace_variant_audited(&permitted, provider, None, id, changed.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&repeated.variant).unwrap(),
+        serde_json::to_value(&replaced.variant).unwrap()
     );
     let mut wrong_owner = changed;
     wrong_owner.provider_id = -1;
@@ -617,19 +578,8 @@ async fn patch_permissions_versions_preview_and_publication_ignore_log_failure()
             .await,
         Err(RequestPatchAdminError::InvalidInput(_))
     ));
-    let delete = service
-        .preview_delete_public_names(provider, None, id)
-        .await
-        .unwrap();
     let deleted = service
-        .apply_delete_audited(
-            &permitted,
-            provider,
-            None,
-            id,
-            delete.impact.contract_version(),
-            delete.state_fingerprint,
-        )
+        .delete_variant_audited(&permitted, provider, None, id)
         .await
         .unwrap();
     assert_eq!(deleted.variant.revision, 2);

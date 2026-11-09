@@ -18,13 +18,11 @@ export type SensitiveFailureReason =
   | "SENSITIVE_CONTENT_BUSY"
   | "SENSITIVE_CONTENT_PROCESSING_FAILED";
 /** Immutable request facts. No policy text or replacement marker belongs here. */
-export interface SensitiveContentSummaryV1 {
-  schema_version: 1;
+export interface SensitiveContentSummary {
   request_id: string;
   user_id: number;
   provider_id: number | null;
   policy_revision: number | null;
-  catalog_version: number;
   status: SensitiveStatus;
   candidates: number;
   replacements: number;

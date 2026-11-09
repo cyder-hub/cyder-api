@@ -20,7 +20,6 @@ import { createAuthCoordination } from "./authCoordination";
 import { navigateForSubject, navigateToManagerLogin, registerAuthRecovery } from "./authRuntime";
 import {
   clearAccessToken,
-  clearLegacyAuthStorage,
   getAccessToken,
   setAccessToken,
 } from "./authTokens";
@@ -202,7 +201,6 @@ const authSession = createAuthSessionActions({
   getAccessToken,
   setAccessToken,
   clearAccessToken,
-  clearLegacyAuthStorage,
   requestAccess,
   getTotpStatusRequest: () => request.get<UserTotpStatus, UserTotpStatus>("/api/auth/totp/status"),
   loginWithPassword,

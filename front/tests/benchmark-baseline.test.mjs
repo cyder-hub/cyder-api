@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { access, mkdtemp, readFile, readdir, mkdir, symlink, rm, writeFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
+import { root, scenarios, jobsFor, parseArgs, run, atomicJson } from '../../scripts/benchmark-baseline.mjs';
+import { differences } from '../../scripts/benchmark/frontend.mjs';
+import { pathToFileURL } from 'node:url';
+
+test('browser processing deltas require one document and a monotonic counter', () => {
+  assert.equal(differences({NavigationStart:1,TaskDuration:.1},{NavigationStart:2,TaskDuration:.2}).TaskDuration,null);
+  assert.equal(differences({NavigationStart:1,TaskDuration:.2},{NavigationStart:1,TaskDuration:.1}).TaskDuration,null);
+  assert.ok(Math.abs(differences({NavigationStart:1,TaskDuration:.1},{NavigationStart:1,TaskDuration:.2}).TaskDuration-100)<1e-9);
+  assert.equal(differences({},{TaskDuration:.2}).TaskDuration,null);
+});
+
+test('benchmark recipes produce the closed 315-scenario union with fixed operation counts', () => {
+  const first = scenarios();
+  assert.deepEqual(first, scenarios());
+  assert.equal(first.length, 315);
+  assert.equal(new Set(first.map(s => s.id)).size, 315);
+  assert.deepEqual(Object.fromEntries(['transform', 'pricing-evidence', 'records-statistics', 'wallet-admission', 'gateway-artifact', 'frontend'].map(g => [g, first.filter(s => s.group === g).length])), {
+    transform: 45, 'pricing-evidence': 60, 'records-statistics': 132, 'wallet-admission': 30, 'gateway-artifact': 20, frontend: 28,
+  });
+  const ids = new Set(first.map(s => s.id));
+  assert.ok(ids.has('records-statistics/db-postgres/n-50000/records.detail.tools-8'));
+  assert.ok(!ids.has('records-statistics/db-postgres/n-50000/records.filter.error'));
+  assert.ok(ids.has('gateway-artifact/openai/db-sqlite/store-s3/admission-memory/c-8/success-stream'));
+  assert.ok(!ids.has('gateway-artifact/gemini/db-postgres/store-s3/admission-redis/c-32/client-cancel'));
+  for (const s of first) {
+    assert.ok(!s.id.includes('check') && !s.id.includes('anchor') && !s.id.includes('1000000'));
+    if (s.sampling.kind === 'operation') assert.deepEqual(s.sampling, { kind: 'operation', rounds: 3, warmup: 100, samples: 1000, operations: 1 });
+    if (s.sampling.kind === 'read') assert.deepEqual(s.sampling, { kind: 'read', first_read: true, warmup: 3, samples: 30, operations: 1 });
+  }
+  assert.equal(jobsFor(first).flatMap(j => j.scenarios).length, 315);
+  for (const job of jobsFor(first)) {
+    if (job.group === 'records-statistics') assert.equal(new Set(job.scenarios.map(s => `${s.parameters.db}/${s.parameters.count}`)).size, 1);
+  }
+});
+
+test('benchmark arguments reject unknown groups, repeated flags and cross-kind output paths', () => {
+  const check = relative(process.cwd(), join(root, 'target/benchmark-check'));
+  const baseline = relative(process.cwd(), join(root, 'benchmarks/baseline'));
+  for (const args of [[], ['--group', 'typo', '--output', check, '--check'], ['--check', '--check', '--output', check], ['--check', '--output', baseline], ['--output', check], ['--check', '--output', join(root, '..')], ['--output', baseline, '--extra'], ['--group', '--check', '--output', check]]) assert.throws(() => parseArgs(args));
+  assert.equal(parseArgs(['--check', '--output', check]).check, true);
+  assert.equal(parseArgs(['--group', 'transform', '--output', baseline]).group, 'transform');
+});
+
+async function temporaryRun(callback) {
+  const directory = await mkdtemp(join(root, 'target/benchmark-runner-test-'));
+  try { return await callback(directory); } finally { await rm(directory, { recursive: true, force: true }); }
+}
+function commandStub({ missing = false } = {}) {
+  return async (program, args) => {
+    const command = [program, ...args].join(' ');
+    if (missing && command.includes('rustc')) return { code: 127, stdout: '', stderr: 'dependency missing' };
+    if (command.includes('rev-parse')) return { code: 0, stdout: 'synthetic-commit\n', stderr: '' };
+    if (command.includes('status')) return { code: 0, stdout: ' M synthetic\n', stderr: '' };
+    if (command.includes('cargo bench')) return { code: 0, stdout: JSON.stringify({ reason: 'compiler-artifact', target: { name: 'baseline' }, executable: '/synthetic/test-only-benchmark' }), stderr: '' };
+    return { code: 0, stdout: 'synthetic test tool', stderr: '' };
+  };
+}
+
+test('benchmark dependency failure retains the full selected manifest and never launches a workload', async () => temporaryRun(async output => {
+  const result = await run({ group: 'transform', check: true, output }, { command: commandStub({ missing: true }), job: () => assert.fail('workload must not launch') });
+  assert.equal(result.exitCode, 1);
+  const saved = JSON.parse(await readFile(result.manifestPath, 'utf8'));
+  assert.equal(saved.run_kind, 'check'); assert.equal(saved.status, 'failed');
+  assert.equal(saved.expected_ids.length, 45);
+  assert.ok(saved.scenarios.every(x => x.status === 'not_completed'));
+  assert.match(saved.failure.message, /missing dependency: rustc/);
+}));
+
+test('benchmark retains partial samples and failed or missing scenario states without inventing completions', async () => temporaryRun(async output => {
+  const result = await run({ group: 'transform', check: true, output }, {
+    command: commandStub(),
+    job: async (job, inputPath) => {
+      const input = JSON.parse(await readFile(inputPath, 'utf8'));
+      assert.equal(input.run_kind, 'check');
+      assert.equal(input.scenarios.length, 45);
+      await atomicJson(join(input.output, 'results.json'), { scenarios: [{ id: job.scenarios[0].id, status: 'completed', samples: [{ phase: 'sample', status: 'success', elapsed_ns: 123, operations: 1 }] }] });
+      return { code: 1, signal: null };
+    },
+  });
+  assert.equal(result.exitCode, 1); assert.equal(result.manifest.status, 'incomplete');
+  assert.equal(result.manifest.scenarios.filter(x => x.status === 'completed').length, 1);
+  assert.equal(result.manifest.scenarios.filter(x => x.status === 'failed').length, 44);
+  const raw = JSON.parse(await readFile(join(result.manifestPath, '..', result.manifest.scenarios[0].result), 'utf8'));
+  assert.equal(raw.scenarios[0].samples[0].elapsed_ns, 123);
+}));
+
+test('benchmark writes a missing-result failure artifact even when a child exits before JSON output', async () => temporaryRun(async output => {
+  const result = await run({ group: 'transform', check: true, output }, { command: commandStub(), job: async () => ({ code: null, signal: 'SIGTERM' }) });
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.manifest.scenarios.every(x => x.status === 'cancelled'));
+  const raw = JSON.parse(await readFile(join(result.manifestPath, '..', result.manifest.scenarios[0].result), 'utf8'));
+  assert.equal(raw.failure.kind, 'missing_result');
+}));
+
+test('benchmark removes its private job directory after a launch error and retains unselected scenario states', async () => temporaryRun(async output => {
+  let privateRoot;
+  let inputAnchor;
+  const result = await run({ group: 'transform', check: true, output }, {
+    command: commandStub(),
+    job: async (_job, inputPath) => {
+      const input = JSON.parse(await readFile(inputPath, 'utf8'));
+      privateRoot = input.private_root;
+      inputAnchor = input.anchor_ms;
+      assert.ok(inputAnchor > 0 && inputAnchor % 1000 === 0 && inputAnchor <= Date.now());
+      await writeFile(join(privateRoot, 'synthetic-private-canary'), 'synthetic');
+      throw new Error('synthetic launch error');
+    },
+  });
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.manifest.anchor_ms, inputAnchor);
+  await assert.rejects(access(privateRoot), { code: 'ENOENT' });
+  const index = JSON.parse(await readFile(join(output, 'manifest.json'), 'utf8'));
+  assert.equal(index.expected_ids.length, 315);
+  assert.ok(index.scenarios.every(x => x.status === 'not_completed'));
+  assert.equal(result.manifest.failure.message, 'synthetic launch error');
+}));
+
+
+test('benchmark rejects a completed label without the required raw samples', async () => temporaryRun(async output => {
+  const result = await run({ group: 'transform', check: true, output }, {
+    command: commandStub(),
+    job: async (job, inputPath) => {
+      const input = JSON.parse(await readFile(inputPath, 'utf8'));
+      await atomicJson(join(input.output, 'results.json'), { scenarios: [{ id: job.scenarios[0].id, status: 'completed', samples: [] }] });
+      return { code: 0, signal: null };
+    },
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.manifest.failure.message, /invalid sample count/);
+  assert.ok(result.manifest.scenarios.every(scene => scene.status === 'not_completed'));
+}));
+
+
+test('benchmark retains the native sample journal after termination before result JSON', async () => temporaryRun(async output => {
+  const result = await run({ group: 'transform', check: true, output }, {
+    command: commandStub(),
+    job: async (job, inputPath) => {
+      const input = JSON.parse(await readFile(inputPath, 'utf8'));
+      await writeFile(join(input.output, 'active-samples.jsonl'), JSON.stringify({id:job.scenarios[0].id,sample:{phase:'sample',status:'success',operations:1,elapsed_ns:123}})+'\n'+'{"truncated":');
+      return {code:null,signal:'SIGTERM'};
+    },
+  });
+  assert.equal(result.exitCode,1);
+  const scene=result.manifest.scenarios[0];assert.equal(scene.status,'cancelled');
+  const raw=JSON.parse(await readFile(join(result.manifestPath,'..',scene.result),'utf8'));
+  assert.equal(raw.scenarios[0].samples[0].elapsed_ns,123);
+  assert.equal(raw.scenarios[0].failure.kind,'interrupted_partial_samples');
+}));
+
+
+test('benchmark rejects an output symlink before creating anything in its target', async () => temporaryRun(async directory => {
+  const target=join(directory,'unmodified-target');await mkdir(target);
+  const link=join(directory,'output-link');await symlink(target,link);
+  await assert.rejects(run({group:'transform',check:true,output:join(link,'nested')},{command:commandStub()}),/symlink/);
+  assert.deepEqual(await readdir(target),[]);
+}));
+
+test('benchmark source snapshot runs without ignored task documents', async () => temporaryRun(async directory => {
+  const scripts = join(directory, 'scripts');
+  await mkdir(join(scripts, 'benchmark'), { recursive: true });
+  for (const file of ['benchmark-baseline.mjs', 'benchmark/contract.md']) {
+    await writeFile(join(scripts, file), await readFile(join(root, 'scripts', file)));
+  }
+  await assert.rejects(access(join(directory, 'task')));
+  const isolated = await import(pathToFileURL(join(scripts, 'benchmark-baseline.mjs')).href);
+  const result = await isolated.run({ group: 'transform', check: true, output: join(directory, 'target/check') }, {
+    command: commandStub({ missing: true }), job: () => assert.fail('missing rustc must prevent workloads'),
+  });
+  assert.equal(result.manifest.failure.message, 'missing dependency: rustc');
+  assert.match(result.manifest.source.contract_sha256, /^[0-9a-f]{64}$/);
+}));

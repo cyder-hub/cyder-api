@@ -3,9 +3,10 @@ use super::{
     StatisticsArithmeticError,
     comparison::{ComparisonFraction, SignedComparisonValue},
     operations::{OperationsMoneyMetric, OperationsRequestCounts},
-    v24::{CurrencyAmountV24, MoneyTotalsV24},
+    request::{CurrencyAmount, MoneyTotals},
 };
-use crate::request_evidence::v22::MoneyCurrencyV22;
+use crate::request_evidence::facts::MoneyCurrency;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,7 +56,7 @@ pub fn success_rate_change(
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminMoneyComparisonBasis {
-    Original(MoneyCurrencyV22),
+    Original(MoneyCurrency),
     Usd,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,14 +67,14 @@ pub struct AdminMoneyComparison {
     pub change: AdminMetricChange,
 }
 pub fn money_comparison(
-    current: &MoneyTotalsV24,
-    previous: &MoneyTotalsV24,
+    current: &MoneyTotals,
+    previous: &MoneyTotals,
     metric: OperationsMoneyMetric,
 ) -> Result<AdminMoneyComparison, StatisticsArithmeticError> {
     fn view(
-        value: &MoneyTotalsV24,
+        value: &MoneyTotals,
         metric: OperationsMoneyMetric,
-    ) -> &BTreeMap<MoneyCurrencyV22, CurrencyAmountV24> {
+    ) -> &BTreeMap<MoneyCurrency, CurrencyAmount> {
         match metric {
             OperationsMoneyMetric::Valuation => &value.pricing,
             OperationsMoneyMetric::Cost => &value.cost,
@@ -83,8 +84,8 @@ pub fn money_comparison(
     money_maps_comparison(view(current, metric), view(previous, metric))
 }
 fn money_maps_comparison(
-    current: &BTreeMap<MoneyCurrencyV22, CurrencyAmountV24>,
-    previous: &BTreeMap<MoneyCurrencyV22, CurrencyAmountV24>,
+    current: &BTreeMap<MoneyCurrency, CurrencyAmount>,
+    previous: &BTreeMap<MoneyCurrency, CurrencyAmount>,
 ) -> Result<AdminMoneyComparison, StatisticsArithmeticError> {
     let currencies = current
         .keys()
@@ -96,7 +97,7 @@ fn money_maps_comparison(
     } else {
         AdminMoneyComparisonBasis::Usd
     };
-    let value = |map: &BTreeMap<MoneyCurrencyV22, CurrencyAmountV24>| {
+    let value = |map: &BTreeMap<MoneyCurrency, CurrencyAmount>| {
         if map
             .values()
             .any(|p| p.original_picos < 0 || p.usd_picos < 0)

@@ -34,7 +34,6 @@ export function compatibleRateCards(
   return cards.filter(
     (card) =>
       card.scene === scene &&
-      card.archived_at === null &&
       (!needle || card.name.toLocaleLowerCase().includes(needle)),
   );
 }

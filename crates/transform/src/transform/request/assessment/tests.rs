@@ -1,7 +1,5 @@
 use super::*;
-use cyder_domain::channel::{
-    CHANNEL_RULES_VERSION, ChannelApiId, ChannelRequestPolicy, ChannelType,
-};
+use cyder_domain::channel::{ChannelApiId, ChannelRequestPolicy, ChannelType};
 use serde_json::json;
 
 mod advanced;
@@ -11,11 +9,11 @@ mod xai;
 const REQUEST_RULE_GENERATION_APIS: usize = 27 + 4 + 3;
 /// Cross-channel request matrices cover only the channels whose request rules
 /// exist in the current transform. This is the single place that admits a
-/// declared R10.4/R10.7 channel, so a channel cannot silently join the matrices
+/// declared channel, so a channel cannot silently join the matrices
 /// before its own rules land.
 pub(super) const fn pending_channel_request_rules(channel: ChannelType) -> bool {
     match channel {
-        // R10.4 lands in task 5.
+        // lands in task 5.
         ChannelType::Openrouter => false,
         ChannelType::OpencodeZen => false,
         _ => false,
@@ -35,7 +33,7 @@ pub(super) fn request_rule_channels() -> Vec<ChannelType> {
 }
 
 #[test]
-fn r104_r107_declared_channels_refuse_every_conversation_mode_until_implemented() {
+fn declared_channels_refuse_every_conversation_mode_until_implemented() {
     // A declared channel without request rules must refuse every conversation
     // mode on every downstream protocol and both stream modes, and the refusal
     // must be a pre-dispatch target-capability rejection rather than a silent
@@ -361,7 +359,6 @@ fn all_generation_apis_assess_each_downstream_without_guessing_channel_identity(
                     let proof = &result.value;
                     assert_eq!(proof.target_api(), target);
                     assert_eq!(proof.target_contract(), api.request_contract);
-                    assert_eq!(proof.rules_version(), CHANNEL_RULES_VERSION);
                     assert!(proof.retained_parameter_actions().len() <= 6);
                     assert_eq!(proof.omitted_diagnostic_count(), 0);
                     assert!(!format!("{proof:?}").contains("PRIVATE_BODY_MARKER"));
@@ -1336,7 +1333,7 @@ fn required_anthropic_token_limit_has_a_code_default_but_explicit_values_are_not
     );
     let native = supplied
         .summary
-        .collector_v23(crate::TransformSideV23::Request)
+        .collector(crate::TransformSide::Request)
         .clone()
         .finish();
     let default = native

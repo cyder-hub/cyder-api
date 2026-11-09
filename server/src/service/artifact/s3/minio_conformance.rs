@@ -2,8 +2,8 @@ use std::{io::Read, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use cyder_domain::request_evidence::{
-    ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
-    ArtifactPartialReasonV4,
+    ArtifactCaptureOutcome, ArtifactContentEncoding, ArtifactContentType, ArtifactKind,
+    ArtifactPartialReason,
 };
 use cyder_object_store::{ObjectKey, ObjectStore, test_support::FixedMinioFixture};
 use flate2::read::GzDecoder;
@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     config::RequestArtifactConfig,
     service::artifact::{
-        ArtifactCaptureRequestV4, ArtifactObjectBackend, ArtifactStreamCaptureRequestV4,
-        ArtifactStreamFinalOutcomeV4, ArtifactWriter, artifact_namespace_marker, lower_digest,
+        ArtifactCaptureRequest, ArtifactObjectBackend, ArtifactStreamCaptureRequest,
+        ArtifactStreamFinalOutcome, ArtifactWriter, artifact_namespace_marker, lower_digest,
     },
 };
 
@@ -42,24 +42,24 @@ fn deterministic_body(size: usize) -> Bytes {
     Bytes::from(body)
 }
 
-fn finite_request(id: &str, body: Bytes) -> ArtifactCaptureRequestV4 {
-    ArtifactCaptureRequestV4::try_new(
+fn finite_request(id: &str, body: Bytes) -> ArtifactCaptureRequest {
+    ArtifactCaptureRequest::try_new(
         id,
-        ArtifactKindV4::DownstreamRequest,
-        ArtifactContentTypeV4::Json,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::DownstreamRequest,
+        ArtifactContentType::Json,
+        ArtifactContentEncoding::Identity,
         body,
         1_700_000_000_030,
     )
     .unwrap()
 }
 
-fn stream_request(id: &str) -> ArtifactStreamCaptureRequestV4 {
-    ArtifactStreamCaptureRequestV4::try_new(
+fn stream_request(id: &str) -> ArtifactStreamCaptureRequest {
+    ArtifactStreamCaptureRequest::try_new(
         id,
-        ArtifactKindV4::UpstreamResponse,
-        ArtifactContentTypeV4::Text,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::UpstreamResponse,
+        ArtifactContentType::Text,
+        ArtifactContentEncoding::Identity,
         1_700_000_000_031,
     )
     .unwrap()
@@ -110,7 +110,7 @@ async fn artifact_case(fixture: FixedMinioFixture) {
         .resolve()
         .await
         .unwrap();
-    assert_eq!(finite.capture_outcome(), ArtifactCaptureOutcomeV4::Complete);
+    assert_eq!(finite.capture_outcome(), ArtifactCaptureOutcome::Complete);
     let finite_stored = raw_read(Arc::clone(&store), finite.object_key().unwrap().as_str()).await;
     assert_eq!(decode_gzip(&finite_stored), finite_body);
     assert_eq!(
@@ -124,12 +124,9 @@ async fn artifact_case(fixture: FixedMinioFixture) {
         .start_stream(stream_request(COMPLETE_STREAM_ID))
         .into_parts();
     stream.try_append(multipart_body.clone()).unwrap();
-    stream.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    stream.finish(ArtifactStreamFinalOutcome::Complete);
     let complete = stream_handle.resolve().await.unwrap();
-    assert_eq!(
-        complete.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
-    );
+    assert_eq!(complete.capture_outcome(), ArtifactCaptureOutcome::Complete);
     let complete_stored =
         raw_read(Arc::clone(&store), complete.object_key().unwrap().as_str()).await;
     assert!(
@@ -147,14 +144,14 @@ async fn artifact_case(fixture: FixedMinioFixture) {
         .start_stream(stream_request(PARTIAL_STREAM_ID))
         .into_parts();
     partial_stream.try_append(retained_prefix.clone()).unwrap();
-    partial_stream.finish(ArtifactStreamFinalOutcomeV4::Partial(
-        ArtifactPartialReasonV4::ClientCancelled,
+    partial_stream.finish(ArtifactStreamFinalOutcome::Partial(
+        ArtifactPartialReason::ClientCancelled,
     ));
     let partial = partial_handle.resolve().await.unwrap();
-    assert_eq!(partial.capture_outcome(), ArtifactCaptureOutcomeV4::Partial);
+    assert_eq!(partial.capture_outcome(), ArtifactCaptureOutcome::Partial);
     assert_eq!(
         partial.partial_reason(),
-        Some(ArtifactPartialReasonV4::ClientCancelled)
+        Some(ArtifactPartialReason::ClientCancelled)
     );
     let partial_stored = raw_read(Arc::clone(&store), partial.object_key().unwrap().as_str()).await;
     assert_eq!(decode_gzip(&partial_stored), retained_prefix);
@@ -169,10 +166,7 @@ async fn artifact_case(fixture: FixedMinioFixture) {
         .resolve()
         .await
         .unwrap();
-    assert_eq!(
-        recovery.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
-    );
+    assert_eq!(recovery.capture_outcome(), ArtifactCaptureOutcome::Complete);
     let snapshot = writer.runtime_snapshot();
     assert!(snapshot.accepting);
     assert_eq!(snapshot.active_stream_sessions, 0);
@@ -194,9 +188,13 @@ async fn artifact_case(fixture: FixedMinioFixture) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the fixed loopback-only MinIO conformance container"]
 async fn fixed_minio_artifact_end_to_end() {
+    run_fixed_minio_artifact_end_to_end().await;
+}
+
+pub(crate) async fn run_fixed_minio_artifact_end_to_end() {
     let fixture = FixedMinioFixture::create(
         tokio::runtime::Handle::current(),
-        "r102/artifact".to_string(),
+        format!("cyder-artifact-test/{}", uuid::Uuid::new_v4()),
     )
     .await;
     let outcome = tokio::spawn(artifact_case(fixture.clone())).await;

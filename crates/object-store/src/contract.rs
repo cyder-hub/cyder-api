@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(format!("{cursor:?}"), "ScanCursor(<opaque>)");
 
         let upload = MultipartUpload::observed(
-            ObjectKey::parse("objects/v1/value.bin").unwrap(),
+            ObjectKey::parse("objects/value.bin").unwrap(),
             "private-upload".to_string(),
         );
         let entry = ScanEntry::multipart(upload, Some(42));
@@ -704,7 +704,7 @@ mod tests {
         assert!(entry.staging_key().is_none());
         assert_eq!(
             entry.multipart_upload().unwrap().key().as_str(),
-            "objects/v1/value.bin"
+            "objects/value.bin"
         );
         assert!(!format!("{entry:?}").contains("private-upload"));
     }

@@ -107,7 +107,7 @@ function setDefaultAmount(
   <div v-if="baseItem" data-rate-card-spec-matrix class="space-y-4">
     <fieldset>
       <legend class="text-xs font-medium text-gray-700">
-        {{ $t("rateCardV2.specDimensions") }}
+        {{ $t("rateCard.specDimensions") }}
       </legend>
       <div class="mt-2 flex flex-wrap gap-4">
         <label class="flex items-center gap-2 text-sm text-gray-700">
@@ -116,7 +116,7 @@ function setDefaultAmount(
             :disabled="disabled"
             @update:model-value="setSpecDimension('pixel_size', $event)"
           />
-          {{ $t("rateCardV2.pixelSize") }}
+          {{ $t("rateCard.pixelSize") }}
         </label>
         <label class="flex items-center gap-2 text-sm text-gray-700">
           <Checkbox
@@ -124,7 +124,7 @@ function setDefaultAmount(
             :disabled="disabled"
             @update:model-value="setSpecDimension('resolution_tier', $event)"
           />
-          {{ $t("rateCardV2.resolutionTier") }}
+          {{ $t("rateCard.resolutionTier") }}
         </label>
         <label class="flex items-center gap-2 text-sm text-gray-700">
           <Checkbox
@@ -132,7 +132,7 @@ function setDefaultAmount(
             :disabled="disabled"
             @update:model-value="setSpecDimension('quality', $event)"
           />
-          {{ $t("rateCardV2.quality") }}
+          {{ $t("rateCard.quality") }}
         </label>
       </div>
     </fieldset>
@@ -142,7 +142,7 @@ function setDefaultAmount(
         <TableHeader>
           <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
             <TableHead class="min-w-80">
-              {{ $t("rateCardV2.specification") }}
+              {{ $t("rateCard.specification") }}
             </TableHead>
             <TableHead
               v-for="(_band, bandIndex) in bands"
@@ -172,16 +172,16 @@ function setDefaultAmount(
                     <Input
                       :model-value="row.width"
                       inputmode="numeric"
-                      :aria-label="$t('rateCardV2.width')"
-                      :placeholder="$t('rateCardV2.width')"
+                      :aria-label="$t('rateCard.width')"
+                      :placeholder="$t('rateCard.width')"
                       :disabled="disabled"
                       @update:model-value="setSpecField(rowIndex, 'width', $event)"
                     />
                     <Input
                       :model-value="row.height"
                       inputmode="numeric"
-                      :aria-label="$t('rateCardV2.height')"
-                      :placeholder="$t('rateCardV2.height')"
+                      :aria-label="$t('rateCard.height')"
+                      :placeholder="$t('rateCard.height')"
                       :disabled="disabled"
                       @update:model-value="setSpecField(rowIndex, 'height', $event)"
                     />
@@ -189,15 +189,15 @@ function setDefaultAmount(
                   <template v-if="baseItem.specDimensions.resolution_tier">
                     <Input
                       :model-value="row.resolutionNamespace"
-                      :aria-label="$t('rateCardV2.resolutionNamespace')"
-                      :placeholder="$t('rateCardV2.resolutionNamespace')"
+                      :aria-label="$t('rateCard.resolutionNamespace')"
+                      :placeholder="$t('rateCard.resolutionNamespace')"
                       :disabled="disabled"
                       @update:model-value="setSpecField(rowIndex, 'resolutionNamespace', $event)"
                     />
                     <Input
                       :model-value="row.resolutionValue"
-                      :aria-label="$t('rateCardV2.resolutionValue')"
-                      :placeholder="$t('rateCardV2.resolutionValue')"
+                      :aria-label="$t('rateCard.resolutionValue')"
+                      :placeholder="$t('rateCard.resolutionValue')"
                       :disabled="disabled"
                       @update:model-value="setSpecField(rowIndex, 'resolutionValue', $event)"
                     />
@@ -205,15 +205,15 @@ function setDefaultAmount(
                   <template v-if="baseItem.specDimensions.quality">
                     <Input
                       :model-value="row.qualityNamespace"
-                      :aria-label="$t('rateCardV2.qualityNamespace')"
-                      :placeholder="$t('rateCardV2.qualityNamespace')"
+                      :aria-label="$t('rateCard.qualityNamespace')"
+                      :placeholder="$t('rateCard.qualityNamespace')"
                       :disabled="disabled"
                       @update:model-value="setSpecField(rowIndex, 'qualityNamespace', $event)"
                     />
                     <Input
                       :model-value="row.qualityValue"
-                      :aria-label="$t('rateCardV2.qualityValue')"
-                      :placeholder="$t('rateCardV2.qualityValue')"
+                      :aria-label="$t('rateCard.qualityValue')"
+                      :placeholder="$t('rateCard.qualityValue')"
                       :disabled="disabled"
                       @update:model-value="setSpecField(rowIndex, 'qualityValue', $event)"
                     />
@@ -225,7 +225,7 @@ function setDefaultAmount(
                   :model-value="itemFor(band)?.specRows[rowIndex]?.primaryAmount"
                   inputmode="decimal"
                   :aria-label="
-                    $t('rateCardV2.specAmountLabel', {
+                    $t('rateCard.specAmountLabel', {
                       number: rowIndex + 1,
                       band:
                         bandIndex === 0
@@ -265,7 +265,7 @@ function setDefaultAmount(
                   inputmode="decimal"
                   :placeholder="itemFor(band)?.specRows[rowIndex]?.primaryAmount"
                   :aria-label="
-                    $t('rateCardV2.specAlternateAmountLabel', {
+                    $t('rateCard.specAlternateAmountLabel', {
                       number: rowIndex + 1,
                       band:
                         bandIndex === 0
@@ -285,14 +285,14 @@ function setDefaultAmount(
           <template v-if="baseItem.specDefaultEnabled">
             <TableRow>
               <TableCell class="font-medium text-gray-700">
-                {{ $t("rateCardV2.unmatchedDefault") }}
+                {{ $t("rateCard.unmatchedDefault") }}
               </TableCell>
               <TableCell v-for="(band, bandIndex) in bands" :key="bandIndex">
                 <Input
                   :model-value="itemFor(band)?.specPrimaryDefaultAmount"
                   inputmode="decimal"
                   :aria-label="
-                    $t('rateCardV2.defaultAmount', { currency }) +
+                    $t('rateCard.defaultAmount', { currency }) +
                     ' ' +
                     (bandIndex === 0
                       ? $t(bandName(bandIndex))
@@ -316,7 +316,7 @@ function setDefaultAmount(
                   :model-value="itemFor(band)?.specAlternateDefaultAmount"
                   inputmode="decimal"
                   :placeholder="itemFor(band)?.specPrimaryDefaultAmount"
-                  :aria-label="$t('rateCardV2.alternateAmount', { currency })"
+                  :aria-label="$t('rateCard.alternateAmount', { currency })"
                   :disabled="disabled"
                   @update:model-value="setDefaultAmount(band, 'specAlternateDefaultAmount', $event)"
                 />
@@ -336,7 +336,7 @@ function setDefaultAmount(
       >
         <div class="flex items-center justify-between">
           <p class="text-xs font-semibold text-gray-700">
-            {{ $t("rateCardV2.specRow", { number: rowIndex + 1 }) }}
+            {{ $t("rateCard.specRow", { number: rowIndex + 1 }) }}
           </p>
           <Button
             type="button"
@@ -353,7 +353,7 @@ function setDefaultAmount(
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <template v-if="baseItem.specDimensions.pixel_size">
             <div>
-              <Label>{{ $t("rateCardV2.width") }}</Label>
+              <Label>{{ $t("rateCard.width") }}</Label>
               <Input
                 :model-value="row.width"
                 inputmode="numeric"
@@ -363,7 +363,7 @@ function setDefaultAmount(
               />
             </div>
             <div>
-              <Label>{{ $t("rateCardV2.height") }}</Label>
+              <Label>{{ $t("rateCard.height") }}</Label>
               <Input
                 :model-value="row.height"
                 inputmode="numeric"
@@ -375,7 +375,7 @@ function setDefaultAmount(
           </template>
           <template v-if="baseItem.specDimensions.resolution_tier">
             <div>
-              <Label>{{ $t("rateCardV2.resolutionNamespace") }}</Label>
+              <Label>{{ $t("rateCard.resolutionNamespace") }}</Label>
               <Input
                 :model-value="row.resolutionNamespace"
                 class="mt-1.5"
@@ -384,7 +384,7 @@ function setDefaultAmount(
               />
             </div>
             <div>
-              <Label>{{ $t("rateCardV2.resolutionValue") }}</Label>
+              <Label>{{ $t("rateCard.resolutionValue") }}</Label>
               <Input
                 :model-value="row.resolutionValue"
                 class="mt-1.5"
@@ -395,7 +395,7 @@ function setDefaultAmount(
           </template>
           <template v-if="baseItem.specDimensions.quality">
             <div>
-              <Label>{{ $t("rateCardV2.qualityNamespace") }}</Label>
+              <Label>{{ $t("rateCard.qualityNamespace") }}</Label>
               <Input
                 :model-value="row.qualityNamespace"
                 class="mt-1.5"
@@ -404,7 +404,7 @@ function setDefaultAmount(
               />
             </div>
             <div>
-              <Label>{{ $t("rateCardV2.qualityValue") }}</Label>
+              <Label>{{ $t("rateCard.qualityValue") }}</Label>
               <Input
                 :model-value="row.qualityValue"
                 class="mt-1.5"
@@ -456,8 +456,8 @@ function setDefaultAmount(
           @update:model-value="setDefaultEnabled"
         />
         <span>
-          <span class="font-medium">{{ $t("rateCardV2.unmatchedDefault") }}</span>
-          <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.unmatchedDefaultHint')" />
+          <span class="font-medium">{{ $t("rateCard.unmatchedDefault") }}</span>
+          <HelpHint :label="$t('common.details')" :content="$t('rateCard.unmatchedDefaultHint')" />
         </span>
       </label>
       <Button
@@ -468,7 +468,7 @@ function setDefaultAmount(
         @click="addSharedSpecRow"
       >
         <Plus class="h-4 w-4" />
-        {{ $t("rateCardV2.addSpecRow") }}
+        {{ $t("rateCard.addSpecRow") }}
       </Button>
     </div>
 

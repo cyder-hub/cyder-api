@@ -34,15 +34,15 @@ use cyder_domain::{
     },
     model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
     request_evidence::{
-        ChannelApiPlanningFailedDetailV3, ChannelApiSelectedDetailV3, DiagnosticDetailV5,
-        FrozenRequestPatchSnapshot, LogicalModelSnapshot, ModelSnapshot,
-        ProviderKeySelectedDetailV1, ProviderKeySelectionFailedDetailV1,
-        ProviderKeySelectionFailureV1, ProviderKeySelectionStrategyV1, ProviderSnapshot,
-        SelectedChannelApiSnapshot, TransformSegmentV3,
+        ChannelApiPlanningFailedDetail, ChannelApiSelectedDetail, DiagnosticDetail,
+        FrozenRequestPatchSnapshot, LogicalModelSnapshot, ModelSnapshot, ProviderKeySelectedDetail,
+        ProviderKeySelectionFailedDetail, ProviderKeySelectionFailure,
+        ProviderKeySelectionStrategy, ProviderSnapshot, SelectedChannelApiSnapshot,
+        TransformSegment,
     },
     user_group::{ModelAccessTarget, PhysicalModelIdentity},
 };
-use cyder_transform::{TransformContext, protocols_share_wire_format};
+use cyder_transform::TransformContext;
 
 pub(crate) struct ExecutionTarget {
     pub provider: Arc<CacheProvider>,
@@ -78,7 +78,6 @@ impl ExecutionTarget {
                 model_version_id: model.version_id,
                 api: channel_api.identity(),
                 request_contract: channel_api.request_contract(),
-                rules_version: channel_api.rules_version(),
             })
             .expect("materializer test Channel API identity must be valid");
         let credential_form =
@@ -511,26 +510,26 @@ fn planning_error(error: ChannelPlanningError) -> ExecutionPlanBuildError {
 
 fn provider_key_strategy(
     strategy: crate::service::runtime::GroupItemSelectionStrategy,
-) -> ProviderKeySelectionStrategyV1 {
+) -> ProviderKeySelectionStrategy {
     match strategy {
         crate::service::runtime::GroupItemSelectionStrategy::Queue => {
-            ProviderKeySelectionStrategyV1::Queue
+            ProviderKeySelectionStrategy::Queue
         }
         crate::service::runtime::GroupItemSelectionStrategy::Random => {
-            ProviderKeySelectionStrategyV1::Random
+            ProviderKeySelectionStrategy::Random
         }
     }
 }
 
 fn provider_key_failure(
     failure: crate::service::runtime::ProviderKeySelectionFailure,
-) -> ProviderKeySelectionFailureV1 {
+) -> ProviderKeySelectionFailure {
     match failure {
         crate::service::runtime::ProviderKeySelectionFailure::NoEnabledKey => {
-            ProviderKeySelectionFailureV1::NoEnabledKey
+            ProviderKeySelectionFailure::NoEnabledKey
         }
         crate::service::runtime::ProviderKeySelectionFailure::RuntimeStateUnavailable => {
-            ProviderKeySelectionFailureV1::RuntimeStateUnavailable
+            ProviderKeySelectionFailure::RuntimeStateUnavailable
         }
     }
 }
@@ -898,10 +897,8 @@ pub(crate) fn build_diagnostic_execution_plan(
     let transform_context = TransformContext::new(Arc::clone(app_state.id_generator()));
     let channel_api = plan_diagnostic_channel_api(DiagnosticChannelPlanningInput {
         provider: &resolved.provider,
-        model: &resolved.model,
         identity: resolved.diagnostic.identity().api(),
         request_contract: resolved.diagnostic.request_contract(),
-        rules_version: resolved.diagnostic.identity().rules_version(),
         request_patch: resolved.diagnostic.request_patch(),
         original_policy: resolved.diagnostic.proof().original_policy(),
         downstream_protocol,
@@ -914,8 +911,7 @@ pub(crate) fn build_diagnostic_execution_plan(
     .map_err(|error| {
         if let Some((_, failure)) = &error.transform_failure {
             let _ = evidence.record_transform_diagnostics(
-                TransformSegmentV3::Request,
-                false,
+                TransformSegment::Request,
                 &failure.summary,
                 Some(failure),
             );
@@ -923,25 +919,12 @@ pub(crate) fn build_diagnostic_execution_plan(
         planning_error(error)
     })?;
     if let Some(summary) = channel_api.generation_summary() {
-        match evidence.record_transform_diagnostics(
-            TransformSegmentV3::Request,
-            protocols_share_wire_format(
-                downstream_protocol,
-                channel_api.request_contract().wire_protocol(),
-            ),
-            summary,
-            None,
-        ) {
-            Ok(true) => {}
-            Ok(false) => crate::warn_event!(
+        match evidence.record_transform_diagnostics(TransformSegment::Request, summary, None) {
+            true => {}
+            false => crate::warn_event!(
                 "persistence.request_transform_diagnostic_not_recorded",
                 segment = "REQUEST",
                 reason = "duplicate_or_terminal",
-            ),
-            Err(_) => crate::warn_event!(
-                "persistence.request_transform_diagnostic_invalid",
-                segment = "REQUEST",
-                reason = "collection_unavailable",
             ),
         }
     }
@@ -1156,15 +1139,15 @@ pub(crate) async fn build_execution_plan(
                     .and_then(|error| error.generation_planning_failure);
                     let _ = evidence.record_diagnostic(
                         cyder_domain::enums::ExecutionStage::Capability,
-                        DiagnosticDetailV5::ChannelApiPlanningFailed(
-                            ChannelApiPlanningFailedDetailV3 {
+                        DiagnosticDetail::ChannelApiPlanningFailed(
+                            ChannelApiPlanningFailedDetail {
                                 generation_planning_failure: frozen_failure.clone(),
                                 provider_id: resolved.provider.id,
                                 channel_type: resolved.provider.channel_type,
                                 operation: request_operation,
                                 downstream_protocol,
                                 failure: if frozen_failure.is_some() {
-                                    cyder_domain::request_evidence::ChannelApiPlanningFailureV2::NoLegalApi
+                                    cyder_domain::request_evidence::ChannelApiPlanningFailure::NoLegalApi
                                 } else { failure.evidence_kind() },
                                 total_count: u32::try_from(frozen_failure.as_ref().map_or(
                                     resolved.provider.channel_type.definition().apis.len(),
@@ -1217,47 +1200,31 @@ pub(crate) async fn build_execution_plan(
             if let Some(evaluation) = error.request_patch_failure.as_ref() {
                 record_request_patch_failure(evaluation, evidence);
             }
-            if let Some((api, failure)) = error.transform_failure.as_ref() {
-                let request_contract = api
-                    .definition()
-                    .expect("planner failure API identity must remain defined")
-                    .request_contract;
+            if let Some((_, failure)) = error.transform_failure.as_ref() {
                 match evidence.record_transform_diagnostics(
-                    TransformSegmentV3::Request,
-                    protocols_share_wire_format(
-                        downstream_protocol,
-                        request_contract.wire_protocol(),
-                    ),
+                    TransformSegment::Request,
                     &failure.summary,
                     Some(failure),
                 ) {
-                    Ok(true) => {}
-                    Ok(false) => crate::warn_event!(
+                    true => {}
+                    false => crate::warn_event!(
                         "persistence.request_transform_diagnostic_not_recorded",
                         segment = "REQUEST",
                         reason = "duplicate_or_terminal",
                     ),
-                    Err(error) => {
-                        crate::error_event!(
-                            "persistence.request_transform_diagnostic_invalid",
-                            segment = "REQUEST",
-                            field = error.field,
-                            reason = error.reason,
-                        );
-                    }
                 }
             }
             let counts = error.counts;
             let _ = evidence.record_diagnostic(
                 cyder_domain::enums::ExecutionStage::Capability,
-                DiagnosticDetailV5::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetailV3 {
+                DiagnosticDetail::ChannelApiPlanningFailed(ChannelApiPlanningFailedDetail {
                     generation_planning_failure: error.generation_planning_failure.clone(),
                     provider_id: resolved.provider.id,
                     channel_type: resolved.provider.channel_type,
                     operation: request_operation,
                     downstream_protocol,
                     failure: if error.generation_planning_failure.is_some() {
-                        cyder_domain::request_evidence::ChannelApiPlanningFailureV2::NoLegalApi
+                        cyder_domain::request_evidence::ChannelApiPlanningFailure::NoLegalApi
                     } else {
                         error.failure.evidence_kind()
                     },
@@ -1279,24 +1246,12 @@ pub(crate) async fn build_execution_plan(
         let summary = channel_api
             .generation_summary()
             .expect("generation plan must freeze one Transform summary");
-        match evidence.record_transform_diagnostics(
-            TransformSegmentV3::Request,
-            protocols_share_wire_format(
-                downstream_protocol,
-                channel_api.request_contract().wire_protocol(),
-            ),
-            summary,
-            None,
-        ) {
-            Ok(true) => {}
-            Ok(false) => crate::warn_event!(
+        match evidence.record_transform_diagnostics(TransformSegment::Request, summary, None) {
+            true => {}
+            false => crate::warn_event!(
                 "persistence.request_transform_diagnostic_not_recorded",
                 segment = "REQUEST",
                 reason = "duplicate_or_terminal",
-            ),
-            Err(_error) => crate::error_event!(
-                "persistence.request_transform_diagnostic_invalid",
-                segment = "REQUEST",
             ),
         }
     }
@@ -1327,7 +1282,6 @@ pub(crate) async fn build_execution_plan(
         model_version_id: resolved.model.version_id,
         api: channel_api.identity(),
         request_contract: channel_api.request_contract(),
-        rules_version: channel_api.rules_version(),
     })
     .map_err(|error| {
         ExecutionPlanBuildError::TargetInvariant(format!(
@@ -1359,13 +1313,11 @@ pub(crate) async fn build_execution_plan(
         } => {
             let _ = evidence.record_diagnostic(
                 cyder_domain::enums::ExecutionStage::Materialize,
-                DiagnosticDetailV5::ProviderKeySelectionFailed(
-                    ProviderKeySelectionFailedDetailV1 {
-                        strategy: provider_key_strategy(strategy),
-                        eligible_count,
-                        failure: provider_key_failure(failure),
-                    },
-                ),
+                DiagnosticDetail::ProviderKeySelectionFailed(ProviderKeySelectionFailedDetail {
+                    strategy: provider_key_strategy(strategy),
+                    eligible_count,
+                    failure: provider_key_failure(failure),
+                }),
             );
             return Err(ExecutionPlanBuildError::ProviderConfiguration(format!(
                 "Provider credential selection failed: {failure:?}."
@@ -1403,7 +1355,7 @@ pub(crate) async fn build_execution_plan(
     let counts = channel_api.counts();
     let _ = evidence.record_diagnostic(
         cyder_domain::enums::ExecutionStage::Capability,
-        DiagnosticDetailV5::ChannelApiSelected(ChannelApiSelectedDetailV3 {
+        DiagnosticDetail::ChannelApiSelected(ChannelApiSelectedDetail {
             generation_selection: channel_api.generation_selection().cloned(),
             identity: frozen_channel_api,
             downstream_protocol,
@@ -1415,7 +1367,7 @@ pub(crate) async fn build_execution_plan(
     );
     let _ = evidence.record_diagnostic(
         cyder_domain::enums::ExecutionStage::Materialize,
-        DiagnosticDetailV5::ProviderKeySelected(ProviderKeySelectedDetailV1 {
+        DiagnosticDetail::ProviderKeySelected(ProviderKeySelectedDetail {
             strategy: provider_key_strategy(selected_credential.selection_strategy()),
             eligible_count: selected_credential.eligible_count(),
             provider_key_id: selected_credential.key_id(),

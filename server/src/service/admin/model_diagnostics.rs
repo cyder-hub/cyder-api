@@ -201,7 +201,6 @@ impl ModelDiagnosticsAdminService {
                         DiagnosticSettingsRepositoryError::Persistence(_) => {
                             SingleOutcome::Unknown {
                                 reason: UnknownReason::CommitUnconfirmed,
-                                known_changes: None,
                             }
                         }
                     };

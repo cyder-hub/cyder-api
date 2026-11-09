@@ -12,19 +12,17 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::service::admin::user::{SaveUserPlanRequestV2, UserPlanViewV2};
+use crate::service::admin::user::{SaveUserPlanRequest, UserPlanView};
 use crate::{
     service::{
         admin::user::{
-            AdjustUserWalletRequest, CreateUserKeyRequest, CreateUserRequest, UpdateUserKeyRequest,
-            UpdateUserRequest,
+            AdjustUserWalletRequest, CreateUserKeyRequest, UpdateUserKeyRequest, UpdateUserRequest,
         },
         app_state::{AppState, StateRouter, create_state_router},
     },
-    utils::{HttpResult, auth::ManagerAuthContext},
+    utils::{HttpResult, auth::ManagementAuthContext},
 };
 
-#[cfg(not(test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateLoginUserRequest {
@@ -35,7 +33,6 @@ struct CreateLoginUserRequest {
     approval_ticket: String,
 }
 
-#[cfg(not(test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResetLoginUserPasswordRequest {
@@ -43,7 +40,6 @@ struct ResetLoginUserPasswordRequest {
     approval_ticket: String,
 }
 
-#[cfg(not(test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ChangeUserRoleRequest {
@@ -53,7 +49,6 @@ struct ChangeUserRoleRequest {
     approval_ticket: String,
 }
 
-#[cfg(not(test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClearUserTotpRequest {
@@ -62,7 +57,6 @@ struct ClearUserTotpRequest {
     approval_ticket: String,
 }
 
-#[cfg(not(test))]
 fn security_error(error: crate::service::auth::UserSecurityMutationError) -> Response {
     use crate::service::auth::UserSecurityMutationError;
     use axum::http::StatusCode;
@@ -110,11 +104,10 @@ fn security_error(error: crate::service::auth::UserSecurityMutationError) -> Res
     super::web_auth::no_store((status, Json(body)).into_response())
 }
 
-#[cfg(not(test))]
 async fn change_user_role(
     Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path(user_id): Path<i64>,
     body: Result<Json<ChangeUserRoleRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
@@ -141,11 +134,10 @@ async fn change_user_role(
     ))
 }
 
-#[cfg(not(test))]
 async fn clear_user_totp(
     Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path(user_id): Path<i64>,
     body: Result<Json<ClearUserTotpRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
@@ -173,20 +165,6 @@ async fn clear_user_totp(
 }
 
 use super::ManagerApiError;
-#[cfg(test)]
-fn authorize_secret_governance_command(
-    state: &AppState,
-    context: &ManagerAuthContext,
-) -> Result<(), Response> {
-    // Only frozen Manager-auth tests use their historical session registry.
-    // Current User contexts exercise the same approval check as production.
-    if context.historical_session_version.is_some() {
-        super::auth::authorize_secret_governance_command(state, context)
-    } else {
-        super::web_auth::authorize_secret_governance_command(state, context)
-    }
-}
-#[cfg(not(test))]
 use super::web_auth::authorize_secret_governance_command;
 
 fn payload<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
@@ -224,24 +202,6 @@ struct SetSecretRequest {
     api_key: String,
 }
 
-#[cfg(test)]
-async fn create_user(
-    State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<ManagerAuthContext>,
-    body: Result<Json<CreateUserRequest>, JsonRejection>,
-) -> Result<HttpResult<crate::service::admin::user::UserView>, Response> {
-    authorize_secret_governance_command(&state, &auth)?;
-    let request = payload(body)?;
-    state
-        .admin()
-        .user
-        .create_user(request)
-        .await
-        .map(HttpResult::new)
-        .map_err(|error| ManagerApiError::from(error).into_response())
-}
-
-#[cfg(not(test))]
 async fn user_defaults(State(state): State<Arc<AppState>>) -> Response {
     super::web_auth::no_store(
         HttpResult::new(serde_json::json!({
@@ -251,11 +211,10 @@ async fn user_defaults(State(state): State<Arc<AppState>>) -> Response {
     )
 }
 
-#[cfg(not(test))]
 async fn reset_login_user_password(
     Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path(user_id): Path<i64>,
     body: Result<Json<ResetLoginUserPasswordRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
@@ -281,11 +240,10 @@ async fn reset_login_user_password(
     ))
 }
 
-#[cfg(not(test))]
 async fn create_user(
     Extension(actor): Extension<VerifiedOperationActor>,
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     body: Result<Json<CreateLoginUserRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
     let request = payload(body)?;
@@ -384,7 +342,7 @@ async fn adjust_wallet(
 async fn get_plan(
     State(state): State<Arc<AppState>>,
     Path(user_id): Path<i64>,
-) -> Result<HttpResult<Option<UserPlanViewV2>>, ManagerApiError> {
+) -> Result<HttpResult<Option<UserPlanView>>, ManagerApiError> {
     Ok(HttpResult::new(state.admin().user.get_plan(user_id).await?))
 }
 
@@ -392,8 +350,8 @@ async fn replace_plan(
     State(state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
-    body: Result<Json<SaveUserPlanRequestV2>, JsonRejection>,
-) -> Result<HttpResult<UserPlanViewV2>, Response> {
+    body: Result<Json<SaveUserPlanRequest>, JsonRejection>,
+) -> Result<HttpResult<UserPlanView>, Response> {
     let request = payload(body)?;
     state
         .admin()
@@ -409,7 +367,7 @@ async fn disable_plan(
     Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
-) -> Result<HttpResult<UserPlanViewV2>, Response> {
+) -> Result<HttpResult<UserPlanView>, Response> {
     let request = payload(body)?;
     state
         .admin()
@@ -425,7 +383,7 @@ async fn enable_plan(
     Extension(actor): Extension<VerifiedOperationActor>,
     Path(user_id): Path<i64>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
-) -> Result<HttpResult<UserPlanViewV2>, Response> {
+) -> Result<HttpResult<UserPlanView>, Response> {
     let request = payload(body)?;
     state
         .admin()
@@ -457,7 +415,7 @@ async fn list_keys(
 async fn issue_key(
     State(state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path(user_id): Path<i64>,
     body: Result<Json<CreateUserKeyRequest>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::user::UserKeyIssued>, Response> {
@@ -481,19 +439,10 @@ async fn get_key(
     ))
 }
 
-async fn get_key_owner(
-    State(state): State<Arc<AppState>>,
-    Path(key_id): Path<i64>,
-) -> Result<HttpResult<i64>, ManagerApiError> {
-    Ok(HttpResult::new(
-        state.admin().user.get_key_owner(key_id).await?,
-    ))
-}
-
 async fn update_key(
     State(state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<UpdateUserKeyRequest>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::user::UserKeyDetail>, Response> {
@@ -511,7 +460,7 @@ async fn update_key(
 async fn rotate_key(
     State(state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::user::UserKeyIssued>, Response> {
@@ -529,7 +478,7 @@ async fn rotate_key(
 async fn set_key_secret(
     State(state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<SetSecretRequest>, JsonRejection>,
 ) -> Result<HttpResult<crate::service::admin::user::UserKeyIssued>, Response> {
@@ -552,7 +501,7 @@ async fn set_key_secret(
 
 async fn reveal_key(
     State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Extension(actor): Extension<VerifiedOperationActor>,
     Path((user_id, key_id)): Path<(i64, i64)>,
 ) -> Result<Response, Response> {
@@ -569,7 +518,7 @@ async fn reveal_key(
 async fn revoke_key(
     State(state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
-    Extension(auth): Extension<ManagerAuthContext>,
+    Extension(auth): Extension<ManagementAuthContext>,
     Path((user_id, key_id)): Path<(i64, i64)>,
     body: Result<Json<ExpectedRevision>, JsonRejection>,
 ) -> Result<HttpResult<()>, Response> {
@@ -591,7 +540,6 @@ pub(super) fn create_user_router() -> StateRouter {
             "/user",
             create_state_router()
                 .route("/", get(list_users).post(create_user))
-                .route("/keys/{key_id}/owner", get(get_key_owner))
                 .route("/{user_id}", get(get_user).put(update_user))
                 .route("/{user_id}/wallet", get(get_wallet))
                 .route("/{user_id}/wallet/adjustments", post(adjust_wallet))
@@ -605,7 +553,6 @@ pub(super) fn create_user_router() -> StateRouter {
                 .route("/{user_id}/keys/{key_id}/reveal", post(reveal_key))
                 .route("/{user_id}/keys/{key_id}/revoke", post(revoke_key)),
         );
-    #[cfg(not(test))]
     let router = router
         .route("/user/{user_id}/role", post(change_user_role))
         .route("/user/{user_id}/totp/clear", post(clear_user_totp))
@@ -627,7 +574,7 @@ mod tests {
     use tower::ServiceExt;
 
     #[test]
-    fn phase1_openapi_examples_parse_and_validate_current_business_contracts() {
+    fn openapi_examples_parse_and_validate_current_business_contracts() {
         fn example(source: &str, schema: &str) -> serde_json::Value {
             let document: serde_json::Value = serde_yaml::from_str(source).unwrap();
             document["components"]["schemas"][schema]["example"].clone()
@@ -644,26 +591,25 @@ mod tests {
             ))
             .unwrap();
         membership.validate().unwrap();
-        let schedule: cyder_domain::cost::pricing_schedule::PricingSchedulePayloadV1 =
+        let schedule: cyder_domain::cost::pricing_schedule::PricingSchedulePayload =
             serde_json::from_value(example(
                 include_str!("../../../../docs/openapi/manager-pricing-schedule.openapi.yaml"),
                 "SchedulePayload",
             ))
             .unwrap();
-        cyder_domain::cost::pricing_schedule::ValidatedPricingScheduleV1::try_new(schedule)
-            .unwrap();
+        cyder_domain::cost::pricing_schedule::ValidatedPricingSchedule::try_new(schedule).unwrap();
         let card = example(
             include_str!("../../../../docs/openapi/manager-rate-card.openapi.yaml"),
             "CreateRateCardRequest",
         );
-        assert_eq!(card["pricing_schema_version"], 5);
+
         #[derive(serde::Deserialize)]
         struct PricingExample {
             #[serde(deserialize_with = "crate::service::rating_context::wire::deserialize")]
-            pricing: cyder_domain::cost::rate_card::v5::PricingPayloadV5,
+            pricing: cyder_domain::cost::rate_card::PricingPayload,
         }
         let pricing: PricingExample = serde_json::from_value(card.clone()).unwrap();
-        cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5::try_new(
+        cyder_domain::cost::rate_card::ValidatedPricingPayload::try_new(
             serde_json::from_value(card["scene"].clone()).unwrap(),
             serde_json::from_value(card["schedule_id"].clone()).unwrap(),
             pricing.pricing,
@@ -681,9 +627,7 @@ mod tests {
         assert!(document["paths"]["/api/admin/user"]["post"].is_mapping());
         assert!(document["paths"]["/api/admin/user/{user_id}/password/reset"]["post"].is_mapping());
         assert!(document["paths"]["/ai/manager/api/user"].is_null());
-        assert!(
-            document["components"]["schemas"]["User"]["properties"]["has_password"].is_mapping()
-        );
+        assert!(document["components"]["schemas"]["User"]["properties"]["has_password"].is_null());
         assert!(
             document["components"]["schemas"]["CreateUser"]["properties"]["password"].is_null()
         );
@@ -774,9 +718,8 @@ mod tests {
     #[tokio::test]
     async fn user_foundation_candidate_routes_have_no_user_delete_and_reject_invalid_secret_context()
      {
-        let database = cyder_database::TestDatabase::new_sqlite_phase1_for_test(
+        let database = cyder_database::TestDatabase::new_sqlite_default(
             "user-foundation-controller-routes.sqlite",
-            chrono::Utc::now().timestamp_millis(),
         )
         .await;
         let state = crate::service::app_state::create_test_app_state(database.clone()).await;
@@ -798,16 +741,10 @@ mod tests {
             .uri("/user/7/keys/8/reveal")
             .body(Body::empty())
             .unwrap();
-        reveal.extensions_mut().insert(ManagerAuthContext {
-            manager_id: 1,
+        reveal.extensions_mut().insert(ManagementAuthContext {
+            user_id: 1,
             role: cyder_domain::user::UserRole::Admin,
-            manager_subject: "manager".into(),
-            login_instance_id: 1,
-            access_jti: "fixture".into(),
-            historical_session_version: None,
-            issued_at: 1,
-            expires_at: i64::MAX,
-            credential_epoch: uuid::Uuid::nil(),
+
             token: "invalid".into(),
             secret_governance_approved: false,
         });
@@ -819,7 +756,6 @@ mod tests {
                     nickname: String::new(),
                     role: cyder_domain::user::UserRole::Admin,
                     session_id: 1,
-
                     credential_epoch: uuid::Uuid::nil().to_string(),
                 },
                 cyder_domain::user::UserOperation::UserManagement,
@@ -833,14 +769,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_key_owner_resolves_the_user_without_exposing_a_global_key_list() {
+    async fn key_detail_requires_its_user_and_closes_the_owner_lookup() {
         use cyder_domain::credit::AccountCurrency;
-        use cyder_domain::enums::Action;
 
         let temp_dir = tempfile::tempdir().unwrap();
         let db_url = temp_dir
             .path()
-            .join("user-foundation-controller-key-owner.sqlite")
+            .join("user-key-detail.sqlite")
             .to_string_lossy()
             .into_owned();
         drop(
@@ -884,11 +819,11 @@ mod tests {
             .unwrap();
         let router = create_user_router().with_state(Arc::clone(&state));
         let mounted = create_state_router()
-            .nest("/ai/manager/api", create_user_router())
+            .nest("/api/admin", create_user_router())
             .with_state(Arc::clone(&state));
         for path in [
-            "/ai/manager/api/user?limit=20&offset=0",
-            "/ai/manager/api/user/?limit=20&offset=0",
+            "/api/admin/user?limit=20&offset=0",
+            "/api/admin/user/?limit=20&offset=0",
         ] {
             let response = mounted
                 .clone()
@@ -897,29 +832,35 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{path}");
         }
-        let owner = router
+        let detail = router
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/user/keys/{}/owner", issued.key.id))
+                    .uri(format!("/user/{}/keys/{}", user.user_id, issued.key.id))
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(owner.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(owner.into_body(), 1024).await.unwrap();
-        assert!(String::from_utf8_lossy(&body).contains(&format!("\"data\":{}", user.user_id)));
-        let missing = router
-            .oneshot(
-                Request::builder()
-                    .uri("/user/keys/999999999/owner")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+        assert_eq!(detail.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(detail.into_body(), 4096)
             .await
             .unwrap();
-        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["data"]["key"]["id"], issued.key.id);
+        assert_eq!(body["data"]["key"]["user_id"], user.user_id);
+        for path in [
+            format!("/user/{}/keys/{}", user.user_id + 1000, issued.key.id),
+            format!("/user/keys/{}/owner", issued.key.id),
+            "/user/keys/999999999/owner".into(),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
         state.evidence_writer().close_and_drain().await;
         database.runtime().close_and_drain().await;
     }

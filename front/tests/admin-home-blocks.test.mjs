@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createAdminHomeState } from "../src/composables/adminHomeBlocks.ts";
-import { ADMIN_STATISTICS_DEFINITION as definition } from "../src/services/types/adminStatistics.ts";
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function pending() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function harness() {
@@ -16,12 +15,12 @@ function harness() {
 }
 test("home shares two slots with FX while today and retained lifetime own independent results", async () => {
   const h = harness(); assert.deepEqual(h.calls.map(c => c.kind), ["overview", "fx"]);
-  h.of("overview")[0].work.resolve({ definition, resources: { providers: "1" } }); await tick();
-  h.of("context")[0].work.resolve({ definition, server_time_ms: 10000 }); await tick();
+  h.of("overview")[0].work.resolve({ resources: { providers: "1" } }); await tick();
+  h.of("context")[0].work.resolve({ server_time_ms: 10000 }); await tick();
   assert.equal(h.of("today").length, 1); assert.equal(h.of("lifetime").length, 0);
   h.of("today")[0].work.resolve({ summary: { requests: "today" } }); await tick();
   assert.equal(h.controller.state.today.status, "success"); assert.equal(h.controller.state.overview.status, "success");
-  assert.deepEqual(h.of("today")[0].input, { as_of_ms: 10000, expected_definition: definition });
+  assert.deepEqual(h.of("today")[0].input, { as_of_ms: 10000 });
   assert.deepEqual(h.of("lifetime")[0].input, h.of("today")[0].input);
   h.of("lifetime")[0].work.reject({ response: { status: 500 } }); h.of("fx")[0].work.resolve({ rate: "7" }); await tick();
   h.controller.pause(); h.controller.resume(); await tick();
@@ -31,8 +30,8 @@ test("home shares two slots with FX while today and retained lifetime own indepe
   assert.equal(h.max(), 2);
 });
 test("home cancellation cannot publish a previous account and resumes only interrupted reads", async () => {
-  const h = harness(); h.of("overview")[0].work.resolve({ definition, resources: {} }); await tick();
-  h.of("context")[0].work.resolve({ definition, server_time_ms: 10000 }); await tick();
+  const h = harness(); h.of("overview")[0].work.resolve({ resources: {} }); await tick();
+  h.of("context")[0].work.resolve({ server_time_ms: 10000 }); await tick();
   h.block(true); h.controller.pause(); assert.ok(h.of("today")[0].signal.aborted);
   h.block(false); h.controller.resume();
   h.of("today")[0].work.resolve({ id: "stale" }); h.of("fx")[0].work.resolve({ id: "stale" }); await tick();

@@ -139,20 +139,6 @@ impl UserModelAccessService {
         })
     }
 
-    /// The first-stage test fixtures intentionally stop before the group
-    /// migration. They may keep an unavailable access owner until upgraded.
-    #[cfg(test)]
-    pub(crate) fn unavailable_for_legacy_fixture(database: Arc<DatabaseRuntime>) -> Self {
-        Self {
-            database,
-            boot: uuid::Uuid::new_v4(),
-            generation: AtomicU64::new(0),
-            admission: Arc::new(RwLock::new(())),
-            published: RwLock::new(PublishedState::Stale),
-            fail_next_publication: std::sync::atomic::AtomicBool::new(false),
-        }
-    }
-
     pub(crate) async fn trusted_lease(&self) -> Result<UserModelAccessLease, UserModelAccessError> {
         let admission = Arc::clone(&self.admission).read_owned().await;
         let snapshot = match &*self.published.read().await {
@@ -181,6 +167,7 @@ impl UserModelAccessService {
         Ok((lease, owner.user_id))
     }
 
+    #[cfg(test)]
     /// Static explain uses only the published snapshot; it never reloads,
     /// decrypts a credential, or sends a provider request.
     pub(crate) async fn explain(
@@ -295,6 +282,7 @@ impl UserModelAccessService {
         result
     }
 
+    #[cfg(test)]
     pub(crate) async fn recover(&self) -> Result<AccessStateId, UserModelAccessError> {
         let fence = self.begin_fence(true).await?;
         self.finish_uncommitted(fence).await
@@ -304,12 +292,21 @@ impl UserModelAccessService {
         &self,
         graph: GroupAccessSnapshot,
     ) -> Result<AccessStateId, UserModelAccessError> {
-        let old = self
-            .generation
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |generation| {
-                generation.checked_add(1)
-            })
-            .map_err(|_| UserModelAccessError::Unavailable("publication_generation_exhausted"))?;
+        let mut old = self.generation.load(Ordering::Relaxed);
+        loop {
+            let next = old.checked_add(1).ok_or(UserModelAccessError::Unavailable(
+                "publication_generation_exhausted",
+            ))?;
+            match self.generation.compare_exchange_weak(
+                old,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(current) => old = current,
+            }
+        }
         let access_state_id = AccessStateId {
             boot: self.boot,
             generation: old + 1,

@@ -6,15 +6,12 @@ export interface PricingScheduleVersion {
   created_at: number;
   cancelled_at: number | null;
   cancellation_reason: string | null;
-  schema_version: 1;
-  payload_sha256: string;
   payload: SchedulePayload;
 }
 
 export interface PricingScheduleRateCardReference {
   rate_card_id: number;
   rate_card_name: string;
-  rate_card_archived_at: number | null;
   version_id: number;
   effective_from: number;
   cancelled_at: number | null;

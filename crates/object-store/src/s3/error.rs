@@ -294,7 +294,7 @@ mod tests {
                 "https://private.example",
                 "private-bucket",
                 "private/prefix",
-                "objects/v1/private",
+                "objects/private",
                 "private-secret",
             ] {
                 assert!(!output.contains(forbidden));

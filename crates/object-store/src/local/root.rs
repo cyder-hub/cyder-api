@@ -59,35 +59,14 @@ impl LocalRoot {
             create_marker(&root, filesystem_device, marker)?;
         }
 
-        for (parent_name, version_entry) in [
-            ("objects", ManagedEntry::ObjectsV1),
-            ("staging", ManagedEntry::StagingV1),
+        for (name, entry) in [
+            ("objects", ManagedEntry::Objects),
+            ("staging", ManagedEntry::Staging),
         ] {
-            let parent = open_or_create_directory(
-                &root,
-                OsStr::new(parent_name),
-                if parent_name == "objects" {
-                    ManagedEntry::Objects
-                } else {
-                    ManagedEntry::Staging
-                },
-            )?;
+            let directory = open_or_create_directory(&root, OsStr::new(name), entry)?;
             validate_same_filesystem(
                 filesystem_device,
-                validate_directory(
-                    &parent,
-                    if parent_name == "objects" {
-                        ManagedEntry::Objects
-                    } else {
-                        ManagedEntry::Staging
-                    },
-                )?
-                .st_dev,
-            )?;
-            let version = open_or_create_directory(&parent, OsStr::new("v1"), version_entry)?;
-            validate_same_filesystem(
-                filesystem_device,
-                validate_directory(&version, version_entry)?.st_dev,
+                validate_directory(&directory, entry)?.st_dev,
             )?;
         }
 
@@ -236,28 +215,7 @@ impl LocalRoot {
             )?
             .st_dev,
         )?;
-        let version = open_existing_directory(
-            &parent,
-            OsStr::new("v1"),
-            if objects {
-                ManagedEntry::ObjectsV1
-            } else {
-                ManagedEntry::StagingV1
-            },
-        )?;
-        validate_same_filesystem(
-            self.inner.filesystem_device,
-            validate_directory(
-                &version,
-                if objects {
-                    ManagedEntry::ObjectsV1
-                } else {
-                    ManagedEntry::StagingV1
-                },
-            )?
-            .st_dev,
-        )?;
-        Ok(version)
+        Ok(parent)
     }
 
     pub(super) fn filesystem_device(&self) -> u64 {
@@ -322,7 +280,7 @@ fn validate_staging_namespace(key: &StagingObjectKey) -> Result<Vec<&str>, Local
 
 fn validate_namespace<'a>(value: &'a str, expected: &str) -> Result<Vec<&'a str>, LocalFailure> {
     let components = value.split('/').collect::<Vec<_>>();
-    if components.len() < 3 || components[0] != expected || components[1] != "v1" {
+    if components.len() < 2 || components[0] != expected {
         return Err(LocalFailure::InvalidInput);
     }
     Ok(components)
@@ -579,9 +537,7 @@ const fn permission_bits(mode: u32) -> u32 {
 pub(super) enum ManagedEntry {
     Root,
     Objects,
-    ObjectsV1,
     Staging,
-    StagingV1,
     ManagedDirectory,
 }
 

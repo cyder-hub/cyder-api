@@ -89,11 +89,14 @@ pub(in crate::proxy) async fn record_completion(
 }
 
 async fn record_completion_once(evidence_context: RequestEvidenceContext) -> bool {
+    let diagnostic = evidence_context.evidence.is_diagnostic();
     let evidence_finish = finish_request_evidence_from_context(&evidence_context, || {}).await;
-    if evidence_finish == RequestEvidenceFinish::AlreadyTerminal {
-        return false;
-    }
-    true
+    evidence_finish == RequestEvidenceFinish::Submitted
+        || (diagnostic
+            && matches!(
+                evidence_finish,
+                RequestEvidenceFinish::WriterRejected | RequestEvidenceFinish::InvalidSnapshot
+            ))
 }
 
 fn request_error_facts(proxy_error: &ProxyError) -> ErrorFacts {
@@ -108,6 +111,23 @@ fn request_error_facts(proxy_error: &ProxyError) -> ErrorFacts {
         proxy_error.public_message(),
     )
     .expect("typed ProxyError must map to valid RequestRecord error facts")
+}
+
+pub(in crate::proxy) fn record_request_evidence_timing(
+    evidence: &RequestEvidenceHandle,
+    timing: &crate::proxy::runtime::transport::timing::TransportTimingState,
+) {
+    let relative = timing.relative_snapshot();
+    let wall_clock = timing.snapshot();
+    evidence.record_timing(RequestEvidenceTimingFacts {
+        upstream_request_sent_at: wall_clock.upstream_request_sent_at,
+        upstream_request_sent_after_ms: relative.upstream_request_sent_after_ms,
+        upstream_response_headers_after_ms: relative.upstream_response_headers_after_ms,
+        upstream_first_body_chunk_after_ms: relative.upstream_first_body_chunk_after_ms,
+        first_response_body_after_ms: relative.first_response_body_after_ms,
+        first_token_after_ms: relative.first_token_after_ms,
+        max_upstream_response_idle_ms: relative.max_upstream_response_idle_ms,
+    });
 }
 
 pub(in crate::proxy) fn finish_request_evidence_error(
@@ -187,21 +207,7 @@ async fn finish_request_evidence_from_context(
 ) -> RequestEvidenceFinish {
     let mut on_terminal = Some(on_terminal);
     if let Some(timing) = context.transport_timing.as_ref() {
-        let timing = timing.relative_snapshot();
-        let wall_clock = context
-            .transport_timing
-            .as_ref()
-            .expect("transport timing exists")
-            .snapshot();
-        context.evidence.record_timing(RequestEvidenceTimingFacts {
-            upstream_request_sent_at: wall_clock.upstream_request_sent_at,
-            upstream_request_sent_after_ms: timing.upstream_request_sent_after_ms,
-            upstream_response_headers_after_ms: timing.upstream_response_headers_after_ms,
-            upstream_first_body_chunk_after_ms: timing.upstream_first_body_chunk_after_ms,
-            first_response_body_after_ms: timing.first_response_body_after_ms,
-            first_token_after_ms: timing.first_token_after_ms,
-            max_upstream_response_idle_ms: timing.max_upstream_response_idle_ms,
-        });
+        record_request_evidence_timing(&context.evidence, timing);
     }
 
     match context.overall_status {
@@ -276,8 +282,8 @@ async fn finish_request_evidence_from_context(
 pub(in crate::proxy) async fn record_streaming_completion(
     app_state: &Arc<AppState>,
     evidence_context: &RequestEvidenceContext,
-) {
-    record_completion(app_state, evidence_context.clone()).await;
+) -> bool {
+    record_completion(app_state, evidence_context.clone()).await
 }
 
 pub(in crate::proxy) fn finalize_non_streaming_evidence_context(

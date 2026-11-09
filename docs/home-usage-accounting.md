@@ -1,12 +1,10 @@
 # Home and usage accounting
 
-Current management and personal reads use immutable native Evidence V24 facts.
-The paired SQLite/PostgreSQL chain has 31 registrations, 43 business tables and
-401 columns, with a maximum of 30 columns per table. The four core tables
-`request_record`, `request_record_data`, `request_record_tool` and
-`request_artifact` have 30/28/26/14 columns. Step 31 converts supported V22/V23
-sources; normal writes and reads accept V24 only. See the
-[current upgrade and recovery guide](database-refactor-phase3-upgrade.md).
+Management and personal reads use immutable request evidence. The paired
+SQLite/PostgreSQL base contains 43 business tables and 386 columns. The four
+core tables `request_record`, `request_record_data`, `request_record_tool` and
+`request_artifact` have 30/29/28/14 columns. Installation requires a fresh
+database and independent empty storage locations; see [Deployment](deployment.md).
 
 ## Management pages and independent reads
 
@@ -44,12 +42,9 @@ drilldown or chart-driven filter mutation.
 
 The management API under `/api/admin/statistics` consists of GET `context` and
 `overview`, and POST `resolve-range`, `today`, `lifetime`, `current`,
-`previous`, `models`, `analysis` and `options`. The definition is statistics
-epoch 4 / quality 2 / histogram 1. Definition conflicts return 409; clients do
-not adopt a future definition automatically. The retired combined `home`/
-`usage` and system usage endpoints return 404. Records, User detail and Provider
-Runtime links use the native contracts. Record amount and known-Token range
-bounds are retired and rejected; `money_metric` remains supported.
+`previous`, `models`, `analysis` and `options`. Records, User detail and Provider
+Runtime links use these native contracts. Record lists retain `money_metric`;
+amount and known-Token range bounds are not supported.
 
 Every management block is independent. Only current's summary, quality and
 trend share a database snapshot. Other blocks share ranges, filters and cutoff,
@@ -128,7 +123,7 @@ fence, does not replace the result anchor, and cancels on dialog close, hidden
 page or account change. There are no personal drilldown or conditional cross-page
 links.
 
-`GET /api/me/statistics/context` retains its historical option capabilities. The
+`GET /api/me/statistics/context` provides its option capabilities. The
 personal Key directory omits dates and includes owned revoked and never-used
 Keys. Model selection reuses `GET /api/me/request-records/filters`, merging the
 complete authorized directory and own retained history, with current labels
@@ -187,7 +182,7 @@ They never subtract a tool from a parent total or reconstruct a primary amount.
 The four modes retain independent Wallet debit / Cost included switches:
 `VALUATION_ONLY` off/off, `WALLET_ONLY` on/off, `COST_ONLY` off/on and
 `WALLET_AND_COST` on/on. New scenes default to COST_ONLY without a card; wallet
-modes require a usable card. Missing prices remain Unknown. Pricing V5 keeps
+modes require a usable card. Missing prices remain Unknown. Pricing uses
 fixed units of one million Tokens and one Image/Request Count.
 
 Each dispatch freezes its model, Rate Card, calendar, adjustment and committed
@@ -249,7 +244,7 @@ partial output does not hide known input. The numerator and denominator share
 the same eligible request set, including selected success/error/cancelled
 requests. Buckets/groups merge counts, not percentages.
 
-## Bounded reads, records and migration
+## Bounded reads and records
 
 All statistics read ordinary columns only: no detail/billing/diagnostic JSON,
 JSON length or JSON parsing. Primary and tool scans use independent batches of
@@ -272,90 +267,7 @@ only on request. Personal detail exposes permitted wallet pricing and actual
 posted consumption without internal cost, transforms or upstream credentials.
 Retained facts, body bytes and wallet transactions are not rewritten by reads.
 
-Current 31 requires Source30's tool table to be empty before conversion and
-refuses incompatible saved money atomically. Do not delete historical tools to
-satisfy that guard. Historical steps 27–30 remain frozen; only prefixes crossing
-28/29 apply their resets. Matched program/UI/YAML/Secrets/DB/Artifact recovery
-requires the documented complete set and PostgreSQL physical backup/WAL path.
-See the [upgrade guide](database-refactor-phase3-upgrade.md).
-
-Current bounded correctness, paired PostgreSQL and real product-browser gates
-are recorded by the registered V24 tests and browser fixtures. Million-scale,
-throughput, production capacity/deployment and real Provider validation are
-SKIPPED_NOT_REQUIRED. The following measurements remain historical evidence for
-their named implementations and do not describe the current storage or SLA.
-
-## Historical finite-load acceptance (projection implementation)
-
-The prior projection implementation used 1,000,000 retained terminal requests over 90
-days, 20 Providers, 100 Models, and three active Keys under two Users. Under
-20 new requests per second for two 180-second phases, SQLite and PostgreSQL 17
-each returned 7,200 successful proxy responses; User attribution was exact
-with no cross-owner rows. SQLite home/usage API P95 was 2.85/484.28 ms;
-PostgreSQL 17 was 2.85/317.14 ms. Chrome commit-to-visible P95 was
-5,019/4,980 ms, respectively, and the slowest was below six seconds. The
-test used a mock upstream and disposable databases; it does not establish
-maximum throughput or real-provider behavior. See [capacity
-acceptance](capacity-acceptance.md). The earlier Task 19 report
-(`task/home-usage-accounting-evidence/task-19.md`, not included in this checkout)
-remains a historical Key-dimension baseline, not current User acceptance.
-
-
-### Whole-request personal query acceptance (PRE1-02)
-
-The following retained PRE1-02 evidence used the then-current 22-step schema and
-statistics epoch 2. Its historical fixture retained 1,000,000 requests across 90 days,
-with two authenticated Users and wallets, six historical Keys, 100 physical
-Models, six Logical Models, frozen renames/rebindings, hosted-tool leaves and
-unknown evidence. It has no reduced-size acceptance override. Source rows and
-personal projections were seeded for read measurements; bounded recovery then
-uses the real repositories and one newly persisted Evidence V20 receipt.
-
-Each repository backend runs 54 shapes: all six presets without filters, with
-physical/Key/operation and Logical/Key/operation filters, four historical-option
-kinds, and both group-page boundaries. Every shape has one first read and 20
-sequential direct reads with exact request, leaf Token, wallet-coverage, trend,
-group-order, label and pagination assertions. These reads bypass the HTTP
-cache. EXPLAIN captures the actual query builders; retained requests and personal
-projections use subject/time or trusted owned-Key/time indexes. The SQLite
-reader orders params/segments before rollups and materializes only bounded
-subminute edge records, preventing unused day arms and edge expansion from
-scanning full history.
-
-The production-router gate repeats the same 54 shapes and reports cache hits,
-coalesced waiters and actual bounded read starts separately. A one-second
-`as_of` change can produce a new key while the previous result is still cached;
-repeat calls are therefore not automatically counted as cache hits. The mixed
-administrator/two-User usage/context test fills 128 keys, observes two read
-owners, rejects a 129th key, cancels queued callers, verifies timeout cleanup
-and fences late results before retrying. Existing Metrics runs a 500-source
-scan and consumes 1,500 resulting work items without changing financial facts.
-No additional supervisor task or product configuration is introduced. Instance
-observers and gates exist only under the development `test-support` feature.
-
-| Gate | SQLite 3.50.2 | PostgreSQL 17.10 |
-| --- | --- | --- |
-| Repository, 54 shapes / 20 reads each | Passed; maximum 1,356.77 ms | Passed; maximum 1,213.72 ms |
-| Production API, 54 shapes / 20 repeats each | Passed; maximum 1,299.31 ms | Passed; maximum 1,182.46 ms |
-| Mixed 128-key / two-owner API budget | Passed | Passed |
-| Bounded source recovery / restart | Passed | Passed |
-
-These measurements used Linux x86_64, an AMD Ryzen 9 7950X and Rust 1.97.1;
-repository reads used a fixed nearly complete month-end day, while production
-API reads used the server's actual clock. The three-second limit applies to the
-complete request, including admission, snapshot aggregation and both pages.
-The recovery test scans three batches of 500, ingests a concurrent real receipt,
-checks duplicate ingestion and resumes at cursor 1,500 after reconnecting. One
-SQLite write-contention result retained its unfinished marker and completed on
-one serial retry, matching the existing worker contract. Financial facts,
-settlements, ledger and balances stay unchanged. This proves bounded partial
-recovery; it does not claim a completed million-request rebuild or production
-throughput. Both final production API runs passed. The raw timing, plan and recovery
-records are retained with the PRE1-02 task 15 verification log; subsequent
-query, index, ingestion or cache changes require the affected current finite gate to rerun. All million-scale tests/verification are now SKIPPED_NOT_REQUIRED and are never a current completion requirement.
-
-### Historical operations capacity boundary
-
-The previous projection-stage fixture was fixed at 100,000 source requests across 90 days, with both SQLite and PostgreSQL 17, complete bounded rebuild, 90 READY query shapes, one cold and 20 hot reads each, exact source/financial digest checks and the production-router 20-caller ownership gate. These historical three-second/two-read/128-key settings describe the previous implementation. The facts-only phase does not rerun this capacity matrix. All million-scale data tests and verification are explicitly SKIPPED_NOT_REQUIRED, including personal and production HTTP variants.
-
-The controlled resource regression separately records four concurrent loopback proxy calls per phase, without operations load and then with 10,000 pending notifications, 20 statistics callers and an actual management CAS write. It checks exact wallet/Evidence and shutdown ownership. The baseline precedes the loaded phase, so cache warmup and fixture order affect their difference; /proc process high-water RSS is cumulative. These measurements verify isolation and bounds, not vendor or whole-system capacity.
+Current focused correctness tests cover both database backends and real
+product-browser flows. Performance evidence is a separate finite six-group
+baseline under `benchmarks/baseline`; it does not establish production capacity
+or a latency SLA. Million-scale datasets are SKIPPED_NOT_REQUIRED.

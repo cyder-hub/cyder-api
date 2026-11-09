@@ -40,14 +40,6 @@ pub enum ManagerApiError {
         resource_id: i64,
         references: Vec<ManagerLogicalModelTargetReference>,
     },
-    PublicNameStateConflict {
-        root: cyder_domain::logical_model::LogicalPublicNameImpactRoot,
-    },
-    PublicNamePreviewRequired {
-        operation: &'static str,
-        root_type: &'static str,
-        root_id: i64,
-    },
     ModelsCatalogUnavailable,
     ModelAvailabilityInvariant,
     DiagnosticSettingsRevisionConflict {
@@ -135,21 +127,6 @@ pub enum ManagerRuntimeSyncResource {
 impl From<crate::service::app_state::AppStoreError> for ManagerApiError {
     fn from(err: crate::service::app_state::AppStoreError) -> Self {
         ManagerApiError::StoreError(Some(err.to_string()))
-    }
-}
-
-#[cfg(test)]
-impl From<crate::service::admin::auth::AccessCredentialError> for ManagerApiError {
-    fn from(error: crate::service::admin::auth::AccessCredentialError) -> Self {
-        use crate::service::admin::auth::AccessCredentialError;
-
-        match error {
-            AccessCredentialError::EpochMismatchOrUninitialized
-            | AccessCredentialError::SessionInvalid => Self::Unauthorized(None),
-            AccessCredentialError::Unavailable | AccessCredentialError::SessionUnavailable => {
-                Self::StoreError(None)
-            }
-        }
     }
 }
 
@@ -263,33 +240,8 @@ impl From<crate::service::admin::user_group::UserGroupAdminError> for ManagerApi
     }
 }
 
-#[cfg(test)]
-impl From<crate::service::admin::api_key::ApiKeyAdminError> for ManagerApiError {
-    fn from(error: crate::service::admin::api_key::ApiKeyAdminError) -> Self {
-        use crate::service::admin::api_key::ApiKeyAdminError;
-
-        match error {
-            ApiKeyAdminError::Persistence(error) => error.into(),
-            ApiKeyAdminError::CreditRuntime(message) => Self::StoreError(message),
-            ApiKeyAdminError::SecretUnavailable => Self::ApiKeySecretUnavailable,
-            ApiKeyAdminError::InvalidSecret(message) => Self::ParamInvalid(message),
-            ApiKeyAdminError::Internal(message) => Self::InternalServerError(message),
-            ApiKeyAdminError::RuntimeSync { id, updated_at, .. } => {
-                Self::RuntimeSyncFailed(ManagerRuntimeSyncResource::ApiKeySnapshot {
-                    id,
-                    updated_at,
-                })
-            }
-        }
-    }
-}
-
 impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
     fn from(error: crate::service::admin::user::UserAdminError) -> Self {
-        #[cfg(test)]
-        use crate::service::admin::credit_account::{
-            CreditAccountAdminError, CreditAccountAdminFailure,
-        };
         use crate::service::admin::user::UserAdminError;
         use crate::service::runtime::user_governance::UserPolicyUpdateError;
         use cyder_database::user::UserRepositoryError;
@@ -300,9 +252,6 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                     ManagerApiError::ParamInvalid(Some(error.to_string()))
                 }
                 UserRepositoryError::InvalidAmount(error) => {
-                    ManagerApiError::ParamInvalid(Some(error.to_string()))
-                }
-                UserRepositoryError::InvalidLedger(error) => {
                     ManagerApiError::ParamInvalid(Some(error.to_string()))
                 }
                 UserRepositoryError::AdjustmentConflict => ManagerApiError::DatabaseDup(Some(
@@ -357,10 +306,10 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             }
         }
         fn plan(
-            error: cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2,
+            error: cyder_database::credit_replenishment::PlanRepositoryError,
         ) -> ManagerApiError {
-            use cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2 as E;
-            use cyder_domain::credit::v2::CreditErrorV2 as D;
+            use cyder_database::credit_replenishment::PlanRepositoryError as E;
+            use cyder_domain::credit::wallet::CreditError as D;
             match error {
                 E::UserNotFound(id) | E::PlanNotFound(id) => {
                     ManagerApiError::NotFound(Some(format!("User or plan {id} was not found")))
@@ -376,31 +325,6 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                 }
                 E::Persistence(error) => error.into(),
                 E::Domain(error) => ManagerApiError::ParamInvalid(Some(error.to_string())),
-            }
-        }
-        #[cfg(test)]
-        fn replenishment(
-            error: cyder_database::credit_replenishment::CreditReplenishmentRepositoryError,
-        ) -> ManagerApiError {
-            match CreditAccountAdminError::Replenishment(error).failure() {
-                CreditAccountAdminFailure::Validation(message) => {
-                    ManagerApiError::ParamInvalid(Some(message))
-                }
-                CreditAccountAdminFailure::CursorNotFound => {
-                    ManagerApiError::NotFound(Some("plan cursor was not found".into()))
-                }
-                CreditAccountAdminFailure::Conflict(message) => {
-                    ManagerApiError::DatabaseDup(Some(message))
-                }
-                CreditAccountAdminFailure::NotFound(message) => {
-                    ManagerApiError::NotFound(Some(message))
-                }
-                CreditAccountAdminFailure::Unavailable => {
-                    ManagerApiError::StoreError(Some("plan runtime unavailable".into()))
-                }
-                CreditAccountAdminFailure::Internal => {
-                    ManagerApiError::DatabaseFatal(Some("plan aggregate is inconsistent".into()))
-                }
             }
         }
         match error {
@@ -420,7 +344,6 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                 id,
                 revision,
             },
-            #[cfg(not(test))]
             UserAdminError::Credential(error) => {
                 use crate::service::auth::CredentialMutationError;
                 match error {
@@ -454,7 +377,6 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
                     )),
                 }
             }
-            #[cfg(not(test))]
             UserAdminError::AuthRepository(error) => {
                 use cyder_database::user_auth::UserAuthRepositoryError;
                 match error {
@@ -476,13 +398,7 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             UserAdminError::Repository(error) => repository(error),
             UserAdminError::Persistence(error) => error.into(),
             UserAdminError::Plan(error) => plan(error),
-            #[cfg(test)]
-            UserAdminError::Replenishment(error) => replenishment(error),
             UserAdminError::Policy(UserPolicyUpdateError::Repository(error)) => repository(error),
-            #[cfg(test)]
-            UserAdminError::Policy(UserPolicyUpdateError::Replenishment(error)) => {
-                replenishment(error)
-            }
             UserAdminError::Policy(UserPolicyUpdateError::CommittedButUnpublished {
                 user_id,
                 revision,
@@ -496,6 +412,7 @@ impl From<crate::service::admin::user::UserAdminError> for ManagerApiError {
             UserAdminError::MutationTask => {
                 Self::StoreError(Some("User mutation task failed".into()))
             }
+            #[cfg(test)]
             UserAdminError::CommittedButUnpublished { user_id, cause } => Self::StoreError(Some(
                 format!("User {user_id} committed without runtime policy: {cause}"),
             )),
@@ -543,15 +460,15 @@ impl From<crate::service::admin::rate_card::RateCardAdminError> for ManagerApiEr
             RateCardAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RateCardAdminError::NotFound(message) => Self::NotFound(message),
             RateCardAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
-            RateCardAdminError::ContractV5(error) => Self::ParamInvalid(Some(error.to_string())),
+            RateCardAdminError::Price(error) => Self::ParamInvalid(Some(error.to_string())),
             RateCardAdminError::Lifecycle(error) => Self::ParamInvalid(Some(error.to_string())),
             RateCardAdminError::ScheduleCatalog(error) => Self::StoreError(Some(error.to_string())),
             RateCardAdminError::Internal(error) => Self::StoreError(Some(error)),
             RateCardAdminError::Persistence(
-                cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
+                cyder_database::catalog::CatalogPersistenceError::Persistence(error),
             ) => error.into(),
             RateCardAdminError::Persistence(
-                cyder_database::catalog_v2::CatalogV2PersistenceError::Inconsistent,
+                cyder_database::catalog::CatalogPersistenceError::Inconsistent,
             ) => Self::StoreError(Some("Rate Card catalog graph is inconsistent".into())),
             RateCardAdminError::Persistence(error) => Self::ParamInvalid(Some(error.to_string())),
         }
@@ -616,10 +533,10 @@ impl From<crate::service::admin::logical_model::LogicalModelAdminError> for Mana
             LogicalModelAdminError::PermissionDenied => Self::Forbidden(None),
             LogicalModelAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
             LogicalModelAdminError::Persistence(
-                cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
+                cyder_database::catalog::CatalogPersistenceError::Persistence(error),
             ) => error.into(),
             LogicalModelAdminError::Persistence(
-                cyder_database::catalog_v2::CatalogV2PersistenceError::RevisionConflict,
+                cyder_database::catalog::CatalogPersistenceError::RevisionConflict,
             ) => Self::DatabaseDup(Some(
                 "Logical Model revision changed before commit".to_string(),
             )),
@@ -690,14 +607,6 @@ fn map_public_name_repository_error(
                 owners,
             }
         }
-        error @ (LogicalPublicNameRepositoryError::UnsupportedContractVersion { .. }
-        | LogicalPublicNameRepositoryError::Fingerprint(_)) => {
-            ManagerApiError::ParamInvalid(Some(error.to_string()))
-        }
-        LogicalPublicNameRepositoryError::StateConflict { root, .. }
-        | LogicalPublicNameRepositoryError::ProjectedStateConflict { root } => {
-            ManagerApiError::PublicNameStateConflict { root }
-        }
         LogicalPublicNameRepositoryError::NameConflict {
             public_name,
             owners,
@@ -705,14 +614,11 @@ fn map_public_name_repository_error(
             public_name,
             owners,
         },
-        LogicalPublicNameRepositoryError::MutationRootNotFound { logical_model_id } => {
-            ManagerApiError::NotFound(Some(format!(
-                "Logical Model {logical_model_id} was not found"
-            )))
-        }
         LogicalPublicNameRepositoryError::Database { .. } => ManagerApiError::DatabaseFatal(None),
         LogicalPublicNameRepositoryError::Persistence(error) => error.into(),
-        LogicalPublicNameRepositoryError::Impact(_) => ManagerApiError::DatabaseFatal(None),
+        LogicalPublicNameRepositoryError::ProjectedStateMismatch => {
+            ManagerApiError::DatabaseFatal(None)
+        }
     }
 }
 
@@ -724,10 +630,10 @@ impl From<crate::service::admin::model::ModelAdminError> for ManagerApiError {
             ModelAdminError::PermissionDenied => Self::Forbidden(None),
             ModelAdminError::Contract(error) => Self::ParamInvalid(Some(error.to_string())),
             ModelAdminError::Persistence(
-                cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(error),
+                cyder_database::catalog::CatalogPersistenceError::Persistence(error),
             ) => error.into(),
             ModelAdminError::Persistence(
-                cyder_database::catalog_v2::CatalogV2PersistenceError::RevisionConflict,
+                cyder_database::catalog::CatalogPersistenceError::RevisionConflict,
             ) => Self::DatabaseDup(Some("Model revision changed before commit".to_string())),
             ModelAdminError::Persistence(error) => Self::ParamInvalid(Some(error.to_string())),
             ModelAdminError::Invariant(message) => Self::DatabaseFatal(message),
@@ -804,18 +710,6 @@ impl From<crate::service::admin::request_patch::RequestPatchAdminError> for Mana
                 cyder_database::request_patch::RequestPatchMutationError::PublicName(error) => {
                     map_public_name_repository_error(error)
                 }
-                cyder_database::request_patch::RequestPatchMutationError::PreviewRequired {
-                    operation,
-                    variant_id,
-                } => Self::PublicNamePreviewRequired {
-                    operation: match operation {
-                        cyder_database::request_patch::RequestPatchPublicNameMutationOperation::Create => "PATCH_VARIANT_CREATE",
-                        cyder_database::request_patch::RequestPatchPublicNameMutationOperation::Replace => "PATCH_VARIANT_UPDATE",
-                        cyder_database::request_patch::RequestPatchPublicNameMutationOperation::Delete => "PATCH_VARIANT_DELETE",
-                    },
-                    root_type: "PATCH_VARIANT",
-                    root_id: variant_id,
-                },
             },
             RequestPatchAdminError::InvalidInput(message) => Self::ParamInvalid(message),
             RequestPatchAdminError::RuntimeSync { receipt } => {
@@ -851,17 +745,6 @@ impl From<crate::service::metrics::MetricsError> for ManagerApiError {
             MetricsError::ReadBusy => Self::FactQueryBusy,
             MetricsError::ReadTimeout => Self::DatabaseFatal(Some("fact query timed out".into())),
             MetricsError::ReadFailed(message) => Self::DatabaseFatal(Some(message)),
-        }
-    }
-}
-
-impl From<crate::service::request_patch::RequestPatchCacheError> for ManagerApiError {
-    fn from(error: crate::service::request_patch::RequestPatchCacheError) -> Self {
-        use crate::service::request_patch::RequestPatchCacheError;
-
-        match error {
-            RequestPatchCacheError::Validation(error) => Self::ParamInvalid(error.into_message()),
-            RequestPatchCacheError::InvalidInput(message) => Self::ParamInvalid(message),
         }
     }
 }
@@ -1096,42 +979,6 @@ impl IntoResponse for ManagerApiError {
                 )
                     .into_response();
             }
-            ManagerApiError::PublicNameStateConflict { root } => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "code": 1214,
-                        "symbol": "PUBLIC_NAME_STATE_CONFLICT",
-                        "msg": "public-name state changed after preview",
-                        "reason": "STATE_CHANGED",
-                        "root": {
-                            "type": public_name_root_kind_name(root.kind),
-                            "id": root.id,
-                        },
-                    })),
-                )
-                    .into_response();
-            }
-            ManagerApiError::PublicNamePreviewRequired {
-                operation,
-                root_type,
-                root_id,
-            } => {
-                return (
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "code": 1215,
-                        "symbol": "PUBLIC_NAME_PREVIEW_REQUIRED",
-                        "msg": "public-name mutation requires Preview/Apply",
-                        "required_operation": operation,
-                        "root": {
-                            "type": root_type,
-                            "id": root_id,
-                        },
-                    })),
-                )
-                    .into_response();
-            }
             ManagerApiError::ModelsCatalogUnavailable => {
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
@@ -1314,19 +1161,6 @@ fn runtime_sync_resource_name(resource: &ManagerRuntimeSyncResource) -> &'static
     }
 }
 
-fn public_name_root_kind_name(
-    kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind,
-) -> &'static str {
-    use cyder_domain::logical_model::LogicalPublicNameImpactRootKind;
-
-    match kind {
-        LogicalPublicNameImpactRootKind::LogicalModel => "LOGICAL_MODEL",
-        LogicalPublicNameImpactRootKind::Model => "MODEL",
-        LogicalPublicNameImpactRootKind::Provider => "PROVIDER",
-        LogicalPublicNameImpactRootKind::PatchVariant => "PATCH_VARIANT",
-    }
-}
-
 fn simple_manager_error_response(error: ManagerApiError) -> Response {
     let (status, error_code, error_message) = match error {
             ManagerApiError::ParamInvalid(msg) => (
@@ -1376,8 +1210,6 @@ fn simple_manager_error_response(error: ManagerApiError) -> Response {
             | ManagerApiError::ProviderRevisionConflict { .. }
             | ManagerApiError::ProviderCredentialRevisionConflict { .. }
             | ManagerApiError::LogicalModelTargetInUse { .. }
-            | ManagerApiError::PublicNameStateConflict { .. }
-            | ManagerApiError::PublicNamePreviewRequired { .. }
             | ManagerApiError::ModelsCatalogUnavailable
             | ManagerApiError::ModelAvailabilityInvariant
             | ManagerApiError::DiagnosticSettingsRevisionConflict { .. }
@@ -1475,7 +1307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn phase1_provider_credential_conflict_returns_409_with_actual_identity_and_revision() {
+    async fn provider_credential_conflict_returns_409_with_actual_identity_and_revision() {
         let response = ManagerApiError::from(
             crate::service::admin::provider::ProviderAdminError::CredentialRevisionConflict {
                 provider_id: 3,
@@ -1659,42 +1491,12 @@ mod tests {
             serde_json::json!([{"logical_model_id": 41, "base_name": "PublicChat"}])
         );
 
-        let response = ManagerApiError::PublicNameStateConflict {
-            root: cyder_domain::logical_model::LogicalPublicNameImpactRoot {
-                kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind::Provider,
-                id: 52,
-                affected_logical_model_ids: Vec::new(),
-                affected_provider_ids: vec![52],
-                affected_variant_ids: Vec::new(),
-            },
-        }
-        .into_response();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let response=super::map_public_name_repository_error(cyder_database::logical_public_name::LogicalPublicNameRepositoryError::ProjectedStateMismatch).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["code"], 1214);
-        assert_eq!(body["symbol"], "PUBLIC_NAME_STATE_CONFLICT");
-        assert_eq!(
-            body["root"],
-            serde_json::json!({"type": "PROVIDER", "id": 52})
-        );
-
-        let response = ManagerApiError::PublicNamePreviewRequired {
-            operation: "PATCH_VARIANT_DELETE",
-            root_type: "PATCH_VARIANT",
-            root_id: 53,
-        }
-        .into_response();
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["code"], 1215);
-        assert_eq!(body["symbol"], "PUBLIC_NAME_PREVIEW_REQUIRED");
-        assert_eq!(body["required_operation"], "PATCH_VARIANT_DELETE");
-        assert_eq!(
-            body["root"],
-            serde_json::json!({"type": "PATCH_VARIANT", "id": 53})
-        );
+        assert_eq!(body["code"], 1100);
+        assert_eq!(body["msg"], "database operation failed");
 
         let response = ManagerApiError::LogicalModelRevisionConflict {
             logical_model_id: 41,
@@ -1823,26 +1625,6 @@ mod tests {
             assert_eq!(body["resource"]["type"], expected_type);
             assert_eq!(body["resource"][version_field], version);
         }
-
-        let api_key_error = crate::service::admin::api_key::ApiKeyAdminError::RuntimeSync {
-            id: 71,
-            updated_at: 8,
-            source: crate::service::catalog::CatalogSyncError {
-                stage: crate::service::catalog::CatalogSyncStage::Publish,
-                committed: true,
-                source: crate::service::app_state::AppStoreError::CacheError(
-                    "redis://credential@private-cache.example".to_string(),
-                ),
-            },
-        };
-        let response = ManagerApiError::from(api_key_error).into_response();
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["resource"]["type"], "API_KEY_SNAPSHOT");
-        assert_eq!(body["resource"]["id"], 71);
-        assert_eq!(body["resource"]["updated_at"], 8);
-        assert!(!serde_json::to_string(&body).unwrap().contains("credential"));
 
         let response =
             ManagerApiError::from(crate::service::admin::model::ModelAdminError::RuntimeSync {

@@ -93,16 +93,14 @@ management_routes! {
     RequestPatchManagement => [
         ("GET", "/provider/{provider_id}/request-patches"),
         ("POST", "/provider/{provider_id}/request-patches"),
-        ("POST", "/provider/{provider_id}/request-patches/preview"),
-        ("POST", "/provider/{provider_id}/request-patches/apply"),
         ("GET", "/provider/{provider_id}/request-patches/explain"),
         ("PUT", "/provider/{provider_id}/request-patches/{variant_id}"),
+        ("DELETE", "/provider/{provider_id}/request-patches/{variant_id}"),
         ("GET", "/provider/{provider_id}/models/{model_id}/request-patches"),
         ("POST", "/provider/{provider_id}/models/{model_id}/request-patches"),
-        ("POST", "/provider/{provider_id}/models/{model_id}/request-patches/preview"),
-        ("POST", "/provider/{provider_id}/models/{model_id}/request-patches/apply"),
         ("GET", "/provider/{provider_id}/models/{model_id}/request-patches/explain"),
         ("PUT", "/provider/{provider_id}/models/{model_id}/request-patches/{variant_id}"),
+        ("DELETE", "/provider/{provider_id}/models/{model_id}/request-patches/{variant_id}"),
     ],
     GroupManagement => [
         ("GET", "/user-groups"),
@@ -161,7 +159,6 @@ management_routes! {
         ("POST", "/user"),
         ("POST", "/user/"),
         ("GET", "/user/defaults"),
-        ("GET", "/user/keys/{key_id}/owner"),
         ("GET", "/user/{user_id}"),
         ("PUT", "/user/{user_id}"),
         ("POST", "/user/{user_id}/password/reset"),
@@ -394,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn phase1_group_openapi_local_references_and_patch_body_are_complete() {
+    fn group_openapi_local_references_and_patch_body_are_complete() {
         let doc: serde_yaml::Value = serde_yaml::from_str(include_str!(
             "../../../docs/openapi/manager-user-group.openapi.yaml"
         ))
@@ -439,7 +436,7 @@ mod tests {
         );
     }
     #[test]
-    fn phase1_memberships_allow_patch_and_close_the_retired_put() {
+    fn memberships_allow_patch_and_close_the_retired_put() {
         assert_eq!(
             operation(&Method::PATCH, Some("/api/admin/user/{user_id}/groups")),
             UserOperation::GroupManagement
@@ -454,6 +451,36 @@ mod tests {
         );
         assert!(UserRole::Manager.allows(UserOperation::GroupManagement));
         assert!(!UserRole::User.allows(UserOperation::GroupManagement));
+    }
+    #[test]
+    fn patch_crud_and_explain_have_closed_admin_and_manager_permissions() {
+        for root in [
+            "/api/admin/provider/{provider_id}/request-patches",
+            "/api/admin/provider/{provider_id}/models/{model_id}/request-patches",
+        ] {
+            for (method, path) in [
+                (Method::GET, root.to_owned()),
+                (Method::POST, root.to_owned()),
+                (Method::PUT, format!("{root}/{{variant_id}}")),
+                (Method::DELETE, format!("{root}/{{variant_id}}")),
+                (Method::GET, format!("{root}/explain")),
+            ] {
+                let allowed = operation(&method, Some(&path));
+                assert_eq!(allowed, UserOperation::RequestPatchManagement);
+                assert!(UserRole::Admin.allows(allowed));
+                assert!(UserRole::Manager.allows(allowed));
+                assert!(!UserRole::User.allows(allowed));
+            }
+            for retired in ["preview", "apply"] {
+                let path = format!("{root}/{retired}");
+                assert!(!UserRole::Manager.allows(operation(&Method::POST, Some(&path))));
+                assert!(
+                    !MANAGEMENT_ROUTES
+                        .iter()
+                        .any(|route| format!("/api/admin{}", route.path) == path)
+                );
+            }
+        }
     }
     #[test]
     fn mixed_routes_and_unclassified_operations_have_independent_permissions() {

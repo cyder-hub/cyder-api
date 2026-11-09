@@ -3,8 +3,7 @@ use super::*;
 const X_CONTENT_TYPE_OPTIONS: &str = "x-content-type-options";
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(super) struct RequestArtifactRuntimeResponse {
-    artifact_schema_version: u32,
-    backend: ArtifactStorageBackendV4,
+    backend: ArtifactStorageBackend,
     lifecycle: &'static str,
     accepting: bool,
     backend_errors_by_class: BTreeMap<&'static str, u64>,
@@ -15,7 +14,6 @@ pub(super) struct RequestArtifactRuntimeResponse {
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(super) struct RequestEvidenceRuntimeResponse {
-    evidence_schema_version: u32,
     lifecycle: &'static str,
     accepting: bool,
     degraded: bool,
@@ -38,10 +36,6 @@ pub(super) struct RequestEvidenceRuntimeResponse {
     permanent_failures: u64,
     gap_total: u64,
     gaps_by_reason: BTreeMap<&'static str, u64>,
-    notification_pending: usize,
-    notification_completed: u64,
-    notification_deferred: u64,
-    notification_failed: u64,
     finalizations_active: usize,
     finalizations_high_water: usize,
     worker_panics: u64,
@@ -146,12 +140,12 @@ fn apply_artifact_common_headers(headers: &mut HeaderMap) {
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
 }
 
-pub(super) fn parse_artifact_kind(value: &str) -> Result<ArtifactKindV4, RequestArtifactApiError> {
+pub(super) fn parse_artifact_kind(value: &str) -> Result<ArtifactKind, RequestArtifactApiError> {
     match value {
-        "downstream-request" => Ok(ArtifactKindV4::DownstreamRequest),
-        "upstream-request" => Ok(ArtifactKindV4::UpstreamRequest),
-        "upstream-response" => Ok(ArtifactKindV4::UpstreamResponse),
-        "downstream-response" => Ok(ArtifactKindV4::DownstreamResponse),
+        "downstream-request" => Ok(ArtifactKind::DownstreamRequest),
+        "upstream-request" => Ok(ArtifactKind::UpstreamRequest),
+        "upstream-response" => Ok(ArtifactKind::UpstreamResponse),
+        "downstream-response" => Ok(ArtifactKind::DownstreamResponse),
         _ => Err(RequestArtifactApiError::InvalidKind),
     }
 }
@@ -159,7 +153,7 @@ pub(super) fn parse_artifact_kind(value: &str) -> Result<ArtifactKindV4, Request
 fn map_artifact_read_open_error(
     error: ArtifactReadOpenError,
     request_id: &RequestRecordId,
-    artifact_kind: ArtifactKindV4,
+    artifact_kind: ArtifactKind,
 ) -> RequestArtifactApiError {
     let ArtifactReadOpenError::StageNotFormed {
         operation: _,
@@ -172,7 +166,7 @@ fn map_artifact_read_open_error(
     if artifact_kind.is_response() && actual_response_mode == ActualResponseMode::Streaming {
         return RequestArtifactApiError::EvidenceInconsistent;
     }
-    if artifact_kind == ArtifactKindV4::DownstreamResponse
+    if artifact_kind == ArtifactKind::DownstreamResponse
         && actual_response_mode == ActualResponseMode::NonStreaming
     {
         crate::warn_event!(
@@ -257,34 +251,32 @@ pub(super) fn negotiate_artifact_encoding(
 }
 
 fn artifact_content_type(
-    content_type: ArtifactContentTypeV4,
-    source_encoding: ArtifactContentEncodingV4,
+    content_type: ArtifactContentType,
+    source_encoding: ArtifactContentEncoding,
 ) -> &'static str {
-    if source_encoding != ArtifactContentEncodingV4::Identity {
+    if source_encoding != ArtifactContentEncoding::Identity {
         return "application/octet-stream";
     }
     match content_type {
-        ArtifactContentTypeV4::Json => "application/json",
-        ArtifactContentTypeV4::Text => "text/plain",
-        ArtifactContentTypeV4::Binary | ArtifactContentTypeV4::Unknown => {
-            "application/octet-stream"
-        }
+        ArtifactContentType::Json => "application/json",
+        ArtifactContentType::Text => "text/plain",
+        ArtifactContentType::Binary | ArtifactContentType::Unknown => "application/octet-stream",
     }
 }
 
 fn artifact_filename(
     request_id: &RequestRecordId,
-    artifact_kind: ArtifactKindV4,
-    content_type: ArtifactContentTypeV4,
-    source_encoding: ArtifactContentEncodingV4,
+    artifact_kind: ArtifactKind,
+    content_type: ArtifactContentType,
+    source_encoding: ArtifactContentEncoding,
 ) -> String {
-    let extension = if source_encoding != ArtifactContentEncodingV4::Identity {
+    let extension = if source_encoding != ArtifactContentEncoding::Identity {
         "bin"
     } else {
         match content_type {
-            ArtifactContentTypeV4::Json => "json",
-            ArtifactContentTypeV4::Text => "txt",
-            ArtifactContentTypeV4::Binary | ArtifactContentTypeV4::Unknown => "bin",
+            ArtifactContentType::Json => "json",
+            ArtifactContentType::Text => "txt",
+            ArtifactContentType::Binary | ArtifactContentType::Unknown => "bin",
         }
     };
     format!(
@@ -437,7 +429,6 @@ pub(super) async fn get_request_artifact_runtime(
     }
     let snapshot = app_state.artifact_writer().runtime_snapshot();
     Ok(HttpResult::new(RequestArtifactRuntimeResponse {
-        artifact_schema_version: ARTIFACT_SCHEMA_VERSION_V4,
         backend: app_state.artifact_writer().storage_backend(),
         lifecycle: snapshot.lifecycle.as_str(),
         accepting: snapshot.accepting,
@@ -481,9 +472,8 @@ pub(super) async fn get_request_evidence_runtime(
             cyder_domain::request_evidence::EvidenceWriterLifecycle::Failed
         );
     Ok(HttpResult::new(RequestEvidenceRuntimeResponse {
-        evidence_schema_version: cyder_domain::request_evidence::v24::RECORD_FORMAT_VERSION_V24,
         lifecycle: snapshot.lifecycle.as_str(),
-        accepting: snapshot.lifecycle.accepting(),
+        accepting: app_state.evidence_writer().can_dispatch(),
         degraded,
         queue_capacity: snapshot.queue_capacity,
         queue_depth: snapshot.queue_depth,
@@ -512,10 +502,6 @@ pub(super) async fn get_request_evidence_runtime(
                 )
             })
             .collect(),
-        notification_pending: snapshot.notification_pending,
-        notification_completed: snapshot.notification_completed,
-        notification_deferred: snapshot.notification_deferred,
-        notification_failed: snapshot.notification_failed,
         finalizations_active: snapshot.finalizations_active,
         finalizations_high_water: snapshot.finalizations_high_water,
         worker_panics: snapshot.worker_panics,

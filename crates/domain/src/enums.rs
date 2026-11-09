@@ -429,25 +429,6 @@ pub enum ProviderApiKeyMode {
     Random,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default, Encode, Decode)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Action {
-    #[default]
-    Deny,
-    Allow,
-}
-
-#[derive(
-    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, Encode, Decode,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RuleScope {
-    #[default]
-    Provider,
-    Model,
-    LogicalModel,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default, Encode, Decode)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum FieldPlacement {
@@ -508,10 +489,7 @@ macro_rules! closed_business_enum {
     (@unit $variant:ident) => { () };
 }
 
-closed_business_enum!(BillingMode, [Free, Metered]);
 closed_business_enum!(AccountCurrency, [Cny, Usd]);
-closed_business_enum!(CostNonBillableReason, [ModelFree, CountTokens]);
-closed_business_enum!(CreditAccountStatus, [Open, Closed]);
 closed_business_enum!(
     CreditTransactionKind,
     [

@@ -1,5 +1,56 @@
 use super::*;
 
+/// The queue slot and finalizer slot are acquired before any upstream dispatch.
+/// Retaining the finalizer permit through commit also bounds unfinished work.
+pub(crate) struct EvidenceReservation {
+    pub(super) timings: Vec<StageTiming>,
+    pub(super) shared: Arc<WriterShared>,
+    pub(super) queue: Option<mpsc::OwnedPermit<BufferedSubmission>>,
+    pub(super) _finalizer: tokio::sync::OwnedSemaphorePermit,
+    pub(super) completion: tokio::sync::watch::Sender<Option<RequestCompletionPersistence>>,
+}
+
+impl EvidenceReservation {
+    pub(crate) fn record_stage(
+        &mut self,
+        stage: crate::service::performance_log::Stage,
+        started: Instant,
+    ) {
+        self.timings.push(StageTiming::elapsed(stage, started));
+    }
+
+    pub(crate) fn take_stages(&mut self) -> Vec<StageTiming> {
+        std::mem::take(&mut self.timings)
+    }
+    pub(crate) fn subscribe(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<RequestCompletionPersistence>> {
+        self.completion.subscribe()
+    }
+    pub(super) fn complete(&mut self, persistence: RequestCompletionPersistence) {
+        self.completion.send_replace(Some(persistence));
+    }
+}
+
+impl Drop for EvidenceReservation {
+    fn drop(&mut self) {
+        if self.completion.borrow().is_none() {
+            self.complete(RequestCompletionPersistence::Failed {
+                reason: EvidenceGapReason::AdmissionTaskUnavailable,
+                error_category: Some(EvidenceErrorCategory::Invariant),
+            });
+        }
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .expect("evidence writer state lock poisoned");
+        state.reservations_active -= 1;
+        drop(state);
+        self.shared.changed.notify_waiters();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EvidenceAdmissionResult {
     Accepted(SubmissionSequence),
@@ -16,32 +67,37 @@ pub(crate) struct EvidenceSubmission {
 }
 
 impl EvidenceSubmission {
+    pub(crate) fn with_stages(mut self, timings: Vec<StageTiming>) -> Self {
+        self.resources.timings = timings;
+        self
+    }
+    pub(crate) fn with_reservation(mut self, reservation: Option<EvidenceReservation>) -> Self {
+        self.resources.reservation = reservation;
+        self
+    }
     #[cfg(test)]
-    pub(crate) fn new(
-        sequence: SubmissionSequence,
-        input: impl Into<TerminalRequestInput>,
-    ) -> Self {
+    pub(crate) fn new(sequence: SubmissionSequence, input: TerminalRequestInput) -> Self {
         Self {
             sequence,
-            input: input.into(),
+            input,
             resources: SubmissionResources::default(),
         }
     }
 
     pub(crate) fn with_resources(
         sequence: SubmissionSequence,
-        input: impl Into<TerminalRequestInput>,
+        input: TerminalRequestInput,
         artifact_ownership: Vec<ArtifactOwnershipGuard>,
-        credit_lease: Option<CreditRuntimeLease>,
         completion: Option<RequestCompletionNotifier>,
     ) -> Self {
         Self {
             sequence,
-            input: input.into(),
+            input,
             resources: SubmissionResources {
                 _artifact_ownership: artifact_ownership,
-                credit_lease,
                 completion,
+                reservation: None,
+                timings: Vec::new(),
             },
         }
     }
@@ -49,17 +105,17 @@ impl EvidenceSubmission {
 
 #[derive(Default)]
 pub(super) struct SubmissionResources {
+    pub(super) timings: Vec<StageTiming>,
     pub(super) _artifact_ownership: Vec<ArtifactOwnershipGuard>,
-    pub(super) credit_lease: Option<CreditRuntimeLease>,
     pub(super) completion: Option<RequestCompletionNotifier>,
+    pub(super) reservation: Option<EvidenceReservation>,
 }
 
 impl SubmissionResources {
-    pub(super) fn take_completion(&mut self) -> Option<RequestCompletionNotifier> {
-        self.completion.take()
-    }
-
     pub(super) fn complete_receipt(&mut self, persistence: RequestCompletionPersistence) {
+        if let Some(reservation) = self.reservation.as_mut() {
+            reservation.complete(persistence);
+        }
         if let Some(completion) = self.completion.take() {
             completion.complete(persistence);
         }
@@ -135,7 +191,7 @@ impl PendingAdmission {
     ) -> Self {
         Self {
             sequence,
-            request_id: input.request_id().clone(),
+            request_id: input.terminal().input().record.request_id.clone(),
             input: Some(input),
             resources: Some(resources),
             reservation: Some(reservation),

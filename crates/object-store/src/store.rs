@@ -321,7 +321,7 @@ mod tests {
         assert_eq!(store.capacity_blocking().unwrap(), None);
 
         let spec = ObjectWriteSpec::new(
-            ObjectKey::parse("objects/v1/buffered.bin").unwrap(),
+            ObjectKey::parse("objects/buffered.bin").unwrap(),
             crate::ObjectWriteCondition::IfAbsent,
         );
         let mut writer = store.begin_write_blocking(spec).unwrap();
@@ -329,10 +329,10 @@ mod tests {
         store.abort_write_blocking(writer).unwrap();
 
         let staging = ObjectWriteSpec::new(
-            ObjectKey::parse("objects/v1/rejected.bin").unwrap(),
+            ObjectKey::parse("objects/rejected.bin").unwrap(),
             crate::ObjectWriteCondition::IfAbsent,
         )
-        .with_staging_key(crate::StagingObjectKey::parse("staging/v1/rejected.tmp").unwrap());
+        .with_staging_key(crate::StagingObjectKey::parse("staging/rejected.tmp").unwrap());
         assert_eq!(
             store.begin_write_blocking(staging).unwrap_err().kind(),
             ObjectStoreErrorKind::InvalidInput
@@ -346,7 +346,7 @@ mod tests {
         assert_eq!(
             store
                 .delete_staging_blocking(
-                    &crate::StagingObjectKey::parse("staging/v1/rejected.tmp").unwrap()
+                    &crate::StagingObjectKey::parse("staging/rejected.tmp").unwrap()
                 )
                 .unwrap_err()
                 .kind(),
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(
             store
                 .create_multipart_blocking(ObjectWriteSpec::new(
-                    ObjectKey::parse("objects/v1/value.bin").unwrap(),
+                    ObjectKey::parse("objects/value.bin").unwrap(),
                     crate::ObjectWriteCondition::IfAbsent,
                 ))
                 .unwrap_err()

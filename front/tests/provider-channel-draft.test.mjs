@@ -62,9 +62,7 @@ function definition(channelType) {
   const deployment = channelType === "CLIPROXYAPI" || channelType === "NEW_API";
   const vertex = channelType === "VERTEX_AI";
   return {
-    config_structure_version: 2,
     channel_type: channelType,
-    rules_version: 7,
     credential_form: vertex ? "VERTEX_SERVICE_ACCOUNT" : "API_KEY",
     config_shape: vertex
       ? "VERTEX_DEPLOYMENT"
@@ -79,6 +77,8 @@ function definition(channelType) {
         ? "https://openrouter.ai/api/v1"
         : `https://${channelType.toLowerCase()}.example/v1`,
     allows_base_url_override: !vertex,
+    model_discovery: { supported: true, public_catalog: false },
+    generation_api_priority: CHANNEL_APIS[channelType].map(([id]) => id),
     apis: CHANNEL_APIS[channelType].map(([id, requestContract], index) => ({
       id,
       request_contract: requestContract,
@@ -437,7 +437,6 @@ test("revision conflict rebases the baseline and keeps every local channel draft
     updated_at: 2,
     credential_selection_mode: "RANDOM",
     channel_type: "OPENROUTER",
-    config_structure_version: 2,
     channel_config: latestConfig,
   });
   invalidateProviderChannelPreview(session);

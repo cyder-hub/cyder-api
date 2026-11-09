@@ -17,16 +17,13 @@ pub(super) async fn openai_utility_handler(
     app_state: Arc<AppState>,
     params: ProxyQuery,
     request: Request<Body>,
-    downstream_path: &'static str,
     request_operation: RequestOperation,
 ) -> Result<Response<Body>, ProxyError> {
     OperationAdapter::utility(
         AuthenticationStrategy::OpenaiCompatible,
         UtilityOperation {
-            name: downstream_path.to_string(),
             request_operation,
             downstream_protocol: DownstreamProtocol::Openai,
-            downstream_path: downstream_path.to_string(),
         },
     )
     .execute(app_state, params, request)

@@ -1,8 +1,8 @@
-//! R10.4 OpenRouter images request materialization.
+//! OpenRouter images request materialization.
 //!
 //! Every case is a pure request-shape test: no network, no download, no upload
 //! and no second dispatch. The fixtures in
-//! `transform/testdata/r104_r107/openrouter-images-*.json` are the recorded
+//! `transform/testdata/zen_sources/openrouter-images-*.json` are the recorded
 //! platform contract these cases assert.
 
 use bytes::Bytes;
@@ -15,7 +15,7 @@ macro_rules! fixture {
     ($name:literal) => {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/src/transform/testdata/r104_r107/",
+            "/src/transform/testdata/zen_sources/",
             $name
         ))
     };
@@ -50,7 +50,7 @@ fn error_of(
 
 /// Build a bounded multipart edit body with one part per entry.
 fn multipart(parts: &[(&str, Option<&str>, Option<&str>, &str)]) -> (String, Bytes) {
-    let boundary = "cyder-r10407-synthetic";
+    let boundary = "cyder-synthetic";
     let mut body = Vec::new();
     for (name, filename, content_type, value) in parts {
         let disposition = match filename {
@@ -75,7 +75,7 @@ fn multipart(parts: &[(&str, Option<&str>, Option<&str>, &str)]) -> (String, Byt
 }
 
 #[test]
-fn r104_r107_image_request_fixture_materializes_to_the_platform_json_contract() {
+fn image_request_fixture_materializes_to_the_platform_json_contract() {
     let fixture: Value = serde_json::from_str(fixture!("openrouter-images-request.json")).unwrap();
     let generated = materialize(
         ImagesOperation::Generation,
@@ -122,7 +122,7 @@ fn r104_r107_image_request_fixture_materializes_to_the_platform_json_contract() 
 }
 
 #[test]
-fn r104_r107_edit_references_map_losslessly_without_a_second_call() {
+fn edit_references_map_losslessly_without_a_second_call() {
     let fixture: Value = serde_json::from_str(fixture!("openrouter-images-request.json")).unwrap();
     // The recorded `edit_with_references` entry is the *upstream* body the
     // gateway must produce; the downstream edit carries the same URLs in the
@@ -204,7 +204,7 @@ fn r104_r107_edit_references_map_losslessly_without_a_second_call() {
 }
 
 #[test]
-fn r104_r107_invalid_image_requests_are_refused_before_any_dispatch() {
+fn invalid_image_requests_are_refused_before_any_dispatch() {
     let fixture: Value =
         serde_json::from_str(fixture!("openrouter-images-invalid-requests.json")).unwrap();
     // The recorded case list is the contract; each entry names the spec rule it
@@ -363,7 +363,7 @@ fn r104_r107_invalid_image_requests_are_refused_before_any_dispatch() {
 }
 
 #[test]
-fn r104_r107_patch_cannot_reintroduce_a_refused_image_spec() {
+fn patch_cannot_reintroduce_a_refused_image_spec() {
     let generated = materialize(
         ImagesOperation::Generation,
         r#"{"model":"m","prompt":"p","output_format":"svg"}"#,
@@ -458,7 +458,7 @@ fn r104_r107_patch_cannot_reintroduce_a_refused_image_spec() {
 }
 
 #[test]
-fn r104_r107_json_edit_references_use_the_same_inline_image_policy_as_multipart() {
+fn json_edit_references_use_the_same_inline_image_policy_as_multipart() {
     for invalid in [
         "data:image/png;base64,not-base64",
         "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
@@ -480,7 +480,7 @@ fn r104_r107_json_edit_references_use_the_same_inline_image_policy_as_multipart(
 }
 
 #[test]
-fn r104_r107_base64_reference_growth_stays_within_the_existing_body_budget() {
+fn base64_reference_growth_stays_within_the_existing_body_budget() {
     // 1 MiB of inline bytes expands to roughly 1.37 MiB of base64 plus the JSON
     // envelope; the caller's `max_body_size` check is what refuses an oversized
     // request, so the materializer must report the true encoded size.
@@ -509,13 +509,13 @@ fn r104_r107_base64_reference_growth_stays_within_the_existing_body_budget() {
 }
 
 // ---------------------------------------------------------------------------
-// Buffered response delivery (R10.4 task 10).
+// Buffered response delivery ().
 // ---------------------------------------------------------------------------
 
-fn usage_identity() -> cyder_domain::usage::v2::UsageComponentIdentity {
-    cyder_domain::usage::v2::UsageComponentIdentity::new(
+fn usage_identity() -> cyder_domain::usage::observation::UsageComponentIdentity {
+    cyder_domain::usage::observation::UsageComponentIdentity::new(
         1,
-        cyder_domain::usage::v2::UsageComponentRole::Primary,
+        cyder_domain::usage::observation::UsageComponentRole::Primary,
         cyder_domain::model::BillingScene::ImageGeneration,
         10,
         20,
@@ -527,71 +527,73 @@ fn usage_identity() -> cyder_domain::usage::v2::UsageComponentIdentity {
 }
 
 fn frozen_component(
-    observation: cyder_domain::usage::v2::UsageComponentObservation,
-) -> cyder_domain::usage::v2::UsageComponent {
-    let mut request = cyder_domain::usage::v2::RequestUsageObservation::default();
+    observation: cyder_domain::usage::observation::UsageComponentObservation,
+) -> cyder_domain::usage::observation::UsageComponent {
+    let mut request = cyder_domain::usage::observation::RequestUsageObservation::default();
     request.add_component(observation).unwrap();
     request
-        .freeze(cyder_domain::usage::v2::UsageFactFinality::Final)
+        .freeze(cyder_domain::usage::observation::UsageFactFinality::Final)
         .unwrap()
         .components()[0]
         .clone()
 }
 
 fn frozen_quantities(
-    observation: cyder_domain::usage::v2::UsageComponentObservation,
-) -> Vec<cyder_domain::usage::v2::UsageQuantity> {
+    observation: cyder_domain::usage::observation::UsageComponentObservation,
+) -> Vec<cyder_domain::usage::observation::UsageQuantity> {
     frozen_component(observation).quantities().to_vec()
 }
 
 fn token_quantity(
-    quantities: &[cyder_domain::usage::v2::UsageQuantity],
-    direction: cyder_domain::usage::v2::UsageDirection,
-    modality: cyder_domain::usage::v2::UsageModality,
-    cache: cyder_domain::usage::v2::UsageCache,
-    purpose: cyder_domain::usage::v2::UsagePurpose,
+    quantities: &[cyder_domain::usage::observation::UsageQuantity],
+    direction: cyder_domain::usage::observation::UsageDirection,
+    modality: cyder_domain::usage::observation::UsageModality,
+    cache: cyder_domain::usage::observation::UsageCache,
+    purpose: cyder_domain::usage::observation::UsagePurpose,
 ) -> Option<u64> {
     quantities
         .iter()
         .find(|quantity| {
             quantity.key
-                == cyder_domain::usage::v2::UsageQuantityKey {
-                    measure: cyder_domain::usage::v2::UsageMeasure::Token,
+                == cyder_domain::usage::observation::UsageQuantityKey {
+                    measure: cyder_domain::usage::observation::UsageMeasure::Token,
                     direction,
                     modality,
                     cache,
                     purpose,
-                    scope: cyder_domain::usage::v2::UsageObservationScope::Component,
+                    scope: cyder_domain::usage::observation::UsageObservationScope::Component,
                 }
         })
         .and_then(|quantity| quantity.value.quantity())
 }
 
 fn input_token(
-    quantities: &[cyder_domain::usage::v2::UsageQuantity],
-    cache: cyder_domain::usage::v2::UsageCache,
+    quantities: &[cyder_domain::usage::observation::UsageQuantity],
+    cache: cyder_domain::usage::observation::UsageCache,
 ) -> Option<u64> {
     token_quantity(
         quantities,
-        cyder_domain::usage::v2::UsageDirection::Input,
-        cyder_domain::usage::v2::UsageModality::All,
+        cyder_domain::usage::observation::UsageDirection::Input,
+        cyder_domain::usage::observation::UsageModality::All,
         cache,
-        cyder_domain::usage::v2::UsagePurpose::Standard,
+        cyder_domain::usage::observation::UsagePurpose::Standard,
     )
 }
 
-fn output_image_token(quantities: &[cyder_domain::usage::v2::UsageQuantity]) -> Option<u64> {
+fn output_image_token(
+    quantities: &[cyder_domain::usage::observation::UsageQuantity],
+) -> Option<u64> {
     token_quantity(
         quantities,
-        cyder_domain::usage::v2::UsageDirection::Output,
-        cyder_domain::usage::v2::UsageModality::Image,
-        cyder_domain::usage::v2::UsageCache::NotApplicable,
-        cyder_domain::usage::v2::UsagePurpose::Standard,
+        cyder_domain::usage::observation::UsageDirection::Output,
+        cyder_domain::usage::observation::UsageModality::Image,
+        cyder_domain::usage::observation::UsageCache::NotApplicable,
+        cyder_domain::usage::observation::UsagePurpose::Standard,
     )
 }
 
 #[test]
-fn r104_r107_buffered_response_keeps_every_real_media_type_downstream() {
+fn buffered_response_keeps_every_real_media_type_downstream() {
     let response =
         OpenrouterImagesResponse::parse(fixture!("openrouter-images-response.json").as_bytes())
             .expect("the buffered fixture parses");
@@ -630,7 +632,7 @@ fn r104_r107_buffered_response_keeps_every_real_media_type_downstream() {
 }
 
 #[test]
-fn r104_r107_buffered_response_never_guesses_a_missing_media_type() {
+fn buffered_response_never_guesses_a_missing_media_type() {
     let response = OpenrouterImagesResponse::parse(
         fixture!("openrouter-images-missing-media-type.json").as_bytes(),
     )
@@ -647,7 +649,7 @@ fn r104_r107_buffered_response_never_guesses_a_missing_media_type() {
 }
 
 #[test]
-fn r104_r107_buffered_response_counts_equal_payloads_as_separate_results() {
+fn buffered_response_counts_equal_payloads_as_separate_results() {
     // Two identical payloads in one terminal array are two delivered results;
     // only a replayed event is deduplicated.
     let response = OpenrouterImagesResponse::parse(
@@ -667,7 +669,7 @@ fn r104_r107_buffered_response_counts_equal_payloads_as_separate_results() {
     let final_images = component
         .quantities()
         .iter()
-        .find(|quantity| quantity.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+        .find(|quantity| quantity.key == cyder_domain::usage::observation::IMAGE_OUTPUT_FINAL)
         .and_then(|quantity| quantity.value.quantity());
     assert_eq!(final_images, Some(2));
     let projected: Value = serde_json::from_slice(&response.project_openai(7).unwrap()).unwrap();
@@ -675,7 +677,7 @@ fn r104_r107_buffered_response_counts_equal_payloads_as_separate_results() {
 }
 
 #[test]
-fn r104_r107_buffered_response_refuses_undeliverable_payloads() {
+fn buffered_response_refuses_undeliverable_payloads() {
     let parse = |body: &str| OpenrouterImagesResponse::parse(body.as_bytes());
     let valid = r#"{"b64_json":"QUJD","media_type":"image/png"}"#;
     for (label, body) in [
@@ -731,7 +733,7 @@ fn r104_r107_buffered_response_refuses_undeliverable_payloads() {
 }
 
 #[test]
-fn r104_r107_svg_payloads_must_be_bounded_utf8_markup() {
+fn svg_payloads_must_be_bounded_utf8_markup() {
     let svg = fixture!("openrouter-images-svg-response.json");
     let parsed = OpenrouterImagesResponse::parse(svg.as_bytes()).expect("the SVG fixture parses");
     assert_eq!(parsed.data[0].media_type.as_deref(), Some("image/svg+xml"));
@@ -769,7 +771,7 @@ fn r104_r107_svg_payloads_must_be_bounded_utf8_markup() {
 }
 
 #[test]
-fn r104_r107_buffered_response_usage_keeps_the_real_token_partitions() {
+fn buffered_response_usage_keeps_the_real_token_partitions() {
     let response =
         OpenrouterImagesResponse::parse(fixture!("openrouter-images-response.json").as_bytes())
             .unwrap();
@@ -779,7 +781,10 @@ fn r104_r107_buffered_response_usage_keeps_the_real_token_partitions() {
             .expect("the platform usage is a valid partition"),
     );
     assert_eq!(
-        input_token(&quantities, cyder_domain::usage::v2::UsageCache::Aggregate),
+        input_token(
+            &quantities,
+            cyder_domain::usage::observation::UsageCache::Aggregate
+        ),
         Some(0)
     );
     assert_eq!(output_image_token(&quantities), Some(4175));
@@ -795,16 +800,25 @@ fn r104_r107_buffered_response_usage_keeps_the_real_token_partitions() {
     .unwrap();
     let quantities = frozen_quantities(cached.usage_observation(usage_identity(), None).unwrap());
     assert_eq!(
-        input_token(&quantities, cyder_domain::usage::v2::UsageCache::Aggregate,),
+        input_token(
+            &quantities,
+            cyder_domain::usage::observation::UsageCache::Aggregate,
+        ),
         None,
         "a cache partition must not also be charged as the whole input"
     );
     assert_eq!(
-        input_token(&quantities, cyder_domain::usage::v2::UsageCache::Read),
+        input_token(
+            &quantities,
+            cyder_domain::usage::observation::UsageCache::Read
+        ),
         Some(40)
     );
     assert_eq!(
-        input_token(&quantities, cyder_domain::usage::v2::UsageCache::Uncached),
+        input_token(
+            &quantities,
+            cyder_domain::usage::observation::UsageCache::Uncached
+        ),
         Some(60)
     );
     assert_eq!(output_image_token(&quantities), Some(10));
@@ -827,21 +841,30 @@ fn r104_r107_buffered_response_usage_keeps_the_real_token_partitions() {
     .unwrap();
     let quantities = frozen_quantities(both.usage_observation(usage_identity(), None).unwrap());
     assert_eq!(
-        input_token(&quantities, cyder_domain::usage::v2::UsageCache::Read),
+        input_token(
+            &quantities,
+            cyder_domain::usage::observation::UsageCache::Read
+        ),
         Some(40)
     );
     assert_eq!(
-        input_token(&quantities, cyder_domain::usage::v2::UsageCache::Write),
+        input_token(
+            &quantities,
+            cyder_domain::usage::observation::UsageCache::Write
+        ),
         Some(25)
     );
     assert_eq!(
-        input_token(&quantities, cyder_domain::usage::v2::UsageCache::Uncached),
+        input_token(
+            &quantities,
+            cyder_domain::usage::observation::UsageCache::Uncached
+        ),
         Some(35)
     );
 }
 
 #[test]
-fn r104_r107_buffered_response_usage_refuses_missing_conflicting_or_negative_values() {
+fn buffered_response_usage_refuses_missing_conflicting_or_negative_values() {
     let observation = |usage: &str| {
         OpenrouterImagesResponse::parse(
             format!(r#"{{"created":1,"data":[{{"b64_json":"QUJD"}}],"usage":{usage}}}"#).as_bytes(),
@@ -916,7 +939,7 @@ fn r104_r107_buffered_response_usage_refuses_missing_conflicting_or_negative_val
 }
 
 // ---------------------------------------------------------------------------
-// Streamed delivery (R10.4 task 11).
+// Streamed delivery ().
 // ---------------------------------------------------------------------------
 
 fn stream_events(sse: &str) -> Vec<Value> {
@@ -928,7 +951,7 @@ fn stream_events(sse: &str) -> Vec<Value> {
 }
 
 #[test]
-fn r104_r107_stream_reducer_deduplicates_replays_and_applies_usage_once() {
+fn stream_reducer_deduplicates_replays_and_applies_usage_once() {
     let mut reducer = OpenrouterImagesStreamReducer::default();
     let mut finals = Vec::new();
     for event in stream_events(fixture!("openrouter-images-stream.sse")) {
@@ -951,26 +974,29 @@ fn r104_r107_stream_reducer_deduplicates_replays_and_applies_usage_once() {
     assert!(
         fact.image_results()
             .iter()
-            .all(|result| result.class == cyder_domain::usage::v2::ImageResultClass::Final)
+            .all(|result| result.class == cyder_domain::usage::observation::ImageResultClass::Final)
     );
     let quantities = fact.quantities();
     // Only the last cumulative usage is applied, exactly once.
     assert_eq!(
-        input_token(quantities, cyder_domain::usage::v2::UsageCache::Aggregate),
+        input_token(
+            quantities,
+            cyder_domain::usage::observation::UsageCache::Aggregate
+        ),
         Some(16)
     );
     assert_eq!(output_image_token(quantities), Some(300));
     assert_eq!(
         quantities
             .iter()
-            .find(|quantity| quantity.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+            .find(|quantity| quantity.key == cyder_domain::usage::observation::IMAGE_OUTPUT_FINAL)
             .and_then(|quantity| quantity.value.quantity()),
         Some(2)
     );
 }
 
 #[test]
-fn r104_r107_stream_error_frame_ends_without_inventing_a_result() {
+fn stream_error_frame_ends_without_inventing_a_result() {
     let mut reducer = OpenrouterImagesStreamReducer::default();
     for event in stream_events(fixture!("openrouter-images-stream-error.sse")) {
         if event.get("error").is_some() {
@@ -988,14 +1014,14 @@ fn r104_r107_stream_error_frame_ends_without_inventing_a_result() {
     assert_eq!(
         fact.quantities()
             .iter()
-            .find(|quantity| quantity.key == cyder_domain::usage::v2::IMAGE_OUTPUT_FINAL)
+            .find(|quantity| quantity.key == cyder_domain::usage::observation::IMAGE_OUTPUT_FINAL)
             .and_then(|quantity| quantity.value.quantity()),
         Some(0)
     );
 }
 
 #[test]
-fn r104_r107_stream_events_keep_format_facts_and_refuse_broken_payloads() {
+fn stream_events_keep_format_facts_and_refuse_broken_payloads() {
     let completed = |extra: Value| {
         let mut event = json!({
             "type": "image_generation.completed",
@@ -1100,7 +1126,7 @@ fn r104_r107_stream_events_keep_format_facts_and_refuse_broken_payloads() {
 }
 
 #[test]
-fn r104_r107_stream_text_chunks_are_progress_not_delivered_output() {
+fn stream_text_chunks_are_progress_not_delivered_output() {
     let mut reducer = OpenrouterImagesStreamReducer::default();
     for (phase, text) in [
         ("content", "<svg xmlns=\"http://www.w3.org/2000/svg\">"),
@@ -1132,7 +1158,7 @@ fn reducer_media_types(payloads: &[Value]) -> Vec<&str> {
 }
 
 #[test]
-fn r104_r107_buffered_json_for_a_stream_request_projects_one_terminal_sse_sequence() {
+fn buffered_json_for_a_stream_request_projects_one_terminal_sse_sequence() {
     let response = OpenrouterImagesResponse::parse(
         fixture!("openrouter-images-buffered-json.json").as_bytes(),
     )
@@ -1170,11 +1196,11 @@ fn r104_r107_buffered_json_for_a_stream_request_projects_one_terminal_sse_sequen
 }
 
 // ---------------------------------------------------------------------------
-// Native Chat image output (R10.4 task 12).
+// Native Chat image output ().
 // ---------------------------------------------------------------------------
 
 #[test]
-fn r104_r107_chat_output_intent_reads_only_the_declared_modalities() {
+fn chat_output_intent_reads_only_the_declared_modalities() {
     let intent = |body: Value| classify_chat_output_intent(&body);
     // An omitted field never means "maybe an image".
     assert_eq!(
@@ -1208,7 +1234,7 @@ fn r104_r107_chat_output_intent_reads_only_the_declared_modalities() {
 }
 
 #[test]
-fn r104_r107_chat_native_images_read_both_carriers_and_refuse_broken_entries() {
+fn chat_native_images_read_both_carriers_and_refuse_broken_entries() {
     let inline = "data:image/png;base64,aGVsbG8tc3ludGhldGljLXBuZw==";
     let remote = "https://images.example.invalid/generated-2.png";
     // The recorded platform fixture carries one inline and one remote image.

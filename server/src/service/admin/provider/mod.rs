@@ -18,8 +18,8 @@ use cyder_database::{
 };
 use cyder_domain::{
     channel::{
-        ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig,
-        ChannelCredentialForm, ChannelType, ClearedChannelField,
+        ApiRequestContractId, ChannelConfig, ChannelCredentialForm, ChannelType,
+        ClearedChannelField,
     },
     enums::{ProviderApiKeyMode, RequestOperation},
     model::ModelCapability,
@@ -31,8 +31,8 @@ use super::{
     event::{AdminMutationEvent, AdminMutationEventField},
     model::ModelAdminError,
     mutation::{
-        AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelCacheName,
-        AdminModelsCatalogWriter, AdminMutationEffect, AdminMutationRunner,
+        AdminCatalogInvalidation, AdminCatalogWriteError, AdminModelsCatalogWriter,
+        AdminMutationEffect, AdminMutationRunner,
     },
 };
 
@@ -352,7 +352,6 @@ impl ProviderAdminService {
                             updated_at: now,
                             credential_selection_mode: input.credential_selection_mode,
                             channel_type: input.channel_type,
-                            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                             channel_config: input.channel_config,
                         },
                     )
@@ -378,13 +377,9 @@ impl ProviderAdminService {
                 resource_id: created.id,
                 revision: Some(created.revision),
             },
-            vec![
-                AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                    id: created.id,
-                    key: Some(created.provider_key.clone()),
-                }),
-                AdminMutationEffect::event(provider_mutation_event("create", &created)),
-            ],
+            vec![AdminMutationEffect::event(provider_mutation_event(
+                "create", &created,
+            ))],
         )
         .await?;
         Ok(created)
@@ -436,10 +431,9 @@ impl ProviderAdminService {
             is_enabled: input.is_enabled,
             credential_selection_mode: input.credential_selection_mode,
             channel_type: input.channel_type,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: input.channel_config.clone(),
         };
-        let plan = current
+        current
             .plan_current_update(
                 input.expected_revision,
                 new_version_id,
@@ -449,23 +443,6 @@ impl ProviderAdminService {
             .map_err(|error| {
                 map_provider_update_error(error.into(), provider_id, input.expected_revision)
             })?;
-        let planned_revision = match &plan {
-            cyder_domain::provider::ProviderCurrentMutationPlan::Noop => input.expected_revision,
-            cyder_domain::provider::ProviderCurrentMutationPlan::UpdateRoot {
-                new_revision,
-                ..
-            }
-            | cyder_domain::provider::ProviderCurrentMutationPlan::AppendVersion {
-                new_revision,
-                ..
-            } => *new_revision,
-        };
-        let name_changed = current.root.name != input.name;
-        let config_changed = matches!(
-            plan,
-            cyder_domain::provider::ProviderCurrentMutationPlan::AppendVersion { .. }
-        );
-
         let database = self.mutation_runner.database();
         let record = self.record.clone();
         let updated = self
@@ -523,13 +500,9 @@ impl ProviderAdminService {
                 resource_id: provider.id,
                 revision: Some(provider.revision),
             },
-            vec![
-                AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                    id: provider.id,
-                    key: Some(provider.provider_key.clone()),
-                }),
-                AdminMutationEffect::event(provider_mutation_event("update", &provider)),
-            ],
+            vec![AdminMutationEffect::event(provider_mutation_event(
+                "update", &provider,
+            ))],
         )
         .await?;
         Ok(provider)
@@ -562,7 +535,7 @@ impl ProviderAdminService {
                 .filter(|credential| credential.credential_form != definition.credential_form)
                 .map(|credential| credential.id)
                 .collect();
-        let models = cyder_database::catalog_v2::CatalogV2Repository::list_models(&database, false)
+        let models = cyder_database::catalog::CatalogRepository::list_models(&database, false)
             .await
             .map_err(|error| ProviderAdminError::Invariant(Some(error.to_string())))?
             .into_iter()
@@ -808,7 +781,7 @@ impl ProviderAdminService {
         .map_err(|error| ProviderAdminError::InvalidInput(Some(error.to_string())))?;
         let changed =
             current.description != input.description || current.is_enabled != input.is_enabled;
-        let revision = if changed {
+        if changed {
             current.revision.checked_add(1).ok_or_else(|| {
                 ProviderAdminError::InvalidInput(Some(
                     "Provider credential revision overflow".into(),
@@ -905,7 +878,7 @@ impl ProviderAdminService {
         )
         .await?;
         require_credential_revision(provider_id, key_id, summary.revision, expected_revision)?;
-        let revision = summary.revision.checked_add(1).ok_or_else(|| {
+        summary.revision.checked_add(1).ok_or_else(|| {
             ProviderAdminError::InvalidInput(Some("Provider credential revision overflow".into()))
         })?;
 
@@ -1127,25 +1100,11 @@ impl ProviderAdminService {
             invalidate_vertex_token(key_id);
         }
         let mut effects = vec![
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                id,
-                key: Some(provider.provider_key.clone()),
-            }),
             AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::ProviderApiKeys {
                 provider_id: id,
             }),
             AdminMutationEffect::event(provider_mutation_event("delete", &provider)),
         ];
-        effects.extend(result.affected_models.into_iter().map(|model| {
-            AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Model {
-                id: model.id,
-                name: Some(AdminModelCacheName::new(
-                    provider.provider_key.clone(),
-                    model.model_name,
-                )),
-                previous_name: None,
-            })
-        }));
         effects.extend(
             result
                 .affected_rate_card_ids
@@ -1218,7 +1177,6 @@ impl ProviderAdminService {
             provider_key: input.provider_key,
             name: input.name,
             channel_type: input.channel_type,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: input.channel_config,
             credential_form,
             credential_selection_mode: input.credential_selection_mode,
@@ -1263,17 +1221,11 @@ impl ProviderAdminService {
                 resource_id: created.provider.id,
                 revision: Some(created.provider.revision),
             },
-            vec![
-                AdminMutationEffect::catalog_invalidation(AdminCatalogInvalidation::Provider {
-                    id: created.provider.id,
-                    key: Some(created.provider.provider_key.clone()),
-                }),
-                AdminMutationEffect::catalog_invalidation(
-                    AdminCatalogInvalidation::ProviderApiKeys {
-                        provider_id: created.provider.id,
-                    },
-                ),
-            ],
+            vec![AdminMutationEffect::catalog_invalidation(
+                AdminCatalogInvalidation::ProviderApiKeys {
+                    provider_id: created.provider.id,
+                },
+            )],
         )
         .await?;
         Ok(created)
@@ -1358,29 +1310,26 @@ fn validate_provider_input(
     channel_type.definition().validate().map_err(|error| {
         ProviderAdminError::Invariant(Some(format!("Channel definition is invalid: {error}")))
     })?;
-    channel_config
-        .validate_version(channel_type, CHANNEL_CONFIG_STRUCTURE_VERSION)
-        .map_err(|error| {
-            let field =
-                if let cyder_domain::channel::ChannelConfigError::InvalidGenerationApiPolicy(
-                    issue,
-                ) = &error
-                {
-                    use cyder_domain::channel::GenerationApiPolicyError as E;
-                    match issue {
-                        E::DefaultDisabled { .. } => "generation_api_policy.default_api",
-                        E::UnknownApi { api } | E::UtilityApi { api }
-                            if *api == channel_config.generation_api_policy().default_api() =>
-                        {
-                            "generation_api_policy.default_api"
-                        }
-                        _ => "generation_api_policy.disabled_apis",
+    channel_config.validate_for(channel_type).map_err(|error| {
+        let field =
+            if let cyder_domain::channel::ChannelConfigError::InvalidGenerationApiPolicy(issue) =
+                &error
+            {
+                use cyder_domain::channel::GenerationApiPolicyError as E;
+                match issue {
+                    E::DefaultDisabled { .. } => "generation_api_policy.default_api",
+                    E::UnknownApi { api } | E::UtilityApi { api }
+                        if *api == channel_config.generation_api_policy().default_api() =>
+                    {
+                        "generation_api_policy.default_api"
                     }
-                } else {
-                    "channel_config"
-                };
-            ProviderAdminError::InvalidInput(Some(format!("{field}: {error}")))
-        })
+                    _ => "generation_api_policy.disabled_apis",
+                }
+            } else {
+                "channel_config"
+            };
+        ProviderAdminError::InvalidInput(Some(format!("{field}: {error}")))
+    })
 }
 
 fn map_provider_update_error(

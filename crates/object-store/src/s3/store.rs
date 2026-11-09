@@ -249,7 +249,7 @@ impl S3StoreBackend {
             ),
             None => None,
         };
-        let logical_prefix = request.prefix().unwrap_or("objects/v1/");
+        let logical_prefix = request.prefix().unwrap_or("objects/");
         let physical_prefix = self.physical_scan_prefix(logical_prefix)?;
         let limit = i32::try_from(request.limit().min(1_000)).unwrap_or(1_000);
         let output = self
@@ -313,7 +313,7 @@ impl S3StoreBackend {
             ),
             None => None,
         };
-        let logical_prefix = request.prefix().unwrap_or("objects/v1/");
+        let logical_prefix = request.prefix().unwrap_or("objects/");
         let limit = i32::try_from(request.limit().min(1_000)).unwrap_or(1_000);
         // MinIO supports bucket-wide and exact-object multipart listing, but not
         // an arbitrary namespace prefix. Filter after listing and count every
@@ -803,12 +803,12 @@ mod tests {
             .build()
             .unwrap();
         let store = S3StoreBackend::new(options("managed/prefix"), runtime.handle().clone());
-        let key = ObjectKey::parse("objects/v1/exact.bin").unwrap();
+        let key = ObjectKey::parse("objects/exact.bin").unwrap();
         assert_eq!(
             store
                 .physical_key(&key, ObjectStoreOperation::FinishWrite)
                 .unwrap(),
-            "managed/prefix/objects/v1/exact.bin"
+            "managed/prefix/objects/exact.bin"
         );
         let output = format!("{store:?}");
         for forbidden in [
@@ -825,7 +825,7 @@ mod tests {
     #[test]
     fn multipart_completion_requires_strict_order_sizes_and_expected_total() {
         let spec = ObjectWriteSpec::new(
-            ObjectKey::parse("objects/v1/multipart.bin").unwrap(),
+            ObjectKey::parse("objects/multipart.bin").unwrap(),
             ObjectWriteCondition::IfAbsent,
         )
         .with_expected_size(9);
@@ -852,7 +852,7 @@ mod tests {
             ObjectStoreErrorKind::InvalidInput
         );
         let wrong_total = ObjectWriteSpec::new(
-            ObjectKey::parse("objects/v1/multipart.bin").unwrap(),
+            ObjectKey::parse("objects/multipart.bin").unwrap(),
             ObjectWriteCondition::IfAbsent,
         )
         .with_expected_size(10);

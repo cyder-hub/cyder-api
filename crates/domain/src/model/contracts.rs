@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
-use crate::enums::{BillingMode, RequestOperation};
+use crate::enums::RequestOperation;
 
 use super::{ModelValueError, normalize_initial_upstream_name};
 
@@ -489,140 +489,6 @@ pub struct ModelBillingProfileRoot {
     pub updated_at: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ModelBillingProfileVersion {
-    pub id: i64,
-    pub profile_id: i64,
-    pub model_id: i64,
-    pub version_no: i64,
-    pub mode: BillingMode,
-    pub rate_card_id: Option<i64>,
-    pub created_at: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VersionedModelBillingProfile {
-    pub root: ModelBillingProfileRoot,
-    pub current: ModelBillingProfileVersion,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ModelBillingProfileDraft {
-    pub mode: BillingMode,
-    pub rate_card_id: Option<i64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ModelBillingProfileMutationPlan {
-    Noop,
-    AppendVersion {
-        expected_revision: i64,
-        new_revision: i64,
-        version: ModelBillingProfileVersion,
-    },
-}
-
-impl VersionedModelBillingProfile {
-    pub fn validate(&self) -> Result<(), CapabilityContractError> {
-        if self.root.id <= 0
-            || self.root.model_id <= 0
-            || self.root.current_version_id != self.current.id
-            || self.current.profile_id != self.root.id
-            || self.current.model_id != self.root.model_id
-            || self.current.version_no <= 0
-            || self.root.revision < 0
-            || self.root.created_at < 0
-            || self.root.updated_at < self.root.created_at
-            || self.current.created_at < self.root.created_at
-            || self.current.rate_card_id.is_some_and(|id| id <= 0)
-        {
-            Err(CapabilityContractError::InvalidOwnership)
-        } else {
-            Ok(())
-        }
-    }
-
-    pub fn is_dispatch_ready(&self) -> bool {
-        self.current.mode == BillingMode::Free || self.current.rate_card_id.is_some()
-    }
-
-    pub fn plan_update(
-        &self,
-        expected_revision: i64,
-        new_version_id: i64,
-        now: i64,
-        draft: ModelBillingProfileDraft,
-    ) -> Result<ModelBillingProfileMutationPlan, CapabilityContractError> {
-        self.validate()?;
-        if expected_revision != self.root.revision {
-            return Err(CapabilityContractError::RevisionConflict);
-        }
-        if new_version_id <= 0
-            || now < self.current.created_at
-            || draft.rate_card_id.is_some_and(|id| id <= 0)
-        {
-            return Err(CapabilityContractError::InvalidValue);
-        }
-        if draft.mode == self.current.mode && draft.rate_card_id == self.current.rate_card_id {
-            return Ok(ModelBillingProfileMutationPlan::Noop);
-        }
-        Ok(ModelBillingProfileMutationPlan::AppendVersion {
-            expected_revision,
-            new_revision: expected_revision
-                .checked_add(1)
-                .ok_or(CapabilityContractError::Overflow)?,
-            version: ModelBillingProfileVersion {
-                id: new_version_id,
-                profile_id: self.root.id,
-                model_id: self.root.model_id,
-                version_no: self
-                    .current
-                    .version_no
-                    .checked_add(1)
-                    .ok_or(CapabilityContractError::Overflow)?,
-                mode: draft.mode,
-                rate_card_id: draft.rate_card_id,
-                created_at: now,
-            },
-        })
-    }
-
-    pub fn validate_plan(
-        &self,
-        plan: &ModelBillingProfileMutationPlan,
-        now: i64,
-    ) -> Result<(), CapabilityContractError> {
-        let ModelBillingProfileMutationPlan::AppendVersion {
-            expected_revision,
-            version,
-            ..
-        } = plan
-        else {
-            return self.validate();
-        };
-        if version.profile_id != self.root.id
-            || version.model_id != self.root.model_id
-            || version.id == self.current.id
-        {
-            return Err(CapabilityContractError::InvalidOwnership);
-        }
-        let expected = self.plan_update(
-            *expected_revision,
-            version.id,
-            now,
-            ModelBillingProfileDraft {
-                mode: version.mode,
-                rate_card_id: version.rate_card_id,
-            },
-        )?;
-        if &expected == plan {
-            Ok(())
-        } else {
-            Err(CapabilityContractError::InvalidValue)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -796,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn billing_scenes_are_operation_specific_and_free_does_not_need_a_card() {
+    fn billing_scenes_are_operation_specific() {
         assert!(
             RequestOperation::EXECUTION_ALL
                 .into_iter()
@@ -829,91 +695,6 @@ mod tests {
             ],
             "every executable scene has one profile and the image-output detail reuses Conversation",
         );
-        let profile = VersionedModelBillingProfile {
-            root: ModelBillingProfileRoot {
-                id: 1,
-                model_id: 3,
-                scene: BillingScene::HostedImageTool,
-                current_version_id: 2,
-                revision: 0,
-                created_at: 1,
-                updated_at: 1,
-            },
-            current: ModelBillingProfileVersion {
-                id: 2,
-                profile_id: 1,
-                model_id: 3,
-                version_no: 1,
-                mode: BillingMode::Free,
-                rate_card_id: None,
-                created_at: 1,
-            },
-        };
-        assert!(profile.validate().is_ok());
-        assert!(profile.is_dispatch_ready());
-        let plan = profile
-            .plan_update(
-                0,
-                3,
-                2,
-                ModelBillingProfileDraft {
-                    mode: BillingMode::Metered,
-                    rate_card_id: None,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            plan,
-            ModelBillingProfileMutationPlan::AppendVersion {
-                expected_revision: 0,
-                new_revision: 1,
-                version: ModelBillingProfileVersion {
-                    id: 3,
-                    profile_id: 1,
-                    model_id: 3,
-                    version_no: 2,
-                    mode: BillingMode::Metered,
-                    rate_card_id: None,
-                    created_at: 2,
-                },
-            }
-        );
-        assert!(profile.validate_plan(&plan, 2).is_ok());
-
-        let ModelBillingProfileMutationPlan::AppendVersion { version, .. } = plan else {
-            unreachable!()
-        };
-        let metered_without_card = VersionedModelBillingProfile {
-            root: ModelBillingProfileRoot {
-                current_version_id: version.id,
-                revision: 1,
-                updated_at: 2,
-                ..profile.root
-            },
-            current: version,
-        };
-        assert!(metered_without_card.validate().is_ok());
-        assert!(!metered_without_card.is_dispatch_ready());
-
-        let mut forged = metered_without_card
-            .plan_update(
-                1,
-                4,
-                3,
-                ModelBillingProfileDraft {
-                    mode: BillingMode::Metered,
-                    rate_card_id: Some(10),
-                },
-            )
-            .unwrap();
-        let ModelBillingProfileMutationPlan::AppendVersion { version, .. } = &mut forged else {
-            unreachable!()
-        };
-        version.model_id = 99;
-        assert_eq!(
-            metered_without_card.validate_plan(&forged, 3),
-            Err(CapabilityContractError::InvalidOwnership)
-        );
     }
 
     #[test]
@@ -926,7 +707,7 @@ mod tests {
         assert!(error.to_string().contains("duplicate"));
     }
     #[test]
-    fn phase1_model_versions_use_real_ids_and_checked_root_revision() {
+    fn model_versions_use_real_ids_and_checked_root_revision() {
         let mut current = model(3, 7, &[ModelCapability::Conversation]);
         current.root.revision = i64::MAX;
         let draft = CapabilityModelDraft {

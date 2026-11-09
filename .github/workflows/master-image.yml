@@ -62,7 +62,7 @@ jobs:
 
             while IFS= read -r file; do
               case "$file" in
-                Dockerfile|.dockerignore|docker-entrypoint|Cargo.toml|Cargo.lock|server/*|front/*)
+                Dockerfile|.dockerignore|docker-entrypoint|Cargo.toml|Cargo.lock|server/*|crates/*|front/*|config.example.yaml)
                   run_build=true
                   build_reason="Runtime image inputs changed."
                   break

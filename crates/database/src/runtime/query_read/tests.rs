@@ -184,12 +184,8 @@ async fn postgres17_transaction_deadline_and_reused_connection_settings() {
         sql_types::{BigInt, Text},
     };
     use diesel_async::{AsyncConnection, RunQueryDsl};
-    let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL URL");
-    TestDatabase::reset_dedicated_postgres17_schema(
-        &url,
-        "cyder_facts_query_read_test",
-        "postgres",
-    );
+    let resource = crate::test_support::fresh::OwnedPostgres::new();
+    let url = resource.url().to_owned();
     let database = TestDatabase::new_postgres_with_config(
         &url,
         1,

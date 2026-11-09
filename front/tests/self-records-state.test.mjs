@@ -95,8 +95,8 @@ test("personal prices use exact saved wallet FX and preserve unavailable and zer
   for (const pricing of [null, { ...converted, fx: null }, { ...converted, fx: { numerator: "1", denominator: "0" } }, { ...same, currency: null }]) assert.equal(walletPrice("1", pricing), null);
   assert.equal(walletPrice(null, same), null);
   assert.equal(walletPrice("-1", same), null);
-  for (const pricing of [null, {}, { adjustment_factor_ppm: null }, { adjustment_factor_ppm: 1_000_000 }]) assert.equal(hasPricingAdjustment(pricing), false);
-  for (const factor of [0, 500000, 1500000]) assert.equal(hasPricingAdjustment({ adjustment_factor_ppm: factor }), true);
+  for (const pricing of [null, {}, { adjustment_factor_permille: null }, { adjustment_factor_permille: 1_000 }]) assert.equal(hasPricingAdjustment(pricing), false);
+  for (const factor of [0, 500, 1500]) assert.equal(hasPricingAdjustment({ adjustment_factor_permille: factor }), true);
 });
 
 test("actual debit preserves zero, unknown, and unsettled states", () => {

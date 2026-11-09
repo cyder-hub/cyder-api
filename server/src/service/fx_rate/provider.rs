@@ -2,10 +2,6 @@ use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum FxProviderError {
-    #[error("FX provider registry is invalid")]
-    Registry,
-    #[error("FX provider adapter is unavailable")]
-    ProviderUnavailable,
     #[error("FX provider request timed out")]
     Timeout,
     #[error("FX provider request transport failed")]
@@ -34,24 +30,4 @@ pub enum FxProviderError {
     InvalidObservation,
 }
 
-impl FxProviderError {
-    pub const fn safe_code(self) -> &'static str {
-        match self {
-            Self::Registry => "PROVIDER_REGISTRY_INVALID",
-            Self::ProviderUnavailable => "PROVIDER_UNAVAILABLE",
-            Self::Timeout => "FETCH_TIMEOUT",
-            Self::Transport => "FETCH_TRANSPORT",
-            Self::Redirect => "FETCH_REDIRECT",
-            Self::HttpStatus => "FETCH_HTTP_STATUS",
-            Self::ContentType => "FETCH_CONTENT_TYPE",
-            Self::ContentEncoding => "FETCH_CONTENT_ENCODING",
-            Self::BodyTooLarge => "FETCH_BODY_TOO_LARGE",
-            Self::Body => "FETCH_BODY",
-            Self::InvalidCsv => "PARSE_CSV",
-            Self::ResponseLimit => "PARSE_LIMIT",
-            Self::InvalidRate => "PARSE_RATE",
-            Self::MissingAccountTarget => "PARSE_TARGET_MISSING",
-            Self::InvalidObservation => "NORMALIZE_OBSERVATION",
-        }
-    }
-}
+impl FxProviderError {}

@@ -16,8 +16,8 @@ use flate2::{Compression, GzBuilder, read::GzDecoder};
 
 use super::*;
 use crate::service::artifact::{
-    ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
-    ArtifactObjectCapacity, ArtifactPartialReasonV4, ArtifactRuntimeErrorClass,
+    ArtifactCaptureOutcome, ArtifactContentEncoding, ArtifactContentType, ArtifactKind,
+    ArtifactObjectCapacity, ArtifactPartialReason, ArtifactRuntimeErrorClass,
     ArtifactRuntimeLifecycle, ArtifactS3MemoryAccount, ArtifactS3StreamWriteError,
     local::test_object_store,
 };
@@ -89,24 +89,24 @@ fn writer_supervision() -> (Arc<TaskSupervisor>, TaskReporter) {
     )
 }
 
-fn request(index: usize, body: Bytes) -> ArtifactCaptureRequestV4 {
-    ArtifactCaptureRequestV4::try_new(
+fn request(index: usize, body: Bytes) -> ArtifactCaptureRequest {
+    ArtifactCaptureRequest::try_new(
         REQUEST_IDS[index],
-        ArtifactKindV4::DownstreamRequest,
-        ArtifactContentTypeV4::Json,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::DownstreamRequest,
+        ArtifactContentType::Json,
+        ArtifactContentEncoding::Identity,
         body,
         1_724_000_000_000 + index as i64,
     )
     .unwrap()
 }
 
-fn stream_request(index: usize) -> ArtifactStreamCaptureRequestV4 {
-    ArtifactStreamCaptureRequestV4::try_new(
+fn stream_request(index: usize) -> ArtifactStreamCaptureRequest {
+    ArtifactStreamCaptureRequest::try_new(
         REQUEST_IDS[index],
-        ArtifactKindV4::UpstreamResponse,
-        ArtifactContentTypeV4::Text,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::UpstreamResponse,
+        ArtifactContentType::Text,
+        ArtifactContentEncoding::Identity,
         1_724_000_000_000 + index as i64,
     )
     .unwrap()
@@ -141,11 +141,11 @@ async fn supervised_writer_reports_business_failure_recovery_and_owner_join() {
             .await
             .expect("capture handle should resolve")
             .capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     writer
         .shared
-        .record_failure(ArtifactFailureCodeV4::WriterUnavailable);
+        .record_failure(ArtifactFailureCode::WriterUnavailable);
     assert_eq!(
         supervisor.snapshot().tasks[TaskId::RequestArtifactWriter.index()].state,
         TaskState::Degraded
@@ -308,9 +308,9 @@ impl ArtifactWorkerHook for FailStreamAppendHook {
     fn stream_failure(
         &self,
         operation: ArtifactStreamOperationKind,
-    ) -> Option<ArtifactFailureCodeV4> {
+    ) -> Option<ArtifactFailureCode> {
         (operation == ArtifactStreamOperationKind::Append)
-            .then_some(ArtifactFailureCodeV4::ObjectWriteFailed)
+            .then_some(ArtifactFailureCode::ObjectWriteFailed)
     }
 }
 
@@ -324,10 +324,7 @@ async fn successful_capture_returns_complete_manifest_and_releases_all_budgets()
     assert_eq!(capture.body().as_ptr(), retained.as_ptr());
 
     let manifest = writer.capture(capture).resolve().await.unwrap();
-    assert_eq!(
-        manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
-    );
+    assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Complete);
     assert_eq!(manifest.original_size_bytes(), Some(retained.len() as i64));
     assert!(manifest.stored_size_bytes().is_some_and(|size| size > 0));
     assert!(manifest.content_sha256().is_some());
@@ -375,20 +372,17 @@ async fn stream_batches_are_ordered_single_member_and_idle_session_releases_work
     let finite = writer.capture(request(1, Bytes::from_static(b"finite while stream idle")));
     assert_eq!(
         finite.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
 
-    session.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    session.finish(ArtifactStreamFinalOutcome::Complete);
     let manifest = handle.resolve().await.unwrap();
-    assert_eq!(
-        manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
-    );
+    assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Complete);
     let expected = batches.concat();
     assert_eq!(manifest.original_size_bytes(), Some(expected.len() as i64));
-    let final_key = super::super::local::LocalFinalObjectKeyV1::for_request(
+    let final_key = super::super::local::LocalFinalObjectKey::for_request(
         RequestRecordId::parse(REQUEST_IDS[0]).unwrap(),
-        ArtifactKindV4::UpstreamResponse,
+        ArtifactKind::UpstreamResponse,
     );
     let mut decoder = GzDecoder::new(
         root.open_reader_blocking(&ObjectKey::parse(final_key.object_key().as_str()).unwrap())
@@ -445,10 +439,10 @@ async fn two_workers_interleave_stream_batches_and_finite_capture_without_reorde
             .await
             .unwrap()
             .capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
-    first.finish(ArtifactStreamFinalOutcomeV4::Complete);
-    second.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    first.finish(ArtifactStreamFinalOutcome::Complete);
+    second.finish(ArtifactStreamFinalOutcome::Complete);
     assert_eq!(
         first_handle.resolve().await.unwrap().original_size_bytes(),
         Some(15)
@@ -462,9 +456,9 @@ async fn two_workers_interleave_stream_batches_and_finite_capture_without_reorde
         (0, b"first-a|first-b".as_slice()),
         (1, b"second-a|second-b"),
     ] {
-        let key = super::super::local::LocalFinalObjectKeyV1::for_request(
+        let key = super::super::local::LocalFinalObjectKey::for_request(
             RequestRecordId::parse(REQUEST_IDS[index]).unwrap(),
-            ArtifactKindV4::UpstreamResponse,
+            ArtifactKind::UpstreamResponse,
         );
         let mut decoder = GzDecoder::new(
             root.open_reader_blocking(&ObjectKey::parse(key.object_key().as_str()).unwrap())
@@ -487,17 +481,14 @@ async fn all_planned_partial_reasons_finalize_readable_zero_byte_prefixes() {
     let writer = ArtifactWriter::start(root, test_config).await;
 
     let mut handles = Vec::new();
-    for (index, reason) in ArtifactPartialReasonV4::ALL.into_iter().enumerate() {
+    for (index, reason) in ArtifactPartialReason::ALL.into_iter().enumerate() {
         let (session, handle) = writer.start_stream(stream_request(index)).into_parts();
-        session.finish(ArtifactStreamFinalOutcomeV4::Partial(reason));
+        session.finish(ArtifactStreamFinalOutcome::Partial(reason));
         handles.push((reason, handle));
     }
     for (reason, handle) in handles {
         let manifest = handle.resolve().await.unwrap();
-        assert_eq!(
-            manifest.capture_outcome(),
-            ArtifactCaptureOutcomeV4::Partial
-        );
+        assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Partial);
         assert_eq!(manifest.partial_reason(), Some(reason));
         assert_eq!(manifest.original_size_bytes(), Some(0));
         assert!(manifest.stored_size_bytes().is_some_and(|bytes| bytes > 0));
@@ -505,7 +496,7 @@ async fn all_planned_partial_reasons_finalize_readable_zero_byte_prefixes() {
     wait_until(|| writer.runtime_snapshot().active_stream_sessions == 0).await;
     let snapshot = writer.runtime_snapshot();
     assert_eq!(snapshot.stream_partial_total, 7);
-    for reason in ArtifactPartialReasonV4::ALL {
+    for reason in ArtifactPartialReason::ALL {
         assert_eq!(snapshot.stream_partial_by_reason.get(&reason), Some(&1));
     }
     assert_eq!(snapshot.stream_disk_reserved_bytes, 0);
@@ -529,22 +520,19 @@ async fn stream_queue_capacity_failure_preserves_prior_prefix_as_partial() {
         .unwrap_err();
     assert_eq!(
         error.partial_reason(),
-        ArtifactPartialReasonV4::CaptureCapacityExhausted
+        ArtifactPartialReason::CaptureCapacityExhausted
     );
     assert_eq!(
         error.failure_code(),
-        ArtifactFailureCodeV4::ItemCapacityExhausted
+        ArtifactFailureCode::ItemCapacityExhausted
     );
-    session.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    session.finish(ArtifactStreamFinalOutcome::Complete);
     hook.release();
     let manifest = handle.resolve().await.unwrap();
-    assert_eq!(
-        manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Partial
-    );
+    assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Partial);
     assert_eq!(
         manifest.partial_reason(),
-        Some(ArtifactPartialReasonV4::CaptureCapacityExhausted)
+        Some(ArtifactPartialReason::CaptureCapacityExhausted)
     );
     assert_eq!(manifest.original_size_bytes(), Some(16));
     wait_until(|| {
@@ -577,7 +565,7 @@ async fn proxy_stream_admission_waits_for_capacity_and_preserves_complete_body()
             .append_when_available(Bytes::from_static(b"data: second\n\n"))
             .await
             .unwrap();
-        session.finish(ArtifactStreamFinalOutcomeV4::Complete);
+        session.finish(ArtifactStreamFinalOutcome::Complete);
         handle.resolve().await.unwrap()
     });
     tokio::time::sleep(Duration::from_millis(25)).await;
@@ -586,10 +574,7 @@ async fn proxy_stream_admission_waits_for_capacity_and_preserves_complete_body()
 
     hook.release();
     let manifest = completion.await.unwrap();
-    assert_eq!(
-        manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
-    );
+    assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Complete);
     assert_eq!(manifest.original_size_bytes(), Some(27));
     wait_until(|| {
         let snapshot = writer.runtime_snapshot();
@@ -613,18 +598,15 @@ async fn stream_plaintext_failure_is_immediate_and_injected_write_failure_is_typ
         .unwrap_err();
     assert_eq!(
         error.partial_reason(),
-        ArtifactPartialReasonV4::CaptureCapacityExhausted
+        ArtifactPartialReason::CaptureCapacityExhausted
     );
     assert_eq!(
         error.failure_code(),
-        ArtifactFailureCodeV4::ByteCapacityExhausted
+        ArtifactFailureCode::ByteCapacityExhausted
     );
-    session.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    session.finish(ArtifactStreamFinalOutcome::Complete);
     let manifest = handle.resolve().await.unwrap();
-    assert_eq!(
-        manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Partial
-    );
+    assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Partial);
     assert_eq!(manifest.original_size_bytes(), Some(0));
     wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
     writer.close_and_drain().await;
@@ -636,7 +618,7 @@ async fn stream_plaintext_failure_is_immediate_and_injected_write_failure_is_typ
     session.try_append(Bytes::from_static(b"write")).unwrap();
     assert_eq!(
         handle.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::ObjectWriteFailed)
+        Some(ArtifactFailureCode::ObjectWriteFailed)
     );
     assert_eq!(writer.runtime_snapshot().stream_disk_reserved_bytes, 0);
     assert_eq!(writer.runtime_snapshot().disk_reserved_bytes, 0);
@@ -645,11 +627,11 @@ async fn stream_plaintext_failure_is_immediate_and_injected_write_failure_is_typ
     let terminal_error = session.try_append(Bytes::new()).unwrap_err();
     assert_eq!(
         terminal_error.partial_reason(),
-        ArtifactPartialReasonV4::CaptureStorageInterrupted
+        ArtifactPartialReason::CaptureStorageInterrupted
     );
     assert_eq!(
         terminal_error.failure_code(),
-        ArtifactFailureCodeV4::WriterUnavailable
+        ArtifactFailureCode::WriterUnavailable
     );
     assert!(writer.runtime_snapshot().accepting);
     drop(session);
@@ -680,18 +662,15 @@ async fn stream_disk_growth_failure_happens_before_batch_acceptance() {
     let error = session.try_append(Bytes::from_static(b"x")).unwrap_err();
     assert_eq!(
         error.partial_reason(),
-        ArtifactPartialReasonV4::CaptureStorageInterrupted
+        ArtifactPartialReason::CaptureStorageInterrupted
     );
     assert_eq!(
         error.failure_code(),
-        ArtifactFailureCodeV4::DiskReserveExhausted
+        ArtifactFailureCode::DiskReserveExhausted
     );
-    session.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    session.finish(ArtifactStreamFinalOutcome::Complete);
     let manifest = handle.resolve().await.unwrap();
-    assert_eq!(
-        manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Partial
-    );
+    assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Partial);
     assert_eq!(manifest.original_size_bytes(), Some(0));
     wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
     writer.close_and_drain().await;
@@ -703,18 +682,18 @@ async fn stream_conflict_and_missing_staging_finalize_fail_typed_and_release_res
     let writer = ArtifactWriter::start(Arc::clone(&root), config()).await;
     let (mut first, first_handle) = writer.start_stream(stream_request(0)).into_parts();
     first.try_append(Bytes::from_static(b"stable")).unwrap();
-    first.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    first.finish(ArtifactStreamFinalOutcome::Complete);
     assert_eq!(
         first_handle.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
 
     let (mut conflict, conflict_handle) = writer.start_stream(stream_request(0)).into_parts();
     conflict.try_append(Bytes::from_static(b"changed")).unwrap();
-    conflict.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    conflict.finish(ArtifactStreamFinalOutcome::Complete);
     assert_eq!(
         conflict_handle.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::ObjectConflict)
+        Some(ArtifactFailureCode::ObjectConflict)
     );
     wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
     assert!(!writer.runtime_snapshot().accepting);
@@ -744,10 +723,10 @@ async fn stream_conflict_and_missing_staging_finalize_fail_typed_and_release_res
         })
         .expect("active stream staging should be discoverable");
     root.delete_staging_blocking(&staging_key).unwrap();
-    missing.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    missing.finish(ArtifactStreamFinalOutcome::Complete);
     assert_eq!(
         missing_handle.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::ObjectFinalizeFailed)
+        Some(ArtifactFailureCode::ObjectFinalizeFailed)
     );
     wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
     writer.close_and_drain().await;
@@ -768,12 +747,12 @@ async fn stream_completion_timeout_starts_only_when_terminal_is_requested() {
         1,
         "an open stream has no completion deadline"
     );
-    session.finish(ArtifactStreamFinalOutcomeV4::Complete);
+    session.finish(ArtifactStreamFinalOutcome::Complete);
     tokio::task::yield_now().await;
     tokio::time::advance(Duration::from_secs(121)).await;
     assert_eq!(
         handle.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::CompletionTimeout)
+        Some(ArtifactFailureCode::CompletionTimeout)
     );
     hook.release();
     wait_until(|| {
@@ -794,7 +773,7 @@ async fn stream_worker_panic_resolves_once_and_unwinds_session_reservations() {
     let (session, handle) = writer.start_stream(stream_request(0)).into_parts();
     assert_eq!(
         handle.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::WriterUnavailable)
+        Some(ArtifactFailureCode::WriterUnavailable)
     );
     drop(session);
     wait_until(|| {
@@ -822,11 +801,11 @@ async fn dropped_stream_aborts_once_and_forced_shutdown_releases_idle_session_re
     let dropped_manifest = dropped_handle.resolve().await.unwrap();
     assert_eq!(
         dropped_manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Failed
+        ArtifactCaptureOutcome::Failed
     );
     assert_eq!(
         dropped_manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::WriterUnavailable)
+        Some(ArtifactFailureCode::WriterUnavailable)
     );
 
     let (idle, idle_handle) = writer.start_stream(stream_request(1)).into_parts();
@@ -839,11 +818,11 @@ async fn dropped_stream_aborts_once_and_forced_shutdown_releases_idle_session_re
     let idle_manifest = idle_handle.resolve().await.unwrap();
     assert_eq!(
         idle_manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Failed
+        ArtifactCaptureOutcome::Failed
     );
     assert_eq!(
         idle_manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::ShutdownInterrupted)
+        Some(ArtifactFailureCode::ShutdownInterrupted)
     );
     let snapshot = writer.runtime_snapshot();
     assert_eq!(snapshot.active_stream_sessions, 0);
@@ -867,7 +846,7 @@ async fn plaintext_reservation_is_immediate_exact_shrinkable_and_drop_released()
     assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 10);
     assert_eq!(
         writer.try_reserve_plaintext(1).unwrap_err(),
-        ArtifactFailureCodeV4::ByteCapacityExhausted
+        ArtifactFailureCode::ByteCapacityExhausted
     );
 
     decoded_limit_reservation
@@ -894,7 +873,7 @@ async fn plaintext_reservation_is_immediate_exact_shrinkable_and_drop_released()
         .unwrap();
     assert_eq!(
         shutdown_manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::WriterUnavailable)
+        Some(ArtifactFailureCode::WriterUnavailable)
     );
     assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
 }
@@ -911,12 +890,12 @@ async fn rejected_plaintext_reservations_record_failure_telemetry_exactly_once()
         .expect("the exact shared plaintext budget should be reservable");
     assert_eq!(
         writer.try_reserve_plaintext(1).unwrap_err(),
-        ArtifactFailureCodeV4::ByteCapacityExhausted
+        ArtifactFailureCode::ByteCapacityExhausted
     );
     let capacity_snapshot = writer.runtime_snapshot();
     assert_eq!(capacity_snapshot.failure_total, 1);
     assert_eq!(
-        capacity_snapshot.failures_by_reason[&ArtifactFailureCodeV4::ByteCapacityExhausted],
+        capacity_snapshot.failures_by_reason[&ArtifactFailureCode::ByteCapacityExhausted],
         1
     );
     assert!(capacity_snapshot.last_error_at.is_some());
@@ -925,16 +904,16 @@ async fn rejected_plaintext_reservations_record_failure_telemetry_exactly_once()
     writer.close_and_drain().await;
     assert_eq!(
         writer.try_reserve_plaintext(1).unwrap_err(),
-        ArtifactFailureCodeV4::WriterUnavailable
+        ArtifactFailureCode::WriterUnavailable
     );
     let closed_snapshot = writer.runtime_snapshot();
     assert_eq!(closed_snapshot.failure_total, 2);
     assert_eq!(
-        closed_snapshot.failures_by_reason[&ArtifactFailureCodeV4::ByteCapacityExhausted],
+        closed_snapshot.failures_by_reason[&ArtifactFailureCode::ByteCapacityExhausted],
         1
     );
     assert_eq!(
-        closed_snapshot.failures_by_reason[&ArtifactFailureCodeV4::WriterUnavailable],
+        closed_snapshot.failures_by_reason[&ArtifactFailureCode::WriterUnavailable],
         1
     );
     assert!(closed_snapshot.last_error_at.is_some());
@@ -966,7 +945,7 @@ async fn plaintext_reservation_transfers_to_capture_without_double_counting() {
     hook.release();
     assert_eq!(
         handle.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     wait_until(|| writer.runtime_snapshot().buffered_plaintext_bytes == 0).await;
     writer.close_and_drain().await;
@@ -997,7 +976,7 @@ async fn plaintext_reservation_rejects_double_transfer_and_cross_writer_transfer
         .unwrap();
     assert_eq!(
         manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::WriterUnavailable)
+        Some(ArtifactFailureCode::WriterUnavailable)
     );
     assert_eq!(first.runtime_snapshot().buffered_plaintext_bytes, 0);
     assert_eq!(second.runtime_snapshot().buffered_plaintext_bytes, 0);
@@ -1025,18 +1004,18 @@ async fn item_and_plaintext_admission_are_immediate_bounded_and_raii_released() 
     let item_manifest = item_rejected.resolve().await.unwrap();
     assert_eq!(
         item_manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::ItemCapacityExhausted)
+        Some(ArtifactFailureCode::ItemCapacityExhausted)
     );
     assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 9);
 
     hook.release();
     assert_eq!(
         first.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     assert_eq!(
         second.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     wait_until(|| writer.runtime_snapshot().buffered_plaintext_bytes == 0).await;
     writer.close_and_drain().await;
@@ -1052,7 +1031,7 @@ async fn item_and_plaintext_admission_are_immediate_bounded_and_raii_released() 
     let byte_rejected = writer.capture(request(4, Bytes::from_static(b"12345678")));
     assert_eq!(
         byte_rejected.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::ByteCapacityExhausted)
+        Some(ArtifactFailureCode::ByteCapacityExhausted)
     );
     hook.release();
     let _ = first.resolve().await.unwrap();
@@ -1082,7 +1061,7 @@ async fn waiting_finite_captures_account_bytes_bound_waiters_and_release_on_canc
         .unwrap();
     assert_eq!(
         rejected.failure_code(),
-        Some(ArtifactFailureCodeV4::ByteCapacityExhausted)
+        Some(ArtifactFailureCode::ByteCapacityExhausted)
     );
 
     let mut empty = Box::pin(writer.capture_when_available_inner(request(2, Bytes::new()), None));
@@ -1095,7 +1074,7 @@ async fn waiting_finite_captures_account_bytes_bound_waiters_and_release_on_canc
         .unwrap();
     assert_eq!(
         rejected.failure_code(),
-        Some(ArtifactFailureCodeV4::ItemCapacityExhausted)
+        Some(ArtifactFailureCode::ItemCapacityExhausted)
     );
     drop(waiting);
     drop(empty);
@@ -1112,7 +1091,7 @@ async fn waiting_finite_captures_account_bytes_bound_waiters_and_release_on_canc
     drop(capacity);
     assert_eq!(
         reserved.await.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     assert!(writer.close_and_drain().await.completed);
     assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 0);
@@ -1148,15 +1127,15 @@ async fn proxy_admission_waits_for_bounded_queue_capacity_without_expanding_it()
     hook.release();
     assert_eq!(
         first.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     assert_eq!(
         second.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     assert_eq!(
         third.await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     wait_until(|| writer.runtime_snapshot().queue_depth == 0).await;
     writer.close_and_drain().await;
@@ -1173,7 +1152,7 @@ async fn disk_reservation_fail_closes_then_explicit_probe_recovers_only_new_requ
     let rejected = writer.capture(request(0, Bytes::from(vec![1_u8; 100])));
     assert_eq!(
         rejected.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::DiskReserveExhausted)
+        Some(ArtifactFailureCode::DiskReserveExhausted)
     );
     assert!(!writer.runtime_snapshot().accepting);
 
@@ -1182,7 +1161,7 @@ async fn disk_reservation_fail_closes_then_explicit_probe_recovers_only_new_requ
     let recovered = writer.capture(request(1, Bytes::from_static(b"new request")));
     assert_eq!(
         recovered.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     assert!(writer.runtime_snapshot().last_recovery_at.is_some());
     writer.close_and_drain().await;
@@ -1203,7 +1182,7 @@ async fn concurrent_disk_reservations_never_oversell_cached_free_space() {
     let rejected = writer.capture(request(2, Bytes::from(vec![3_u8; 100])));
     assert_eq!(
         rejected.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::DiskReserveExhausted)
+        Some(ArtifactFailureCode::DiskReserveExhausted)
     );
     let snapshot = writer.runtime_snapshot();
     assert_eq!(snapshot.disk_reserved_bytes, 264);
@@ -1213,11 +1192,11 @@ async fn concurrent_disk_reservations_never_oversell_cached_free_space() {
     hook.release();
     assert_eq!(
         first.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     assert_eq!(
         second.resolve().await.unwrap().capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
+        ArtifactCaptureOutcome::Complete
     );
     wait_until(|| writer.runtime_snapshot().disk_reserved_bytes == 0).await;
     writer.close_and_drain().await;
@@ -1239,7 +1218,7 @@ async fn low_disk_at_start_keeps_process_alive_but_writer_degraded_and_not_accep
         .unwrap();
     assert_eq!(
         manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::WriterUnavailable)
+        Some(ArtifactFailureCode::WriterUnavailable)
     );
     writer.close_and_drain().await;
 }
@@ -1259,7 +1238,7 @@ async fn existing_final_is_idempotent_for_same_bytes_and_conflict_for_different_
         .await
         .unwrap();
     assert_eq!(first.object_sha256(), reused.object_sha256());
-    assert_eq!(reused.capture_outcome(), ArtifactCaptureOutcomeV4::Complete);
+    assert_eq!(reused.capture_outcome(), ArtifactCaptureOutcome::Complete);
 
     let conflict = writer
         .capture(request(0, Bytes::from_static(b"changed")))
@@ -1268,7 +1247,7 @@ async fn existing_final_is_idempotent_for_same_bytes_and_conflict_for_different_
         .unwrap();
     assert_eq!(
         conflict.failure_code(),
-        Some(ArtifactFailureCodeV4::ObjectConflict)
+        Some(ArtifactFailureCode::ObjectConflict)
     );
     wait_until(|| {
         let snapshot = writer.runtime_snapshot();
@@ -1297,11 +1276,11 @@ async fn timeout_freezes_once_and_late_worker_only_releases_resources() {
     let manifest = handle.resolve().await.unwrap();
     assert_eq!(
         manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::CompletionTimeout)
+        Some(ArtifactFailureCode::CompletionTimeout)
     );
     assert_eq!(
         queued.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::CompletionTimeout),
+        Some(ArtifactFailureCode::CompletionTimeout),
         "completion timeout starts at admission, not worker start"
     );
     hook.release();
@@ -1328,7 +1307,7 @@ async fn worker_panic_returns_typed_failure_and_unwinds_every_reservation() {
         .unwrap();
     assert_eq!(
         manifest.failure_code(),
-        Some(ArtifactFailureCodeV4::WriterUnavailable)
+        Some(ArtifactFailureCode::WriterUnavailable)
     );
     wait_until(|| {
         let snapshot = writer.runtime_snapshot();
@@ -1369,11 +1348,11 @@ async fn shutdown_timeout_freezes_running_and_queued_handles_without_leaking_bud
     assert!(report.unfinished >= 1);
     assert_eq!(
         running.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::ShutdownInterrupted)
+        Some(ArtifactFailureCode::ShutdownInterrupted)
     );
     assert_eq!(
         queued.resolve().await.unwrap().failure_code(),
-        Some(ArtifactFailureCodeV4::ShutdownInterrupted)
+        Some(ArtifactFailureCode::ShutdownInterrupted)
     );
     assert_eq!(
         writer.runtime_snapshot().lifecycle,
@@ -1559,7 +1538,7 @@ async fn object_store_errors_map_to_backend_neutral_failure_codes_and_runtime_he
     );
     assert_eq!(
         map_s3_stream_write_error(&writer.shared, ArtifactS3StreamWriteError::Store(timeout)),
-        ArtifactFailureCodeV4::ObjectWriteFailed
+        ArtifactFailureCode::ObjectWriteFailed
     );
     let conflict = object_store_error(
         ObjectStoreOperation::FinishWrite,
@@ -1567,7 +1546,7 @@ async fn object_store_errors_map_to_backend_neutral_failure_codes_and_runtime_he
     );
     assert_eq!(
         map_s3_stream_write_error(&writer.shared, ArtifactS3StreamWriteError::Store(conflict),),
-        ArtifactFailureCodeV4::ObjectConflict
+        ArtifactFailureCode::ObjectConflict
     );
     let snapshot = writer.runtime_snapshot();
     assert_eq!(
@@ -1592,7 +1571,7 @@ async fn s3_stream_errors_and_compressed_bytes_share_common_writer_health_and_me
     assert_eq!(writer.runtime_snapshot().buffered_s3_compressed_bytes, 768);
     assert!(matches!(
         writer.shared.try_reserve_plaintext(257),
-        Err(ArtifactFailureCodeV4::ByteCapacityExhausted)
+        Err(ArtifactFailureCode::ByteCapacityExhausted)
     ));
     let plaintext = writer.shared.try_reserve_plaintext(256).unwrap();
     assert!(!ArtifactS3MemoryAccount::try_reserve(&*writer.shared, 1));
@@ -1604,7 +1583,7 @@ async fn s3_stream_errors_and_compressed_bytes_share_common_writer_health_and_me
             &writer.shared,
             ArtifactS3StreamWriteError::CapacityExhausted,
         ),
-        ArtifactFailureCodeV4::ByteCapacityExhausted
+        ArtifactFailureCode::ByteCapacityExhausted
     );
     let conflict = object_store_error(
         ObjectStoreOperation::CompleteMultipart,
@@ -1612,7 +1591,7 @@ async fn s3_stream_errors_and_compressed_bytes_share_common_writer_health_and_me
     );
     assert_eq!(
         map_s3_stream_write_error(&writer.shared, ArtifactS3StreamWriteError::Store(conflict),),
-        ArtifactFailureCodeV4::ObjectConflict
+        ArtifactFailureCode::ObjectConflict
     );
     let abort = object_store_error(
         ObjectStoreOperation::AbortMultipart,
@@ -1623,7 +1602,7 @@ async fn s3_stream_errors_and_compressed_bytes_share_common_writer_health_and_me
             &writer.shared,
             ArtifactS3StreamWriteError::AbortFailed(abort),
         ),
-        ArtifactFailureCodeV4::ObjectFinalizeFailed
+        ArtifactFailureCode::ObjectFinalizeFailed
     );
     let snapshot = writer.runtime_snapshot();
     assert_eq!(snapshot.buffered_plaintext_bytes, 0);
@@ -1641,7 +1620,7 @@ async fn s3_stream_errors_and_compressed_bytes_share_common_writer_health_and_me
 }
 
 #[tokio::test]
-async fn r98_admitted_s3_compression_retains_bounded_memory_during_drain() {
+async fn admitted_s3_compression_retains_bounded_memory_during_drain() {
     let (_temp, root) = root_fixture();
     let mut writer_config = config();
     writer_config.max_buffered_plaintext_bytes = 1024;
@@ -1651,7 +1630,7 @@ async fn r98_admitted_s3_compression_retains_bounded_memory_during_drain() {
     assert!(!writer.runtime_snapshot().accepting);
     assert!(matches!(
         writer.shared.try_reserve_plaintext(1),
-        Err(ArtifactFailureCodeV4::WriterUnavailable)
+        Err(ArtifactFailureCode::WriterUnavailable)
     ));
     assert!(ArtifactS3MemoryAccount::try_reserve(&*writer.shared, 1024));
     assert!(!ArtifactS3MemoryAccount::try_reserve(&*writer.shared, 1));

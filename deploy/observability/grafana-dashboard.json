@@ -82,8 +82,8 @@
     {
       "id": 2,
       "type": "table",
-      "title": "Supervised task states (fixed10)",
-      "description": "Fixed ten task catalog. Disabled differs from degraded.",
+      "title": "Supervised task states (fixed8)",
+      "description": "Fixed eight task catalog. Disabled differs from degraded.",
       "gridPos": {
         "x": 12,
         "y": 0,
@@ -98,7 +98,7 @@
         {
           "refId": "A",
           "expr": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=~\"$instance\"}",
-          "legendFormat": "{{task_id}} · {{policy}} · {{state}}",
+          "legendFormat": "{{task_id}} \u00b7 {{policy}} \u00b7 {{state}}",
           "format": "table",
           "instant": true
         }
@@ -241,7 +241,7 @@
         {
           "refId": "A",
           "expr": "cyder_api_prometheus_entity_budget_exceeded{job=\"cyder-api\",instance=~\"$instance\"}",
-          "legendFormat": "{{instance}} · {{family}}"
+          "legendFormat": "{{instance}} \u00b7 {{family}}"
         }
       ],
       "fieldConfig": {

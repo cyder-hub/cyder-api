@@ -5,10 +5,17 @@ fn forwarded_headers_drop_credentials_and_transport_ownership() {
     let mut input = HeaderMap::new();
     input.insert(AUTHORIZATION, HeaderValue::from_static("Bearer secret"));
     input.insert(CONTENT_LENGTH, HeaderValue::from_static("10"));
+    input.insert(
+        "content-type",
+        HeaderValue::from_static("multipart/form-data; boundary=untrusted"),
+    );
+    input.insert("content-encoding", HeaderValue::from_static("gzip"));
     input.insert("x-operator", HeaderValue::from_static("kept"));
     let output = build_headers(&input, DownstreamProtocol::Openai, UpstreamProtocol::Openai);
     assert!(!output.contains_key(AUTHORIZATION));
     assert!(!output.contains_key(CONTENT_LENGTH));
+    assert!(!output.contains_key("content-encoding"));
+    assert_eq!(output.get(CONTENT_TYPE).unwrap(), "application/json");
     assert_eq!(output.get("x-operator").unwrap(), "kept");
 }
 
@@ -38,7 +45,6 @@ async fn go_command_final_materializer_rejects_invalid_cached_session_values() {
         updated_at: 1,
         secret_ciphertext: vec![1],
         secret_nonce: vec![2],
-        secret_format_version: 1,
         secret_key_fingerprint: "f".repeat(64),
     }];
     let context = cyder_transform::TransformContext::new(std::sync::Arc::new(
@@ -87,8 +93,7 @@ async fn go_command_final_materializer_rejects_invalid_cached_session_values() {
 
 fn cliproxyapi_provider() -> crate::service::cache::types::CacheProvider {
     use cyder_domain::channel::{
-        CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, DeploymentRootConfig,
-        GenerationApiPolicy,
+        ChannelConfig, ChannelType, DeploymentRootConfig, GenerationApiPolicy,
     };
     crate::service::cache::types::CacheProvider {
         id: 710,
@@ -97,7 +102,6 @@ fn cliproxyapi_provider() -> crate::service::cache::types::CacheProvider {
         name: "CLIProxyAPI".into(),
         provider_api_key_mode: cyder_domain::enums::ProviderApiKeyMode::Queue,
         channel_type: ChannelType::Cliproxyapi,
-        config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
         channel_config: ChannelConfig::Cliproxyapi(DeploymentRootConfig {
             base_url: "https://gateway.example/reverse/prefix".into(),
             use_proxy: false,
@@ -194,7 +198,6 @@ async fn cliproxyapi_materialization_keeps_the_selected_path_stream_mode_and_bea
                 updated_at: 1,
                 secret_ciphertext: vec![1],
                 secret_nonce: vec![2],
-                secret_format_version: 1,
                 secret_key_fingerprint: "f".repeat(64),
             }];
             let context = cyder_transform::TransformContext::new(Arc::new(
@@ -286,7 +289,6 @@ async fn image_counts_and_specs_survive_materialization_without_inventing_input_
             updated_at: 1,
             secret_ciphertext: vec![1],
             secret_nonce: vec![2],
-            secret_format_version: 1,
             secret_key_fingerprint: "f".repeat(64),
         }];
         let body = serde_json::json!({"model":"public-model","prompt":"synthetic image","n":count,"size":"1024x1024"});
@@ -328,7 +330,7 @@ async fn image_counts_and_specs_survive_materialization_without_inventing_input_
         let fact = &result.known_price_facts[0];
         assert_eq!(
             fact.selector,
-            PriceSelectorV2::Usage {
+            PriceSelector::Usage {
                 key: IMAGE_OUTPUT_FINAL
             }
         );
@@ -344,5 +346,139 @@ async fn image_counts_and_specs_survive_materialization_without_inventing_input_
             1024
         );
         assert_eq!(result.input_image_count, 0);
+    }
+}
+
+#[tokio::test]
+async fn final_image_encoding_allows_json_body_patch_and_rejects_multipart_body_before_dispatch() {
+    use crate::service::{
+        cache::types::CacheProviderKey,
+        channel_planner::{ChannelPlanningInput, plan_channel_api},
+    };
+    use cyder_domain::{
+        channel::{
+            ApiRequestContractId, ChannelConfig, ChannelCredentialForm, ChannelType,
+            KnownApiRootConfig,
+        },
+        enums::{RequestPatchOperation, RequestPatchPlacement},
+        request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
+    };
+    use cyder_transform::images::{ImageReference, ImagesOperation};
+    for (multipart, body_patch) in [(false, true), (true, true), (true, false)] {
+        let mut provider = cliproxyapi_provider();
+        provider.channel_type = ChannelType::Openai;
+        provider.channel_config =
+            ChannelConfig::Openai(KnownApiRootConfig::for_channel(ChannelType::Openai));
+        let mut model = cliproxyapi_model();
+        model.capabilities = vec!["IMAGE_EDIT".into()];
+        let credentials = [CacheProviderKey {
+            id: 730,
+            provider_id: provider.id,
+            credential_form: ChannelCredentialForm::ApiKey,
+            key_mask: "synthetic".into(),
+            revision: 1,
+            description: None,
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            secret_ciphertext: vec![1],
+            secret_nonce: vec![2],
+            secret_key_fingerprint: "f".repeat(64),
+        }];
+        let variants = [CatalogRequestPatchVariant {
+            id: 740,
+            version_id: 741,
+            provider_id: provider.id,
+            request_contract: ApiRequestContractId::ImagesEdits,
+            model_id: None,
+            suffix: None,
+            enabled: true,
+            expose_in_models: false,
+            rules: vec![CatalogRequestPatchRule {
+                variant_id: 740,
+                version_id: 741,
+                ordinal: 1,
+                placement: if body_patch {
+                    RequestPatchPlacement::Body
+                } else {
+                    RequestPatchPlacement::Header
+                },
+                target: if body_patch {
+                    "/background"
+                } else {
+                    "x-operator"
+                }
+                .into(),
+                operation: RequestPatchOperation::Set,
+                value_json: Some("\"transparent\"".into()),
+                description: None,
+                created_at: 1,
+                updated_at: 1,
+            }],
+        }];
+        let body = serde_json::json!({"model":"public-model","prompt":"synthetic edit","image":"https://example.test/synthetic.png"});
+        let transform = cyder_transform::TransformContext::new(std::sync::Arc::new(
+            cyder_domain::id::IdGenerator::new(0),
+        ));
+        let plan = plan_channel_api(ChannelPlanningInput {
+            provider: &provider,
+            model: &model,
+            credentials: &credentials,
+            request_patch_variants: &variants,
+            requested_patch_suffix: None,
+            downstream_protocol: DownstreamProtocol::Openai,
+            operation: RequestOperation::ImageEdit,
+            request_body: Some(&body),
+            upstream_model: "upstream-model",
+            is_stream: false,
+            transform_context: &transform,
+        })
+        .unwrap();
+        let target = ExecutionTarget::for_materializer_test(
+            provider,
+            model,
+            DownstreamProtocol::Openai,
+            plan,
+        );
+        let mut request =
+            ImagesRequest::parse_json(ImagesOperation::Edit, &serde_json::to_vec(&body).unwrap())
+                .unwrap();
+        let attachments = if multipart {
+            request.images = vec![ImageReference::MultipartPart(0)];
+            vec![MultipartAttachment {
+                field_name: "image".into(),
+                filename: "synthetic.png".into(),
+                content_type: Some("image/png".into()),
+                body: Bytes::from_static(b"synthetic opaque image bytes"),
+            }]
+        } else {
+            vec![]
+        };
+        let mut original = HeaderMap::new();
+        original.insert(CONTENT_TYPE, HeaderValue::from_static("application/forged"));
+        original.insert("content-encoding", HeaderValue::from_static("gzip"));
+        let result =
+            materialize_images_request(&target, &request, &attachments, &original, 1_000_000).await;
+        if multipart && body_patch {
+            let error = match result {
+                Err(error) => error,
+                Ok(_) => {
+                    panic!("multipart BODY Patch must fail before returning a sendable request")
+                }
+            };
+            assert!(error.operator_message().contains("reserved"));
+            continue;
+        }
+        let result = result.unwrap();
+        assert!(!result.final_headers.contains_key("content-encoding"));
+        let content_type = result.final_headers[CONTENT_TYPE].to_str().unwrap();
+        if multipart {
+            assert!(content_type.starts_with("multipart/form-data; boundary="));
+            assert_eq!(result.final_headers["x-operator"], "transparent");
+        } else {
+            assert_eq!(content_type, "application/json");
+            let body: Value = serde_json::from_slice(&result.final_body).unwrap();
+            assert_eq!(body["background"], "transparent");
+        }
     }
 }

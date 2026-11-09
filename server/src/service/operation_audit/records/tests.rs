@@ -63,7 +63,7 @@ fn observation() -> (Arc<RequestObservationContext>, TestEventObserver) {
 
 #[tokio::test]
 async fn completed_result_has_one_row_at_business_time_and_noop_has_none() {
-    let db = TestDatabase::new_sqlite_default("phase3-result-service.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("result-service.sqlite").await;
     let service = OperationAuditService::new(db.runtime());
     let (scope, observer) = observation();
     with_request_observation_scope(scope, async {
@@ -98,13 +98,13 @@ enum Failure {
     Database,
 }
 async fn preserves_business_result(fault: Failure, reason: &str) {
-    let db = TestDatabase::new_sqlite_default("phase3-result-service-failure.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("result-service-failure.sqlite").await;
     let mut service = OperationAuditService::new(db.runtime());
     if matches!(fault, Failure::Serialization) {
         service.record_write_fault = OperationRecordWriteFault::Serialization;
     }
     if matches!(fault, Failure::Database) {
-        db.execute_batch("CREATE TRIGGER phase3_record_fail BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'authorization=Bearer secret-canary-record'); END;").await.unwrap();
+        db.execute_batch("CREATE TRIGGER record_fail BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'authorization=Bearer secret-canary-record'); END;").await.unwrap();
     }
     // A real, already committed business write. Record failure has no connection
     // to its transaction and cannot turn its result into an error or roll it back.
@@ -113,7 +113,7 @@ async fn preserves_business_result(fault: Failure, reason: &str) {
     with_request_observation_scope(scope,async {
         service.record_result(|| {
             if matches!(fault,Failure::Construction) {
-                RecordDetail::decode(br#"{"schema_version":1,"content":{"kind":"FAILED","reason":"CONFLICT","authorization":"Bearer secret-canary-record"}}"#)?;
+                RecordDetail::decode(br#"{"content":{"kind":"FAILED","reason":"CONFLICT","authorization":"Bearer secret-canary-record"}}"#)?;
             }
             build()
         }).await;
@@ -139,14 +139,7 @@ async fn preserves_business_result(fault: Failure, reason: &str) {
     assert_eq!(events[0].level, StructuredEventLevel::Warning);
     assert_eq!(events[0].field("reason_code"), Some(reason));
     let rendered = format!("{events:?}");
-    for forbidden in [
-        "secret-canary-record",
-        "authorization",
-        "Bearer",
-        "schema_version",
-        "INSERT",
-        "operation_audit_stage",
-    ] {
+    for forbidden in ["secret-canary-record", "authorization", "Bearer", "INSERT"] {
         assert!(!rendered.contains(forbidden), "{rendered}");
     }
     db.runtime().close_and_drain().await;
@@ -167,7 +160,7 @@ async fn real_database_failure_only_warns_without_leaking_its_message() {
 
 #[tokio::test]
 async fn invalid_actor_or_missing_success_target_is_not_saved_or_returned_to_business() {
-    let db = TestDatabase::new_sqlite_default("phase3-invalid-result-service.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("invalid-result-service.sqlite").await;
     let service = OperationAuditService::new(db.runtime());
     let (scope, observer) = observation();
     with_request_observation_scope(scope, async {

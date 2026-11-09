@@ -1,10 +1,6 @@
 # Request valuation, cost, wallet debit and USD
 
-Native Evidence V24 and Pricing V5 are the current contract. Normal terminal
-writes and reads accept V24 only; V22/V23 decoding belongs to frozen source
-verification and the transactional step-31 conversion. Root/data/tool/Artifact
-facts, saved explanations, the sensitive-content adjunct and at most one actual
-User-wallet debit share one immutable, idempotent terminal transaction.
+The immutable terminal transaction saves the request/data/tool/Artifact graph, explanations, optional safe sensitive summary and at most one actual User-wallet debit. Saved facts use the current domain contract and ordinary reference columns; readers do not dispatch by an internal format number.
 
 ## Three saved owner amounts
 
@@ -43,7 +39,7 @@ WALLET_ONLY on/off, COST_ONLY off/on and WALLET_AND_COST on/on. New scenes defau
 to COST_ONLY without a card; wallet modes require a usable bound card. Missing
 prices remain Unknown, including with adjustment factor zero.
 
-Pricing V5 fixes units of one million Tokens and one Image/Request Count.
+Pricing fixes units of one million Tokens and one Image/Request Count.
 Dispatch freezes model, Rate Card, calendar, adjustment and a committed effective
 rational USD/CNY fact. Absence of that fact blocks dispatch in every mode.
 Manual FX initializes it; refresh failure does not erase an existing valid fact.
@@ -71,19 +67,9 @@ See [usage accounting](home-usage-accounting.md),
 [request API](openapi/manager-request-record.openapi.yaml) and
 [personal API](openapi/self-account.openapi.yaml).
 
-## Upgrade and recovery
 
-Current 31 has 43 business tables/401 columns/max30; core columns are 30/28/26/14.
-Step 31 requires an empty Source30 tool table, preserves saved P/W/U meanings
-and checks each request's saved USD participation before committing. It does
-not delete tools, rerate historical requests, alter wallets or add a posting.
-Converted explanation JSON is native V24; byte identity across that conversion
-is not promised. Artifact bodies and retained ledger facts remain unchanged.
+## Storage and installation
 
-Steps 27–30 retain their frozen historical boundaries. Only prefixes crossing
-28/29 apply their approved resets. Current restart never repeats them.
-The old binary rejects the upgraded schema. Recover the complete matching old
-program/UI/YAML/Secrets/DB/object set; PostgreSQL exact catalog recovery requires
-verified physical backup/WAL, not an equivalent logical dump. Restore discards
-post-snapshot requests, debits, adjustments and other facts. No lossless downgrade
-or automatic fact merge exists. See the [matched recovery guide](database-refactor-phase3-upgrade.md).
+SQLite/PostgreSQL use the same 43-table, 386-column base. Core request/data/tool/Artifact tables have 30/29/28/14 columns. Price-card and adjustment IDs are ordinary data/tool columns; their saved billing bodies contain only the remaining billing facts. Readers assemble and validate complete owner objects with the saved references. A reference protects its target even when the amount is zero.
+
+New installation uses an empty database and independent empty object/cache/log locations. Existing schema chains are rejected; no conversion, rerating, extra debit or migration import/export is performed. Backups must preserve the matching program/UI, database, YAML/Secrets and Artifact objects; restoring a snapshot cannot merge subsequent requests or financial postings. See [deployment](deployment.md).

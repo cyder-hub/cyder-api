@@ -4,8 +4,8 @@ use cyder_database::sensitive_content::{
     SensitivePolicyRepository, SensitivePolicyRepositoryError, SensitivePolicyWrite,
 };
 use cyder_domain::sensitive_content::{
-    CompiledPolicy, ExactRuleId, HashConfig, POLICY_FORMAT_VERSION, PolicyDraft, PolicyError,
-    PolicyWarning, Replacement, SensitivePolicy,
+    CompiledPolicy, ExactRuleId, HashConfig, PolicyDraft, PolicyError, PolicyWarning, Replacement,
+    SensitivePolicy,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -64,7 +64,6 @@ impl SensitiveContentService {
                     let domain = SecretDomain::UserSensitiveContentPolicy {
                         user_id,
                         policy_revision: row.policy_revision,
-                        payload_format_version: row.payload_format_version as u32,
                     };
                     let encrypted = EncryptedSecret::from_stored_envelope(row.secret)
                         .map_err(|_| SensitiveContentError::Unavailable)?;
@@ -143,7 +142,7 @@ impl SensitiveContentService {
                 let compiled = CompiledPolicy::compile(policy)
                     .map_err(|_| SensitiveContentError::ProcessingFailed)?;
                 let plaintext = SensitiveSecret::new(
-                    serde_json::to_string(compiled.policy())
+                    serde_json::to_string(&compiled.policy().stored_body())
                         .map_err(|_| SensitiveContentError::ProcessingFailed)?,
                 );
                 let encrypted = secrets
@@ -151,7 +150,6 @@ impl SensitiveContentService {
                         SecretDomain::UserSensitiveContentPolicy {
                             user_id,
                             policy_revision: next,
-                            payload_format_version: POLICY_FORMAT_VERSION,
                         },
                         &plaintext,
                     )
@@ -175,7 +173,7 @@ impl SensitiveContentService {
             SensitivePolicyWrite {
                 user_id,
                 expected_revision,
-                payload_format_version: POLICY_FORMAT_VERSION as i32,
+
                 secret,
                 now_ms: chrono::Utc::now().timestamp_millis(),
             },

@@ -4,9 +4,6 @@
 //! rules. It intentionally performs no persistence, authentication, network
 //! execution, rating, or settlement work.
 
-// Frozen Source16–29 persistence only; Current stores no diagnostic context.
-#[cfg(any(test, feature = "test-support"))]
-mod context;
 mod plan;
 mod registry;
 mod result;
@@ -19,8 +16,8 @@ pub use plan::{
     evaluate_target,
 };
 pub use registry::{
-    DIAGNOSTIC_CASES, DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseDefinition, DiagnosticCaseId,
-    DiagnosticEntryKind, DiagnosticIntent, diagnostic_case, quick_case,
+    DIAGNOSTIC_CASES, DiagnosticCaseDefinition, DiagnosticCaseId, DiagnosticEntryKind,
+    DiagnosticIntent, diagnostic_case, quick_case,
 };
 pub use result::{
     CostCompleteness, DiagnosticAssertionStatus, DiagnosticCaseResult, DiagnosticCostComponent,
@@ -30,9 +27,3 @@ pub use result::{
 
 #[cfg(test)]
 mod tests;
-#[cfg(any(test, feature = "test-support"))]
-pub use context::{
-    DIAGNOSTIC_REQUEST_CONTEXT_DIGEST_DOMAIN, DIAGNOSTIC_REQUEST_CONTEXT_SCHEMA_VERSION,
-    DiagnosticRequestContext, DiagnosticRequestContextError, DiagnosticRequestContextInput,
-    MAX_DIAGNOSTIC_REQUEST_CONTEXT_BYTES,
-};

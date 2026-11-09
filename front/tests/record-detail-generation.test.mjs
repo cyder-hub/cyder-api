@@ -52,8 +52,8 @@ test("diagnostic component disposal and new identity scope cannot share facts or
 
 test("active diagnostic failure remains retryable and reset never presents it as a historical gap", async () => {
   let calls=0;
-  const state=useRecordDiagnostics(key=>key,{getRequestRecordDiagnostics:async(id)=>{if(++calls===1)throw new Error("read unavailable");return {request_id:id,transform:{request:{availability:"HISTORICAL_NOT_COLLECTED",events:[]}}};}});
+  const state=useRecordDiagnostics(key=>key,{getRequestRecordDiagnostics:async(id)=>{if(++calls===1)throw new Error("read unavailable");return {request_id:id,transform:{request:{availability:"UNAVAILABLE",unavailable_reason:"MISSING_SAVED_DIAGNOSTIC",events:[]}}};}});
   await state.load("saved22");assert.equal(state.facts.value,null);assert.equal(state.error.value,"read unavailable");
-  await state.retry();assert.equal(state.error.value,null);assert.equal(state.facts.value.transform.request.availability,"HISTORICAL_NOT_COLLECTED");
+  await state.retry();assert.equal(state.error.value,null);assert.equal(state.facts.value.transform.request.availability,"UNAVAILABLE");
   state.reset();assert.equal(state.facts.value,null);assert.equal(state.activeRequestId.value,"");assert.equal(state.loading.value,false);
 });

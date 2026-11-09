@@ -4,10 +4,8 @@ use url::Url;
 
 use super::{
     ChannelType, GenerationApiPolicy, GenerationApiPolicyError, GenerationApiPolicySwitch,
-    HISTORICAL_CHANNEL_RULES_V1, channel_rules_definition,
 };
 
-pub const CHANNEL_CONFIG_STRUCTURE_VERSION: u32 = 2;
 pub const MAX_CHANNEL_CONFIG_JSON_BYTES: usize = 8_192;
 pub const MAX_CHANNEL_BASE_URL_BYTES: usize = 4_096;
 
@@ -205,8 +203,6 @@ pub enum ChannelConfig {
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ChannelConfigError {
-    #[error("channel configuration structure version is unsupported")]
-    UnsupportedVersion,
     #[error("channel configuration type does not match its Provider version")]
     TypeMismatch,
     #[error("channel configuration JSON exceeds its byte budget")]
@@ -446,149 +442,41 @@ impl ChannelConfig {
         Ok(())
     }
 
-    pub fn validate_version(
-        &self,
-        channel_type: ChannelType,
-        structure_version: u32,
-    ) -> Result<(), ChannelConfigError> {
-        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION)
-            || (structure_version == 1
-                && matches!(
-                    channel_type,
-                    ChannelType::Xai
-                        | ChannelType::NewApi
-                        | ChannelType::OpencodeGo
-                        | ChannelType::CommandCode
-                ))
-        {
-            return Err(ChannelConfigError::UnsupportedVersion);
-        }
+    pub fn validate_for(&self, channel_type: ChannelType) -> Result<(), ChannelConfigError> {
         if self.channel_type() != channel_type {
             return Err(ChannelConfigError::TypeMismatch);
         }
-        if structure_version == 1
-            && self.generation_api_policy() != &frozen_v1_initial_policy(channel_type)?
-        {
-            return Err(ChannelConfigError::InvalidFields);
-        }
-        self.validate()?;
         self.to_json()?;
         Ok(())
     }
 
     /// DB JSON is the bounded inner configuration, never an externally supplied tag.
-    pub fn from_json(
-        channel_type: ChannelType,
-        structure_version: u32,
-        json: &str,
-    ) -> Result<Self, ChannelConfigError> {
-        if !matches!(structure_version, 1 | CHANNEL_CONFIG_STRUCTURE_VERSION)
-            || (structure_version == 1
-                && matches!(
-                    channel_type,
-                    ChannelType::Xai
-                        | ChannelType::NewApi
-                        | ChannelType::OpencodeGo
-                        | ChannelType::CommandCode
-                ))
-        {
-            return Err(ChannelConfigError::UnsupportedVersion);
-        }
+    pub fn from_json(channel_type: ChannelType, json: &str) -> Result<Self, ChannelConfigError> {
         if json.len() > MAX_CHANNEL_CONFIG_JSON_BYTES {
             return Err(ChannelConfigError::TooLarge);
         }
         fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, ChannelConfigError> {
             serde_json::from_str(json).map_err(|_| ChannelConfigError::InvalidFields)
         }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct KnownV1 {
-            base_url_override: Option<String>,
-            use_proxy: bool,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct CompatibleV1 {
-            base_url: String,
-            use_proxy: bool,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct VertexV1 {
-            project: String,
-            location: String,
-            use_proxy: bool,
-        }
-        let known = || -> Result<KnownApiRootConfig, ChannelConfigError> {
-            if structure_version == 1 {
-                let c: KnownV1 = parse(json)?;
-                Ok(KnownApiRootConfig {
-                    base_url_override: c.base_url_override,
-                    use_proxy: c.use_proxy,
-                    generation_api_policy: frozen_v1_initial_policy(channel_type)?,
-                })
-            } else {
-                parse(json)
-            }
-        };
-        let compatible = || -> Result<CompatibleApiRootConfig, ChannelConfigError> {
-            if structure_version == 1 {
-                let c: CompatibleV1 = parse(json)?;
-                Ok(CompatibleApiRootConfig {
-                    base_url: c.base_url,
-                    use_proxy: c.use_proxy,
-                    generation_api_policy: frozen_v1_initial_policy(channel_type)?,
-                })
-            } else {
-                parse(json)
-            }
-        };
         let config = match channel_type {
-            ChannelType::Openai => Self::Openai(known()?),
-            ChannelType::Anthropic => Self::Anthropic(known()?),
-            ChannelType::Gemini => Self::Gemini(known()?),
-            ChannelType::Deepseek => Self::Deepseek(known()?),
-            ChannelType::Clinepass => Self::Clinepass(known()?),
-            ChannelType::Siliconflow => Self::Siliconflow(known()?),
-            ChannelType::Cliproxyapi => {
-                if structure_version == 1 {
-                    return Err(ChannelConfigError::UnsupportedVersion);
-                }
-                Self::Cliproxyapi(parse(json)?)
-            }
-            ChannelType::Openrouter => {
-                // The shape exists only for a new ChannelType, so Config V1
-                // has no meaning for it and is refused instead of defaulted.
-                if structure_version == 1 {
-                    return Err(ChannelConfigError::UnsupportedVersion);
-                }
-                Self::Openrouter(parse(json)?)
-            }
-            ChannelType::OpencodeZen => {
-                if structure_version == 1 {
-                    return Err(ChannelConfigError::UnsupportedVersion);
-                }
-                Self::OpencodeZen(parse(json)?)
-            }
+            ChannelType::Openai => Self::Openai(parse(json)?),
+            ChannelType::Anthropic => Self::Anthropic(parse(json)?),
+            ChannelType::Gemini => Self::Gemini(parse(json)?),
+            ChannelType::Deepseek => Self::Deepseek(parse(json)?),
+            ChannelType::Clinepass => Self::Clinepass(parse(json)?),
+            ChannelType::Siliconflow => Self::Siliconflow(parse(json)?),
+            ChannelType::Cliproxyapi => Self::Cliproxyapi(parse(json)?),
+            ChannelType::Openrouter => Self::Openrouter(parse(json)?),
+            ChannelType::OpencodeZen => Self::OpencodeZen(parse(json)?),
             ChannelType::Xai => Self::Xai(parse(json)?),
             ChannelType::NewApi => Self::NewApi(parse(json)?),
             ChannelType::OpencodeGo => Self::OpencodeGo(parse(json)?),
             ChannelType::CommandCode => Self::CommandCode(parse(json)?),
-            ChannelType::VertexAi => Self::VertexAi(if structure_version == 1 {
-                let c: VertexV1 = parse(json)?;
-                VertexChannelConfig {
-                    project: c.project,
-                    location: c.location,
-                    use_proxy: c.use_proxy,
-                    generation_api_policy: frozen_v1_initial_policy(channel_type)?,
-                }
-            } else {
-                parse(json)?
-            }),
-            ChannelType::OpenaiCompatible => Self::OpenaiCompatible(compatible()?),
-            ChannelType::ResponsesCompatible => Self::ResponsesCompatible(compatible()?),
-            ChannelType::AnthropicCompatible => Self::AnthropicCompatible(compatible()?),
-            ChannelType::GeminiCompatible => Self::GeminiCompatible(compatible()?),
+            ChannelType::VertexAi => Self::VertexAi(parse(json)?),
+            ChannelType::OpenaiCompatible => Self::OpenaiCompatible(parse(json)?),
+            ChannelType::ResponsesCompatible => Self::ResponsesCompatible(parse(json)?),
+            ChannelType::AnthropicCompatible => Self::AnthropicCompatible(parse(json)?),
+            ChannelType::GeminiCompatible => Self::GeminiCompatible(parse(json)?),
         };
         config.validate()?;
         Ok(config)
@@ -812,37 +700,19 @@ impl ChannelConfig {
     }
 }
 
-/// Read-only V1 projection uses frozen old defaults, never a current definition
-/// whose default or generation API list may change in a later rule version.
-fn frozen_v1_initial_policy(
-    channel: ChannelType,
-) -> Result<GenerationApiPolicy, ChannelConfigError> {
-    let rules = channel_rules_definition(channel, HISTORICAL_CHANNEL_RULES_V1)
-        .map_err(|_| ChannelConfigError::UnsupportedVersion)?;
-    Ok(GenerationApiPolicy::historical_initial(
-        rules.initial_default_api(),
-    ))
-}
-
 #[cfg(test)]
 mod generation_policy_tests {
     use super::*;
     use crate::channel::ChannelApiId;
 
     #[test]
-    fn v1_is_read_only_projection_and_current_serialization_requires_explicit_policy() {
-        let old = r#"{"base_url_override":null,"use_proxy":false}"#;
-        let mut config = ChannelConfig::from_json(ChannelType::Openai, 1, old).unwrap();
-        assert_eq!(
-            config.generation_api_policy(),
-            &GenerationApiPolicy::initial(ChannelType::Openai)
-        );
-        assert!(ChannelConfig::from_json(ChannelType::Openai, 2, old).is_err());
+    fn current_config_requires_explicit_generation_policy_and_round_trips_changes() {
+        let missing = r#"{"base_url_override":null,"use_proxy":false}"#;
+        assert!(ChannelConfig::from_json(ChannelType::Openai, missing).is_err());
+        let mut config = ChannelConfig::Openai(KnownApiRootConfig::default());
         let current = config.to_json().unwrap();
-        assert!(current.contains("generation_api_policy"));
-        assert!(ChannelConfig::from_json(ChannelType::Openai, 1, &current).is_err());
         assert_eq!(
-            ChannelConfig::from_json(ChannelType::Openai, 2, &current).unwrap(),
+            ChannelConfig::from_json(ChannelType::Openai, &current).unwrap(),
             config
         );
         config
@@ -855,11 +725,14 @@ mod generation_policy_tests {
                 .unwrap(),
             )
             .unwrap();
-        assert!(config.validate_version(ChannelType::Openai, 1).is_err());
-        assert!(config.validate_version(ChannelType::Openai, 2).is_ok());
+        config.validate_for(ChannelType::Openai).unwrap();
+        assert_eq!(
+            ChannelConfig::from_json(ChannelType::Openai, &config.to_json().unwrap()).unwrap(),
+            config
+        );
         let invalid = r#"{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"responses","disabled_apis":["responses"]}}"#;
         assert!(matches!(
-            ChannelConfig::from_json(ChannelType::Openai, 2, invalid),
+            ChannelConfig::from_json(ChannelType::Openai, invalid),
             Err(ChannelConfigError::InvalidGenerationApiPolicy(
                 GenerationApiPolicyError::DefaultDisabled { .. }
             ))

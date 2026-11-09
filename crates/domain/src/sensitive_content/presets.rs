@@ -8,7 +8,6 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-pub const CATALOG_VERSION: u32 = 1;
 pub const DEFAULT_SUFFIX: &str = "_END";
 pub const EXACT_DEFAULT_PREFIX: &str = "TEXT_HIDDEN_BY_CYDER_";
 

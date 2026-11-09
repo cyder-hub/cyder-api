@@ -44,7 +44,7 @@ impl UserRuntimeSnapshot {
 }
 
 #[async_trait]
-pub(crate) trait UserRuntimeStore: Send + Sync {
+pub trait UserRuntimeStore: Send + Sync {
     fn lease_renewal_interval(&self) -> std::time::Duration;
     async fn publish_policy(&self, policy: UserRuntimePolicy) -> Result<(), AppStoreError>;
     async fn snapshot(&self, user_id: i64) -> Result<UserRuntimeSnapshot, AppStoreError>;

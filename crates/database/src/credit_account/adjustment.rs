@@ -1,370 +1,74 @@
+use super::rows::{kind_name, operation_name};
 use super::*;
-#[cfg(test)]
-use cyder_domain::credit::CreditLedgerEntry;
 use cyder_domain::credit::{
-    CreditAdjustmentPlan, adjustment_transaction_kind, canonical_credit_reason,
+    CreditAdjustmentOperation, ManagerAmountMicros, wallet::CreditAdjustmentInput,
 };
+use diesel::sql_types::Text;
+use uuid::Uuid;
 
-impl CreditAccountRepository {
+#[derive(Clone, Debug)]
+pub struct WalletAdjustmentInput {
+    pub user_id: i64,
+    pub operation_id: Uuid,
+    pub operation: CreditAdjustmentOperation,
+    pub amount: ManagerAmountMicros,
+    pub reason: String,
+    pub created_at: i64,
+}
+impl WalletRepository {
     pub async fn adjust(
         database: &DatabaseRuntime,
-        input: ManagerAdjustmentInput,
-    ) -> Result<ManagerAdjustmentResult, CreditAccountRepositoryError> {
-        Self::adjust_with_failpoint(database, input, CreditRepositoryFailpoint::None).await
-    }
-
-    pub(super) async fn adjust_with_failpoint(
-        database: &DatabaseRuntime,
-        input: ManagerAdjustmentInput,
-        _failpoint: CreditRepositoryFailpoint,
-    ) -> Result<ManagerAdjustmentResult, CreditAccountRepositoryError> {
-        validate_positive_id(input.account_id, "account_id must be positive")?;
-        validate_timestamp(input.created_at)?;
-        let reason = canonical_credit_reason(&input.reason)?;
-        let operation_id = input.operation_id.hyphenated().to_string();
-        let requested_amount_picos = input.amount.to_picos()?;
-        let backend = database.backend();
-        let id_generator = std::sync::Arc::clone(database.id_generator());
-        database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
-                            acquire_scope_lock!(
-                                conn,
-                                backend,
-                                operation_advisory_key(input.operation_id)
-                            );
-                            let account = load_locked_account!(conn, backend, input.account_id);
-                            let stored_projection =
-                                load_locked_projection_row!(conn, backend, input.account_id);
-
-                            let existing =
-                                diesel_async::RunQueryDsl::first::<CreditAdjustmentReceiptRowDb>(
-                                    credit_adjustment_receipt::table
-                                        .filter(
-                                            credit_adjustment_receipt::dsl::operation_id
-                                                .eq(&operation_id),
-                                        )
-                                        .select(CreditAdjustmentReceiptRowDb::as_select()),
-                                    &mut *conn,
-                                )
-                                .await
-                                .optional()
-                                .map_err(|source| db_error("find CreditAdjustmentReceipt", source))?
-                                .map(|row| row.from_db());
-                            if let Some(existing) = existing {
-                                let receipt = decode_receipt(existing)?;
-                                if !receipt_matches_input(
-                                    &receipt,
-                                    &input,
-                                    requested_amount_picos,
-                                    &reason,
-                                ) {
-                                    return Err(CreditAccountRepositoryError::OperationConflict(
-                                        input.operation_id,
-                                    ));
-                                }
-                                let transaction = diesel_async::RunQueryDsl::first::<
-                                    CreditTransactionRowDb,
-                                >(
-                                    credit_transaction::table
-                                        .filter(
-                                            credit_transaction::dsl::manager_operation_id
-                                                .eq(&operation_id),
-                                        )
-                                        .select(CreditTransactionRowDb::as_select()),
-                                    &mut *conn,
-                                )
-                                .await
-                                .optional()
-                                .map_err(|source| {
-                                    db_error("load replayed manager CreditTransaction", source)
-                                })?
-                                .map(|row| decode_transaction(row.from_db(), Some(reason.clone())))
-                                .transpose()?;
-                                if transaction
-                                    .as_ref()
-                                    .map(|value| (value.kind, value.amount_picos))
-                                    != (receipt.applied_delta_picos != 0).then_some((
-                                        adjustment_transaction_kind(receipt.operation),
-                                        receipt.applied_delta_picos,
-                                    ))
-                                {
-                                    return Err(integrity(
-                                        "CreditAdjustmentReceipt and manager transaction disagree",
-                                    ));
-                                }
-                                return Ok(ManagerAdjustmentResult {
-                                    receipt,
-                                    transaction,
-                                    projection: decode_projection(stored_projection)?,
-                                    created: false,
-                                });
-                            }
-
-                            ensure_open(&account)?;
-                            if input.created_at < account.created_at {
-                                return Err(CreditAccountRepositoryError::InvalidInput(
-                                    "operation timestamp precedes account creation",
-                                ));
-                            }
-                            let projection_snapshot = decode_projection(stored_projection.clone())?;
-                            if input.created_at < projection_snapshot.updated_at {
-                                return Err(CreditAccountRepositoryError::InvalidInput(
-                                    "operation timestamp precedes the projection tail",
-                                ));
-                            }
-                            let plan = CreditAdjustmentPlan::build(
-                                input.account_id,
-                                input.operation_id,
-                                input.operation,
-                                input.amount,
-                                &reason,
-                                CreditBalanceProjection {
-                                    available_amount_picos: projection_snapshot
-                                        .available_amount_picos,
-                                    consumed_amount_picos: projection_snapshot
-                                        .consumed_amount_picos,
-                                    unknown_exposure_count: projection_snapshot
-                                        .unknown_exposure_count,
-                                },
-                                projection_snapshot.revision,
-                                input.created_at,
-                            )?;
-                            let receipt_row = CreditAdjustmentReceiptRow {
-                                operation_id: operation_id.clone(),
-                                credit_account_id: input.account_id,
-                                operation: adjustment_name(plan.receipt.operation).to_string(),
-                                requested_amount_picos: plan.receipt.requested_amount_picos,
-                                applied_delta_picos: plan.receipt.applied_delta_picos,
-                                resulting_available_amount_picos: plan
-                                    .receipt
-                                    .resulting_available_amount_picos,
-                                balance_revision: plan.receipt.balance_revision,
-                                reason: plan.receipt.reason.clone(),
-                                created_at: input.created_at,
-                            };
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::insert_into(credit_adjustment_receipt::table)
-                                    .values(CreditAdjustmentReceiptRowDb::to_db(&receipt_row)),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| db_error("insert CreditAdjustmentReceipt", source))?;
-
-                            let transaction = plan.transaction.map(|entry| CreditTransactionRow {
-                                id: id_generator.generate_id(),
-                                credit_account_id: input.account_id,
-                                kind: entry.kind,
-                                amount_picos: entry.amount_picos,
-                                manager_operation_id: Some(operation_id.clone()),
-                                request_record_id: None,
-                                replenishment_cycle_id: None,
-                                created_at: entry.created_at,
-                            });
-                            let projection_row = match &transaction {
-                                Some(transaction) => {
-                                    diesel_async::RunQueryDsl::execute(
-                                        diesel::insert_into(credit_transaction::table)
-                                            .values(CreditTransactionRowDb::to_db(transaction)),
-                                        &mut *conn,
-                                    )
-                                    .await
-                                    .map_err(|source| {
-                                        db_error("insert manager CreditTransaction", source)
-                                    })?;
-                                    #[cfg(test)]
-                                    if _failpoint
-                                        == CreditRepositoryFailpoint::AfterTransactionInsert
-                                    {
-                                        return Err(CreditAccountRepositoryError::InjectedFailure);
-                                    }
-                                    let updated = apply_transaction_to_projection(
-                                        stored_projection,
-                                        transaction,
-                                    )?;
-                                    if updated.revision != receipt_row.balance_revision
-                                        || updated.available_amount_picos
-                                            != receipt_row.resulting_available_amount_picos
-                                    {
-                                        return Err(integrity(
-                                            "manager adjustment and projection result disagree",
-                                        ));
-                                    }
-                                    replace_projection!(conn, &updated);
-                                    updated
-                                }
-                                None => {
-                                    if stored_projection.revision != receipt_row.balance_revision
-                                        || stored_projection.available_amount_picos
-                                            != receipt_row.resulting_available_amount_picos
-                                    {
-                                        return Err(integrity(
-                                            "zero-delta adjustment changed its balance projection",
-                                        ));
-                                    }
-                                    stored_projection
-                                }
-                            };
-
-                            Ok(ManagerAdjustmentResult {
-                                receipt: decode_receipt(receipt_row)?,
-                                transaction: transaction
-                                    .map(|row| decode_transaction(row, Some(reason)))
-                                    .transpose()?,
-                                projection: decode_projection(projection_row)?,
-                                created: true,
-                            })
-                        })
-                        .await
-                    })
-                })
-            })
-            .await
-    }
-
-    #[cfg(test)]
-    pub async fn append_periodic_grant_for_test(
-        database: &DatabaseRuntime,
-        input: PeriodicGrantInput,
-    ) -> Result<AppendTransactionResult, CreditAccountRepositoryError> {
-        validate_positive_id(input.account_id, "account_id must be positive")?;
-        validate_positive_id(
-            input.replenishment_cycle_id,
-            "replenishment_cycle_id must be positive",
+        input: WalletAdjustmentInput,
+    ) -> Result<WalletAdjustmentResult, Error> {
+        let canonical = CreditAdjustmentInput::from_picos(
+            input.operation_id,
+            input.user_id,
+            input.operation,
+            input.amount.to_picos().map_err(CreditError::from)?,
+            &input.reason,
         )?;
-        validate_timestamp(input.created_at)?;
-        let entry = CreditLedgerEntry {
-            kind: CreditTransactionKind::PeriodicGrant,
-            amount_picos: input.amount_picos,
-            manager_operation_id: None,
-            request_record_id: None,
-            replenishment_cycle_id: Some(input.replenishment_cycle_id),
-            created_at: input.created_at,
-        };
-        entry.validate()?;
+        if !(0..=9_007_199_254_740_991).contains(&input.created_at) {
+            return Err(CreditError::Invalid("safe adjustment timestamp").into());
+        }
+        let user_id = input.user_id;
+        let at = input.created_at;
+        let operation_id = input.operation_id.hyphenated().to_string();
         let backend = database.backend();
-        let id_generator = std::sync::Arc::clone(database.id_generator());
-        database
-            .run_domain_error(DatabaseWorkload::Background, move |connection| {
-                Box::pin(async move {
-                    async_db_execute!(connection as conn, {
-                        use diesel_async::AsyncConnection;
-                        conn.transaction(async move |conn| {
-                            acquire_scope_lock!(
-                                conn,
-                                backend,
-                                advisory_key(CYCLE_LOCK_NAMESPACE, input.replenishment_cycle_id)
-                            );
-                            let account = load_locked_account!(conn, backend, input.account_id);
-                            ensure_open(&account)?;
-                            if input.created_at < account.created_at {
-                                return Err(CreditAccountRepositoryError::InvalidInput(
-                                    "periodic grant timestamp precedes account creation",
-                                ));
-                            }
-                            let stored_projection =
-                                load_locked_projection_row!(conn, backend, input.account_id);
-                            let cycle_owner = diesel_async::RunQueryDsl::first::<(i64, i64)>(
-                                credit_replenishment_cycle::table
-                                    .filter(
-                                        credit_replenishment_cycle::dsl::id
-                                            .eq(input.replenishment_cycle_id),
-                                    )
-                                    .select((
-                                        credit_replenishment_cycle::dsl::credit_account_id,
-                                        credit_replenishment_cycle::dsl::granted_amount_picos,
-                                    )),
-                                &mut *conn,
-                            )
-                            .await
-                            .optional()
-                            .map_err(|source| {
-                                db_error("load replenishment cycle identity", source)
-                            })?
-                            .ok_or(
-                                CreditAccountRepositoryError::InvalidInput(
-                                    "replenishment cycle does not exist",
-                                ),
-                            )?;
-                            if cycle_owner != (input.account_id, input.amount_picos) {
-                                return Err(CreditAccountRepositoryError::CycleConflict(
-                                    input.replenishment_cycle_id,
-                                ));
-                            }
-                            let existing =
-                                diesel_async::RunQueryDsl::first::<CreditTransactionRowDb>(
-                                    credit_transaction::table
-                                        .filter(
-                                            credit_transaction::dsl::replenishment_cycle_id
-                                                .eq(input.replenishment_cycle_id),
-                                        )
-                                        .select(CreditTransactionRowDb::as_select()),
-                                    &mut *conn,
-                                )
-                                .await
-                                .optional()
-                                .map_err(|source| {
-                                    db_error("find periodic CreditTransaction", source)
-                                })?
-                                .map(|row| row.from_db());
-                            if let Some(existing) = existing {
-                                if existing.credit_account_id != input.account_id
-                                    || existing.amount_picos != input.amount_picos
-                                {
-                                    return Err(CreditAccountRepositoryError::CycleConflict(
-                                        input.replenishment_cycle_id,
-                                    ));
-                                }
-                                return Ok(AppendTransactionResult {
-                                    transaction: decode_transaction(existing, None)?,
-                                    projection: decode_projection(load_projection_row!(
-                                        conn,
-                                        input.account_id
-                                    ))?,
-                                    created: false,
-                                });
-                            }
-                            let stored_snapshot = decode_projection(stored_projection.clone())?;
-                            if input.created_at < stored_snapshot.updated_at {
-                                return Err(CreditAccountRepositoryError::InvalidInput(
-                                    "periodic grant timestamp precedes the projection tail",
-                                ));
-                            }
-                            let transaction = CreditTransactionRow {
-                                id: id_generator.generate_id(),
-                                credit_account_id: input.account_id,
-                                kind: entry.kind,
-                                amount_picos: entry.amount_picos,
-                                manager_operation_id: None,
-                                request_record_id: None,
-                                replenishment_cycle_id: entry.replenishment_cycle_id,
-                                created_at: entry.created_at,
-                            };
-                            let projection =
-                                apply_transaction_to_projection(stored_projection, &transaction)?;
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::insert_into(credit_transaction::table)
-                                    .values(CreditTransactionRowDb::to_db(&transaction)),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(|source| {
-                                db_error("insert periodic CreditTransaction", source)
-                            })?;
-                            replace_projection!(conn, &projection);
-                            Ok(AppendTransactionResult {
-                                transaction: decode_transaction(transaction, None)?,
-                                projection: decode_projection(projection)?,
-                                created: true,
-                            })
-                        })
-                        .await
-                    })
-                })
+        let ids = database.id_generator().clone();
+        database.run_write_domain_error(DatabaseWorkload::Foreground,move |connection| Box::pin(async move {
+            wallet_transaction!(connection as conn,async move |conn| {
+                // A UUID is global, even when two requests target different
+                // Users. Take this transaction lock before the wallet row.
+                if backend==DatabaseBackendKind::Postgres {
+                    let bytes=canonical.operation_id().as_u128();
+                    let key=((bytes>>64) as u64 ^ bytes as u64 ^ 0x4359_4452_4144_4a32) as i64;
+                    diesel::sql_query("SELECT pg_advisory_xact_lock($1)").bind::<BigInt,_>(key).execute(&mut *conn).await?;
+                }
+                let existing=diesel::sql_query("SELECT operation_id,user_id,operation,requested_amount_picos,resulting_available_amount_picos,balance_revision,reason,created_at FROM credit_adjustment_receipt WHERE operation_id=$1").bind::<Text,_>(&operation_id).get_result::<ReceiptRow>(&mut *conn).await.optional()?;
+                let existing=existing.map(ReceiptRow::decode).transpose()?;
+                if existing.as_ref().is_some_and(|receipt|receipt.input()!=&canonical) { return Err(CreditError::Conflict.into()); }
+                let wallet=load_wallet!(conn,backend,user_id,true);
+                if let Some(receipt)=existing {
+                    let transaction=diesel::sql_query("SELECT id,user_id,kind,amount_picos,adjustment_operation_id,request_record_id,replenishment_cycle_id,created_at FROM credit_transaction WHERE adjustment_operation_id=$1").bind::<Text,_>(&operation_id).get_result::<TransactionRow>(&mut *conn).await.optional()?.map(TransactionRow::decode).transpose()?;
+                    let delta=receipt.retry_delta(&canonical,transaction.as_ref())?;
+                    if receipt.balance_revision()>wallet.revision() { return Err(CreditError::Integrity("receipt revision exceeds wallet").into()); }
+                    let adjustment=WalletAdjustmentResult{receipt,applied_delta_picos:delta,transaction_id:transaction.as_ref().map(|entry|entry.id()),created:false};
+                    return Ok(adjustment);
+                }
+                let plan=wallet.adjust_new(canonical,at)?;
+                let transaction_id=plan.transaction.as_ref().map(|_|ids.generate_id());
+                let adjustment=WalletAdjustmentResult{applied_delta_picos:plan.transaction.as_ref().map_or(0,|t|t.amount_picos()),receipt:plan.receipt,transaction_id,created:true};
+                diesel::sql_query("INSERT INTO credit_adjustment_receipt(operation_id,user_id,operation,requested_amount_picos,resulting_available_amount_picos,balance_revision,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                    .bind::<Text,_>(&operation_id).bind::<BigInt,_>(user_id).bind::<Text,_>(operation_name(input.operation)).bind::<BigInt,_>(adjustment.receipt.input().requested_amount_picos()).bind::<BigInt,_>(adjustment.receipt.resulting_available_amount_picos()).bind::<BigInt,_>(adjustment.receipt.balance_revision()).bind::<Text,_>(adjustment.receipt.input().reason()).bind::<BigInt,_>(at).execute(&mut *conn).await?;
+                if let Some(entry)=plan.transaction {
+                    diesel::sql_query("INSERT INTO credit_transaction(id,user_id,kind,amount_picos,adjustment_operation_id,created_at) VALUES($1,$2,$3,$4,$5,$6)")
+                        .bind::<BigInt,_>(transaction_id.expect("actual posted adjustment has a transaction ID")).bind::<BigInt,_>(user_id).bind::<Text,_>(kind_name(entry.kind())).bind::<BigInt,_>(entry.amount_picos()).bind::<Text,_>(&operation_id).bind::<BigInt,_>(at).execute(&mut *conn).await?;
+                    let changed=diesel::sql_query("UPDATE credit_account SET available_amount_picos=$1,revision=$2,updated_at=$3 WHERE user_id=$4 AND revision=$5")
+                        .bind::<BigInt,_>(plan.wallet.amounts().available()).bind::<BigInt,_>(plan.wallet.revision()).bind::<BigInt,_>(plan.wallet.updated_at()).bind::<BigInt,_>(user_id).bind::<BigInt,_>(wallet.revision()).execute(&mut *conn).await?;
+                    if changed!=1 { return Err(CreditError::Conflict.into()); }
+                }
+                Ok(adjustment)
             })
-            .await
+        })).await
     }
 }

@@ -5,15 +5,9 @@ mod task_supervision;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use axum::routing::get;
 
-use crate::service::app_state::{AppState, StateRouter, create_state_router};
-
-fn configured_timezone(app_state: &Arc<AppState>) -> Option<String> {
-    app_state.timezone().map(ToOwned::to_owned)
-}
+use crate::service::app_state::{StateRouter, create_state_router};
 
 fn reject_query(raw_query: Option<&str>) -> Result<(), crate::controller::error::ManagerApiError> {
     if raw_query.is_some() {

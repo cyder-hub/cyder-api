@@ -6,7 +6,7 @@ use cyder_domain::user::UserOperation;
 use std::sync::Arc;
 
 use cyder_database::{
-    catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
+    catalog::{CatalogPersistenceError, CatalogRepository},
     logical_public_name::{LogicalPublicNameRepository, LogicalPublicNameRepositoryError},
 };
 use cyder_domain::{
@@ -28,13 +28,13 @@ use cyder_domain::user_group::{ModelAccessTarget, PhysicalModelIdentity};
 use super::mutation::{AdminModelsCatalogWriter, AdminMutationRunner};
 
 #[derive(Debug, thiserror::Error)]
-pub enum LogicalModelAdminError {
+pub(crate) enum LogicalModelAdminError {
     #[error("model management permission is required")]
     PermissionDenied,
     #[error(transparent)]
     Contract(#[from] CapabilityLogicalModelError),
     #[error(transparent)]
-    Persistence(#[from] CatalogV2PersistenceError),
+    Persistence(#[from] CatalogPersistenceError),
     #[error(transparent)]
     PublicNameRepository(#[from] LogicalPublicNameRepositoryError),
     #[error("Logical Model revision conflict")]
@@ -102,7 +102,7 @@ pub struct LogicalModelAvailabilityView {
 }
 
 #[derive(Clone)]
-pub struct LogicalModelAdminService {
+pub(crate) struct LogicalModelAdminService {
     mutation_runner: Arc<AdminMutationRunner>,
     record: Option<CommittedChanges>,
 }
@@ -144,6 +144,7 @@ impl LogicalModelAdminService {
         .await
         .map_err(|_| LogicalModelAdminError::Internal)?
     }
+    #[cfg(test)]
     pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
         &self.mutation_runner
     }
@@ -178,7 +179,7 @@ impl LogicalModelAdminService {
         input: CreateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
         let database = self.mutation_runner.database();
-        let target = CatalogV2Repository::get_model(&database, input.target_model_id).await?;
+        let target = CatalogRepository::get_model(&database, input.target_model_id).await?;
         let now = chrono::Utc::now().timestamp_millis().max(0);
         let id = database.id_generator().generate_id();
         let version_id = database.id_generator().generate_id();
@@ -210,7 +211,7 @@ impl LogicalModelAdminService {
         self.run_write(
             AdminModelsCatalogWriter::LogicalModelCreate,
             async move {
-                CatalogV2Repository::insert_logical_model(&database, aggregate, &persisted_target)
+                CatalogRepository::insert_logical_model(&database, aggregate, &persisted_target)
                     .await?;
                 if let Some(record) = &record {
                     record.applied(Some(id), || record::changes(None, &returned));
@@ -226,11 +227,11 @@ impl LogicalModelAdminService {
 
     pub async fn list(&self) -> Result<Vec<LogicalModelView>, LogicalModelAdminError> {
         let database = self.mutation_runner.database();
-        let rows = CatalogV2Repository::list_logical_models(&database, false).await?;
+        let rows = CatalogRepository::list_logical_models(&database, false).await?;
         let mut result = Vec::with_capacity(rows.len());
         for row in rows {
             let target =
-                CatalogV2Repository::get_model(&database, row.current.target_model_id).await?;
+                CatalogRepository::get_model(&database, row.current.target_model_id).await?;
             result.push(self.project(row, target)?);
         }
         Ok(result)
@@ -238,8 +239,8 @@ impl LogicalModelAdminService {
 
     pub async fn get(&self, id: i64) -> Result<LogicalModelView, LogicalModelAdminError> {
         let database = self.mutation_runner.database();
-        let row = CatalogV2Repository::get_logical_model(&database, id).await?;
-        let target = CatalogV2Repository::get_model(&database, row.current.target_model_id).await?;
+        let row = CatalogRepository::get_logical_model(&database, id).await?;
+        let target = CatalogRepository::get_model(&database, row.current.target_model_id).await?;
         self.project(row, target)
     }
 
@@ -276,7 +277,7 @@ impl LogicalModelAdminService {
         input: UpdateLogicalModelInput,
     ) -> Result<LogicalModelView, LogicalModelAdminError> {
         let database = self.mutation_runner.database();
-        let existing = CatalogV2Repository::get_logical_model(&database, id).await?;
+        let existing = CatalogRepository::get_logical_model(&database, id).await?;
         if input.expected_revision != existing.root.revision {
             return Err(LogicalModelAdminError::RevisionConflict {
                 logical_model_id: id,
@@ -285,8 +286,8 @@ impl LogicalModelAdminService {
             });
         }
         let current_target =
-            CatalogV2Repository::get_model(&database, existing.current.target_model_id).await?;
-        let target = CatalogV2Repository::get_model(&database, input.draft.target_model_id).await?;
+            CatalogRepository::get_model(&database, existing.current.target_model_id).await?;
+        let target = CatalogRepository::get_model(&database, input.draft.target_model_id).await?;
         let now = chrono::Utc::now().timestamp_millis().max(0);
         let plan = existing.plan_update(
             input.expected_revision,
@@ -326,7 +327,7 @@ impl LogicalModelAdminService {
                 logical_model_id: id,
             },
             async move {
-                CatalogV2Repository::commit_logical_model(&database, id, plan, now).await?;
+                CatalogRepository::commit_logical_model(&database, id, plan, now).await?;
                 if let Some(record) = &record {
                     if changed {
                         record.applied(Some(id), || record::changes(Some(&existing), &returned));
@@ -341,15 +342,6 @@ impl LogicalModelAdminService {
             changed,
         )
         .await
-    }
-
-    #[cfg(test)]
-    pub async fn delete(
-        &self,
-        id: i64,
-        expected_revision: i64,
-    ) -> Result<(), LogicalModelAdminError> {
-        self.delete_owned(id, expected_revision).await
     }
 
     pub(crate) async fn delete_audited(
@@ -386,14 +378,10 @@ impl LogicalModelAdminService {
                 logical_model_id: id,
             },
             async move {
-                let existing = CatalogV2Repository::get_logical_model(&database, id).await?;
-                let changed = CatalogV2Repository::delete_logical_model(
-                    &database,
-                    id,
-                    expected_revision,
-                    now,
-                )
-                .await?;
+                let existing = CatalogRepository::get_logical_model(&database, id).await?;
+                let changed =
+                    CatalogRepository::delete_logical_model(&database, id, expected_revision, now)
+                        .await?;
                 if let Some(record) = &record {
                     if changed {
                         record.applied(Some(id), || {
@@ -463,7 +451,7 @@ impl LogicalModelAdminService {
             .await
             .map_err(|_| LogicalModelAdminError::Internal)?
             .ok_or(LogicalModelAdminError::Persistence(
-                CatalogV2PersistenceError::Persistence(
+                CatalogPersistenceError::Persistence(
                     cyder_database::error::PersistenceError::NotFound(Some(format!(
                         "API Key {api_key_id}"
                     ))),

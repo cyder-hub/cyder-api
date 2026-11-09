@@ -50,7 +50,7 @@
             </div>
             <CompactValue :label="t('recordPage.table.duration')" :value="timingSummary(record)" mono />
             <div class="min-w-0">
-              <dt class="text-muted-foreground">{{ t(`recordV22.metrics.${moneyMetric}`) }}</dt>
+              <dt class="text-muted-foreground">{{ t(`recordMoneyLabels.metrics.${moneyMetric}`) }}</dt>
               <dd class="mt-1 font-mono"><p v-for="amount in costAmounts(record)" :key="amount">{{ amount }}</p><span v-if="!costAmounts(record).length">/</span></dd>
             </div>
             <CompactValue :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
@@ -69,7 +69,7 @@
               <TableHead>{{ t("recordPage.table.outcome") }}</TableHead>
               <TableHead>{{ t("recordPage.table.usage") }}</TableHead>
               <TableHead>{{ t("recordPage.table.duration") }}</TableHead>
-              <TableHead>{{ t(`recordV22.metrics.${moneyMetric}`) }}</TableHead>
+              <TableHead>{{ t(`recordMoneyLabels.metrics.${moneyMetric}`) }}</TableHead>
               <TableHead>{{ t("recordPage.table.time") }}</TableHead>
               <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
             </TableRow>
@@ -213,7 +213,7 @@ const usageItems = (record: RequestRecordListItem) => {
     .filter(item => (item.key !== "inputImages" && item.key !== "outputImages") || BigInt(item.value) > 0n)
     .map(item => {
       const value = formatIntegerString(String(item.value), locale.value) ?? String(item.value);
-      return { key: item.key, value, label: t(`recordV2.usageMetric.${item.key}`, { value }), icon: usageIcons[item.key] };
+      return { key: item.key, value, label: t(`recordUsageLabels.usageMetric.${item.key}`, { value }), icon: usageIcons[item.key] };
     });
   const rate = calculateRecordCacheRate(record.totals.usage.known_cache_read_input_tokens, record.totals.usage.known_input_tokens);
   return [...metrics, ...(rate == null ? [] : [{ key: "cacheRate", value: `${(rate * 100).toFixed(1)}%`, label: `${t("recordPage.table.cacheRate")} ${(rate * 100).toFixed(1)}%`, icon: DatabaseZap }])];

@@ -15,7 +15,7 @@ import { formatNumberValue } from "../src/utils/number.ts";
 function withMockLocalStorage(callback) {
   const originalDescriptor = Object.getOwnPropertyDescriptor(
     globalThis,
-    "localStorage",
+    "window",
   );
   const store = new Map();
   const localStorage = {
@@ -25,18 +25,18 @@ function withMockLocalStorage(callback) {
     clear: () => store.clear(),
   };
 
-  Object.defineProperty(globalThis, "localStorage", {
+  Object.defineProperty(globalThis, "window", {
     configurable: true,
-    value: localStorage,
+    value: { localStorage },
   });
 
   try {
     callback(localStorage);
   } finally {
     if (originalDescriptor) {
-      Object.defineProperty(globalThis, "localStorage", originalDescriptor);
+      Object.defineProperty(globalThis, "window", originalDescriptor);
     } else {
-      delete globalThis.localStorage;
+      delete globalThis.window;
     }
   }
 }

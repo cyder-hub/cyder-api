@@ -10,21 +10,18 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use cyder_domain::{
     channel::ChannelApiIdentity,
-    model_diagnostics::{DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseId, DiagnosticEntryKind},
+    model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
 };
 
 type HmacSha256 = Hmac<Sha256>;
 
-const CREDENTIAL_SCHEMA_VERSION: u32 = 2;
 const CREDENTIAL_LIFETIME_SECONDS: i64 = 15 * 60;
 const DIAGNOSTIC_CONCURRENCY: usize = 3;
-const SIGNATURE_DOMAIN: &[u8] = b"cyder-model-diagnostic-execution-v2\0";
+const SIGNATURE_DOMAIN: &[u8] = b"cyder-model-diagnostic-execution\0";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiagnosticExecutionCredential {
-    pub(crate) schema_version: u32,
-    pub(crate) template_version: u32,
     pub(crate) manager_id: i64,
     pub(crate) issued_at: i64,
     pub(crate) expires_at: i64,
@@ -53,8 +50,6 @@ pub(crate) enum DiagnosticCredentialError {
     ManagerMismatch,
     #[error("diagnostic execution credential has expired")]
     Expired,
-    #[error("diagnostic execution credential uses an unsupported contract version")]
-    VersionMismatch,
 }
 
 pub(crate) struct DiagnosticExecutionAuthority {
@@ -74,8 +69,6 @@ impl DiagnosticExecutionAuthority {
         &self,
         mut credential: DiagnosticExecutionCredential,
     ) -> Result<String, DiagnosticCredentialError> {
-        credential.schema_version = CREDENTIAL_SCHEMA_VERSION;
-        credential.template_version = DIAGNOSTIC_TEMPLATE_VERSION;
         credential.expires_at = credential
             .issued_at
             .checked_add(CREDENTIAL_LIFETIME_SECONDS)
@@ -116,11 +109,6 @@ impl DiagnosticExecutionAuthority {
             .map_err(|_| DiagnosticCredentialError::InvalidSignature)?;
         let credential: DiagnosticExecutionCredential =
             serde_json::from_slice(&payload).map_err(|_| DiagnosticCredentialError::Malformed)?;
-        if credential.schema_version != CREDENTIAL_SCHEMA_VERSION
-            || credential.template_version != DIAGNOSTIC_TEMPLATE_VERSION
-        {
-            return Err(DiagnosticCredentialError::VersionMismatch);
-        }
         if credential.manager_id != manager_id {
             return Err(DiagnosticCredentialError::ManagerMismatch);
         }
@@ -150,8 +138,6 @@ mod tests {
 
     fn credential() -> DiagnosticExecutionCredential {
         DiagnosticExecutionCredential {
-            schema_version: 0,
-            template_version: 0,
             manager_id: 1,
             issued_at: 100,
             expires_at: 0,
@@ -199,6 +185,45 @@ mod tests {
     }
 
     #[test]
+    fn credentials_keep_all_current_sources_cases_and_repeatable_lifetime() {
+        let authority = DiagnosticExecutionAuthority::new();
+        assert_eq!(ChannelType::ALL.len(), 18);
+        assert_eq!(DiagnosticCaseId::ALL.len(), 14);
+        for channel_type in ChannelType::ALL {
+            for api in channel_type.definition().apis {
+                for case_id in DiagnosticCaseId::ALL {
+                    let mut input = credential();
+                    input.api = ChannelApiIdentity {
+                        channel_type,
+                        api_id: api.id,
+                    };
+                    input.case_id = case_id;
+                    let token = authority.issue(input).unwrap();
+                    assert_eq!(authority.verify(&token, 1, 100).unwrap().case_id, case_id);
+                    assert_eq!(
+                        authority
+                            .verify(&token, 1, 999)
+                            .unwrap()
+                            .api
+                            .definition()
+                            .unwrap()
+                            .id,
+                        api.id
+                    );
+                    assert_eq!(
+                        authority.verify(&token, 1, 99),
+                        Err(DiagnosticCredentialError::Expired)
+                    );
+                    assert_eq!(
+                        authority.verify(&token, 1, 1000),
+                        Err(DiagnosticCredentialError::Expired)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn fourth_case_is_rejected_without_queueing() {
         let authority = DiagnosticExecutionAuthority::new();
         let _one = authority.try_acquire().unwrap();
@@ -208,23 +233,107 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_old_prepared_templates_cannot_run_as_v3() {
+    fn credentials_have_sixteen_keys_and_reject_unknown_fields_after_signature_check() {
         let authority = DiagnosticExecutionAuthority::new();
-        for template_version in [1, 2] {
-            let mut old = credential();
-            old.schema_version = CREDENTIAL_SCHEMA_VERSION;
-            old.template_version = template_version;
-            old.expires_at = 200;
-            let payload = serde_json::to_vec(&old).unwrap();
-            let token = format!(
+        let token = authority.issue(credential()).unwrap();
+        let (payload, _) = token.split_once('.').unwrap();
+        let bytes = URL_SAFE_NO_PAD.decode(payload).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            value
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<std::collections::BTreeSet<_>>(),
+            std::collections::BTreeSet::from([
+                "manager_id",
+                "issued_at",
+                "expires_at",
+                "entry_kind",
+                "case_id",
+                "provider_id",
+                "provider_version_id",
+                "model_id",
+                "model_version_id",
+                "hosted_tool_model_id",
+                "hosted_tool_model_version_id",
+                "credential_id",
+                "credential_updated_at",
+                "consumer_api_key_id",
+                "consumer_api_key_revision",
+                "api"
+            ])
+        );
+        assert_eq!(value["hosted_tool_model_id"], serde_json::Value::Null);
+        assert_eq!(
+            value["hosted_tool_model_version_id"],
+            serde_json::Value::Null
+        );
+        assert_eq!(value["expires_at"], 100 + 15 * 60);
+        assert_eq!(SIGNATURE_DOMAIN, b"cyder-model-diagnostic-execution\0");
+        for field in [
+            "unexpected_schema_field",
+            "unexpected_template_field",
+            "future_field",
+        ] {
+            value[field] = serde_json::json!(1);
+            let bytes = serde_json::to_vec(&value).unwrap();
+            let signed = format!(
                 "{}.{}",
-                URL_SAFE_NO_PAD.encode(&payload),
-                URL_SAFE_NO_PAD.encode(authority.sign(&payload))
+                URL_SAFE_NO_PAD.encode(&bytes),
+                URL_SAFE_NO_PAD.encode(authority.sign(&bytes))
             );
             assert_eq!(
-                authority.verify(&token, 1, 101),
-                Err(DiagnosticCredentialError::VersionMismatch)
+                authority.verify(&signed, 1, 101),
+                Err(DiagnosticCredentialError::Malformed)
             );
+            let invalid_signature = format!(
+                "{}.{}",
+                URL_SAFE_NO_PAD.encode(&bytes),
+                URL_SAFE_NO_PAD.encode([0; 32])
+            );
+            assert_eq!(
+                authority.verify(&invalid_signature, 1, 101),
+                Err(DiagnosticCredentialError::InvalidSignature)
+            );
+            value.as_object_mut().unwrap().remove(field);
         }
+        // Optional hosted-tool bindings retain the existing missing-to-None rule.
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("hosted_tool_model_id");
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("hosted_tool_model_version_id");
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(&bytes),
+            URL_SAFE_NO_PAD.encode(authority.sign(&bytes))
+        );
+        assert!(
+            authority
+                .verify(&signed, 1, 101)
+                .unwrap()
+                .hosted_tool_model_id
+                .is_none()
+        );
+        assert_eq!(
+            DiagnosticExecutionAuthority::new().verify(&token, 1, 101),
+            Err(DiagnosticCredentialError::InvalidSignature)
+        );
+        assert_eq!(
+            authority.verify(&"a".repeat(8193), 1, 101),
+            Err(DiagnosticCredentialError::Malformed)
+        );
+        let mut overflow = credential();
+        overflow.issued_at = i64::MAX;
+        assert_eq!(
+            authority.issue(overflow),
+            Err(DiagnosticCredentialError::Malformed)
+        );
     }
 }

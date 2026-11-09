@@ -72,7 +72,7 @@ async fn direct_import_deduplicates_inputs_preserves_defaults_and_retries_withou
         Some(ImportModelReason::InvalidName)
     );
     let first = response.results[0].model_id.unwrap();
-    let saved = CatalogV2Repository::get_model(state.database(), first)
+    let saved = CatalogRepository::get_model(state.database(), first)
         .await
         .unwrap();
     assert_eq!(saved.current.public_name, "Org/Model-V1");
@@ -83,7 +83,7 @@ async fn direct_import_deduplicates_inputs_preserves_defaults_and_retries_withou
         saved.current.capabilities.iter().collect::<Vec<_>>(),
         [ModelCapability::Conversation]
     );
-    let profiles = CatalogV2Repository::list_accounting_profiles(state.database(), Some(first))
+    let profiles = CatalogRepository::list_accounting_profiles(state.database(), Some(first))
         .await
         .unwrap();
     assert_eq!(profiles.len(), 1);
@@ -107,19 +107,19 @@ async fn direct_import_deduplicates_inputs_preserves_defaults_and_retries_withou
     );
     assert_eq!(retry.results[0].model_id, Some(first));
     assert_eq!(
-        CatalogV2Repository::get_model(state.database(), first)
+        CatalogRepository::get_model(state.database(), first)
             .await
             .unwrap(),
         saved
     );
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), Some(first))
+        CatalogRepository::list_accounting_profiles(state.database(), Some(first))
             .await
             .unwrap(),
         profiles
     );
     assert_eq!(
-        CatalogV2Repository::list_models(state.database(), false)
+        CatalogRepository::list_models(state.database(), false)
             .await
             .unwrap()
             .len(),
@@ -238,12 +238,12 @@ async fn concurrent_duplicate_imports_and_manual_creation_share_the_same_writer(
     if let Ok(manual) = manual {
         assert_eq!(import.results[0].model_id, Some(manual.id));
     }
-    let models = CatalogV2Repository::list_models(state.database(), false)
+    let models = CatalogRepository::list_models(state.database(), false)
         .await
         .unwrap();
     assert_eq!(models.len(), 2);
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), None)
+        CatalogRepository::list_accounting_profiles(state.database(), None)
             .await
             .unwrap()
             .len(),
@@ -280,7 +280,7 @@ async fn one_item_persistence_failure_keeps_prior_success_and_continues_without_
         Some(ImportModelReason::Persistence)
     );
     assert_eq!(result.results[1].model_id, None);
-    let names = CatalogV2Repository::current_model_directory_names(state.database(), provider)
+    let names = CatalogRepository::current_model_directory_names(state.database(), provider)
         .await
         .unwrap();
     assert_eq!(names.len(), 2);
@@ -290,7 +290,7 @@ async fn one_item_persistence_failure_keeps_prior_success_and_continues_without_
             .any(|item| item.upstream_model_name == "reject-second")
     );
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), None)
+        CatalogRepository::list_accounting_profiles(state.database(), None)
             .await
             .unwrap()
             .len(),
@@ -337,7 +337,7 @@ async fn provider_revision_is_rechecked_after_accounting_fence_admission() {
         Some(ImportModelReason::ProviderRevisionConflict)
     );
     assert!(
-        CatalogV2Repository::list_models(state.database(), false)
+        CatalogRepository::list_models(state.database(), false)
             .await
             .unwrap()
             .is_empty()
@@ -371,7 +371,7 @@ async fn cancellation_after_writer_fence_finishes_started_item_and_stops_unstart
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             let current =
-                CatalogV2Repository::current_model_directory_names(state.database(), provider)
+                CatalogRepository::current_model_directory_names(state.database(), provider)
                     .await
                     .unwrap();
             if current.len() == 1
@@ -388,12 +388,12 @@ async fn cancellation_after_writer_fence_finishes_started_item_and_stops_unstart
     })
     .await
     .unwrap();
-    let current = CatalogV2Repository::current_model_directory_names(state.database(), provider)
+    let current = CatalogRepository::current_model_directory_names(state.database(), provider)
         .await
         .unwrap();
     assert_eq!(current[0].upstream_model_name, "started");
     assert_eq!(
-        CatalogV2Repository::list_accounting_profiles(state.database(), None)
+        CatalogRepository::list_accounting_profiles(state.database(), None)
             .await
             .unwrap()
             .len(),
@@ -405,21 +405,13 @@ async fn cancellation_after_writer_fence_finishes_started_item_and_stops_unstart
 
 #[tokio::test]
 async fn committed_sync_failure_preserves_identity_and_retry_returns_exists() {
-    use crate::service::{
-        cache::{
-            repository::{InjectedCacheOperation, SwitchableCacheRepository},
-            types::CacheModelsCatalog,
-        },
-        catalog::CatalogService,
-    };
+    use crate::service::catalog::CatalogService;
     let (db, state, provider) = fixture("model-import-sync-failure.sqlite").await;
-    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
-    let mut catalog = CatalogService::new(db.runtime(), true).await;
-    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = CatalogService::new(db.runtime(), true).await;
     let catalog = Arc::new(catalog);
     catalog.get_models_catalog().await.unwrap();
     let service = ModelAdminService::new(Arc::new(AdminMutationRunner::new(catalog.clone())));
-    cache.fail(InjectedCacheOperation::Set);
+    catalog.fail_models_catalog_sync_once_for_test();
     let result = service
         .import_models(provider, request(&["committed"]))
         .await
@@ -431,14 +423,13 @@ async fn committed_sync_failure_preserves_identity_and_retry_returns_exists() {
     let id = result.results[0].model_id.unwrap();
     assert_eq!(result.results[0].model_revision, Some(0));
     assert_eq!(
-        CatalogV2Repository::get_model(&db.runtime(), id)
+        CatalogRepository::get_model(&db.runtime(), id)
             .await
             .unwrap()
             .current
             .upstream_model_name,
         "committed"
     );
-    cache.fail(InjectedCacheOperation::None);
     catalog.get_models_catalog().await.unwrap();
     let retry = service
         .import_models(provider, request(&["committed"]))
@@ -447,7 +438,7 @@ async fn committed_sync_failure_preserves_identity_and_retry_returns_exists() {
     assert_eq!(retry.results[0].status, ImportModelStatus::Exists);
     assert_eq!(retry.results[0].model_id, Some(id));
     assert_eq!(
-        CatalogV2Repository::list_models(&db.runtime(), false)
+        CatalogRepository::list_models(&db.runtime(), false)
             .await
             .unwrap()
             .len(),
@@ -481,7 +472,7 @@ async fn selected_import_keeps_one_batch_actual_versions_safe_failed_names_and_n
     assert_eq!(rows[0]["result"], "PARTIAL");
     let items = rows[0]["detail"]["content"]["items"].as_array().unwrap();
     assert_eq!(items.len(), 4);
-    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert_eq!(items[0]["outcome"]["kind"], "APPLIED");
     assert_eq!(items[1]["outcome"]["reason"], "BUSINESS_REJECTED");
     assert!(items[1].get("unresolved_public_name").is_none());
     assert!(items[2].get("unresolved_public_name").is_none());
@@ -491,10 +482,10 @@ async fn selected_import_keeps_one_batch_actual_versions_safe_failed_names_and_n
         .unwrap()
         .parse::<i64>()
         .unwrap();
-    let saved = CatalogV2Repository::get_model(state.database(), id)
+    let saved = CatalogRepository::get_model(state.database(), id)
         .await
         .unwrap();
-    let profiles = CatalogV2Repository::list_accounting_profiles(state.database(), Some(id))
+    let profiles = CatalogRepository::list_accounting_profiles(state.database(), Some(id))
         .await
         .unwrap();
     assert_eq!(
@@ -528,7 +519,7 @@ async fn selected_import_keeps_one_batch_actual_versions_safe_failed_names_and_n
         .unwrap();
     assert_eq!(records(db.database_url()).len(), 2);
     assert_eq!(
-        CatalogV2Repository::list_models(state.database(), false)
+        CatalogRepository::list_models(state.database(), false)
             .await
             .unwrap()
             .len(),
@@ -580,13 +571,13 @@ async fn selected_import_cancel_has_one_actual_created_item_and_one_known_not_ex
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["result"], "PARTIAL");
     let items = &rows[0]["detail"]["content"]["items"];
-    assert_eq!(items[0]["outcome"]["outcome"], "APPLIED");
+    assert_eq!(items[0]["outcome"]["kind"], "APPLIED");
     assert!(items[0]["target"]["id"].is_string());
     assert_eq!(items[1]["outcome"]["reason"], "CANCELLED_BEFORE_EXECUTION");
     assert!(items[1]["target"]["id"].is_null());
     assert_eq!(items[1]["unresolved_public_name"], "not-started");
     assert_eq!(
-        CatalogV2Repository::list_models(state.database(), false)
+        CatalogRepository::list_models(state.database(), false)
             .await
             .unwrap()
             .len(),
@@ -599,24 +590,16 @@ async fn selected_import_cancel_has_one_actual_created_item_and_one_known_not_ex
 #[tokio::test]
 async fn selected_import_committed_cache_failure_keeps_actual_identity_and_versions() {
     use super::super::{audit_tests::actor, record_tests::records};
-    use crate::service::{
-        cache::{
-            repository::{InjectedCacheOperation, SwitchableCacheRepository},
-            types::CacheModelsCatalog,
-        },
-        catalog::CatalogService,
-    };
+    use crate::service::catalog::CatalogService;
     let (db, state, provider) = fixture("selected-import-committed-sync.sqlite").await;
     db.execute_batch("DROP TRIGGER model_log_fault;")
         .await
         .unwrap();
-    let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
-    let mut catalog = CatalogService::new(db.runtime(), true).await;
-    catalog.set_models_catalog_cache_for_test(cache.clone());
+    let catalog = CatalogService::new(db.runtime(), true).await;
     let catalog = Arc::new(catalog);
     catalog.get_models_catalog().await.unwrap();
     let service = ModelAdminService::new(Arc::new(AdminMutationRunner::new(catalog.clone())));
-    cache.fail(InjectedCacheOperation::Set);
+    catalog.fail_models_catalog_sync_once_for_test();
     let response = service
         .import_models_audited(
             &actor(UserOperation::ProviderManagement),
@@ -649,14 +632,13 @@ async fn selected_import_committed_cache_failure_keeps_actual_identity_and_versi
         2
     );
     let saved =
-        CatalogV2Repository::get_model(state.database(), response.results[0].model_id.unwrap())
+        CatalogRepository::get_model(state.database(), response.results[0].model_id.unwrap())
             .await
             .unwrap();
     assert_eq!(
         item["outcome"]["changes"]["versions"][0]["after"],
         saved.current.id.to_string()
     );
-    cache.fail(InjectedCacheOperation::None);
     catalog.get_models_catalog().await.unwrap();
     service
         .import_models_audited(
@@ -668,7 +650,7 @@ async fn selected_import_committed_cache_failure_keeps_actual_identity_and_versi
         .unwrap();
     assert_eq!(records(db.database_url()).len(), 2);
     assert_eq!(
-        records(db.database_url())[1]["detail"]["content"]["items"][0]["outcome"]["outcome"],
+        records(db.database_url())[1]["detail"]["content"]["items"][0]["outcome"]["kind"],
         "NOOP"
     );
     state.evidence_writer().close_and_drain().await;

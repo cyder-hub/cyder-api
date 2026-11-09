@@ -32,7 +32,7 @@ test("request patch rule editor parses and normalizes JSON values", () => {
   assert.equal(
     buildRequestPatchRuleInput({
       placement: "HEADER",
-      target: "authorization",
+      target: "x-custom",
       operation: "REMOVE",
       value_json_text: "ignored",
       description: "",

@@ -1,12 +1,9 @@
 use super::*;
 use cyder_database::TestDatabase;
 use cyder_domain::{
-    cost::{
-        accounting::AccountingMode,
-        rate_card::{ChargeTrigger, CurrencyCode, v2::PriceSelectorV2, v5::*},
-    },
+    cost::{accounting::AccountingMode, rate_card::*},
     model::BillingScene,
-    usage::v2::UsageComponentRole,
+    usage::observation::UsageComponentRole,
 };
 use std::time::Duration;
 
@@ -23,7 +20,7 @@ pub(crate) fn target(mode: AccountingMode, binding: Option<i64>) -> AccountingRa
             "native",
         )
         .unwrap(),
-        profile: FrozenAccountingProfileV1 {
+        profile: FrozenAccountingProfile {
             profile_id: 30,
             profile_version_id: 31,
             model_id: 10,
@@ -35,17 +32,17 @@ pub(crate) fn target(mode: AccountingMode, binding: Option<i64>) -> AccountingRa
 }
 
 pub(crate) async fn card(db: &TestDatabase, currency: &str, effective_from: i64) {
-    let payload = ValidatedPricingPayloadV5::try_new(
+    let payload = ValidatedPricingPayload::try_new(
         BillingScene::Conversation,
         None,
-        PricingPayloadV5 {
-            standard: Some(PriceProfileV5 {
-                tier_mode: TierModeV5::None,
-                base: PriceBandV5 {
+        PricingPayload {
+            standard: Some(PriceProfile {
+                tier_mode: TierMode::None,
+                base: PriceBand {
                     min_basis_quantity: 0,
-                    items: vec![PriceItemV5 {
-                        selector: PriceSelectorV2::RequestCount,
-                        unit_price: UnitPriceV5::Flat { amount_picos: 10 },
+                    items: vec![PriceItem {
+                        selector: PriceSelector::RequestCount,
+                        unit_price: UnitPrice::Flat { amount_picos: 10 },
                         charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
                     }],
                 },
@@ -55,29 +52,26 @@ pub(crate) async fn card(db: &TestDatabase, currency: &str, effective_from: i64)
         },
     )
     .unwrap();
-    cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::insert_with_initial_version(
+    cyder_database::catalog::rate_card::RateCardPricingRepository::insert_with_initial_version(
         db,
-        RateCardAggregateV5 {
-            root: RateCardRootV5 {
+        RateCardAggregate {
+            root: RateCardRoot {
                 id: 100,
                 name_key: "accounting".into(),
                 name: "Accounting".into(),
                 description: None,
                 scene: BillingScene::Conversation,
                 currency_code: CurrencyCode::parse(currency).unwrap(),
-                archived_at: None,
                 revision: 0,
                 created_at: 1,
                 updated_at: 1,
             },
-            versions: vec![RateCardVersionV5 {
+            versions: vec![RateCardVersion {
                 id: 101,
                 rate_card_id: 100,
                 effective_from,
-                pricing_schema_version: 5,
-                schedule_id:None,
+                schedule_id: None,
                 pricing_payload: payload.canonical().into(),
-                payload_hash: payload.digest(),
                 cancelled_at: None,
                 cancellation_reason: None,
                 created_at: 1,
@@ -123,7 +117,7 @@ async fn missing_binding_card_and_timeout_are_strict_only_for_wallet_policies() 
                 assert_eq!(result.unwrap_err().kind, admission_failure(reason));
             } else {
                 let component = result.unwrap().component;
-                assert_eq!(component.pricing, ComponentPriceV22::Unavailable(reason));
+                assert_eq!(component.pricing, ComponentPrice::Unavailable(reason));
                 assert!(!component.accounting_mode().requires_wallet());
                 assert!(!component.valuation_ready());
             }
@@ -147,7 +141,7 @@ async fn non_wallet_valuation_does_not_read_wallet_fx_even_when_its_store_is_una
         )
         .await
         .unwrap();
-        let ComponentPriceV22::Ready(ref price) = resolved.component.pricing else {
+        let ComponentPrice::Ready(ref price) = resolved.component.pricing else {
             panic!("price is independent of FX")
         };
         assert_eq!(price.currency().as_str(), "CNY");
@@ -185,7 +179,7 @@ async fn missing_effective_price_retains_its_next_boundary_for_non_wallet_refres
     assert_eq!(early.valid_until, Some(500));
     assert_eq!(
         early.component.pricing,
-        ComponentPriceV22::Unavailable(PricingUnavailableReason::MissingEffectiveRateCardVersion)
+        ComponentPrice::Unavailable(PricingUnavailableReason::MissingEffectiveRateCardVersion)
     );
     let current = resolve_dispatch_accounting_rating_context(
         &catalog,

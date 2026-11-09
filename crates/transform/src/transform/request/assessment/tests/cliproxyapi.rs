@@ -39,7 +39,6 @@ fn cliproxyapi_four_downstreams_by_four_apis_by_stream_modes_are_explicit() {
                     panic!("CLIProxyAPI {source:?}->{api_id:?}/{stream}: {failure:?}")
                 });
                 assert_eq!(result.value.target_api(), target);
-                assert_eq!(result.value.rules_version(), CHANNEL_RULES_VERSION);
                 if api_id == ChannelApiId::GenerateContent {
                     assert!(result.value.payload().get("stream").is_none());
                 } else {
@@ -176,7 +175,7 @@ fn cliproxyapi_rejects_invalid_native_extension_and_unportable_critical_semantic
 fn cliproxyapi_native_response_extensions_survive_same_wire_projection() {
     let fixture: Value = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/transform/testdata/r106_r108/cliproxyapi-chat-extension.json"
+        "/src/transform/testdata/cliproxy_siliconflow_sources/cliproxyapi-chat-extension.json"
     )))
     .unwrap();
     let result = crate::transform_result_for_channel_api(

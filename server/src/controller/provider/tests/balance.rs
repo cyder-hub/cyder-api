@@ -212,7 +212,6 @@ async fn provider_balance_http_unavailable_and_deleted_targets_never_call_upstre
         is_enabled: false,
         credential_selection_mode: current.current.credential_selection_mode.clone(),
         channel_type: current.current.channel_type,
-        config_structure_version: current.current.config_structure_version,
         channel_config: current.current.channel_config.clone(),
     };
     draft.is_enabled = false;

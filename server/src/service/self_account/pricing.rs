@@ -2,15 +2,13 @@
 //! selection stay in the request rating resolver.
 
 use chrono::Utc;
-use cyder_database::catalog_v2::CatalogV2Repository;
+use cyder_database::catalog::CatalogRepository;
 use cyder_domain::{
     cost::rate_card::{
-        v2::PriceSelectorV2,
-        v5::{PriceBandV5, UnitPriceV5},
-        v5::{PriceProfileV5, SelectedPriceProfileV5, TierModeV5},
+        PriceBand, PriceProfile, PriceSelector, SelectedPriceProfile, TierMode, UnitPrice,
     },
     model::BillingScene,
-    usage::v2::{UsageComponentIdentity, UsageComponentRole},
+    usage::observation::{UsageComponentIdentity, UsageComponentRole},
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -38,12 +36,12 @@ pub(crate) struct SelfScenePrice {
     pub schedule_name: Option<String>,
     pub schedule_description: Option<String>,
     pub selected_profile: Option<String>,
-    pub adjustment_factor_ppm: Option<i64>,
+    pub adjustment_factor_permille: Option<i64>,
     pub valid_until: Option<i64>,
     pub tier_basis: Option<Value>,
     pub bands: Vec<SelfPriceBand>,
     pub profiles: Vec<SelfPriceProfile>,
-    pub calendar: Option<cyder_domain::cost::pricing_schedule::PricingSchedulePayloadV1>,
+    pub calendar: Option<cyder_domain::cost::pricing_schedule::PricingSchedulePayload>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -88,7 +86,7 @@ impl SelfScenePrice {
             schedule_name: None,
             schedule_description: None,
             selected_profile: None,
-            adjustment_factor_ppm: None,
+            adjustment_factor_permille: None,
             valid_until,
             tier_basis: None,
             bands: Vec::new(),
@@ -136,7 +134,7 @@ impl SelfAccountService {
             .find(|model| model.id == model_id && model.is_enabled)
             .ok_or(SelfAccountError::NotFound)?;
         let quoted_at = Utc::now().timestamp_millis();
-        let adjustments = CatalogV2Repository::list_adjustments(&self.database, Some(model_id))
+        let adjustments = CatalogRepository::list_adjustments(&self.database, Some(model_id))
             .await
             .map_err(|_| SelfAccountError::Unavailable)?;
         let mut scenes = Vec::with_capacity(row.scenes.len());
@@ -185,7 +183,8 @@ impl SelfAccountService {
             let schedule = resolved
                 .price
                 .schedule()
-                .map(|value| (value.schedule_id, value.version_id));
+                .zip(resolved.price.rate_card.pricing().schedule_id())
+                .map(|(value, schedule_id)| (schedule_id, value.schedule_version_id.get()));
             let mut projected = match project_price(scene, quoted_at, resolved) {
                 Ok(value) => value,
                 Err(_) => {
@@ -223,7 +222,7 @@ impl SelfAccountService {
 
 fn project_calendar(
     scene: &mut SelfScenePrice,
-    timeline: &cyder_domain::cost::pricing_schedule::v2::PricingScheduleAggregateV2,
+    timeline: &cyder_domain::cost::pricing_schedule::PricingScheduleAggregate,
     quoted_at: i64,
     expected_version_id: i64,
 ) -> Result<(), SelfAccountError> {
@@ -257,12 +256,15 @@ fn project_price(
         .selected_profile(price.schedule().map(|v| v.matched))
         .map_err(|_| SelfAccountError::Unavailable)?;
     let selected = match selected {
-        SelectedPriceProfileV5::Standard => "STANDARD",
-        SelectedPriceProfileV5::PeriodicDefault => "PERIODIC_DEFAULT",
-        SelectedPriceProfileV5::PeriodicAlternate => "PERIODIC_ALTERNATE",
+        SelectedPriceProfile::Standard => "STANDARD",
+        SelectedPriceProfile::PeriodicDefault => "PERIODIC_DEFAULT",
+        SelectedPriceProfile::PeriodicAlternate => "PERIODIC_ALTERNATE",
     }
     .to_owned();
-    let factor = price.adjustment.map(|value| value.factor_ppm);
+    let factor = price
+        .adjustment
+        .as_ref()
+        .map(|value| i64::from(value.factor_permille()));
     let profiles = if let Some(periodic) = &price.rate_card.pricing().payload().scheduled {
         vec![
             project_profile("PERIODIC_DEFAULT", &periodic.default_profile, factor)?,
@@ -281,14 +283,17 @@ fn project_price(
         currency: Some(price.currency().as_str().to_owned()),
         rate_card_version_id: Some(price.version_id()),
         rate_card_effective_from: Some(price.rate_card.effective_from()),
-        schedule_version_id: price.schedule().map(|value| value.version_id),
+        schedule_version_id: price
+            .schedule()
+            .map(|value| value.schedule_version_id.get()),
         schedule_name: None,
         schedule_description: None,
         selected_profile: Some(selected),
-        adjustment_factor_ppm: factor,
+        adjustment_factor_permille: factor,
         valid_until: resolved.valid_until,
-        tier_basis: (profile.tier_mode == TierModeV5::InputTotalTokens).then(|| {
-            serde_json::to_value(cyder_domain::usage::v2::TOKEN_INPUT_TOTAL).expect("typed key")
+        tier_basis: (profile.tier_mode == TierMode::InputTotalTokens).then(|| {
+            serde_json::to_value(cyder_domain::usage::observation::TOKEN_INPUT_TOTAL)
+                .expect("typed key")
         }),
         bands,
         profiles,
@@ -298,13 +303,14 @@ fn project_price(
 
 fn project_profile(
     kind: &'static str,
-    profile: &PriceProfileV5,
+    profile: &PriceProfile,
     factor: Option<i64>,
 ) -> Result<SelfPriceProfile, SelfAccountError> {
     Ok(SelfPriceProfile {
         kind,
-        tier_basis: (profile.tier_mode == TierModeV5::InputTotalTokens).then(|| {
-            serde_json::to_value(cyder_domain::usage::v2::TOKEN_INPUT_TOTAL).expect("typed key")
+        tier_basis: (profile.tier_mode == TierMode::InputTotalTokens).then(|| {
+            serde_json::to_value(cyder_domain::usage::observation::TOKEN_INPUT_TOTAL)
+                .expect("typed key")
         }),
         bands: std::iter::once(&profile.base)
             .chain(profile.tiers.iter())
@@ -313,39 +319,7 @@ fn project_profile(
     })
 }
 
-#[cfg(test)]
-fn next_v2_profile_boundary(
-    pricing: &cyder_domain::cost::rate_card::v2::ValidatedPricingPayloadV2,
-    at: i64,
-) -> Result<Option<i64>, SelfAccountError> {
-    if pricing.payload().scheduled.is_none() {
-        return Ok(None);
-    }
-    let current = pricing
-        .profile_at(at)
-        .map_err(|_| SelfAccountError::Unavailable)?
-        .0;
-    let mut minute = at - at.rem_euclid(60_000) + 60_000;
-    // V2 windows repeat weekly. Eight days covers a complete cycle and the
-    // first boundary after it, including a daylight-saving transition.
-    for _ in 0..(8 * 24 * 60) {
-        if pricing
-            .profile_at(minute)
-            .map_err(|_| SelfAccountError::Unavailable)?
-            .0
-            != current
-        {
-            return Ok(Some(minute));
-        }
-        minute += 60_000;
-    }
-    Ok(None)
-}
-
-fn project_band(
-    band: &PriceBandV5,
-    factor: Option<i64>,
-) -> Result<SelfPriceBand, SelfAccountError> {
+fn project_band(band: &PriceBand, factor: Option<i64>) -> Result<SelfPriceBand, SelfAccountError> {
     let mut items = Vec::with_capacity(band.items.len());
     for item in &band.items {
         let selector =
@@ -356,7 +330,7 @@ fn project_band(
         let mut projection = SelfPriceItem {
             selector,
             charge_trigger,
-            unit: if matches!(item.selector,PriceSelectorV2::Usage {key} if key.measure==cyder_domain::usage::v2::UsageMeasure::Token)
+            unit: if matches!(item.selector,PriceSelector::Usage {key} if key.measure==cyder_domain::usage::observation::UsageMeasure::Token)
             {
                 "MILLION_TOKENS"
             } else {
@@ -368,11 +342,11 @@ fn project_band(
             unmatched_spec_default_amount_picos: None,
         };
         match &item.unit_price {
-            UnitPriceV5::Flat { amount_picos } => {
+            UnitPrice::Flat { amount_picos } => {
                 projection.flat_amount_picos =
                     Some(adjusted_unit(*amount_picos, factor)?.to_string());
             }
-            UnitPriceV5::SpecTable {
+            UnitPrice::SpecTable {
                 dimensions,
                 rows,
                 unmatched_spec_default_price,
@@ -404,54 +378,44 @@ fn project_band(
 }
 
 fn adjusted_unit(amount: i64, factor: Option<i64>) -> Result<i64, SelfAccountError> {
-    let factor = factor.unwrap_or(1_000_000);
-    if amount < 0 || !(0..=10_000_000).contains(&factor) {
-        return Err(SelfAccountError::Unavailable);
-    }
-    let numerator = i128::from(amount) * i128::from(factor);
-    i64::try_from((numerator + 500_000) / 1_000_000).map_err(|_| SelfAccountError::Unavailable)
+    cyder_domain::cost::price_calculation::apply_pricing_adjustment(
+        i128::from(amount),
+        factor.unwrap_or(1_000),
+    )
+    .map_err(|_| SelfAccountError::Unavailable)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{adjusted_unit, next_v2_profile_boundary, project_calendar, project_price};
+    use super::{adjusted_unit, project_calendar, project_price};
     use crate::service::rating_context::ValuationPriceResolution;
     use cyder_domain::{
-        cost::{
-            rate_card::{
-                CurrencyCode,
-                v2::{
-                    DaySelectorV2, PriceBandV2, PriceItemV2, PriceProfileV2, PriceSelectorV2,
-                    PricingPayloadV2, ScheduleWindowV2, ScheduledPricingV2, UnitPriceV2,
-                    ValidatedPricingPayloadV2,
-                },
-            },
-            rating::v4::FrozenPricingAdjustmentV2,
-        },
+        cost::{rate_card::*, rating::FrozenAdjustment},
         model::BillingScene,
-        usage::v2::TOKEN_INPUT_STANDARD,
+        request_evidence::facts::FactId,
+        usage::observation::TOKEN_INPUT_STANDARD,
     };
 
     #[test]
     fn periodic_quote_contains_both_adjusted_profiles_of_the_effective_card() {
         use cyder_domain::cost::{
             pricing_schedule::{
-                BaseDayKindV1, BaseRuleV1, MinuteIntervalV1, PricingSchedulePayloadV1,
-                ValidatedPricingScheduleV1,
-                v2::{PricingScheduleAggregateV2, PricingScheduleRootV2, PricingScheduleVersionV2},
+                BaseDayKind, BaseRule, MinuteInterval, PricingScheduleAggregate,
+                PricingSchedulePayload, PricingScheduleRoot, PricingScheduleVersion,
+                ValidatedPricingSchedule,
             },
-            rate_card::v5::{
-                PriceBandV5, PriceItemV5, PriceProfileV5, PricingPayloadV5, ScheduledPricingV5,
-                TierModeV5, UnitPriceV5, ValidatedPricingPayloadV5,
+            rate_card::{
+                PriceBand, PriceItem, PriceProfile, PricingPayload, ScheduledPricing, TierMode,
+                UnitPrice, ValidatedPricingPayload,
             },
         };
-        let calendar = ValidatedPricingScheduleV1::try_new(PricingSchedulePayloadV1 {
+        let calendar = ValidatedPricingSchedule::try_new(PricingSchedulePayload {
             timezone: "UTC".into(),
-            rules: vec![BaseRuleV1 {
+            rules: vec![BaseRule {
                 rule_key: "morning".into(),
                 name: "Morning".into(),
-                day_kind: BaseDayKindV1::EveryDay,
-                intervals: vec![MinuteIntervalV1 {
+                day_kind: BaseDayKind::EveryDay,
+                intervals: vec![MinuteInterval {
                     start_minute: 0,
                     end_minute: 1,
                 }],
@@ -460,44 +424,42 @@ mod tests {
             exclude_dates: vec![],
         })
         .unwrap();
-        let version = PricingScheduleVersionV2 {
+        let version = PricingScheduleVersion {
             id: 70,
             schedule_id: 71,
             effective_from: 0,
             created_at: 0,
             cancelled_at: None,
             cancellation_reason: None,
-            schema_version: 1,
             canonical_payload: calendar.canonical().to_owned(),
-            payload_digest: calendar.digest(),
         };
-        let profile = |amount_picos| PriceProfileV5 {
-            tier_mode: TierModeV5::None,
-            base: PriceBandV5 {
+        let profile = |amount_picos| PriceProfile {
+            tier_mode: TierMode::None,
+            base: PriceBand {
                 min_basis_quantity: 0,
-                items: vec![PriceItemV5 {
-                    selector: PriceSelectorV2::Usage {
+                items: vec![PriceItem {
+                    selector: PriceSelector::Usage {
                         key: TOKEN_INPUT_STANDARD,
                     },
-                    unit_price: UnitPriceV5::Flat { amount_picos },
+                    unit_price: UnitPrice::Flat { amount_picos },
                     charge_trigger: None,
                 }],
             },
             tiers: vec![],
         };
-        let pricing = ValidatedPricingPayloadV5::try_new(
+        let pricing = ValidatedPricingPayload::try_new(
             BillingScene::Conversation,
             Some(71),
-            PricingPayloadV5 {
+            PricingPayload {
                 standard: None,
-                scheduled: Some(ScheduledPricingV5 {
+                scheduled: Some(ScheduledPricing {
                     default_profile: profile(1_000_000_000_000),
                     alternate_profile: profile(500_000_000_000),
                 }),
             },
         )
         .unwrap();
-        let card = crate::service::rating_context::ResolvedRateCardV5::try_new(
+        let card = crate::service::rating_context::ResolvedRateCard::try_new(
             10,
             11,
             0,
@@ -512,17 +474,19 @@ mod tests {
             BillingScene::Conversation,
             5,
             ValuationPriceResolution {
-                price: crate::service::rating_context::FrozenValuationPriceV5 {
+                price: crate::service::rating_context::FrozenValuationPrice {
                     rate_card: card,
-                    adjustment: Some(FrozenPricingAdjustmentV2::try_new(30, 20, 900_000).unwrap()),
+                    adjustment: Some(
+                        FrozenAdjustment::try_new(FactId::try_new(30).unwrap(), 900).unwrap(),
+                    ),
                     dispatch_price_issues: vec![],
                 },
                 valid_until: Some(60_000),
             },
         )
         .unwrap();
-        let timeline = PricingScheduleAggregateV2 {
-            root: PricingScheduleRootV2 {
+        let timeline = PricingScheduleAggregate {
+            root: PricingScheduleRoot {
                 id: 71,
                 name: "Working hours".into(),
                 description: Some("Shared periodic prices".into()),
@@ -533,7 +497,7 @@ mod tests {
             },
             versions: vec![
                 version.clone(),
-                PricingScheduleVersionV2 {
+                PricingScheduleVersion {
                     id: 72,
                     effective_from: 10,
                     ..version.clone()
@@ -570,7 +534,7 @@ mod tests {
             Some("450000000000")
         );
         assert!(
-            crate::service::rating_context::ResolvedRateCardV5::try_new(
+            crate::service::rating_context::ResolvedRateCard::try_new(
                 10,
                 11,
                 10,
@@ -586,33 +550,33 @@ mod tests {
 
     #[test]
     fn adjustment_keeps_exact_decimal_picos_and_half_up_rounding() {
-        assert_eq!(adjusted_unit(3, Some(500_000)).unwrap(), 2);
+        assert_eq!(adjusted_unit(3, Some(500)).unwrap(), 2);
         assert_eq!(
-            adjusted_unit(29_050_000_000_000, Some(900_000)).unwrap(),
+            adjusted_unit(29_050_000_000_000, Some(900)).unwrap(),
             26_145_000_000_000
         );
     }
 
     #[test]
     fn selected_price_preserves_tier_conditions_currency_and_adjustment() {
-        let item = |amount_picos| cyder_domain::cost::rate_card::v5::PriceItemV5 {
-            selector: PriceSelectorV2::Usage {
+        let item = |amount_picos| cyder_domain::cost::rate_card::PriceItem {
+            selector: PriceSelector::Usage {
                 key: TOKEN_INPUT_STANDARD,
             },
-            unit_price: cyder_domain::cost::rate_card::v5::UnitPriceV5::Flat { amount_picos },
+            unit_price: cyder_domain::cost::rate_card::UnitPrice::Flat { amount_picos },
             charge_trigger: None,
         };
-        let pricing = cyder_domain::cost::rate_card::v5::ValidatedPricingPayloadV5::try_new(
+        let pricing = cyder_domain::cost::rate_card::ValidatedPricingPayload::try_new(
             BillingScene::Conversation,
             None,
-            cyder_domain::cost::rate_card::v5::PricingPayloadV5 {
-                standard: Some(cyder_domain::cost::rate_card::v5::PriceProfileV5 {
-                    tier_mode: cyder_domain::cost::rate_card::v5::TierModeV5::InputTotalTokens,
-                    base: cyder_domain::cost::rate_card::v5::PriceBandV5 {
+            cyder_domain::cost::rate_card::PricingPayload {
+                standard: Some(cyder_domain::cost::rate_card::PriceProfile {
+                    tier_mode: cyder_domain::cost::rate_card::TierMode::InputTotalTokens,
+                    base: cyder_domain::cost::rate_card::PriceBand {
                         min_basis_quantity: 0,
                         items: vec![item(1_000_000_000_000)],
                     },
-                    tiers: vec![cyder_domain::cost::rate_card::v5::PriceBandV5 {
+                    tiers: vec![cyder_domain::cost::rate_card::PriceBand {
                         min_basis_quantity: 100,
                         items: vec![item(500_000_000_000)],
                     }],
@@ -621,7 +585,7 @@ mod tests {
             },
         )
         .unwrap();
-        let card = crate::service::rating_context::ResolvedRateCardV5::try_new(
+        let card = crate::service::rating_context::ResolvedRateCard::try_new(
             10,
             11,
             1,
@@ -632,9 +596,9 @@ mod tests {
             5,
         )
         .unwrap();
-        let price = crate::service::rating_context::FrozenValuationPriceV5 {
+        let price = crate::service::rating_context::FrozenValuationPrice {
             rate_card: card,
-            adjustment: Some(FrozenPricingAdjustmentV2::try_new(30, 20, 900_000).unwrap()),
+            adjustment: Some(FrozenAdjustment::try_new(FactId::try_new(30).unwrap(), 900).unwrap()),
             dispatch_price_issues: vec![],
         };
         let projected = project_price(
@@ -664,47 +628,19 @@ mod tests {
     }
 
     #[test]
-    fn legacy_periodic_quote_expires_at_first_profile_change() {
-        let profile = |amount_picos| PriceProfileV2 {
-            tier_basis: None,
-            base: PriceBandV2 {
-                min_basis_quantity: 0,
-                items: vec![PriceItemV2 {
-                    selector: PriceSelectorV2::RequestCount,
-                    unit_price: UnitPriceV2::Flat {
-                        amount_picos,
-                        pricing_quantity: 1,
-                    },
-                    charge_trigger: Some(
-                        cyder_domain::cost::rate_card::ChargeTrigger::UpstreamDispatched,
-                    ),
-                }],
-            },
-            tiers: vec![],
-        };
-        let pricing = ValidatedPricingPayloadV2::try_new(
-            BillingScene::Conversation,
-            PricingPayloadV2 {
-                standard: None,
-                scheduled: Some(ScheduledPricingV2 {
-                    default_profile: profile(1),
-                    alternate_profile: profile(2),
-                    timezone: "UTC".into(),
-                    windows: vec![ScheduleWindowV2 {
-                        day_selector: DaySelectorV2::EveryDay,
-                        start_minute: 541,
-                        end_minute: 542,
-                    }],
-                }),
-            },
-        )
-        .unwrap();
+    fn calendar_quote_invalidates_before_the_next_profile_change() {
+        use cyder_domain::cost::pricing_schedule::ValidatedPricingSchedule;
+        let calendar=ValidatedPricingSchedule::try_new(serde_json::from_value(serde_json::json!({"timezone":"UTC","rules":[{"rule_key":"window","name":"Window","day_kind":"EVERY_DAY","intervals":[{"start_minute":541,"end_minute":542}]}],"include_dates":[],"exclude_dates":[]})).unwrap()).unwrap();
         let at = chrono::DateTime::parse_from_rfc3339("2026-09-28T09:00:30Z")
             .unwrap()
             .timestamp_millis();
-        assert_eq!(
-            next_v2_profile_boundary(&pricing, at).unwrap(),
-            Some(at + 30_000)
+        assert!(!calendar.preview_at(at, None, None).unwrap().matched);
+        assert!(
+            calendar
+                .preview_at(at + 30_000, None, None)
+                .unwrap()
+                .matched
         );
+        assert_eq!(calendar.next_safe_boundary(at).unwrap(), at + 1_000);
     }
 }

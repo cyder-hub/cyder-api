@@ -9,8 +9,6 @@ pub use kind::*;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const DETAIL_SCHEMA_VERSION: u32 = 1;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct EntityId(i64);
@@ -106,11 +104,7 @@ impl RecordTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(
-    tag = "outcome",
-    rename_all = "SCREAMING_SNAKE_CASE",
-    deny_unknown_fields
-)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum BatchItemOutcome {
     Applied {
         changes: Changes,
@@ -123,8 +117,6 @@ pub enum BatchItemOutcome {
     },
     Unknown {
         reason: UnknownReason,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        known_changes: Option<Changes>,
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,8 +162,6 @@ pub enum RecordContent {
     },
     Unknown {
         reason: UnknownReason,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        known_changes: Option<Changes>,
     },
     /// The authorized application released the value; it does not prove human reading.
     SecretReleased,
@@ -182,7 +172,6 @@ pub enum RecordContent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordDetail {
-    pub schema_version: u32,
     pub content: RecordContent,
 }
 impl RecordDetail {
@@ -212,9 +201,6 @@ impl RecordDetail {
         }
     }
     fn validate(&self, kind: OperationKind) -> Result<(), RecordError> {
-        if self.schema_version != DETAIL_SCHEMA_VERSION {
-            return Err(RecordError::UnsupportedFormat);
-        }
         match &self.content {
             RecordContent::Applied { changes, .. } => {
                 changes.validate(kind)?;
@@ -222,14 +208,7 @@ impl RecordDetail {
                     return Err(RecordError::EmptyChange);
                 }
             }
-            RecordContent::Unknown { known_changes, .. } => {
-                if let Some(changes) = known_changes {
-                    changes.validate(kind)?;
-                    if !changes.has_effect() {
-                        return Err(RecordError::EmptyChange);
-                    }
-                }
-            }
+            RecordContent::Unknown { .. } => {}
             RecordContent::SecretReleased => {
                 if !kind.is_reveal() {
                     return Err(RecordError::ContentMismatch);
@@ -267,12 +246,6 @@ impl RecordDetail {
                             }
                             Some(changes)
                         }
-                        BatchItemOutcome::Unknown { known_changes, .. } => {
-                            if known_changes.as_ref().is_some_and(|c| !c.has_effect()) {
-                                return Err(RecordError::EmptyChange);
-                            }
-                            known_changes.as_ref()
-                        }
                         _ => None,
                     };
                     if let Some(changes) = changes {
@@ -291,12 +264,7 @@ impl RecordDetail {
         if kind.is_reveal()
             && matches!(
                 self.content,
-                RecordContent::Applied { .. }
-                    | RecordContent::Unknown {
-                        known_changes: Some(_),
-                        ..
-                    }
-                    | RecordContent::Batch { .. }
+                RecordContent::Applied { .. } | RecordContent::Batch { .. }
             )
         {
             return Err(RecordError::ContentMismatch);
@@ -341,9 +309,6 @@ impl RecordDetail {
             return Err(RecordError::InvalidDetail);
         }
         let detail: Self = serde_json::from_value(value).map_err(|_| RecordError::InvalidDetail)?;
-        if detail.schema_version != DETAIL_SCHEMA_VERSION {
-            return Err(RecordError::UnsupportedFormat);
-        }
         Ok(detail)
     }
 }
@@ -429,7 +394,6 @@ pub enum SingleOutcome {
     Failed(FailureReason),
     Unknown {
         reason: UnknownReason,
-        known_changes: Option<Changes>,
     },
     SecretReleased,
 }
@@ -453,13 +417,7 @@ impl RecordContext {
                 post_commit_failure,
             },
             SingleOutcome::Failed(reason) => RecordContent::Failed { reason },
-            SingleOutcome::Unknown {
-                reason,
-                known_changes,
-            } => RecordContent::Unknown {
-                reason,
-                known_changes,
-            },
+            SingleOutcome::Unknown { reason } => RecordContent::Unknown { reason },
             SingleOutcome::SecretReleased => RecordContent::SecretReleased,
         };
         self.build(content).map(Some)
@@ -468,10 +426,7 @@ impl RecordContext {
         self.build(RecordContent::Batch { items })
     }
     fn build(self, content: RecordContent) -> Result<OperationRecord, RecordError> {
-        let detail_json = RecordDetail {
-            schema_version: DETAIL_SCHEMA_VERSION,
-            content,
-        };
+        let detail_json = RecordDetail { content };
         OperationRecord::try_new(OperationRecordInput {
             id: self.id,
             occurred_at: self.occurred_at,
@@ -501,8 +456,6 @@ pub enum RecordError {
     InvalidChange,
     #[error("operation result disagrees with business facts")]
     ResultMismatch,
-    #[error("unsupported operation detail format")]
-    UnsupportedFormat,
     #[error("invalid closed operation detail JSON")]
     InvalidDetail,
 }

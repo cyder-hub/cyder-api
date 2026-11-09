@@ -6,15 +6,11 @@ use thiserror::Error;
 
 use crate::error::PersistenceError;
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
-use cyder_domain::canonical::ContentDigest;
 use cyder_domain::channel::ApiRequestContractId;
 use cyder_domain::request_patch::{
     RequestPatchScopeState, RequestPatchVariantRoot, RequestPatchVariantVersion,
     VersionedRequestPatchVariant,
 };
-
-mod _postgres_model {}
-mod _sqlite_model {}
 
 #[derive(Debug, Error)]
 pub enum RequestPatchVersionedReadError {
@@ -41,9 +37,7 @@ pub(super) struct CurrentPatchRow {
     suffix: Option<String>,
     is_enabled: bool,
     expose_in_models: bool,
-    rules_schema_version: i16,
     rules_payload: String,
-    payload_hash: Vec<u8>,
     version_created_at: i64,
     model_provider_id: Option<i64>,
 }
@@ -60,12 +54,9 @@ impl CurrentPatchRow {
             "ANTHROPIC_MESSAGES" => ApiRequestContractId::AnthropicMessages,
             "GEMINI_GENERATE_CONTENT" => ApiRequestContractId::GeminiGenerateContent,
             "SILICONFLOW_IMAGES" => ApiRequestContractId::SiliconflowImages,
+            "OPENROUTER_IMAGES" => ApiRequestContractId::OpenrouterImages,
             _ => return Err(RequestPatchVersionedReadError::Inconsistent),
         };
-        let rules_schema_version = u32::try_from(self.rules_schema_version)
-            .map_err(|_| RequestPatchVersionedReadError::Inconsistent)?;
-        let payload_hash = ContentDigest::try_from_slice(&self.payload_hash)
-            .map_err(|_| RequestPatchVersionedReadError::Inconsistent)?;
         let scope = RequestPatchScopeState {
             provider_id: self.provider_id,
             model_provider_id: self.model_provider_id,
@@ -89,9 +80,7 @@ impl CurrentPatchRow {
                 suffix: self.suffix,
                 is_enabled: self.is_enabled,
                 expose_in_models: self.expose_in_models,
-                rules_schema_version,
                 rules_payload: self.rules_payload,
-                payload_hash,
                 created_at: self.version_created_at,
             },
         };
@@ -120,9 +109,7 @@ macro_rules! current_patch_projection {
             request_patch_variant_version::dsl::suffix,
             request_patch_variant_version::dsl::is_enabled,
             request_patch_variant_version::dsl::expose_in_models,
-            request_patch_variant_version::dsl::rules_schema_version,
             request_patch_variant_version::dsl::rules_payload,
-            request_patch_variant_version::dsl::payload_hash,
             request_patch_variant_version::dsl::created_at,
             model::dsl::provider_id.nullable(),
         )
@@ -169,7 +156,7 @@ async fn load(
     database
         .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
-                async_db_execute!(connection as conn, {
+                async_db_execute!(connection as conn, no_models, {
                     let mut query = request_patch_variant::table
                         .inner_join(
                             request_patch_variant_version::table

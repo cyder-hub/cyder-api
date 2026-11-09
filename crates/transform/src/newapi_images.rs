@@ -1,5 +1,6 @@
 //! New API's public OpenAI Images JSON/multipart relay surface.
 //! The gateway preserves only bounded fields on that same request contract.
+use cyder_domain::usage::observation::UsageProducerProfile;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::collections::BTreeMap;
@@ -421,19 +422,20 @@ impl NewApiImagesStreamReducer {
 
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
-        use cyder_domain::usage::v2::{
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError>
+    {
+        use cyder_domain::usage::observation::{
             IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
             UsageAccountingRole, UsageComponentObservation, UsageObservationSemantics,
-            UsageProducerProfileV2, UsageQuantitySource,
+            UsageQuantitySource,
         };
         if !self.terminal || self.final_images.is_empty() {
             return Err(ImagesResponseError::InvalidStreamEvent);
         }
         let mut usage =
-            UsageComponentObservation::new(identity, UsageProducerProfileV2::OpenAiImages)
+            UsageComponentObservation::new(identity, UsageProducerProfile::OpenAiImages)
                 .map_err(|_| ImagesResponseError::InvalidUsage)?;
         usage
             .observe_quantity(
@@ -482,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_json_image_extension_keeps_false_and_zero() {
+    fn newapi_json_image_extension_keeps_false_and_zero() {
         let request = ImagesRequest::parse_json(ImagesOperation::Generation, br#"{"model":"m","prompt":"p","n":128,"stream":false,"partial_images":0,"watermark":false,"output_compression":0,"response_format":"url"}"#).unwrap();
         let wire = materialize_newapi_images_request(&request, "native", &[]).unwrap();
         let wire: Value = serde_json::from_slice(&wire.body).unwrap();
@@ -497,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_images_request_bounds_and_mask() {
+    fn newapi_images_request_bounds_and_mask() {
         let request = ImagesRequest::parse_json(ImagesOperation::Edit,
             format!(r#"{{"model":"m","prompt":"edit","image":["https://example.invalid/a.png","data:image/png;base64,{PNG}"],"mask":"https://example.invalid/m.png","n":128,"extra_fields":{{"seed":0}},"stream":false}}"#).as_bytes()).unwrap();
         let wire = materialize_newapi_images_request(&request, "native", &[]).unwrap();
@@ -523,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_images_stream_counts_only_final_images_and_rejects_missing_terminal() {
+    fn newapi_images_stream_counts_only_final_images_and_rejects_missing_terminal() {
         let mut reducer = NewApiImagesStreamReducer::default();
         reducer.observe_event(br#"{"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"cHJldmlldw=="}"#).unwrap();
         assert_eq!(reducer.preview_count(), 1);

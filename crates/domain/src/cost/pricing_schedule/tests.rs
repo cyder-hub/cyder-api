@@ -6,15 +6,15 @@ fn at(value: &str) -> i64 {
         .timestamp_millis()
 }
 
-fn interval(start_minute: u16, end_minute: u16) -> MinuteIntervalV1 {
-    MinuteIntervalV1 {
+fn interval(start_minute: u16, end_minute: u16) -> MinuteInterval {
+    MinuteInterval {
         start_minute,
         end_minute,
     }
 }
 
-fn rule(key: &str, day_kind: BaseDayKindV1, intervals: Vec<MinuteIntervalV1>) -> BaseRuleV1 {
-    BaseRuleV1 {
+fn rule(key: &str, day_kind: BaseDayKind, intervals: Vec<MinuteInterval>) -> BaseRule {
+    BaseRule {
         rule_key: key.into(),
         name: key.into(),
         day_kind,
@@ -22,12 +22,12 @@ fn rule(key: &str, day_kind: BaseDayKindV1, intervals: Vec<MinuteIntervalV1>) ->
     }
 }
 
-fn workday_payload() -> PricingSchedulePayloadV1 {
-    PricingSchedulePayloadV1 {
+fn workday_payload() -> PricingSchedulePayload {
+    PricingSchedulePayload {
         timezone: "Asia/Shanghai".into(),
         rules: vec![rule(
             "workday",
-            BaseDayKindV1::MondayToFriday,
+            BaseDayKind::MondayToFriday,
             vec![interval(9 * 60, 12 * 60), interval(14 * 60, 18 * 60)],
         )],
         include_dates: vec![],
@@ -35,32 +35,32 @@ fn workday_payload() -> PricingSchedulePayloadV1 {
     }
 }
 
-fn validated(payload: PricingSchedulePayloadV1) -> ValidatedPricingScheduleV1 {
-    ValidatedPricingScheduleV1::try_new(payload).unwrap()
+fn validated(payload: PricingSchedulePayload) -> ValidatedPricingSchedule {
+    ValidatedPricingSchedule::try_new(payload).unwrap()
 }
 
-fn preview(value: &ValidatedPricingScheduleV1, time: &str) -> PricingSchedulePreviewV1 {
+fn preview(value: &ValidatedPricingSchedule, time: &str) -> PricingSchedulePreview {
     value.preview_at(at(time), None, None).unwrap()
 }
 
 #[test]
-fn canonicalization_deduplicates_and_sorts_without_changing_the_digest() {
+fn normalization_deduplicates_sorts_and_preserves_exact_content() {
     let mut left = workday_payload();
     left.rules.push(rule(
         "all",
-        BaseDayKindV1::EveryDay,
+        BaseDayKind::EveryDay,
         vec![interval(0, 60), interval(60, 120)],
     ));
     left.include_dates = vec![
-        IncludedDateV1 {
+        IncludedDate {
             date: "2027-01-01".into(),
             rule_key: "workday".into(),
         },
-        IncludedDateV1 {
+        IncludedDate {
             date: "2026-09-26".into(),
             rule_key: "workday".into(),
         },
-        IncludedDateV1 {
+        IncludedDate {
             date: "2027-01-01".into(),
             rule_key: "workday".into(),
         },
@@ -75,33 +75,39 @@ fn canonicalization_deduplicates_and_sorts_without_changing_the_digest() {
     let left = validated(left);
     let right = validated(right);
     assert_eq!(left.canonical(), right.canonical());
-    assert_eq!(left.digest(), right.digest());
     assert_eq!(left.payload().include_dates.len(), 2);
     assert_eq!(left.payload().exclude_dates.len(), 1);
     assert_eq!(left.payload().rules[0].rule_key, "all");
     assert_eq!(left.payload().rules[1].intervals[0], interval(540, 720));
-    assert!(ValidatedPricingScheduleV1::decode(left.canonical(), left.digest()).is_ok());
     assert_eq!(
-        ValidatedPricingScheduleV1::decode(
-            right.canonical(),
-            validated(workday_payload()).digest()
-        ),
-        Err(PricingScheduleError::InvalidRule)
+        ValidatedPricingSchedule::from_json(left.canonical()).unwrap(),
+        left
     );
+    let duplicated = left
+        .canonical()
+        .replacen("{", r#"{"timezone":"Asia/Shanghai","#, 1);
+    assert!(ValidatedPricingSchedule::from_json(&duplicated).is_err());
+    let mut value = serde_json::from_str::<serde_json::Value>(left.canonical()).unwrap();
+    value["unexpected"] = serde_json::json!(true);
+    assert!(ValidatedPricingSchedule::from_json(&value.to_string()).is_err());
+
+    for input in ["{}", "{\"timezone\":\"UTC\",\"timezone\":\"UTC\"}", "[]"] {
+        assert!(ValidatedPricingSchedule::from_json(input).is_err());
+    }
     let mut changed = left.payload().clone();
     changed.rules[1].intervals[0] = interval(540, 719);
-    assert_ne!(left.digest(), validated(changed).digest());
+    assert_ne!(left.canonical(), validated(changed).canonical());
 }
 
 #[test]
 fn date_override_priority_and_include_template_stop_are_explicit() {
     let mut payload = workday_payload();
     payload.include_dates = vec![
-        IncludedDateV1 {
+        IncludedDate {
             date: "2026-09-26".into(),
             rule_key: "workday".into(),
         },
-        IncludedDateV1 {
+        IncludedDate {
             date: "2026-09-23".into(),
             rule_key: "workday".into(),
         },
@@ -110,36 +116,36 @@ fn date_override_priority_and_include_template_stop_are_explicit() {
     let value = validated(payload);
     let excluded = preview(&value, "2026-09-23T02:00:00Z");
     assert!(!excluded.matched);
-    assert_eq!(excluded.reason, MatchReasonV1::ExcludedDate);
+    assert_eq!(excluded.reason, MatchReason::ExcludedDate);
     assert!(excluded.rule_keys.is_empty());
 
     let included = preview(&value, "2026-09-26T02:00:00Z");
     assert!(included.matched);
-    assert_eq!(included.reason, MatchReasonV1::IncludedDate);
+    assert_eq!(included.reason, MatchReason::IncludedDate);
     assert_eq!(included.rule_keys, ["workday"]);
     let outside = preview(&value, "2026-09-26T05:00:00Z");
     assert!(!outside.matched);
-    assert_eq!(outside.reason, MatchReasonV1::IncludedDate);
+    assert_eq!(outside.reason, MatchReason::IncludedDate);
     assert_eq!(outside.rule_keys, ["workday"]);
     assert_eq!(
         preview(&value, "2026-09-27T02:00:00Z").reason,
-        MatchReasonV1::NoMatch
+        MatchReason::NoMatch
     );
 
     let mut no_fallback = workday_payload();
     no_fallback.rules.push(rule(
         "always",
-        BaseDayKindV1::EveryDay,
+        BaseDayKind::EveryDay,
         vec![interval(0, 1440)],
     ));
-    no_fallback.include_dates.push(IncludedDateV1 {
+    no_fallback.include_dates.push(IncludedDate {
         date: "2026-09-23".into(),
         rule_key: "workday".into(),
     });
     let no_fallback = validated(no_fallback);
     let outside_template = preview(&no_fallback, "2026-09-23T05:00:00Z");
     assert!(!outside_template.matched);
-    assert_eq!(outside_template.reason, MatchReasonV1::IncludedDate);
+    assert_eq!(outside_template.reason, MatchReason::IncludedDate);
     assert_eq!(outside_template.rule_keys, ["workday"]);
 }
 
@@ -148,12 +154,12 @@ fn base_day_union_and_half_open_intervals_cover_weekday_weekend_and_full_day() {
     let mut payload = workday_payload();
     payload.rules.push(rule(
         "weekend",
-        BaseDayKindV1::SaturdayAndSunday,
+        BaseDayKind::SaturdayAndSunday,
         vec![interval(0, 1440)],
     ));
     payload.rules.push(rule(
         "every",
-        BaseDayKindV1::EveryDay,
+        BaseDayKind::EveryDay,
         vec![interval(9 * 60, 12 * 60)],
     ));
     let value = validated(payload);
@@ -161,7 +167,7 @@ fn base_day_union_and_half_open_intervals_cover_weekday_weekend_and_full_day() {
     assert!(!before.matched);
     let morning = preview(&value, "2026-09-23T01:00:00Z");
     assert!(morning.matched);
-    assert_eq!(morning.reason, MatchReasonV1::BaseRule);
+    assert_eq!(morning.reason, MatchReason::BaseRule);
     assert_eq!(morning.rule_keys, ["every", "workday"]);
     assert!(!preview(&value, "2026-09-23T04:00:00Z").matched);
     assert!(preview(&value, "2026-09-23T06:00:00Z").matched);
@@ -174,88 +180,84 @@ fn input_rejects_bad_intervals_dates_rules_and_resource_overflow() {
     let mut payload = workday_payload();
     payload.rules[0].intervals = vec![interval(1320, 360)];
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::InvalidInterval)
     );
     let mut payload = workday_payload();
     payload.rules[0].intervals = vec![interval(540, 540)];
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::InvalidInterval)
     );
     let mut payload = workday_payload();
     payload.rules[0].intervals = vec![interval(1440, 1440)];
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::InvalidInterval)
     );
     let mut payload = workday_payload();
     payload.rules[0].intervals = vec![interval(540, 721), interval(720, 800)];
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::OverlappingIntervals)
     );
     let mut payload = workday_payload();
     payload.rules[0].intervals = vec![interval(0, 60), interval(60, 1440)];
-    assert!(ValidatedPricingScheduleV1::try_new(payload).is_ok());
+    assert!(ValidatedPricingSchedule::try_new(payload).is_ok());
     let mut payload = workday_payload();
     payload.timezone = "Mars/Olympus".into();
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::InvalidTimezone)
     );
     let mut payload = workday_payload();
-    payload.include_dates.push(IncludedDateV1 {
+    payload.include_dates.push(IncludedDate {
         date: "2026-02-30".into(),
         rule_key: "workday".into(),
     });
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::InvalidDate)
     );
     let mut payload = workday_payload();
     payload.exclude_dates.push("0000-01-01".into());
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::InvalidDate)
     );
     let mut payload = workday_payload();
-    payload.include_dates.push(IncludedDateV1 {
+    payload.include_dates.push(IncludedDate {
         date: "2026-09-26".into(),
         rule_key: "missing".into(),
     });
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::UnknownRuleKey)
     );
     let mut payload = workday_payload();
-    payload.rules.push(rule(
-        "workday",
-        BaseDayKindV1::EveryDay,
-        vec![interval(0, 1)],
-    ));
+    payload
+        .rules
+        .push(rule("workday", BaseDayKind::EveryDay, vec![interval(0, 1)]));
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::InvalidRule)
     );
     let mut payload = workday_payload();
-    payload.rules.push(rule(
-        "another",
-        BaseDayKindV1::EveryDay,
-        vec![interval(0, 1)],
-    ));
+    payload
+        .rules
+        .push(rule("another", BaseDayKind::EveryDay, vec![interval(0, 1)]));
     payload.include_dates = vec![
-        IncludedDateV1 {
+        IncludedDate {
             date: "2026-09-26".into(),
             rule_key: "workday".into(),
         },
-        IncludedDateV1 {
+        IncludedDate {
             date: "2026-09-26".into(),
             rule_key: "another".into(),
         },
     ];
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::ConflictingIncludedDate)
     );
     let mut payload = workday_payload();
@@ -263,13 +265,13 @@ fn input_rejects_bad_intervals_dates_rules_and_resource_overflow() {
         .map(|index| {
             rule(
                 &format!("rule-{index}"),
-                BaseDayKindV1::EveryDay,
+                BaseDayKind::EveryDay,
                 vec![interval(0, 1)],
             )
         })
         .collect();
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::TooManyRules)
     );
     let mut payload = workday_payload();
@@ -277,7 +279,7 @@ fn input_rejects_bad_intervals_dates_rules_and_resource_overflow() {
         .map(|index| interval(index * 2, index * 2 + 1))
         .collect();
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::TooManyIntervals)
     );
     let mut payload = workday_payload();
@@ -289,16 +291,16 @@ fn input_rejects_bad_intervals_dates_rules_and_resource_overflow() {
         })
         .collect();
     assert_eq!(
-        ValidatedPricingScheduleV1::try_new(payload),
+        ValidatedPricingSchedule::try_new(payload),
         Err(PricingScheduleError::TooManyDates)
     );
-    assert!(serde_json::from_str::<BaseDayKindV1>("\"EXPLICIT_DAYS\"").is_err());
+    assert!(serde_json::from_str::<BaseDayKind>("\"EXPLICIT_DAYS\"").is_err());
 }
 
 #[test]
 fn absolute_instants_preserve_local_date_across_midnight_leap_year_and_year_end() {
     let mut payload = workday_payload();
-    payload.rules[0] = rule("all", BaseDayKindV1::EveryDay, vec![interval(0, 1440)]);
+    payload.rules[0] = rule("all", BaseDayKind::EveryDay, vec![interval(0, 1440)]);
     payload.exclude_dates = vec!["2028-02-29".into(), "2027-01-01".into()];
     let value = validated(payload);
     assert_eq!(
@@ -311,7 +313,7 @@ fn absolute_instants_preserve_local_date_across_midnight_leap_year_and_year_end(
     );
     assert_eq!(
         preview(&value, "2028-02-28T16:00:00Z").reason,
-        MatchReasonV1::ExcludedDate
+        MatchReason::ExcludedDate
     );
     assert_eq!(
         preview(&value, "2026-12-31T16:00:00Z").local_date,
@@ -319,7 +321,7 @@ fn absolute_instants_preserve_local_date_across_midnight_leap_year_and_year_end(
     );
     assert_eq!(
         preview(&value, "2026-12-31T16:00:00Z").reason,
-        MatchReasonV1::ExcludedDate
+        MatchReason::ExcludedDate
     );
 }
 
@@ -329,7 +331,7 @@ fn daylight_saving_fold_and_gap_use_the_actual_utc_instant() {
     payload.timezone = "America/New_York".into();
     payload.rules = vec![rule(
         "all",
-        BaseDayKindV1::EveryDay,
+        BaseDayKind::EveryDay,
         vec![interval(90, 120), interval(150, 210)],
     )];
     let value = validated(payload);
@@ -359,14 +361,12 @@ fn daylight_saving_fold_and_gap_use_the_actual_utc_instant() {
     );
 }
 
-fn empty_aggregate() -> PricingScheduleAggregateV1 {
-    PricingScheduleAggregateV1 {
-        root: PricingScheduleRootV1 {
+fn empty_aggregate() -> PricingScheduleAggregate {
+    PricingScheduleAggregate {
+        root: PricingScheduleRoot {
             id: 1,
-            name_key: "shared-hours".into(),
             name: "Shared hours".into(),
             description: None,
-            current_version_id: None,
             revision: 0,
             created_at: 100,
             updated_at: 100,
@@ -376,8 +376,8 @@ fn empty_aggregate() -> PricingScheduleAggregateV1 {
     }
 }
 
-fn published(aggregate: &mut PricingScheduleAggregateV1, id: i64, effective_from: i64, now: i64) {
-    let PricingScheduleVersionPlanV1::Create {
+fn published(aggregate: &mut PricingScheduleAggregate, id: i64, effective_from: i64, now: i64) {
+    let PricingScheduleVersionPlan::Create {
         new_revision,
         version,
         ..
@@ -390,7 +390,6 @@ fn published(aggregate: &mut PricingScheduleAggregateV1, id: i64, effective_from
             now,
         )
         .unwrap();
-    aggregate.root.current_version_id = Some(id);
     aggregate.root.revision = new_revision;
     aggregate.root.updated_at = now;
     aggregate.versions.push(version);
@@ -423,7 +422,7 @@ fn lifecycle_selects_effective_version_and_guards_cas_future_cancel_archive_and_
         aggregate.plan_cancel(2, 10, 250, "no".into()),
         Err(PricingScheduleError::CancellationNotAllowed)
     );
-    let PricingScheduleCancellationPlanV1::Cancel {
+    let PricingScheduleCancellationPlan::Cancel {
         new_revision,
         version_id,
         cancelled_at,
@@ -440,16 +439,9 @@ fn lifecycle_selects_effective_version_and_guards_cas_future_cancel_archive_and_
     aggregate.root.updated_at = cancelled_at;
     assert_eq!(aggregate.effective_version(500).unwrap().id, 10);
     published(&mut aggregate, 12, 600, 300);
-    assert_eq!(aggregate.versions[2].version_no, 3);
     assert_eq!(aggregate.next_safe_boundary(599).unwrap(), 600);
     assert_eq!(
-        aggregate.validate_physical_delete(
-            300,
-            PricingScheduleDeleteReferencesV1 {
-                rate_card_count: 1,
-                cost_fact_count: 0
-            }
-        ),
+        aggregate.validate_physical_delete(300,),
         Err(PricingScheduleError::DeleteNotAllowed)
     );
     assert_eq!(aggregate.validate_archive(4, 300), Ok(5));

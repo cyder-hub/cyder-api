@@ -124,13 +124,8 @@ mod tests {
     async fn manager_policy_is_guarded_validated_and_cas_updated() {
         let database = TestDatabase::new_sqlite_default("user-key-policy-controller.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish_with_id_generator_and_currency(
-                database.database_url(),
-                Duration::from_secs(5),
-                database.runtime().id_generator().as_ref(),
-                cyder_domain::credit::AccountCurrency::Usd,
-            )
-            .unwrap(),
+            StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
+                .unwrap(),
         );
         let state = create_test_app_state(database.clone()).await;
         let access = state

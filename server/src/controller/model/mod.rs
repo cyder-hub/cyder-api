@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Json, Path, State, rejection::JsonRejection},
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 

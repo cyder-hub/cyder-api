@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelApiIdentity, ChannelType},
     cost::rate_card::CurrencyCode,
-    enums::{DownstreamProtocol, RequestOperation, RequestRecordStatus},
+    enums::{DownstreamProtocol, RequestRecordStatus},
     model_diagnostics::{
         CostCompleteness, DiagnosticAssertionStatus, DiagnosticCaseId, DiagnosticExecutionStatus,
         ExactPicos, diagnostic_case,
@@ -251,10 +251,8 @@ async fn execute_utility_case(
             credential_id: credential.credential_id,
             api: credential.api,
             operation: UtilityOperation {
-                name: template.operation_name.to_string(),
                 request_operation: diagnostic_case(credential.case_id).operation,
                 downstream_protocol: template.downstream_protocol,
-                downstream_path: template.operation_name.to_string(),
             },
             requested_patch_suffix: None,
             step_ordinal: 1,
@@ -873,7 +871,7 @@ mod projection_tests {
     }
 
     #[test]
-    fn r105_r109_newapi_chat_image_output_and_xai_hosted_tool_use_native_templates() {
+    fn newapi_chat_image_output_and_xai_hosted_tool_use_native_templates() {
         let chat = conversation_image_request(
             ChannelApiIdentity {
                 channel_type: ChannelType::NewApi,

@@ -10,7 +10,7 @@ use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 use cyder_transform::SseEvent;
 use cyder_transform::quality::{
     BenchmarkScenarioMetrics, BenchmarkSummary, TransformQualityReport,
-    build_transform_quality_report, load_benchmark_thresholds, write_transform_quality_report,
+    build_transform_quality_report, write_transform_quality_report,
 };
 use cyder_transform::{
     StreamTransformer, TransformContext, transform_request_data, transform_result,
@@ -200,7 +200,6 @@ struct ScenarioResult {
 struct BenchmarkArgs {
     quick: bool,
     json_out: Option<PathBuf>,
-    thresholds: Option<PathBuf>,
     quality_report_out: Option<PathBuf>,
 }
 
@@ -272,7 +271,6 @@ fn run() -> Result<bool, String> {
     }
 
     let summary = BenchmarkSummary {
-        format_version: 1,
         quick: args.quick,
         warmup_rounds,
         sample_rounds,
@@ -287,12 +285,7 @@ fn run() -> Result<bool, String> {
     let Some(report_out) = &args.quality_report_out else {
         return Ok(true);
     };
-    let thresholds_path = args
-        .thresholds
-        .as_deref()
-        .ok_or_else(|| "--quality-report-out requires --thresholds".to_string())?;
-    let thresholds = load_benchmark_thresholds(thresholds_path)?;
-    let report = build_transform_quality_report(&transform_context, summary, &thresholds);
+    let report = build_transform_quality_report(&transform_context, summary);
     write_transform_quality_report(report_out, &report)?;
     eprintln!("Wrote transform quality report to {}", report_out.display());
     print_report_summary(&report);
@@ -303,7 +296,6 @@ fn run() -> Result<bool, String> {
 fn parse_args(args: Vec<String>) -> Result<BenchmarkArgs, String> {
     let mut quick = false;
     let mut json_out = None;
-    let mut thresholds = None;
     let mut quality_report_out = None;
     let mut index = 0;
 
@@ -321,10 +313,6 @@ fn parse_args(args: Vec<String>) -> Result<BenchmarkArgs, String> {
                 json_out = Some(parse_path_arg(&args, index, "--json-out")?);
                 index += 2;
             }
-            "--thresholds" => {
-                thresholds = Some(parse_path_arg(&args, index, "--thresholds")?);
-                index += 2;
-            }
             "--quality-report-out" => {
                 quality_report_out = Some(parse_path_arg(&args, index, "--quality-report-out")?);
                 index += 2;
@@ -333,14 +321,9 @@ fn parse_args(args: Vec<String>) -> Result<BenchmarkArgs, String> {
         }
     }
 
-    if thresholds.is_some() != quality_report_out.is_some() {
-        return Err("--thresholds and --quality-report-out must be used together".to_string());
-    }
-
     Ok(BenchmarkArgs {
         quick,
         json_out,
-        thresholds,
         quality_report_out,
     })
 }
@@ -364,29 +347,13 @@ fn write_json(path: &Path, value: &impl Serialize, label: &str) -> Result<(), St
 }
 
 fn print_report_summary(report: &TransformQualityReport) {
-    let passed_checks = report
-        .threshold_checks
-        .iter()
-        .filter(|check| check.passed)
-        .count();
     eprintln!(
-        "Transform quality gate: replay_passed={}, contract_cases={}/{}, accounting_closed={}, benchmark_checks={}/{}",
+        "Transform quality gate: replay_passed={}, contract_cases={}/{}, accounting_closed={}",
         report.replay_summary.passed,
         report.contract_summary.passed_case_count,
         report.contract_summary.case_count,
-        report.contract_summary.accounting_closed,
-        passed_checks,
-        report.threshold_checks.len()
+        report.contract_summary.accounting_closed
     );
-
-    for check in report.threshold_checks.iter().filter(|check| !check.passed) {
-        eprintln!(
-            "benchmark regression: {}/{} -> {}",
-            check.kind,
-            check.scenario,
-            check.failures.join("; ")
-        );
-    }
 }
 
 fn run_scenario(

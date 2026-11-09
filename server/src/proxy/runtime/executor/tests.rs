@@ -1,6 +1,6 @@
 use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4,
-    ArtifactInitialManifestV4, ArtifactKindV4, FailedArtifactManifestInputV4, RequestRecordId,
+    ArtifactContentEncoding, ArtifactContentType, ArtifactFailureCode, ArtifactInitialManifest,
+    ArtifactKind, FailedArtifactManifestInput, RequestRecordId,
 };
 use std::sync::Mutex;
 
@@ -11,7 +11,7 @@ use crate::{
     proxy::{ExecutionStage, ProxyErrorCode},
     service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestPartsV4, ArtifactCaptureRequestV4,
+            ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactCaptureRequestParts,
             ArtifactStore,
         },
         provider_credential::ProviderCredentialError,
@@ -22,23 +22,23 @@ const REQUEST_ID: &str = "018f0f52-9f87-7d6b-bc11-493b7a1a4fb2";
 
 #[derive(Default)]
 struct RecordingArtifactStore {
-    capture: Mutex<Option<ArtifactCaptureRequestPartsV4>>,
+    capture: Mutex<Option<ArtifactCaptureRequestParts>>,
 }
 
 impl ArtifactStore for RecordingArtifactStore {
     fn try_reserve_plaintext(
         &self,
         _plaintext_bytes: usize,
-    ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
-        Err(ArtifactFailureCodeV4::WriterUnavailable)
+    ) -> Result<crate::service::artifact::ArtifactPlaintextReservation, ArtifactFailureCode> {
+        Err(ArtifactFailureCode::WriterUnavailable)
     }
 
-    fn capture(&self, request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle {
+    fn capture(&self, request: ArtifactCaptureRequest) -> ArtifactCaptureHandle {
         let parts = request.into_parts();
-        let manifest = ArtifactInitialManifestV4::try_failed(FailedArtifactManifestInputV4 {
+        let manifest = ArtifactInitialManifest::try_failed(FailedArtifactManifestInput {
             request_id: parts.request_id.clone(),
             artifact_kind: parts.artifact_kind,
-            failure_code: ArtifactFailureCodeV4::WriterUnavailable,
+            failure_code: ArtifactFailureCode::WriterUnavailable,
             content_type: parts.content_type,
             content_encoding: parts.content_encoding,
             original_size_bytes: Some(parts.original_size_bytes),
@@ -51,7 +51,7 @@ impl ArtifactStore for RecordingArtifactStore {
 
     fn capture_with_plaintext_reservation(
         &self,
-        request: ArtifactCaptureRequestV4,
+        request: ArtifactCaptureRequest,
         _reservation: crate::service::artifact::ArtifactPlaintextReservation,
     ) -> ArtifactCaptureHandle {
         self.capture(request)
@@ -73,15 +73,12 @@ async fn upstream_capture_submits_the_same_reference_counted_transport_body() {
     let manifest = handle.resolve().await.unwrap();
     let captured = store.capture.lock().unwrap().take().unwrap();
 
-    assert_eq!(captured.artifact_kind, ArtifactKindV4::UpstreamRequest);
-    assert_eq!(captured.content_type, ArtifactContentTypeV4::Json);
-    assert_eq!(
-        captured.content_encoding,
-        ArtifactContentEncodingV4::Identity
-    );
+    assert_eq!(captured.artifact_kind, ArtifactKind::UpstreamRequest);
+    assert_eq!(captured.content_type, ArtifactContentType::Json);
+    assert_eq!(captured.content_encoding, ArtifactContentEncoding::Identity);
     assert_eq!(captured.body, body);
     assert_eq!(captured.body.as_ptr(), body.as_ptr());
-    assert_eq!(manifest.artifact_kind(), ArtifactKindV4::UpstreamRequest);
+    assert_eq!(manifest.artifact_kind(), ArtifactKind::UpstreamRequest);
 }
 
 #[test]

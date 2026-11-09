@@ -292,12 +292,13 @@ impl SiliconflowImagesResponse {
     /// A requested batch size and platform cost metadata cannot create results.
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
-        use cyder_domain::usage::v2::*;
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError>
+    {
+        use cyder_domain::usage::observation::*;
         let mut observation =
-            UsageComponentObservation::new(identity, UsageProducerProfileV2::OpenAiImages)
+            UsageComponentObservation::new(identity, UsageProducerProfile::OpenAiImages)
                 .map_err(|_| ImagesResponseError::InvalidUsage)?;
         observation
             .observe_quantity(
@@ -357,10 +358,13 @@ mod tests {
     fn native_images_usage_retains_each_actual_result_without_inventing_tokens() {
         use cyder_domain::{
             model::BillingScene,
-            usage::{v2::*, v22::normalize_request_usage_v22},
+            usage::{
+                observation::*,
+                owners::{OwnerQuantity, normalize_request_usage},
+            },
         };
         let response = SiliconflowImagesResponse::parse(include_bytes!(
-            "transform/testdata/r106_r108/siliconflow-images-response.json"
+            "transform/testdata/cliproxy_siliconflow_sources/siliconflow-images-response.json"
         ))
         .unwrap();
         let identity = UsageComponentIdentity::new(
@@ -385,14 +389,18 @@ mod tests {
             assert!(!image.downstream_materialized);
             assert_eq!(image.source, ImageResultSource::ProviderResponse);
         }
-        let native = normalize_request_usage_v22(&facts).unwrap();
-        assert_eq!(native.primary().images().len(), 2);
+        let native = normalize_request_usage(&facts).unwrap();
+        let owner = native.primary().unwrap();
+        assert_eq!(owner.body().images().len(), 2);
         assert_ne!(
-            native.primary().images()[0].result_id,
-            native.primary().images()[1].result_id
+            owner.body().images()[0].result_id,
+            owner.body().images()[1].result_id
         );
-        assert_eq!(native.summary().known_output_images.unwrap().get(), 2);
-        assert_eq!(native.summary().known_output_tokens, None);
+        assert_eq!(
+            owner.summary().known(OwnerQuantity::OutputImages).unwrap(),
+            2
+        );
+        assert_eq!(owner.summary().known(OwnerQuantity::Output), None);
     }
 
     #[test]

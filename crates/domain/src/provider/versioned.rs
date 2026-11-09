@@ -4,9 +4,6 @@ use thiserror::Error;
 use crate::channel::{ChannelConfig, ChannelConfigError, ChannelType};
 use crate::enums::ProviderApiKeyMode;
 
-#[cfg(any(test, feature = "test-support"))]
-use super::balance::ProviderBalanceConfigError;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UpstreamWireFamily {
@@ -36,7 +33,6 @@ pub struct ProviderVersion {
     pub is_enabled: bool,
     pub credential_selection_mode: ProviderApiKeyMode,
     pub channel_type: ChannelType,
-    pub config_structure_version: u32,
     pub channel_config: ChannelConfig,
     pub created_at: i64,
 }
@@ -53,7 +49,6 @@ pub struct ProviderVersionDraft {
     pub is_enabled: bool,
     pub credential_selection_mode: ProviderApiKeyMode,
     pub channel_type: ChannelType,
-    pub config_structure_version: u32,
     pub channel_config: ChannelConfig,
 }
 
@@ -87,25 +82,11 @@ pub enum ProviderContractError {
     CredentialSecretReplacement,
     #[error("Provider Credential lifecycle transition is invalid")]
     InvalidCredentialLifecycle,
-    #[cfg(any(test, feature = "test-support"))]
-    #[error(transparent)]
-    InvalidBalanceQueryConfig(#[from] ProviderBalanceConfigError),
     #[error("numeric revision or version overflow")]
     Overflow,
 }
 
 impl ProviderCatalogAggregate {
-    /// Historical aggregates remain readable, but every new root/version writes
-    /// only the current configuration structure.
-    pub fn validate_for_create(&self) -> Result<(), ProviderContractError> {
-        self.validate()?;
-        if self.current.config_structure_version != crate::channel::CHANNEL_CONFIG_STRUCTURE_VERSION
-        {
-            return Err(ChannelConfigError::UnsupportedVersion.into());
-        }
-        Ok(())
-    }
-
     pub fn validate(&self) -> Result<(), ProviderContractError> {
         validate_positive(self.root.id)?;
         validate_positive(self.root.current_version_id)?;
@@ -138,19 +119,13 @@ impl ProviderCatalogAggregate {
         if now < self.root.updated_at {
             return Err(ProviderContractError::InvalidValue);
         }
-        if draft.config_structure_version != crate::channel::CHANNEL_CONFIG_STRUCTURE_VERSION {
-            return Err(ChannelConfigError::UnsupportedVersion.into());
-        }
-        draft
-            .channel_config
-            .validate_version(draft.channel_type, draft.config_structure_version)?;
+        draft.channel_config.validate_for(draft.channel_type)?;
         let candidate = ProviderVersion {
             id: new_version_id,
             provider_id: self.root.id,
             is_enabled: draft.is_enabled,
             credential_selection_mode: draft.credential_selection_mode,
             channel_type: draft.channel_type,
-            config_structure_version: draft.config_structure_version,
             channel_config: draft.channel_config,
             created_at: now,
         };
@@ -193,9 +168,7 @@ fn validate_provider_version(version: &ProviderVersion) -> Result<(), ProviderCo
     if version.created_at < 0 {
         return Err(ProviderContractError::InvalidValue);
     }
-    version
-        .channel_config
-        .validate_version(version.channel_type, version.config_structure_version)?;
+    version.channel_config.validate_for(version.channel_type)?;
     Ok(())
 }
 
@@ -223,7 +196,6 @@ fn same_provider_semantics(left: &ProviderVersion, right: &ProviderVersion) -> b
     left.is_enabled == right.is_enabled
         && left.credential_selection_mode == right.credential_selection_mode
         && left.channel_type == right.channel_type
-        && left.config_structure_version == right.config_structure_version
         && left.channel_config == right.channel_config
 }
 
@@ -353,7 +325,6 @@ impl ProviderCredentialIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::CHANNEL_CONFIG_STRUCTURE_VERSION;
     use crate::channel::{ChannelCredentialForm, KnownApiRootConfig, VertexChannelConfig};
 
     fn provider() -> ProviderCatalogAggregate {
@@ -374,7 +345,6 @@ mod tests {
                 is_enabled: true,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
                 created_at: 1,
             },
@@ -386,7 +356,7 @@ mod tests {
         for name in ["中".repeat(100), "名".repeat(120), "🦀".repeat(120)] {
             let mut source = provider();
             source.root.name = name.clone();
-            source.validate_for_create().unwrap();
+            source.validate().unwrap();
             crate::statistics::operations::OperationsFrozenIdentity {
                 id: source.root.id,
                 name: Some(name),
@@ -404,7 +374,6 @@ mod tests {
             is_enabled: true,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(crate::channel::KnownApiRootConfig::default()),
         };
         assert_eq!(
@@ -427,7 +396,6 @@ mod tests {
                     is_enabled: true,
                     credential_selection_mode: ProviderApiKeyMode::Random,
                     channel_type: ChannelType::Openai,
-                    config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                     channel_config: ChannelConfig::Openai(
                         crate::channel::KnownApiRootConfig::default(),
                     ),
@@ -446,28 +414,16 @@ mod tests {
     }
 
     #[test]
-    fn generation_policy_change_appends_provider_version_and_v1_is_never_new_writer_input() {
+    fn generation_policy_change_appends_immutable_provider_version() {
         use crate::channel::{ChannelApiId, GenerationApiPolicy};
-        let mut aggregate = provider();
-        aggregate.current.config_structure_version = 1;
-        aggregate.validate().unwrap();
-        assert_eq!(
-            aggregate.validate_for_create(),
-            Err(ChannelConfigError::UnsupportedVersion.into())
-        );
+        let aggregate = provider();
         let mut draft = ProviderVersionDraft {
             name: aggregate.root.name.clone(),
             is_enabled: true,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: 1,
             channel_config: aggregate.current.channel_config.clone(),
         };
-        assert_eq!(
-            aggregate.plan_current_update(0, 102, 2, draft.clone()),
-            Err(ChannelConfigError::UnsupportedVersion.into())
-        );
-        draft.config_structure_version = CHANNEL_CONFIG_STRUCTURE_VERSION;
         let policy = GenerationApiPolicy::try_new(
             ChannelType::Openai,
             ChannelApiId::ChatCompletions,
@@ -487,10 +443,8 @@ mod tests {
             panic!("new policy must append immutable version")
         };
         assert_eq!(version.id, 102);
-        assert_eq!(version.config_structure_version, 2);
         assert_eq!(version.channel_config.generation_api_policy(), &policy);
         assert_eq!(new_revision, 1);
-        assert_eq!(aggregate.current.config_structure_version, 1);
         assert_eq!(
             aggregate
                 .current
@@ -509,7 +463,6 @@ mod tests {
             is_enabled: aggregate.current.is_enabled,
             credential_selection_mode: aggregate.current.credential_selection_mode.clone(),
             channel_type: aggregate.current.channel_type,
-            config_structure_version: aggregate.current.config_structure_version,
             channel_config: aggregate.current.channel_config.clone(),
         };
         assert_eq!(
@@ -570,13 +523,6 @@ mod tests {
             ))
         );
         invalid.current.channel_type = ChannelType::Openai;
-        invalid.current.config_structure_version = 99;
-        assert_eq!(
-            invalid.validate(),
-            Err(ProviderContractError::InvalidChannelConfig(
-                ChannelConfigError::UnsupportedVersion
-            ))
-        );
         let switched = aggregate
             .current
             .channel_config
@@ -602,7 +548,6 @@ mod tests {
                     is_enabled: true,
                     credential_selection_mode: aggregate.current.credential_selection_mode.clone(),
                     channel_type: ChannelType::VertexAi,
-                    config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                     channel_config: switched.config,
                 },
             )

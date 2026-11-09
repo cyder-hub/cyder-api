@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::ArtifactFailureCodeV4;
+use cyder_domain::request_evidence::ArtifactFailureCode;
 use std::io::{self, Write};
 
 use bytes::{Bytes, BytesMut};
@@ -151,7 +151,7 @@ pub(crate) enum UpstreamResponseArtifactBody {
         plaintext_reservation: ArtifactPlaintextReservation,
     },
     Failed {
-        failure_code: ArtifactFailureCodeV4,
+        failure_code: ArtifactFailureCode,
         original_size_bytes: Option<i64>,
     },
 }
@@ -212,16 +212,16 @@ impl UpstreamResponseReadError {
         }
     }
 
-    pub(crate) const fn artifact_failure_code(&self) -> ArtifactFailureCodeV4 {
+    pub(crate) const fn artifact_failure_code(&self) -> ArtifactFailureCode {
         match self {
             Self::InvalidContentEncoding | Self::InvalidGzip => {
-                ArtifactFailureCodeV4::BodyDecodeFailed
+                ArtifactFailureCode::BodyDecodeFailed
             }
             Self::RawBodyLimitExceeded { .. } | Self::DecodedBodyLimitExceeded { .. } => {
-                ArtifactFailureCodeV4::BodyLimitExceeded
+                ArtifactFailureCode::BodyLimitExceeded
             }
             Self::Timeout { .. } | Self::InvalidContentLength | Self::Transport { .. } => {
-                ArtifactFailureCodeV4::BodyReadFailed
+                ArtifactFailureCode::BodyReadFailed
             }
         }
     }
@@ -391,7 +391,7 @@ enum ReadBodyOutcome {
 
 enum ErrorBodyArtifactRetention {
     Reserved(ArtifactPlaintextReservation),
-    Unavailable(ArtifactFailureCodeV4),
+    Unavailable(ArtifactFailureCode),
 }
 
 async fn read_response_body(
@@ -598,7 +598,7 @@ fn captured_from_decoder(
         truncated: true,
         hard_limit_reached,
         artifact: UpstreamResponseArtifactBody::Failed {
-            failure_code: ArtifactFailureCodeV4::BodyLimitExceeded,
+            failure_code: ArtifactFailureCode::BodyLimitExceeded,
             original_size_bytes: None,
         },
     }

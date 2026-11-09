@@ -1,4 +1,4 @@
-//! R10.7 OpenCode Zen conversation rules.
+//! OpenCode Zen conversation rules.
 //!
 //! Zen reuses the gateway's four codecs unchanged. These cases fix the
 //! platform-owned boundaries: no routing/provider control, no hosted tools, no

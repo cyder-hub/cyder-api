@@ -4,36 +4,35 @@ use crate::{enums::ExecutionStage, request_evidence::RequestRecordId};
 
 use super::{
     contract::{
-        DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5, DiagnosticEventKindV5, DiagnosticScopeV5,
-        DiagnosticSummaryV1, DiagnosticValidationError, MAX_DIAGNOSTIC_EVENTS_V5, invalid,
+        DiagnosticEventKind, DiagnosticScope, DiagnosticSummary, DiagnosticValidationError,
+        MAX_DIAGNOSTIC_EVENTS, invalid,
     },
-    detail::DiagnosticDetailV5,
+    detail::DiagnosticDetail,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DiagnosticEventV5 {
+pub struct DiagnosticEvent {
     request_id: RequestRecordId,
     sequence: u16,
-    scope: DiagnosticScopeV5,
+    scope: DiagnosticScope,
     stage: ExecutionStage,
-    kind: DiagnosticEventKindV5,
-    event_schema_version: u16,
+    kind: DiagnosticEventKind,
     occurred_after_ms: i64,
-    summary: DiagnosticSummaryV1,
-    detail: DiagnosticDetailV5,
+    summary: DiagnosticSummary,
+    detail: DiagnosticDetail,
 }
 
-impl DiagnosticEventV5 {
+impl DiagnosticEvent {
     pub(super) fn try_new(
         request_id: RequestRecordId,
         sequence: usize,
         stage: ExecutionStage,
         occurred_after_ms: i64,
-        detail: DiagnosticDetailV5,
+        detail: DiagnosticDetail,
     ) -> Result<Self, DiagnosticValidationError> {
         validate_request_id(&request_id)?;
-        if !(1..=MAX_DIAGNOSTIC_EVENTS_V5).contains(&sequence) {
+        if !(1..=MAX_DIAGNOSTIC_EVENTS).contains(&sequence) {
             return Err(invalid("event.sequence", "must be in 1..=128"));
         }
         if occurred_after_ms < 0 {
@@ -49,7 +48,6 @@ impl DiagnosticEventV5 {
             scope,
             stage,
             kind,
-            event_schema_version: DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5,
             occurred_after_ms,
             summary,
             detail,
@@ -64,7 +62,7 @@ impl DiagnosticEventV5 {
         self.sequence
     }
 
-    pub const fn scope(&self) -> DiagnosticScopeV5 {
+    pub const fn scope(&self) -> DiagnosticScope {
         self.scope
     }
 
@@ -72,75 +70,20 @@ impl DiagnosticEventV5 {
         self.stage
     }
 
-    pub const fn kind(&self) -> DiagnosticEventKindV5 {
+    pub const fn kind(&self) -> DiagnosticEventKind {
         self.kind
-    }
-
-    pub const fn event_schema_version(&self) -> u16 {
-        self.event_schema_version
     }
 
     pub const fn occurred_after_ms(&self) -> i64 {
         self.occurred_after_ms
     }
 
-    pub fn summary(&self) -> &DiagnosticSummaryV1 {
+    pub fn summary(&self) -> &DiagnosticSummary {
         &self.summary
     }
 
-    pub fn detail(&self) -> &DiagnosticDetailV5 {
+    pub fn detail(&self) -> &DiagnosticDetail {
         &self.detail
-    }
-
-    pub(super) fn validate_persisted(
-        &self,
-        request_id: &RequestRecordId,
-        expected_sequence: usize,
-    ) -> Result<(), DiagnosticValidationError> {
-        validate_request_id(request_id)?;
-        if &self.request_id != request_id {
-            return Err(invalid("event.request_id", "does not match the Timeline"));
-        }
-        if usize::from(self.sequence) != expected_sequence {
-            return Err(invalid("event.sequence", "must be contiguous from one"));
-        }
-        if self.event_schema_version != DIAGNOSTIC_EVENT_SCHEMA_VERSION_V5 {
-            return Err(invalid("event.schema_version", "is unsupported"));
-        }
-        if self.occurred_after_ms < 0 {
-            return Err(invalid("event.occurred_after_ms", "must be non-negative"));
-        }
-        self.detail.validate()?;
-        if self.scope != self.detail.scope()
-            || self.kind != self.detail.kind()
-            || self.summary != self.detail.summary()
-        {
-            return Err(invalid(
-                "event.projection",
-                "scope, kind, and summary must be derived from detail",
-            ));
-        }
-        Ok(())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_request_id_for_test(&mut self, request_id: RequestRecordId) {
-        self.request_id = request_id;
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_sequence_for_test(&mut self, sequence: u16) {
-        self.sequence = sequence;
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_scope_for_test(&mut self, scope: DiagnosticScopeV5) {
-        self.scope = scope;
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_schema_version_for_test(&mut self, schema_version: u16) {
-        self.event_schema_version = schema_version;
     }
 }
 

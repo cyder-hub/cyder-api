@@ -1,5 +1,5 @@
 use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, TransformSegmentV3,
+    ArtifactContentEncoding, ArtifactContentType, ArtifactKind, TransformSegment,
 };
 use std::sync::Arc;
 
@@ -17,7 +17,6 @@ use {
         request_context::ProxyRequestContext,
         response_materializer::{DownstreamArtifactApplicability, materialize_error_response},
         runtime::{
-            api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{
                 RequestEvidenceContextInput, finalize_request_failure_context,
                 new_request_evidence_context, record_completion,
@@ -32,16 +31,17 @@ use {
             },
             route_resolver::ExecutionPlan,
             transport::send_materialized_request,
+            user_lease::UserRequestLeaseFinalizer,
         },
         utility::UtilityOperation,
     },
     crate::service::{
         app_state::AppState,
-        artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore},
+        artifact::{ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactStore},
         cache::types::CacheApiKey,
         provider_credential::{ProviderCredentialError, materialize_selected_provider_credential},
     },
-    cyder_domain::enums::{DownstreamProtocol, RequestOperation},
+    cyder_domain::enums::DownstreamProtocol,
     cyder_transform::images::{ImagesRequest, MultipartAttachment},
 };
 
@@ -50,11 +50,11 @@ async fn capture_upstream_request_artifact(
     request_id: cyder_domain::request_evidence::RequestRecordId,
     final_body: &Bytes,
 ) -> Option<ArtifactCaptureHandle> {
-    let capture_request = match ArtifactCaptureRequestV4::try_new(
+    let capture_request = match ArtifactCaptureRequest::try_new(
         request_id.as_str(),
-        ArtifactKindV4::UpstreamRequest,
-        ArtifactContentTypeV4::Json,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::UpstreamRequest,
+        ArtifactContentType::Json,
+        ArtifactContentEncoding::Identity,
         final_body.clone(),
         Utc::now().timestamp_millis().max(0),
     ) {
@@ -72,18 +72,14 @@ pub(in crate::proxy) enum RequestExecutionKind {
     Conversation {
         downstream_protocol: DownstreamProtocol,
         is_stream: bool,
-        data: Value,
     },
     Utility {
         operation: UtilityOperation,
         data: Value,
     },
     Images {
-        operation: RequestOperation,
         request: ImagesRequest,
-        raw_body: Bytes,
         attachments: Vec<MultipartAttachment>,
-        content_type: String,
     },
 }
 
@@ -201,7 +197,7 @@ pub(in crate::proxy) async fn execute_request(
             .channel_api
             .generation_summary()
             .expect("generation plan must freeze one Transform summary");
-        log_transform_summary(TransformSegmentV3::Request, &evidence_context, summary);
+        log_transform_summary(TransformSegment::Request, &evidence_context, summary);
     }
 
     cancellation.set_stage(ExecutionStage::Patch);
@@ -219,14 +215,7 @@ pub(in crate::proxy) async fn execute_request(
     cancellation.set_stage(ExecutionStage::Materialize);
     let mut materialized = match kind {
         RequestExecutionKind::Conversation { is_stream, .. } => {
-            let Some(evaluation) = evidence_context.evidence.sensitive_evaluation() else {
-                return fail_before_send(
-                    &app_state,
-                    evidence_context,
-                    super::sensitive_content::missing_user_error(),
-                )
-                .await;
-            };
+            let evaluation = evidence_context.evidence.sensitive_evaluation();
             let sensitive = match super::sensitive_content::RequestSensitiveContent::from_evaluation(
                 evaluation,
                 target.frozen_channel_api.provider_id(),
@@ -273,14 +262,14 @@ pub(in crate::proxy) async fn execute_request(
         }
         RequestExecutionKind::Utility { operation, data } => {
             evidence_context.evidence.record_transform_run_fact(
-                cyder_transform::TransformSideV23::Request,
-                cyder_transform::TransformRunFactV23::Entered,
+                cyder_transform::TransformSide::Request,
+                cyder_transform::TransformRunFact::Entered,
             );
             match materialize_utility_request(&target, &operation, data, &original_headers).await {
                 Ok(request) => {
                     evidence_context.evidence.record_transform_run_fact(
-                        cyder_transform::TransformSideV23::Request,
-                        cyder_transform::TransformRunFactV23::PassthroughCompleted,
+                        cyder_transform::TransformSide::Request,
+                        cyder_transform::TransformRunFact::PassthroughCompleted,
                     );
                     request
                 }
@@ -288,11 +277,8 @@ pub(in crate::proxy) async fn execute_request(
             }
         }
         RequestExecutionKind::Images {
-            operation: _,
             request,
-            raw_body: _,
             attachments,
-            content_type: _,
         } => match materialize_images_request_observed(
             &target,
             &request,
@@ -308,7 +294,7 @@ pub(in crate::proxy) async fn execute_request(
         },
     };
     let upstream_request_url =
-        cyder_domain::request_evidence::v22::CapturedUrlV22::capture(&materialized.final_url).ok();
+        cyder_domain::request_evidence::facts::CapturedUrl::capture(&materialized.final_url).ok();
     if upstream_request_url.is_none() {
         crate::warn_event!(
             "persistence.request_record_normalization_rejected",
@@ -332,11 +318,11 @@ pub(in crate::proxy) async fn execute_request(
     .await
         && !evidence_context
             .evidence
-            .record_artifact_capture(ArtifactKindV4::UpstreamRequest, artifact_capture)
+            .record_artifact_capture(ArtifactKind::UpstreamRequest, artifact_capture)
     {
         crate::error_event!(
             "artifact.capture_slot_rejected",
-            artifact_kind = ArtifactKindV4::UpstreamRequest.as_str(),
+            artifact_kind = ArtifactKind::UpstreamRequest.as_str(),
         );
     }
 
@@ -368,7 +354,7 @@ pub(in crate::proxy) async fn execute_request(
             Err(error) => return fail_before_send(&app_state, evidence_context, error).await,
         };
     let mut request_lease =
-        ApiKeyRequestLeaseFinalizer::new(request_lease, request_context.observation());
+        UserRequestLeaseFinalizer::new(request_lease, request_context.observation());
 
     let selected_provider_credential = target.selected_credential;
     let _ = request_context
@@ -407,7 +393,7 @@ pub(in crate::proxy) async fn execute_request(
     evidence_context.request_url = Some(materialized.final_url.clone());
 
     let billing_scene = cyder_domain::model::BillingScene::for_operation(operation)
-        .expect("executable R10.2 operations always have one billing scene");
+        .expect("executable operations always have one billing scene");
     let Some(primary_profile) = target.model.billing_profile(billing_scene).cloned() else {
         request_lease.release().await;
         return fail_before_send(
@@ -423,9 +409,9 @@ pub(in crate::proxy) async fn execute_request(
         )
         .await;
     };
-    let primary_identity = match cyder_domain::usage::v2::UsageComponentIdentity::new(
+    let primary_identity = match cyder_domain::usage::observation::UsageComponentIdentity::new(
         1,
-        cyder_domain::usage::v2::UsageComponentRole::Primary,
+        cyder_domain::usage::observation::UsageComponentRole::Primary,
         billing_scene,
         target.provider.id,
         target.model.id,
@@ -475,9 +461,9 @@ pub(in crate::proxy) async fn execute_request(
                 )
                 .await;
             };
-            let identity = match cyder_domain::usage::v2::UsageComponentIdentity::new(
+            let identity = match cyder_domain::usage::observation::UsageComponentIdentity::new(
                 2,
-                cyder_domain::usage::v2::UsageComponentRole::HostedImageTool,
+                cyder_domain::usage::observation::UsageComponentRole::HostedImageTool,
                 cyder_domain::model::BillingScene::HostedImageTool,
                 target.provider.id,
                 tool.model.id,
@@ -513,7 +499,7 @@ pub(in crate::proxy) async fn execute_request(
         .chain(additional_components)
         .map(|(identity, profile)| {
             crate::service::rating_context::accounting::AccountingRatingDispatchTarget {
-                profile: cyder_domain::cost::rating::v6::FrozenAccountingProfileV1 {
+                profile: cyder_domain::cost::rating::FrozenAccountingProfile {
                     profile_id: profile.profile_id,
                     profile_version_id: profile.profile_version_id,
                     model_id: identity.model_id,
@@ -532,6 +518,7 @@ pub(in crate::proxy) async fn execute_request(
         known_price_facts: materialized.known_price_facts.clone(),
     };
 
+    let completion_cancellation = cancellation.clone();
     match send_materialized_request(
         Arc::clone(&app_state),
         cancellation,
@@ -553,7 +540,31 @@ pub(in crate::proxy) async fn execute_request(
     {
         Ok(outcome) => {
             if !outcome.evidence_context.is_stream {
-                record_completion(&app_state, outcome.evidence_context).await;
+                let confirmation = record_completion(&app_state, outcome.evidence_context);
+                let deadline = completion_cancellation
+                    .total_deadline()
+                    .expect("dispatch owns the total deadline");
+                let confirmed = tokio::select! {
+                    // Poll completion first so its supervised finalizer owns
+                    // the immutable input before a timeout drops this waiter.
+                    biased;
+                    confirmed = confirmation => confirmed,
+                    _ = completion_cancellation.cancelled() => {
+                        return Err(completion_cancellation.cancellation_error(ExecutionStage::DownstreamSend, ResponseVisibility::NotVisible).await);
+                    }
+                    _ = tokio::time::sleep_until(deadline) => {
+                        return Err(ProxyError::upstream_timeout(crate::proxy::TimeoutPhase::Total, ExecutionStage::DownstreamSend, ResponseVisibility::NotVisible, "terminal commit confirmation exceeded the proxy total timeout"));
+                    }
+                };
+                if !confirmed {
+                    return Err(ProxyError::gateway(
+                        ProxyErrorCode::BillingServiceUnavailable,
+                        ExecutionStage::DownstreamSend,
+                        ResponseVisibility::NotVisible,
+                        None,
+                        "terminal persistence did not confirm the completed request",
+                    ));
+                }
             }
             Ok(outcome.response)
         }

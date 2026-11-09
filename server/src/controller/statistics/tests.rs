@@ -7,16 +7,6 @@ use axum::{
 use cyder_database::TestDatabase;
 use serde_json::json;
 use tower::ServiceExt;
-fn upgrade_to_user_schema(database: &TestDatabase) {
-    drop(
-        cyder_database::startup::StartupDatabaseConnection::establish(
-            database.database_url(),
-            std::time::Duration::from_secs(5),
-        )
-        .expect("statistics fixture should migrate to User Schema"),
-    );
-    database.refresh_statistics_schema_boundary();
-}
 
 async fn send_direct(
     app_state: &Arc<AppState>,
@@ -59,7 +49,7 @@ async fn context_and_resolution_are_closed_pure_and_authoritative() {
     let (status, context) = send_direct(&app, Method::GET, "/statistics/context", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(context["data"]["presets"].as_array().unwrap().len(), 11);
-    assert_eq!(context["data"]["definition"]["statistics_epoch"], 4);
+    assert!(context["data"].get("definition").is_none());
     assert_eq!(context["data"]["max_range_days"], 1827);
     assert!(context["data"].get("options").is_none());
     let anchor = context["data"]["server_time_ms"].as_i64().unwrap();
@@ -259,9 +249,15 @@ async fn verify_blocks(database: &TestDatabase) {
         let (status, error) = send_direct(&app, Method::POST, path, Some(body)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {error}");
     }
-    let (status,error)=send_direct(&app,Method::POST,"/statistics/current",Some(json!({"expected_definition":{"statistics_epoch":3,"quality_version":2,"histogram_version":1}}))).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(error["code"], 1260);
+    let (status, error) = send_direct(
+        &app,
+        Method::POST,
+        "/statistics/current",
+        Some(json!({"future_dimension":true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["code"], 1001);
     for path in ["/statistics/home", "/statistics/usage"] {
         assert_eq!(
             send_direct(&app, Method::POST, path, Some(json!({})))
@@ -296,11 +292,8 @@ async fn sqlite_native_blocks_match_facts_and_reject_retired_contracts() {
 #[ignore = "requires dedicated loopback PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres17_native_blocks_match_facts_and_reject_retired_contracts() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").unwrap();
-    TestDatabase::reset_dedicated_postgres17_schema(
-        &url,
-        cyder_database::test_support::phase2_source28_postgres::DATABASE,
-        "postgres",
-    );
+    let _owned_postgres = cyder_database::test_support::fresh::OwnedPostgres::new();
+    assert_eq!(_owned_postgres.url(), &url);
     let database = TestDatabase::new_postgres(&url).await;
     verify_blocks(&database).await;
     database.runtime().close_and_drain().await;

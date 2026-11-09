@@ -78,12 +78,10 @@ export interface SensitiveLimits {
 export interface SelfSensitiveContentView {
   revision: number;
   policy: {
-    format_version: number;
     presets: PresetRule[];
     exact_rules: ExactRule[];
     excluded_provider_ids: number[];
   };
-  catalog_version: number;
   catalog: PresetDescriptor[];
   providers: { id: number; key: string; name: string }[];
   limits: SensitiveLimits;

@@ -34,7 +34,7 @@ function effectiveFrom(card: RateCardDetail): string {
       ><TableHeader sticky
         ><TableRow
           ><TableHead>{{ $t("rateCardPage.table.identity") }}</TableHead
-          ><TableHead>{{ $t("rateCardV2.scene") }}</TableHead
+          ><TableHead>{{ $t("rateCard.scene") }}</TableHead
           ><TableHead>{{ $t("rateCardNewPage.currency") }}</TableHead
           ><TableHead>{{ $t("rateCardPage.table.current") }}</TableHead
           ><TableHead>{{ $t("rateCardPage.table.effectiveFrom") }}</TableHead

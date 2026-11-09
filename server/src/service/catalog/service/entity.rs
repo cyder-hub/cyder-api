@@ -141,8 +141,7 @@ impl CatalogService {
         *self.models_catalog_runtime_state.write().await = ModelsCatalogRuntimeState::Stale {
             committed_resource: None,
         };
-        let cache_key = CacheKey::ModelsCatalog.to_compact_string();
-        Ok(self.models_catalog_cache.delete(&cache_key).await?)
+        Ok(())
     }
 
     pub async fn get_provider_by_id(
@@ -159,16 +158,6 @@ impl CatalogService {
             .map(Arc::new))
     }
 
-    pub async fn invalidate_provider_by_id(&self, id: i64) -> Result<(), AppStoreError> {
-        let cache_key = CacheKey::ProviderById(id).to_compact_string();
-        if let Some(provider) = self.get_provider_by_id(id).await? {
-            let _ = self
-                .invalidate_provider_by_key(&provider.provider_key)
-                .await;
-        }
-        Ok(self.provider_cache.delete(&cache_key).await?)
-    }
-
     pub async fn get_provider_by_key(
         &self,
         key: &str,
@@ -181,24 +170,6 @@ impl CatalogService {
             .find(|provider| provider.provider_key == key)
             .cloned()
             .map(Arc::new))
-    }
-
-    pub async fn invalidate_provider_by_key(&self, key: &str) -> Result<(), AppStoreError> {
-        let cache_key = CacheKey::ProviderByKey(key).to_compact_string();
-        Ok(self.provider_cache.delete(&cache_key).await?)
-    }
-
-    pub async fn invalidate_provider(
-        &self,
-        id: i64,
-        key: Option<&str>,
-    ) -> Result<(), AppStoreError> {
-        if let Some(k) = key {
-            let _ = self.invalidate_provider_by_key(k).await;
-        } else if let Some(p) = self.get_provider_by_id(id).await? {
-            let _ = self.invalidate_provider_by_key(&p.provider_key).await;
-        }
-        self.invalidate_provider_by_id(id).await
     }
 
     pub async fn get_model_by_name(
@@ -232,34 +203,6 @@ impl CatalogService {
             .find(|model| model.id == id)
             .cloned()
             .map(Arc::new))
-    }
-
-    pub async fn invalidate_model_by_name(
-        &self,
-        provider_key: &str,
-        model_name: &str,
-    ) -> Result<(), AppStoreError> {
-        let cache_key = CacheKey::ModelByName(provider_key, model_name).to_compact_string();
-        Ok(self.model_cache.delete(&cache_key).await?)
-    }
-
-    pub async fn invalidate_model(&self, id: i64, name: Option<&str>) -> Result<(), AppStoreError> {
-        if let Some(n) = name {
-            let parts: Vec<&str> = n.splitn(2, '/').collect();
-            if parts.len() == 2 {
-                let _ = self.invalidate_model_by_name(parts[0], parts[1]).await;
-            }
-        } else if let Some(m) = self.get_model_by_id(id).await? {
-            if let Some(p) = self.get_provider_by_id(m.provider_id).await? {
-                let _ = self
-                    .invalidate_model_by_name(&p.provider_key, &m.model_name)
-                    .await;
-            }
-        }
-        Ok(self
-            .model_cache
-            .delete(&CacheKey::ModelById(id).to_compact_string())
-            .await?)
     }
 
     pub async fn get_provider_api_keys(
@@ -298,8 +241,6 @@ impl CatalogService {
                 provider_id,
                 ProviderApiKeyRuntimeSnapshot::Trusted(Arc::clone(&snapshot)),
             );
-        self.publish_provider_api_key_snapshot_best_effort(provider_id, snapshot.as_ref())
-            .await;
         Ok(snapshot)
     }
 
@@ -327,30 +268,6 @@ impl CatalogService {
                     "failed to load provider credential snapshot for provider {provider_id}"
                 ))
             })
-    }
-
-    async fn publish_provider_api_key_snapshot_best_effort(
-        &self,
-        provider_id: i64,
-        snapshot: &Vec<CacheProviderKey>,
-    ) {
-        let cache_key = CacheKey::ProviderApiKeys(provider_id).to_compact_string();
-        if let Err(_error) = self.provider_api_keys_cache.delete(&cache_key).await {
-            crate::warn_event!(
-                "provider_credential.remote_cache_delete_failed",
-                provider_id = provider_id,
-            );
-        }
-        if let Err(_error) = self
-            .provider_api_keys_cache
-            .set_positive(&cache_key, snapshot)
-            .await
-        {
-            crate::warn_event!(
-                "provider_credential.remote_cache_write_failed",
-                provider_id = provider_id,
-            );
-        }
     }
 
     async fn run_provider_api_keys_invalidation_hook(
@@ -391,8 +308,6 @@ impl CatalogService {
                 provider_id,
                 ProviderApiKeyRuntimeSnapshot::Trusted(Arc::clone(&snapshot)),
             );
-        self.publish_provider_api_key_snapshot_best_effort(provider_id, snapshot.as_ref())
-            .await;
         Ok(())
     }
 
@@ -419,13 +334,6 @@ impl CatalogService {
             .map(|index| Arc::new(catalog.logical_public_names[index].clone())))
     }
 
-    pub async fn invalidate_request_patch_model(
-        &self,
-        _model_id: i64,
-    ) -> Result<(), AppStoreError> {
-        Ok(())
-    }
-
     pub(super) async fn load_models_catalog(&self) -> Result<CacheModelsCatalog, AppStoreError> {
         let providers: Vec<CacheProvider> = ProviderVersionedRepository::list(&self.database)
             .await
@@ -433,7 +341,7 @@ impl CatalogService {
             .iter()
             .map(CacheProvider::from)
             .collect();
-        let model_rows = CatalogV2Repository::list_models(&self.database, false)
+        let model_rows = CatalogRepository::list_models(&self.database, false)
             .await
             .map_err(|e| AppStoreError::DatabaseError(format!("failed to list models: {e:?}")))?;
         let mut billing_profiles_by_model =
@@ -470,7 +378,7 @@ impl CatalogService {
             .into_iter()
             .map(crate::service::cache::types::catalog_request_patch_variant)
             .collect();
-        let logical_models = CatalogV2Repository::list_logical_models(&self.database, false)
+        let logical_models = CatalogRepository::list_logical_models(&self.database, false)
             .await
             .map_err(|error| {
                 AppStoreError::DatabaseError(format!(
@@ -506,10 +414,10 @@ impl CatalogService {
         &self,
     ) -> Result<
         HashMap<i64, Vec<cyder_domain::model::VersionedModelAccountingProfile>>,
-        cyder_database::catalog_v2::CatalogV2PersistenceError,
+        cyder_database::catalog::CatalogPersistenceError,
     > {
         let mut by_model = HashMap::new();
-        for profile in CatalogV2Repository::list_accounting_profiles(&self.database, None).await? {
+        for profile in CatalogRepository::list_accounting_profiles(&self.database, None).await? {
             by_model
                 .entry(profile.root.model_id)
                 .or_insert_with(Vec::new)

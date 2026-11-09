@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
     time::Duration,
 };
 
@@ -12,7 +11,7 @@ use tokio::time::{Instant, timeout_at};
 
 use cyder_domain::fx::FxRatio;
 
-use super::super::{current::FxRateFetcher, provider::FxProviderError};
+use super::super::provider::FxProviderError;
 
 // ECB documents '+' as the OR operator for a series-key dimension:
 // https://data.ecb.europa.eu/help/api/data
@@ -179,7 +178,7 @@ fn validate_response_headers(response: &reqwest::Response) -> Result<(), FxProvi
 pub(in crate::service::fx_rate) fn parse_ecb_candidate(
     body: &[u8],
     fetched_at: i64,
-) -> Result<cyder_domain::fx::v2::FxFactCandidateV2, FxProviderError> {
+) -> Result<cyder_domain::fx::FxFactCandidate, FxProviderError> {
     let (date, legs) = parse_ecb_legs(body, fetched_at)?;
     let usd = *legs
         .get("USD")
@@ -187,7 +186,7 @@ pub(in crate::service::fx_rate) fn parse_ecb_candidate(
     let cny = *legs
         .get("CNY")
         .ok_or(FxProviderError::MissingAccountTarget)?;
-    cyder_domain::fx::v2::FxFactCandidateV2::ecb(date, usd, date, cny)
+    cyder_domain::fx::FxFactCandidate::ecb(date, usd, date, cny)
         .map_err(|_| FxProviderError::InvalidObservation)
 }
 
@@ -301,6 +300,8 @@ fn parse_decimal_ratio(value: &str) -> Result<FxRatio, FxProviderError> {
 
 #[cfg(test)]
 mod tests {
+    use crate::service::fx_rate::current::FxRateFetcher;
+    use std::sync::Arc;
     #[test]
     fn independent_fx_requires_only_same_date_usd_and_cny_legs() {
         let csv = b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-10-20,1.16\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-10-20,8.41\n";
@@ -331,10 +332,6 @@ mod tests {
 
     const OFFICIAL_SHAPE: &str = "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-21,7.8624\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-08-24,7.8414\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-08-21,1.1699\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-08-24,1.1664\nEXR.D.JPY.EUR.SP00.A,D,JPY,EUR,SP00,A,2026-08-24,171.23\nEXR.D.GBP.EUR.SP00.A,D,GBP,EUR,SP00,A,2026-08-24,0.85\n";
 
-    fn local_date() -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 8, 25).unwrap()
-    }
-
     #[test]
     fn official_csv_shape_selects_one_date_and_derives_only_usd_cny_exactly() {
         let candidate = parse_ecb_candidate(OFFICIAL_SHAPE.as_bytes(), 100).unwrap();
@@ -343,7 +340,7 @@ mod tests {
             Some(NaiveDate::from_ymd_opt(2026, 8, 24).unwrap())
         );
         assert_eq!(candidate.ratio(), FxRatio::try_new(78_414, 11_664).unwrap());
-        assert_eq!(candidate.source(), cyder_domain::fx::v2::FxSourceV2::Ecb);
+        assert_eq!(candidate.source(), cyder_domain::fx::FxSource::Ecb);
         assert!(candidate.manual_reason().is_none());
     }
 

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{cost::PICOS_PER_MICRO, enums::CreditTransactionKind};
+use crate::cost::PICOS_PER_MICRO;
 
 /// One whole account-currency unit expressed in picos (`10^-12`).
 pub const PICOS_PER_UNIT: i128 = 1_000_000_000_000;
@@ -107,72 +107,6 @@ pub struct CreditAdjustmentOutcome {
     pub resulting_amount_picos: i64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CreditBalanceProjection {
-    pub available_amount_picos: i64,
-    pub consumed_amount_picos: i64,
-    pub unknown_exposure_count: u64,
-}
-
-impl CreditBalanceProjection {
-    pub fn apply_transaction(
-        self,
-        kind: CreditTransactionKind,
-        delta_picos: i64,
-    ) -> Result<Self, CreditAmountError> {
-        validate_transaction_delta(kind, delta_picos)?;
-        let available_amount_picos = self
-            .available_amount_picos
-            .checked_add(delta_picos)
-            .ok_or(CreditAmountError::ArithmeticOverflow)?;
-        let consumed_amount_picos = if kind == CreditTransactionKind::CostDebit {
-            let debit = delta_picos
-                .checked_abs()
-                .ok_or(CreditAmountError::ArithmeticOverflow)?;
-            self.consumed_amount_picos
-                .checked_add(debit)
-                .ok_or(CreditAmountError::ArithmeticOverflow)?
-        } else {
-            self.consumed_amount_picos
-        };
-        Ok(Self {
-            available_amount_picos,
-            consumed_amount_picos,
-            ..self
-        })
-    }
-
-    pub fn add_unknown_exposure(self) -> Result<Self, CreditAmountError> {
-        Ok(Self {
-            unknown_exposure_count: self
-                .unknown_exposure_count
-                .checked_add(1)
-                .ok_or(CreditAmountError::ArithmeticOverflow)?,
-            ..self
-        })
-    }
-}
-
-fn validate_transaction_delta(
-    kind: CreditTransactionKind,
-    delta_picos: i64,
-) -> Result<(), CreditAmountError> {
-    let valid = match kind {
-        CreditTransactionKind::OpeningGrant
-        | CreditTransactionKind::PeriodicGrant
-        | CreditTransactionKind::ManualAdd => delta_picos > 0,
-        CreditTransactionKind::ManualDeduct | CreditTransactionKind::CostDebit => delta_picos < 0,
-        CreditTransactionKind::ManualSet => delta_picos != 0,
-    };
-    if valid {
-        Ok(())
-    } else if delta_picos == 0 {
-        Err(CreditAmountError::EmptyTransaction)
-    } else {
-        Err(CreditAmountError::TransactionSignMismatch)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum CreditAmountError {
     #[error("manager amount_micros is outside the supported non-negative i64-pico range")]
@@ -183,10 +117,6 @@ pub enum CreditAmountError {
     PositiveAmountRequired,
     #[error("credit arithmetic overflow")]
     ArithmeticOverflow,
-    #[error("zero-delta credit transactions are not persisted")]
-    EmptyTransaction,
-    #[error("credit transaction kind and signed delta disagree")]
-    TransactionSignMismatch,
 }
 
 #[cfg(test)]
@@ -277,39 +207,5 @@ mod tests {
                 Err(CreditAmountError::PositiveAmountRequired)
             );
         }
-    }
-
-    #[test]
-    fn projection_replays_signed_transactions_and_counts_only_cost_debits_as_consumed() {
-        let balance = CreditBalanceProjection::default()
-            .apply_transaction(CreditTransactionKind::OpeningGrant, 10)
-            .unwrap()
-            .apply_transaction(CreditTransactionKind::ManualDeduct, -4)
-            .unwrap()
-            .apply_transaction(CreditTransactionKind::CostDebit, -9)
-            .unwrap()
-            .add_unknown_exposure()
-            .unwrap();
-        assert_eq!(balance.available_amount_picos, -3);
-        assert_eq!(balance.consumed_amount_picos, 9);
-        assert_eq!(balance.unknown_exposure_count, 1);
-
-        assert_eq!(
-            balance.apply_transaction(CreditTransactionKind::ManualAdd, 0),
-            Err(CreditAmountError::EmptyTransaction)
-        );
-        assert_eq!(
-            balance.apply_transaction(CreditTransactionKind::CostDebit, 1),
-            Err(CreditAmountError::TransactionSignMismatch)
-        );
-        assert_eq!(
-            CreditBalanceProjection {
-                available_amount_picos: 0,
-                consumed_amount_picos: 0,
-                unknown_exposure_count: 0,
-            }
-            .apply_transaction(CreditTransactionKind::CostDebit, i64::MIN),
-            Err(CreditAmountError::ArithmeticOverflow)
-        );
     }
 }

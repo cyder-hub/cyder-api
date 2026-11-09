@@ -34,8 +34,7 @@ Authorization: Bearer cyder-...
 
 所有响应都带 `Cache-Control: no-store`，401 另带 `WWW-Authenticate: Bearer`。该读取使用当前 credential hash、Key/User 启用状态、Key 过期状态与 User 钱包投影的持久快照；它不经过生成 ACL 或 User RPM/并发准入，不创建 RequestRecord、UsageFact、CostFact、信用流水或 Evidence，也不修改钱包。它只显示已经入账的 available balance，不包含尚未生成或尚未入账的实时费用。不存在独立的 Key 钱包。
 
-## 升级与恢复
 
-第 28 步退出旧余额配置，不把它转换为另一套用户可编辑策略。Provider 名称位于根，凭据使用 `key_mask` 与独立 revision CAS；改名不制造 Provider 配置版本。完整备份、27 表限定清理、钱包归零、计划停用及正文恢复要求见[一期升级说明](database-refactor-phase1-upgrade.md)。
+## 接口与所有权
 
-接口见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml) 与 [Account Balance OpenAPI](openapi/account-balance.openapi.yaml)。Portable Config 当前不可用，不是备份或回退路径。
+接口见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml) 与 [Account Balance OpenAPI](openapi/account-balance.openapi.yaml)。Provider 额度与此路由的已入账 User 钱包是两个独立的只读合同；额度查询不更新余额，此余额读取也不触发额度查询。

@@ -210,7 +210,7 @@ async fn logical_grants_cas_rollback_and_publication_are_independent_of_logging(
             .is_empty()
     );
     assert!(service.list().await.unwrap().is_empty());
-    let deleted = CatalogV2Repository::get_logical_model(state.database(), created.id)
+    let deleted = CatalogRepository::get_logical_model(state.database(), created.id)
         .await
         .unwrap();
     assert_eq!(deleted.root.revision, 3);

@@ -27,8 +27,6 @@ pub(crate) struct SelfConnectionVersions {
 }
 #[derive(Debug, Serialize)]
 pub(crate) struct SelfModelConnection {
-    pub format_version: u32,
-    pub route_contract_version: u32,
     pub name: String,
     pub base_name: String,
     pub suffix: Option<String>,
@@ -374,8 +372,6 @@ pub(super) fn build_connection(
         return None;
     }
     Some(SelfModelConnection {
-        format_version: 1,
-        route_contract_version: 1,
         name: name.to_string(),
         base_name,
         suffix,

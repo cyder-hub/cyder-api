@@ -23,5 +23,5 @@ export function walletPrice(amount: string | null, pricing: SelfWalletPricing | 
 }
 
 export function hasPricingAdjustment(pricing: SelfWalletPricing | null): boolean {
-  return pricing?.adjustment_factor_ppm != null && pricing.adjustment_factor_ppm !== 1_000_000;
+  return pricing?.adjustment_factor_permille != null && pricing.adjustment_factor_permille !== 1_000;
 }

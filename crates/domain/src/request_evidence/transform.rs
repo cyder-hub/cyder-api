@@ -6,13 +6,13 @@ use strum_macros::EnumString;
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
-pub enum TransformSegmentV3 {
+pub enum TransformSegment {
     Request,
     NonStreamResponse,
     StreamResponse,
 }
 
-impl TransformSegmentV3 {
+impl TransformSegment {
     pub const ALL: [Self; 3] = [Self::Request, Self::NonStreamResponse, Self::StreamResponse];
 
     pub const fn as_str(self) -> &'static str {
@@ -22,13 +22,7 @@ impl TransformSegmentV3 {
             Self::StreamResponse => "STREAM_RESPONSE",
         }
     }
-
-    pub(super) const fn is_response(self) -> bool {
-        matches!(self, Self::NonStreamResponse | Self::StreamResponse)
-    }
 }
-
-pub(crate) const TRANSFORM_DIAGNOSTIC_LIMIT: usize = 32;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, EnumString,

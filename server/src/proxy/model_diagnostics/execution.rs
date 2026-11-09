@@ -10,7 +10,7 @@ use cyder_domain::{
     channel::ChannelApiIdentity,
     enums::{DownstreamProtocol, ExecutionStage, RequestOperation, RequestStreamMode},
     model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind, diagnostic_case},
-    request_evidence::{ApiKeySnapshot, ArtifactKindV4},
+    request_evidence::ArtifactKind,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -28,7 +28,10 @@ use crate::{
         request::{ParsedProxyRequest, parse_json_request},
         request_context::{ProxyRequestContext, ProxyRequestControl, ProxyRouteMetadata},
         runtime::{
-            log_writer::{finish_request_evidence_error, finish_request_evidence_error_async},
+            log_writer::{
+                finish_request_evidence_error, finish_request_evidence_error_async,
+                record_request_evidence_timing,
+            },
             route_resolver::{
                 DiagnosticExecutionTargetInput, ExecutionPlanBuildError,
                 build_diagnostic_execution_plan, resolve_diagnostic_execution_target,
@@ -44,7 +47,6 @@ use crate::{
         request_evidence::{
             RequestCompletionReceipt, RequestCompletionSubscriptionError,
             RequestCompletionWaitError, RequestEvidenceHandle, RequestEvidenceStart,
-            RequestEvidenceTimingFacts,
         },
     },
 };
@@ -105,6 +107,7 @@ impl DiagnosticRequestCancellation {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn cancel(&self) -> bool {
         self.cancellation.cancel_client()
     }
@@ -277,7 +280,6 @@ enum ParsedDiagnosticPayload {
     },
     Images {
         parsed: ParsedImagesProxyRequest,
-        operation: RequestOperation,
         is_stream: bool,
         headers: HeaderMap,
     },
@@ -286,6 +288,7 @@ enum ParsedDiagnosticPayload {
 #[derive(Debug)]
 pub(crate) struct DiagnosticBufferedResponse {
     pub(crate) status: StatusCode,
+    #[cfg(test)]
     pub(crate) headers: HeaderMap,
     pub(crate) body: Bytes,
 }
@@ -355,18 +358,7 @@ impl Drop for DiagnosticExecutionDropGuard {
         if self.evidence.is_terminal() || self.cancellation.cancellation_cause().is_none() {
             return;
         }
-        let timing = self.cancellation.timing();
-        let relative = timing.relative_snapshot();
-        let wall_clock = timing.snapshot();
-        self.evidence.record_timing(RequestEvidenceTimingFacts {
-            upstream_request_sent_at: wall_clock.upstream_request_sent_at,
-            upstream_request_sent_after_ms: relative.upstream_request_sent_after_ms,
-            upstream_response_headers_after_ms: relative.upstream_response_headers_after_ms,
-            upstream_first_body_chunk_after_ms: relative.upstream_first_body_chunk_after_ms,
-            first_response_body_after_ms: relative.first_response_body_after_ms,
-            first_token_after_ms: relative.first_token_after_ms,
-            max_upstream_response_idle_ms: relative.max_upstream_response_idle_ms,
-        });
+        record_request_evidence_timing(&self.evidence, &self.cancellation.timing());
         let error = self.cancellation.cancellation_error_now(
             self.cancellation.current_stage(),
             self.response_visibility.current(),
@@ -490,10 +482,7 @@ async fn execute_diagnostic_request(
     let user_identity = crate::proxy::auth::resolve_user_identity(&app_state, &api_key)
         .await
         .map_err(|_| DiagnosticConversationSetupError::ConsumerIdentityChanged)?;
-    let user_id = user_identity
-        .as_ref()
-        .map(cyder_domain::user::UserIdentity::user_id)
-        .ok_or(DiagnosticConversationSetupError::ConsumerIdentityChanged)?;
+    let user_id = user_identity.user_id();
     let access = app_state.user_model_access().trusted_lease().await?;
     let resolved_target = resolve_diagnostic_execution_target(
         &app_state,
@@ -546,7 +535,7 @@ async fn execute_diagnostic_request(
             request_id: request_context.request_id.as_str().to_string(),
             observation: request_context.observation(),
             client_request_id: None,
-            api_key: crate::service::request_evidence::RequestApiKeyIdentity::Current {
+            api_key: cyder_domain::request_evidence::ApiKeySnapshot {
                 id: api_key.id,
                 credential_id: api_key.credential_id,
                 name: api_key.name.clone(),
@@ -562,7 +551,7 @@ async fn execute_diagnostic_request(
                 RequestStreamMode::NonStreaming
             },
             downstream_method: "POST".to_string(),
-            downstream_request_url: cyder_domain::request_evidence::v22::CapturedUrlV22::capture(
+            downstream_request_url: cyder_domain::request_evidence::facts::CapturedUrl::capture(
                 "/internal/model-diagnostics",
             )
             .ok(),
@@ -601,6 +590,7 @@ async fn execute_diagnostic_request(
     if let Err(error) = &result
         && !evidence.is_terminal()
     {
+        record_request_evidence_timing(&evidence, &cancellation.timing());
         finish_request_evidence_error_async(&evidence, error).await;
     }
     #[cfg(test)]
@@ -706,7 +696,6 @@ async fn execute_registered_diagnostic_request(
             }
             ParsedDiagnosticPayload::Images {
                 parsed,
-                operation,
                 is_stream,
                 headers,
             }
@@ -786,17 +775,13 @@ async fn execute_registered_diagnostic_request(
             .await?
         }
         ParsedDiagnosticPayload::Images {
-            parsed,
-            operation,
-            headers,
-            ..
+            parsed, headers, ..
         } => {
             execute_images_proxy(
                 Arc::clone(app_state),
                 ImagesExecutionInput {
                     cancellation: cancellation.clone(),
                     api_key: Arc::clone(api_key),
-                    operation,
                     execution_plan,
                     original_headers: headers,
                     request_context: Arc::clone(request_context),
@@ -850,7 +835,7 @@ async fn parse_diagnostic_json(
     )
     .await?;
     let (parsed_request, artifact_capture) = parse_outcome.into_parts();
-    if !evidence.record_artifact_capture(ArtifactKindV4::DownstreamRequest, artifact_capture) {
+    if !evidence.record_artifact_capture(ArtifactKind::DownstreamRequest, artifact_capture) {
         return Err(ProxyError::gateway(
             ProxyErrorCode::ServerError,
             ExecutionStage::Parse,
@@ -931,6 +916,7 @@ async fn buffer_diagnostic_response(
     })?;
     Ok(DiagnosticBufferedResponse {
         status: parts.status,
+        #[cfg(test)]
         headers: parts.headers,
         body,
     })

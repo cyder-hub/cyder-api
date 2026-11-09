@@ -1,8 +1,8 @@
 use cyder_domain::{
-    channel::{ApiRequestContractId, ChannelApiIdentity, ChannelRulesVersion},
+    channel::{ApiRequestContractId, ChannelApiIdentity},
     enums::{DownstreamProtocol, RequestOperation, UpstreamProtocol},
     request_evidence::{
-        ChannelApiPlanningFailureV2, ChannelApiSelectionReason, FrozenGenerationApiPolicy,
+        ChannelApiPlanningFailure, ChannelApiSelectionReason, FrozenGenerationApiPolicy,
         FrozenGenerationPlanningFailure, FrozenGenerationPlanningFailureInput,
         FrozenGenerationSelection, GenerationCandidateDisposition, GenerationCandidateEvidence,
         GenerationCandidateExclusion, GenerationCandidateLoss, TransformFailureOrigin,
@@ -35,20 +35,20 @@ pub enum ChannelPlanningFailure {
 }
 
 impl ChannelPlanningFailure {
-    pub const fn evidence_kind(self) -> ChannelApiPlanningFailureV2 {
+    pub const fn evidence_kind(self) -> ChannelApiPlanningFailure {
         match self {
             Self::InstanceUnavailable | Self::CredentialUnavailable => {
-                ChannelApiPlanningFailureV2::InstanceUnavailable
+                ChannelApiPlanningFailure::InstanceUnavailable
             }
-            Self::UnsupportedOperation => ChannelApiPlanningFailureV2::UnsupportedOperation,
-            Self::NoLegalApi => ChannelApiPlanningFailureV2::NoLegalApi,
-            Self::AmbiguousApi => ChannelApiPlanningFailureV2::AmbiguousApi,
+            Self::UnsupportedOperation => ChannelApiPlanningFailure::UnsupportedOperation,
+            Self::NoLegalApi => ChannelApiPlanningFailure::NoLegalApi,
+            Self::AmbiguousApi => ChannelApiPlanningFailure::AmbiguousApi,
             Self::UnsupportedRequestContract => {
-                ChannelApiPlanningFailureV2::UnsupportedRequestContract
+                ChannelApiPlanningFailure::UnsupportedRequestContract
             }
-            Self::InvalidPatch => ChannelApiPlanningFailureV2::InvalidPatch,
-            Self::UnsupportedControlField => ChannelApiPlanningFailureV2::UnsupportedControlField,
-            Self::CriticalSemanticMismatch => ChannelApiPlanningFailureV2::CriticalSemanticMismatch,
+            Self::InvalidPatch => ChannelApiPlanningFailure::InvalidPatch,
+            Self::UnsupportedControlField => ChannelApiPlanningFailure::UnsupportedControlField,
+            Self::CriticalSemanticMismatch => ChannelApiPlanningFailure::CriticalSemanticMismatch,
         }
     }
 
@@ -97,7 +97,7 @@ pub struct ChannelCandidateTrace {
     pub transform_reason: Option<TransformReasonCode>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ChannelPlanningError {
     pub failure: ChannelPlanningFailure,
     pub counts: ChannelPlanningCounts,
@@ -105,6 +105,22 @@ pub struct ChannelPlanningError {
     pub transform_failure: Option<(ChannelApiIdentity, TransformFailure)>,
     pub request_patch_failure: Option<RequestPatchEvaluation>,
     pub generation_planning_failure: Option<FrozenGenerationPlanningFailure>,
+}
+
+impl std::fmt::Debug for ChannelPlanningError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelPlanningError")
+            .field("failure", &self.failure)
+            .field("counts", &self.counts)
+            .field("trace", &self.trace)
+            .field("transform_failure", &self.transform_failure)
+            .field("request_patch_failure", &self.request_patch_failure)
+            .field(
+                "generation_planning_failure",
+                &self.generation_planning_failure,
+            )
+            .finish()
+    }
 }
 
 struct EligibleCandidate {
@@ -127,7 +143,6 @@ pub struct StaticChannelApiCandidate {
 
 #[derive(Debug, Clone)]
 pub struct StaticChannelApiSet {
-    pub rules_version: ChannelRulesVersion,
     pub candidates: Vec<StaticChannelApiCandidate>,
     pub trace: Vec<ChannelCandidateTrace>,
 }
@@ -152,7 +167,6 @@ pub struct StaticChannelApiInput<'a> {
 pub struct ExplicitDiagnosticChannelApi {
     pub identity: ChannelApiIdentity,
     pub request_contract: ApiRequestContractId,
-    pub rules_version: ChannelRulesVersion,
 }
 
 /// Validates an administrator-selected API against the saved target without
@@ -177,7 +191,7 @@ pub fn evaluate_explicit_diagnostic_channel_api(
         || definition.validate().is_err()
         || provider
             .channel_config
-            .validate_version(provider.channel_type, provider.config_structure_version)
+            .validate_for(provider.channel_type)
             .is_err()
         || provider.channel_config.resolved_api_root().is_err()
     {
@@ -195,7 +209,6 @@ pub fn evaluate_explicit_diagnostic_channel_api(
     Ok(ExplicitDiagnosticChannelApi {
         identity: api,
         request_contract: selected.request_contract,
-        rules_version: definition.rules_version,
     })
 }
 
@@ -237,10 +250,7 @@ pub fn evaluate_static_channel_apis(
         || input
             .provider
             .channel_config
-            .validate_version(
-                input.provider.channel_type,
-                input.provider.config_structure_version,
-            )
+            .validate_for(input.provider.channel_type)
             .is_err()
         || input.provider.channel_config.resolved_api_root().is_err()
     {
@@ -341,11 +351,7 @@ pub fn evaluate_static_channel_apis(
             request_patch_failure,
         });
     }
-    Ok(StaticChannelApiSet {
-        rules_version: definition.rules_version,
-        candidates,
-        trace,
-    })
+    Ok(StaticChannelApiSet { candidates, trace })
 }
 
 /// Immutable request-aware API choice. It contains the one transform proof and
@@ -355,7 +361,6 @@ pub struct ChannelApiPlan {
     generation_selection: Option<FrozenGenerationSelection>,
     identity: ChannelApiIdentity,
     request_contract: ApiRequestContractId,
-    rules_version: ChannelRulesVersion,
     selection_reason: ChannelApiSelectionReason,
     counts: ChannelPlanningCounts,
     request_patch: Option<RequestPatchEvaluation>,
@@ -370,7 +375,6 @@ impl std::fmt::Debug for ChannelApiPlan {
             .debug_struct("ChannelApiPlan")
             .field("identity", &self.identity)
             .field("request_contract", &self.request_contract)
-            .field("rules_version", &self.rules_version)
             .field("selection_reason", &self.selection_reason)
             .field("counts", &self.counts)
             .field("request_patch", &self.request_patch.is_some())
@@ -396,10 +400,6 @@ impl ChannelApiPlan {
         self.request_contract
     }
 
-    pub const fn rules_version(&self) -> ChannelRulesVersion {
-        self.rules_version
-    }
-
     pub const fn selection_reason(&self) -> ChannelApiSelectionReason {
         self.selection_reason
     }
@@ -420,10 +420,7 @@ impl ChannelApiPlan {
         self.generation_summary.as_ref()
     }
 
-    pub fn into_generation_assessment(self) -> Option<GenerationRequestAssessment> {
-        self.generation_assessment
-    }
-
+    #[cfg(test)]
     pub fn trace(&self) -> &[ChannelCandidateTrace] {
         &self.trace
     }
@@ -431,10 +428,8 @@ impl ChannelApiPlan {
 
 pub struct DiagnosticChannelPlanningInput<'a> {
     pub provider: &'a CacheProvider,
-    pub model: &'a CacheModel,
     pub identity: ChannelApiIdentity,
     pub request_contract: ApiRequestContractId,
-    pub rules_version: ChannelRulesVersion,
     pub request_patch: Option<&'a RequestPatchEvaluation>,
     pub original_policy: &'a FrozenGenerationApiPolicy,
     pub downstream_protocol: DownstreamProtocol,
@@ -513,7 +508,6 @@ pub fn plan_diagnostic_channel_api(
         generation_selection: None,
         identity: input.identity,
         request_contract: input.request_contract,
-        rules_version: input.rules_version,
         selection_reason: ChannelApiSelectionReason::AdminDiagnostic,
         counts: ChannelPlanningCounts {
             total_count: 1,
@@ -828,7 +822,6 @@ pub fn plan_channel_api(
         generation_selection,
         identity: selected.identity,
         request_contract: selected.request_contract,
-        rules_version: static_set.rules_version,
         selection_reason,
         counts: ChannelPlanningCounts {
             total_count,

@@ -1,8 +1,6 @@
 # OpenRouter and OpenCode Zen channels
 
-Current migration/recovery follows the [phase-three guide](database-refactor-phase3-upgrade.md). Historical channel increments below do not override the frozen step28/29 resets or step30 preservation boundary.
-
-This guide describes the executable R10.4/R10.7 contracts for the `OPENROUTER`
+This guide describes the current contracts for the `OPENROUTER`
 and `OPENCODE_ZEN` Provider channels. Both are ordinary Cyder channels: the
 administrator supplies one Provider credential, declares Models and operations,
 and governs downstream access with issued API keys and the owning User's Group
@@ -24,7 +22,7 @@ entry, while OpenCode Zen uses the carrier each entry requires — Bearer for
 Chat Completions and Responses, `x-api-key` for Messages, and
 `x-goog-api-key` for Gemini GenerateContent. Cyder never passes a downstream
 key upstream, never puts a credential in a URL, and performs no account
-discovery, OAuth setup, remote model discovery, or API-version probing.
+discovery, OAuth setup or API-version probing. Saved model discovery is an explicit current administrator read; see [model management](model-management.md).
 
 OpenCode Zen is used **per instance**. One Provider instance owns one Zen
 account/base URL and the Models declared under it; a second account is a second
@@ -69,7 +67,7 @@ versions or APIs.
 
 ## Typed options and enforced parameter support
 
-OpenRouter is the only channel with a typed option set:
+OpenRouter has a typed parameter-support option. OpenCode Go has its separate fixed-session option described in [Go/Command Code](opencode-go-command-code.md):
 
 ```json
 {
@@ -207,7 +205,7 @@ unknown. Neither utility has a per-model API switch.
 
 ## Usage, cost, and platform boundaries
 
-Each dispatched operation produces at most one native Evidence V24 graph (V22/V23 decoding is confined to step31 conversion and frozen source verification).
+Each dispatched operation produces at most one immutable native request/financial graph.
 Usage is normalized per channel/API contract by an explicitly named producer
 profile: chat cache reads/writes, reasoning tokens, and text/image tokens keep
 their containment and ownership, wire totals cross-check known components
@@ -215,7 +213,7 @@ instead of being added twice, and a missing, invalid, or conflicting value stays
 unknown rather than becoming zero. Cumulative and incremental streams are merged
 separately, and only a trustworthy terminal state is marked complete.
 
-Image totals reuse ImageResult/Usage V2 and count actual final images; size,
+Image totals use the current ImageResult/Usage contracts and count actual final images; size,
 quality, and resolution tiers keep their source marker and the `openrouter`
 namespace. A request specification only feeds existing dispatch-time price
 admission and never becomes a settlement measurement. An SVG without a
@@ -223,7 +221,7 @@ trustworthy pixel specification keeps `UnknownSpec`; `viewBox`, CSS, or the
 requested `size` are never guessed, and no format price dimension is added.
 
 Cyder rates only its normalized Usage with the Model's internal Rate Card, then
-applies the current Pricing V5 and atomic native wallet settlement contracts. OpenRouter
+applies the current pricing and atomic native wallet settlement contracts. OpenRouter
 `cost`/`cost_details` and Zen's `cost` string are upstream prose: they never
 influence internal amounts, are never converted into output usage or failure,
 and never prove that no other charge exists. Missing usage, errors,
@@ -232,40 +230,8 @@ downstream delivery failure each keep their own facts. Cyder's single upstream
 HTTP dispatch says nothing about retry, routing, execution count, or billing
 inside the OpenRouter or OpenCode Zen platform.
 
-## Upgrade and operational boundary
+## Configuration, evidence and verification
 
-The current paired SQLite/PostgreSQL migration chain is R10.1 base, R10.3,
-R10.2, `20260920100000` for R10.6/R10.8, `20260921090000` for
-R10.4/R10.7, `20260921100000` for missing model FREE profiles, then
-`20260921110000` for request-channel snapshot invariants. New databases run the full chain; existing databases must be
-stopped, backed up, and upgraded in place through all pending migrations inside
-the startup transaction. Do not replace an existing deployment with an empty
-database or manually edit registrations. Manager authentication, API keys and
-governance, Provider credentials, Models/Logical/Patches, pricing, FX, Credit,
-and the current R10.2 business facts are preserved by the new increment, which
-also keeps the earlier R10.6/R10.8 rows. Validate configuration before restart
-and exercise an existing Manager login and API key after migration. The current
-Catalog cache prefix is `r10407:`; `r10608:` and the earlier prefixes are retired
-and never read as a fallback.
+Provider configuration is current strict Source JSON, with real immutable business versions but no configuration/rules format discriminator. Source/API/capability selection and the applied Patch plan are frozen before dispatch. Price/FX/adjustment references and saved primary/tool money remain authoritative; current Provider state never rewrites those facts. Supported JSON image Patch groups include the Source-specific background controls, while multipart BODY Patch is rejected explicitly.
 
-Provider Config remains V2. New execution freezes Rules V5; Rules V4 and the
-earlier definitions stay frozen as historical registries, so V1—V4 identities
-are read with their recorded version and the two new channels are refused under
-them. There is no down migration: after the upgrade, an older binary cannot read
-the new channels, and a rollback uses the pre-upgrade backup with its matching
-binary. Portable import/export remains closed until R10.10, so database backup
-and the normal retained-data migration chain are the only current upgrade path.
-
-Useful repository checks are:
-
-```bash
-rtk cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
-rtk cargo test --locked -p cyder-api proxy::channel_extension_regression
-rtk cargo test --locked -p cyder-api proxy::direct_execution_regression
-rtk cargo test --locked -p cyder-domain
-rtk cargo test --locked -p cyder-database
-```
-
-Production cutover, real-provider credentials, paid requests, provider account
-management, live pricing, the platform's internal routing count, and its
-billing behavior remain outside this repository's automated acceptance scope.
+Use the [current protocol matrix](protocol-compatibility.md), [native proxy/DB verification targets](backend-architecture.md#verification) and [deployment](deployment.md). Tests use synthetic current-base fixtures and controlled local upstreams; they do not prove production credentials, paid-model support, platform billing or internal upstream retry/routing. New installation has independent empty database/object/cache/log locations without schema-chain upgrade or resource-package import/export.

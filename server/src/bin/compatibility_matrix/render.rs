@@ -8,7 +8,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     .unwrap();
     writeln!(
         output,
-        "This document describes the current {} executable contract. Historical schemas and removed tests are not evidence for this matrix.\n",
+        "This document describes the current {} executable contract. Every evidence reference resolves to current source.\n",
         matrix.release
     )
     .unwrap();
@@ -18,7 +18,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     writeln!(output, "- Administrator model: `{}`.", boundary.administrator_model).unwrap();
     writeln!(output, "- Maximum business dispatches per request: `{}`.", boundary.max_business_dispatches).unwrap();
     writeln!(output, "- Evidence `{}`, normalized usage keys `{}`, saved cost `{}`, wallet settlement `{}`, Artifact manifest `{}`.", boundary.evidence_schema, boundary.usage_schema, boundary.cost_schema, boundary.settlement_schema, boundary.artifact_schema).unwrap();
-    writeln!(output, "- Old business schema: `{}`.", boundary.old_business_schema).unwrap();
+    writeln!(output, "- Database installation: `{}`.", boundary.database_installation).unwrap();
     writeln!(output, "- Evidence: {}.\n", boundary.evidence.join(", ")).unwrap();
 
     writeln!(output, "## Public routes\n").unwrap();
@@ -87,7 +87,7 @@ fn render_markdown(matrix: &CompatibilityMatrix) -> String {
     }
 
     writeln!(output, "\n## Usage and financial evidence\n").unwrap();
-    writeln!(output, "Usage schema `{}`; Evidence schema `{}`; storage `{}`; unknown policy `{}`.\n", matrix.usage.schema_version, matrix.usage.evidence_schema_version, matrix.usage.storage, matrix.usage.unknown_policy).unwrap();
+    writeln!(output, "Native owner usage storage `{}`; unknown policy `{}`.\n", matrix.usage.storage, matrix.usage.unknown_policy).unwrap();
     writeln!(output, "Semantic dimensions:").unwrap();
     for dimension in &matrix.usage.semantic_dimensions {
         writeln!(output, "- `{dimension}`").unwrap();

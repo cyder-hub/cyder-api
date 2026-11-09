@@ -271,7 +271,6 @@ export function validateArtifactList(
         value.downstream_http_status != null &&
         statusIsValid;
   if (
-    value.record_format_version !== 24 ||
     value.request_id !== requestId ||
     value.artifacts.length > REQUEST_ARTIFACT_KINDS.length ||
     !actualFactsAreValid
@@ -319,7 +318,7 @@ function isNullableNonNegativeInteger(value: unknown): boolean {
 function artifactContractIsValid(artifact: RequestArtifactMetadata): boolean {
   if (
     !CAPTURE_OUTCOMES.has(artifact.capture_outcome) ||
-    artifact.body_representation !== "EXACT_APPLICATION_BODY_V1" ||
+    artifact.body_representation !== "EXACT_APPLICATION_BODY" ||
     !CONTENT_TYPES.has(artifact.content_type) ||
     !CONTENT_ENCODINGS.has(artifact.content_encoding) ||
     !OBJECT_STATES.has(artifact.object_state) ||
@@ -352,7 +351,7 @@ function artifactContractIsValid(artifact: RequestArtifactMetadata): boolean {
   return (
     outcomeFieldsAreValid &&
     artifact.failure_code == null &&
-    artifact.storage_format === "GZIP_V1" &&
+    artifact.storage_format === "GZIP" &&
     isNonNegativeInteger(artifact.original_size_bytes) &&
     isNonNegativeInteger(artifact.stored_size_bytes) &&
     artifact.stored_size_bytes > 0 &&

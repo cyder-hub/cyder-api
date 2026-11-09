@@ -192,19 +192,25 @@ impl SnapshotCache {
             return Err(SensitiveContentError::Unavailable);
         }
         loop {
-            if self
-                .budget
-                .used
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                    used.checked_add(bytes)
-                        .filter(|total| *total <= self.budget.limit)
-                })
-                .is_ok()
+            let mut used = self.budget.used.load(Ordering::Acquire);
+            while let Some(next) = used
+                .checked_add(bytes)
+                .filter(|total| *total <= self.budget.limit)
             {
-                return Ok(MemoryLease {
-                    budget: Arc::clone(&self.budget),
-                    bytes,
-                });
+                match self.budget.used.compare_exchange_weak(
+                    used,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        return Ok(MemoryLease {
+                            budget: Arc::clone(&self.budget),
+                            bytes,
+                        });
+                    }
+                    Err(current) => used = current,
+                }
             }
             if !evict_idle(state) {
                 return Err(SensitiveContentError::Unavailable);

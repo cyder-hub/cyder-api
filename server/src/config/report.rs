@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 
 use super::{FinalConfig, RequestArtifactBackendConfig, paths::ConfigPaths};
 
-pub const CONFIG_CHECK_SCHEMA_VERSION: u32 = 1;
 pub const REDACTED_VALUE: &str = "<redacted>";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -36,7 +35,6 @@ pub enum DiagnosticSeverity {
 pub enum DiagnosticCode {
     UnknownField,
     IgnoredField,
-    RetiredField,
     UnknownEnvironmentVariable,
     EmptyEnvironmentVariable,
     MissingRequired,
@@ -88,8 +86,7 @@ pub enum ConfigCheckStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ConfigCheckReportV1 {
-    pub schema_version: u32,
+pub struct ConfigCheckReport {
     pub status: ConfigCheckStatus,
     pub sources: Vec<FieldSource>,
     pub diagnostics: Vec<ConfigDiagnostic>,
@@ -97,7 +94,7 @@ pub struct ConfigCheckReportV1 {
     pub effective_config: Value,
 }
 
-impl ConfigCheckReportV1 {
+impl ConfigCheckReport {
     pub fn new(
         config: Option<&FinalConfig>,
         sources: Vec<FieldSource>,
@@ -109,7 +106,6 @@ impl ConfigCheckReportV1 {
                 .iter()
                 .any(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error);
         Self {
-            schema_version: CONFIG_CHECK_SCHEMA_VERSION,
             status: if valid {
                 ConfigCheckStatus::Valid
             } else {
@@ -607,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn report_v1_has_stable_schema_round_trip_and_five_human_sections_without_writes() {
+    fn report_has_five_root_keys_round_trip_and_five_human_sections_without_writes() {
         let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
         let paths = paths_for(&temp_dir);
         write_config(&paths, "port: 9123\nfuture_setting: ignored\n");
@@ -627,7 +623,6 @@ mod tests {
         )
         .expect("configuration resolution should not have an internal failure");
         let report = resolution.report();
-        assert_eq!(report.schema_version, CONFIG_CHECK_SCHEMA_VERSION);
         assert_eq!(report.status, ConfigCheckStatus::Valid);
         assert!(!report.effective_config.is_null());
         assert!(targets.iter().all(|path| !path.exists()));
@@ -651,11 +646,10 @@ mod tests {
         );
 
         let encoded = serde_json::to_string(&report).expect("report should serialize");
-        let decoded: ConfigCheckReportV1 =
+        let decoded: ConfigCheckReport =
             serde_json::from_str(&encoded).expect("report should round trip");
         assert_eq!(decoded, report);
-        let keys = serde_json::from_str::<Value>(&encoded).unwrap()["schema_version"].as_u64();
-        assert_eq!(keys, Some(1));
+
         assert_eq!(
             serde_json::from_str::<Value>(&encoded)
                 .unwrap()
@@ -665,7 +659,6 @@ mod tests {
                 .map(String::as_str)
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([
-                "schema_version",
                 "status",
                 "sources",
                 "diagnostics",
@@ -687,11 +680,10 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_and_path_enum_strings_are_fixed_for_schema_version_one() {
+    fn diagnostic_and_path_enum_strings_keep_the_closed_native_contract() {
         let diagnostic_codes = [
             DiagnosticCode::UnknownField,
             DiagnosticCode::IgnoredField,
-            DiagnosticCode::RetiredField,
             DiagnosticCode::UnknownEnvironmentVariable,
             DiagnosticCode::EmptyEnvironmentVariable,
             DiagnosticCode::MissingRequired,
@@ -711,7 +703,6 @@ mod tests {
             json!([
                 "unknown_field",
                 "ignored_field",
-                "retired_field",
                 "unknown_environment_variable",
                 "empty_environment_variable",
                 "missing_required",
@@ -932,7 +923,7 @@ mod tests {
         assert_eq!(diagnostics[0].code, DiagnosticCode::PathTypeMismatch);
 
         let relative = PathBuf::from(format!(
-            "r9-task4-indeterminate-{}",
+            "task4-indeterminate-{}",
             temp_dir.path().file_name().unwrap().to_string_lossy()
         ));
         assert!(!relative.exists());

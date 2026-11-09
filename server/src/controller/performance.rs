@@ -132,7 +132,7 @@ mod tests {
     async fn actual_nested_router_emits_correlation_and_no_input_text() {
         use crate::service::{app_state::create_state_router, bootstrap::TestAppStateBuilder};
         use axum::{body::Body, routing::get};
-        use cyder_database::{TestDatabase, query_v2::QueryV2Repository};
+        use cyder_database::{TestDatabase, query::RequestQueryRepository};
         use tower::ServiceExt;
         let app = Arc::new(
             TestAppStateBuilder::new(
@@ -145,7 +145,7 @@ mod tests {
         async fn query(
             State(app): State<Arc<AppState>>,
         ) -> crate::utils::HttpResult<serde_json::Value> {
-            QueryV2Repository::capture_request_boundary(app.database())
+            RequestQueryRepository::capture_boundary(app.database())
                 .await
                 .unwrap();
             crate::utils::HttpResult::new(serde_json::json!({"items":[]}))

@@ -3,20 +3,16 @@ use std::{sync::Arc, time::Instant};
 use cyder_database::TestDatabase;
 use cyder_domain::{
     channel::{
-        ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity, ChannelType,
+        ApiRequestContractId, ChannelApiId, ChannelApiIdentity, ChannelType,
         FrozenChannelApiIdentity, FrozenChannelApiIdentityInput, GenerationApiPolicy,
     },
     enums::{
         DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation, RequestRecordStatus,
         RequestStreamMode, ResponseVisibility,
     },
-    model_diagnostics::{
-        DIAGNOSTIC_REQUEST_CONTEXT_SCHEMA_VERSION, DIAGNOSTIC_TEMPLATE_VERSION, DiagnosticCaseId,
-        DiagnosticEntryKind, DiagnosticRequestContext, DiagnosticRequestContextInput,
-    },
+    model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
     request_evidence::{
-        ApiKeySnapshot, DiagnosticApiSelectionProof, ErrorFacts, FrozenGenerationApiPolicy,
-        RequestRecordId,
+        DiagnosticApiSelectionProof, ErrorFacts, FrozenGenerationApiPolicy, RequestRecordId,
     },
 };
 
@@ -30,15 +26,13 @@ fn start(request_id: &str) -> RequestEvidenceStart {
         request_id: request_id.to_owned(),
         observation: crate::logging::RequestObservationContext::for_test(request_id),
         client_request_id: Some("client-1".into()),
-        api_key: super::RequestApiKeyIdentity::Current {
+        api_key: cyder_domain::request_evidence::ApiKeySnapshot {
             id: 50,
             credential_id: 52,
             name: "native-terminal".into(),
             key_mask: "synthetic-key".into(),
         },
-        user_identity: Some(
-            cyder_domain::user::UserIdentity::try_new(7, "native-terminal").unwrap(),
-        ),
+        user_identity: cyder_domain::user::UserIdentity::try_new(7, "native-terminal").unwrap(),
         client_ip: Some("127.0.0.1".into()),
         operation: RequestOperation::Conversation,
         downstream_protocol: DownstreamProtocol::Openai,
@@ -50,60 +44,12 @@ fn start(request_id: &str) -> RequestEvidenceStart {
     }
 }
 
-#[path = "../../../../../crates/database/tests/fixtures/user_foundation_transition/mod.rs"]
-#[allow(dead_code)]
-mod user_transition;
-
 #[tokio::test]
-async fn current_finalizer_persists_v21_user_and_credential_identity_on_a_rejected_request() {
-    use cyder_database::{
-        api_key::ApiKeyIssuance,
-        user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
-    };
-    use cyder_domain::{
-        credit::{AccountCurrency, ManagerAmountMicros},
-        user::UserIdentity,
-    };
-    let database = TestDatabase::new_sqlite_default("current-finalizer-v22.sqlite").await;
-    let user = UserRepository::create_with_account(
-        database.runtime().as_ref(),
-        CreateUserInput {
-            username: "v21_owner".into(),
-            nickname: "V21 Owner".into(),
-            currency: AccountCurrency::Cny,
-            opening_balance: ManagerAmountMicros::try_new(1).unwrap(),
-            created_at: 1,
-        },
-    )
-    .await
-    .unwrap();
-    let key = UserKeyRepository::issue(
-        database.runtime().as_ref(),
-        CreateUserKeyInput {
-            user_id: user.user.id(),
-            name: "v21-owner-key".into(),
-            description: None,
-            is_enabled: true,
-            expires_at: None,
-            created_at: 2,
-        },
-        &ApiKeyIssuance::new(
-            database.runtime().id_generator().generate_id(),
-            "cyder-v21-owner",
-            None,
-        ),
-    )
-    .await
-    .unwrap();
+async fn finalizer_persists_authenticated_user_and_credential_on_a_rejected_request() {
+    let database = TestDatabase::new_sqlite_default("native-finalizer-owner.sqlite").await;
+    seed_diagnostic_identities(&database).await;
     let request_id = "13000000-0000-4000-8000-000000000020";
-    let mut input = start(request_id);
-    input.api_key = super::RequestApiKeyIdentity::Current {
-        id: key.id,
-        credential_id: key.credential_id,
-        name: key.name.clone(),
-        key_mask: key.key_mask.clone(),
-    };
-    input.user_identity = Some(UserIdentity::try_new(user.user.id(), "v21_owner").unwrap());
+    let input = start(request_id);
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), input).unwrap();
     let error = ErrorFacts::try_new(
@@ -130,8 +76,8 @@ async fn current_finalizer_persists_v21_user_and_credential_identity_on_a_reject
     .await
     .unwrap();
     assert!(safe.is_none());
-    let evaluation = handle.sensitive_evaluation().unwrap().snapshot().unwrap();
-    assert_eq!(evaluation.user_id, user.user.id());
+    let evaluation = handle.sensitive_evaluation().snapshot().unwrap();
+    assert_eq!(evaluation.user_id, 7);
     assert_eq!(
         evaluation.status,
         cyder_domain::sensitive_content::EvaluationStatus::NotEvaluated
@@ -139,27 +85,21 @@ async fn current_finalizer_persists_v21_user_and_credential_identity_on_a_reject
     assert!(
         handle
             .sensitive_evaluation()
-            .unwrap()
             .update(|facts| facts.restorations = 1)
             .is_err()
     );
-    let stored =
-        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
-            .await
-            .unwrap();
-    assert_eq!(stored.input().data.record_format_version, 24);
-    assert_eq!(stored.input().record.user_id.get(), user.user.id());
-    assert_eq!(stored.input().record.api_key_id.get(), key.id);
-    assert_eq!(
-        stored.input().record.api_key_credential_id.get(),
-        key.credential_id
-    );
+    let stored = cyder_database::test_support::terminal_read::load_terminal(&database, request_id)
+        .await
+        .unwrap();
+    assert_eq!(stored.input().record.user_id.get(), 7);
+    assert_eq!(stored.input().record.api_key_id.get(), 50);
+    assert_eq!(stored.input().record.api_key_credential_id.get(), 52);
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
 }
 
-fn diagnostic_context(request_id: &str) -> DiagnosticRequestContext {
-    let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+fn diagnostic_selection() -> DiagnosticApiSelectionProof {
+    let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
         provider_id: 1,
         provider_version_id: 2,
         model_id: 10,
@@ -169,7 +109,6 @@ fn diagnostic_context(request_id: &str) -> DiagnosticRequestContext {
             api_id: ChannelApiId::ChatCompletions,
         },
         request_contract: ApiRequestContractId::ChatCompletions,
-        rules_version: CHANNEL_RULES_VERSION,
     })
     .unwrap();
     let selection = DiagnosticApiSelectionProof::capture(
@@ -192,20 +131,11 @@ fn diagnostic_context(request_id: &str) -> DiagnosticRequestContext {
         .unwrap(),
     )
     .unwrap();
-    DiagnosticRequestContext::try_new(DiagnosticRequestContextInput {
-        schema_version: DIAGNOSTIC_REQUEST_CONTEXT_SCHEMA_VERSION,
-        request_id: RequestRecordId::parse(request_id).unwrap(),
-        entry_kind: DiagnosticEntryKind::ModelAdvanced,
-        case_id: DiagnosticCaseId::ConversationTextNonStreaming,
-        template_version: DIAGNOSTIC_TEMPLATE_VERSION,
-        step_ordinal: 1,
-        selection,
-    })
-    .unwrap()
+    selection
 }
 
 async fn seed_diagnostic_identities(database: &TestDatabase) {
-    cyder_database::test_support::v24_terminal::seed(
+    cyder_database::test_support::terminal::seed(
         database,
         cyder_domain::cost::accounting::AccountingMode::CostOnly,
         false,
@@ -215,7 +145,7 @@ async fn seed_diagnostic_identities(database: &TestDatabase) {
 
 #[tokio::test]
 async fn terminal_latch_remains_the_only_finalization_owner() {
-    let database = TestDatabase::new_sqlite_default("v17-terminal-latch.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("evidence-terminal-latch.sqlite").await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let handle = RequestEvidenceHandle::try_new(
         Arc::clone(&writer),
@@ -254,7 +184,7 @@ async fn terminal_latch_remains_the_only_finalization_owner() {
 
 #[tokio::test]
 async fn invalid_request_identity_is_rejected_before_a_terminal_owner_is_created() {
-    let database = TestDatabase::new_sqlite_default("v17-invalid-id.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("evidence-invalid-id.sqlite").await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let result = RequestEvidenceHandle::try_new(writer, start("not-a-request-id"));
     assert!(result.is_err());
@@ -262,15 +192,19 @@ async fn invalid_request_identity_is_rejected_before_a_terminal_owner_is_created
 
 #[tokio::test]
 async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_consumer_key() {
-    let database = TestDatabase::new_sqlite_default("v17-handle-diagnostic-context.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_default("evidence-handle-diagnostic-context.sqlite").await;
     seed_diagnostic_identities(&database).await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let request_id = "13000000-0000-4000-8000-000000000002";
     let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id)).unwrap();
-    let context = diagnostic_context(request_id);
-    assert_eq!(context.selection().identity().model_version_id(), 11);
-    assert!(handle.bind_source_diagnostic_context(context));
-    assert!(!handle.bind_source_diagnostic_context(diagnostic_context(request_id)));
+    let context = diagnostic_selection();
+    assert_eq!(context.identity().model_version_id(), 11);
+    assert!(handle.mark_diagnostic_request(&RequestRecordId::parse(request_id).unwrap(), &context));
+    assert!(!handle.mark_diagnostic_request(
+        &RequestRecordId::parse(request_id).unwrap(),
+        &diagnostic_selection()
+    ));
     let error = ErrorFacts::try_new(
         ProxyErrorCode::InvalidRequestError,
         400,
@@ -287,24 +221,22 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
     );
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1, "{flush:?}");
-    let stored =
-        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
-            .await
-            .unwrap();
-    use cyder_domain::request_evidence::v23::{RequestSourceV23, TransformStatusV23};
+    let stored = cyder_database::test_support::terminal_read::load_terminal(&database, request_id)
+        .await
+        .unwrap();
+    use cyder_domain::request_evidence::facts::{RequestSource, TransformStatus};
     assert_eq!(
         stored.input().record.request_source,
-        RequestSourceV23::AdminDiagnostic
+        RequestSource::AdminDiagnostic
     );
-    assert_eq!(stored.input().data.record_format_version, 24);
     assert!(stored.input().record.model_version_id.is_none());
     assert_eq!(
         stored.input().data.request_transform_status,
-        TransformStatusV23::NotExecuted
+        TransformStatus::NotExecuted
     );
     assert_eq!(
         stored.input().data.response_transform_status,
-        TransformStatusV23::NotExecuted
+        TransformStatus::NotExecuted
     );
     assert_eq!(
         stored.input().data.diagnostic_json,
@@ -313,7 +245,10 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
     let ordinary_id = "13000000-0000-4000-8000-000000000022";
     let ordinary = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(ordinary_id)).unwrap();
     assert!(
-        !ordinary.bind_source_diagnostic_context(diagnostic_context(request_id)),
+        !ordinary.mark_diagnostic_request(
+            &RequestRecordId::parse(request_id).unwrap(),
+            &diagnostic_selection()
+        ),
         "foreign entry proof must be rejected"
     );
     let error = ErrorFacts::try_new(
@@ -333,7 +268,7 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 2);
     let ordinary =
-        cyder_database::test_support::v24_terminal_read::load_terminal(&database, ordinary_id)
+        cyder_database::test_support::terminal_read::load_terminal(&database, ordinary_id)
             .await
             .unwrap();
     assert_eq!(
@@ -342,7 +277,7 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
     );
     assert_eq!(
         ordinary.input().record.request_source,
-        RequestSourceV23::Standard
+        RequestSource::Standard
     );
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
@@ -350,12 +285,15 @@ async fn trusted_diagnostic_entry_sets_native_root_source_independently_of_the_c
 
 #[tokio::test]
 async fn diagnostic_completion_receipt_reports_the_committed_predispatch_terminal_without_flush() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-completion.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("evidence-diagnostic-completion.sqlite").await;
     seed_diagnostic_identities(&database).await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let request_id = "13000000-0000-4000-8000-000000000003";
     let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id)).unwrap();
-    assert!(handle.bind_source_diagnostic_context(diagnostic_context(request_id)));
+    assert!(handle.mark_diagnostic_request(
+        &RequestRecordId::parse(request_id).unwrap(),
+        &diagnostic_selection()
+    ));
     let receiver = handle.subscribe_completion_receipt().unwrap();
     assert_eq!(
         handle.subscribe_completion_receipt().unwrap_err(),
@@ -389,14 +327,13 @@ async fn diagnostic_completion_receipt_reports_the_committed_predispatch_termina
     );
     assert_eq!(receipt.cost.amount_picos, None);
 
-    let stored =
-        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
-            .await
-            .unwrap();
+    let stored = cyder_database::test_support::terminal_read::load_terminal(&database, request_id)
+        .await
+        .unwrap();
     assert_eq!(stored.input().data.primary_wallet_amount_picos.get(), 0);
     assert_eq!(
         stored.input().data.primary_wallet_settlement_status,
-        cyder_domain::request_evidence::v22::WalletSettlementStatusV22::NotRequired
+        cyder_domain::request_evidence::facts::WalletSettlementStatus::NotRequired
     );
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
@@ -404,12 +341,16 @@ async fn diagnostic_completion_receipt_reports_the_committed_predispatch_termina
 
 #[tokio::test]
 async fn cancellation_wins_once_and_a_late_terminal_result_cannot_replace_its_receipt() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-cancel-receipt.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_default("evidence-diagnostic-cancel-receipt.sqlite").await;
     seed_diagnostic_identities(&database).await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let request_id = "13000000-0000-4000-8000-000000000004";
     let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id)).unwrap();
-    assert!(handle.bind_source_diagnostic_context(diagnostic_context(request_id)));
+    assert!(handle.mark_diagnostic_request(
+        &RequestRecordId::parse(request_id).unwrap(),
+        &diagnostic_selection()
+    ));
     let receiver = handle.subscribe_completion_receipt().unwrap();
     let cancelled = ErrorFacts::try_new(
         ProxyErrorCode::ClientCancelledError,
@@ -460,12 +401,16 @@ async fn cancellation_wins_once_and_a_late_terminal_result_cannot_replace_its_re
 
 #[tokio::test]
 async fn dropped_or_timed_out_receipt_receiver_does_not_cancel_terminal_persistence() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-dropped-receipt.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_default("evidence-diagnostic-dropped-receipt.sqlite").await;
     seed_diagnostic_identities(&database).await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let request_id = "13000000-0000-4000-8000-000000000005";
     let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id)).unwrap();
-    assert!(handle.bind_source_diagnostic_context(diagnostic_context(request_id)));
+    assert!(handle.mark_diagnostic_request(
+        &RequestRecordId::parse(request_id).unwrap(),
+        &diagnostic_selection()
+    ));
     let receiver = handle.subscribe_completion_receipt().unwrap();
     assert_eq!(
         receiver.wait_until(tokio::time::Instant::now()).await,
@@ -487,10 +432,9 @@ async fn dropped_or_timed_out_receipt_receiver_does_not_cancel_terminal_persiste
     );
     let flush = writer.flush().await.unwrap();
     assert_eq!(flush.inserted, 1, "{flush:?}");
-    let stored =
-        cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
-            .await
-            .unwrap();
+    let stored = cyder_database::test_support::terminal_read::load_terminal(&database, request_id)
+        .await
+        .unwrap();
     assert_eq!(stored.input().record.request_id.as_str(), request_id);
     assert!(writer.close_and_drain().await.completed);
     database.runtime().close_and_drain().await;
@@ -498,7 +442,7 @@ async fn dropped_or_timed_out_receipt_receiver_does_not_cancel_terminal_persiste
 
 #[tokio::test]
 async fn ordinary_requests_cannot_subscribe_to_diagnostic_completion_receipts() {
-    let database = TestDatabase::new_sqlite_default("v17-ordinary-no-receipt.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("evidence-ordinary-no-receipt.sqlite").await;
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let handle = RequestEvidenceHandle::try_new(
         Arc::clone(&writer),
@@ -515,7 +459,8 @@ async fn ordinary_requests_cannot_subscribe_to_diagnostic_completion_receipts() 
 
 #[tokio::test]
 async fn writer_admission_rejection_completes_the_diagnostic_receipt_as_uncommitted() {
-    let database = TestDatabase::new_sqlite_default("v17-diagnostic-rejected-receipt.sqlite").await;
+    let database =
+        TestDatabase::new_sqlite_default("evidence-diagnostic-rejected-receipt.sqlite").await;
     let writer = Arc::new(EvidenceWriter::with_config(
         database.runtime(),
         crate::config::EvidenceWriterConfig {
@@ -525,7 +470,10 @@ async fn writer_admission_rejection_completes_the_diagnostic_receipt_as_uncommit
     ));
     let request_id = "13000000-0000-4000-8000-000000000007";
     let handle = RequestEvidenceHandle::try_new(Arc::clone(&writer), start(request_id)).unwrap();
-    assert!(handle.bind_source_diagnostic_context(diagnostic_context(request_id)));
+    assert!(handle.mark_diagnostic_request(
+        &RequestRecordId::parse(request_id).unwrap(),
+        &diagnostic_selection()
+    ));
     let receiver = handle.subscribe_completion_receipt().unwrap();
     let error = ErrorFacts::try_new(
         ProxyErrorCode::InvalidRequestError,
@@ -640,36 +588,32 @@ fn channel_cumulative_usage_snapshots_replace_increasing_values() {
 
 async fn current_dispatch_receipt(fail_usd: bool) {
     use crate::service::{
-        billing_context::accounting::FrozenDispatchPricingV22,
+        billing_context::accounting::FrozenDispatchPricing,
         rating_context::{
-            FrozenValuationPriceV5, ResolvedRateCardV5,
-            accounting::{ComponentPriceV22, ComponentPricingV22},
+            FrozenValuationPrice, ResolvedRateCard,
+            accounting::{ComponentPrice, ComponentPricing},
         },
     };
     use cyder_domain::{
-        cost::{
-            accounting::AccountingMode,
-            rate_card::{CurrencyCode, v2::PriceSelectorV2, v5::*},
-            rating::v6::FrozenAccountingProfileV1,
-        },
-        fx::{FxRatio, v2::*},
+        cost::{accounting::AccountingMode, rate_card::*, rating::FrozenAccountingProfile},
+        fx::*,
         model::BillingScene,
         provider::ProviderCredentialMetadata,
-        usage::v2::*,
+        usage::observation::*,
     };
     let database = TestDatabase::new_sqlite_default(if fail_usd {
-        "current-v22-writer-fault.sqlite"
+        "native-writer-fault.sqlite"
     } else {
-        "current-v22-writer-receipt.sqlite"
+        "native-writer-receipt.sqlite"
     })
     .await;
-    let payload = ValidatedPricingPayloadV5::try_new(
+    let payload = ValidatedPricingPayload::try_new(
         BillingScene::Conversation,
         None,
-        PricingPayloadV5 {
-            standard: Some(PriceProfileV5 {
-                tier_mode: TierModeV5::None,
-                base: PriceBandV5 {
+        PricingPayload {
+            standard: Some(PriceProfile {
+                tier_mode: TierMode::None,
+                base: PriceBand {
                     min_basis_quantity: 0,
                     items: [
                         (TOKEN_INPUT_STANDARD, 2_000_000),
@@ -683,9 +627,9 @@ async fn current_dispatch_receipt(fail_usd: bool) {
                         (TOKEN_OUTPUT_STANDARD, 1_000_000),
                     ]
                     .into_iter()
-                    .map(|(key, amount_picos)| PriceItemV5 {
-                        selector: PriceSelectorV2::Usage { key },
-                        unit_price: UnitPriceV5::Flat { amount_picos },
+                    .map(|(key, amount_picos)| PriceItem {
+                        selector: PriceSelector::Usage { key },
+                        unit_price: UnitPrice::Flat { amount_picos },
                         charge_trigger: None,
                     })
                     .collect(),
@@ -696,7 +640,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
         },
     )
     .unwrap();
-    cyder_database::test_support::v24_terminal::seed_with_pricing(
+    cyder_database::test_support::terminal::seed_with_pricing(
         &database,
         AccountingMode::CostOnly,
         false,
@@ -708,8 +652,8 @@ async fn current_dispatch_receipt(fail_usd: bool) {
     } else {
         "13000000-0000-4000-8000-000000000030"
     };
-    let context = diagnostic_context(request_id);
-    let identity = context.selection().identity();
+    let context = diagnostic_selection();
+    let identity = context.identity();
     let credential = ProviderCredentialMetadata {
         id: 3,
         provider_id: 1,
@@ -737,24 +681,17 @@ async fn current_dispatch_receipt(fail_usd: bool) {
         identity,
         &credential,
         Some(patch),
-        context.selection().clone(),
+        context.clone(),
     )
     .unwrap();
     assert_eq!(
         selected.provider_credential().unwrap().key_mask(),
         credential.key_mask
     );
-    assert!(
-        selected
-            .provider_credential()
-            .unwrap()
-            .historical_redaction()
-            .is_none()
-    );
-    let pricing = FrozenDispatchPricingV22::try_new(
+    let pricing = FrozenDispatchPricing::try_new(
         request_id.into(),
         1001,
-        vec![ComponentPricingV22 {
+        vec![ComponentPricing {
             identity: UsageComponentIdentity::new(
                 1,
                 UsageComponentRole::Primary,
@@ -766,7 +703,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
                 "upstream",
             )
             .unwrap(),
-            profile: FrozenAccountingProfileV1 {
+            profile: FrozenAccountingProfile {
                 profile_id: 30,
                 profile_version_id: 31,
                 model_id: 10,
@@ -774,8 +711,8 @@ async fn current_dispatch_receipt(fail_usd: bool) {
                 accounting_mode: AccountingMode::CostOnly,
                 rate_card_id: Some(100),
             },
-            pricing: ComponentPriceV22::Ready(FrozenValuationPriceV5 {
-                rate_card: ResolvedRateCardV5::try_new(
+            pricing: ComponentPrice::Ready(FrozenValuationPrice {
+                rate_card: ResolvedRateCard::try_new(
                     100,
                     101,
                     1,
@@ -793,9 +730,9 @@ async fn current_dispatch_receipt(fail_usd: bool) {
         None,
         None,
         &[],
-        FxRateFactV2::try_new(
+        FxRateFact::try_new(
             500,
-            FxFactCandidateV2::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
+            FxFactCandidate::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
             1,
         )
         .unwrap(),
@@ -808,7 +745,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
         .unwrap();
     let writer = Arc::new(EvidenceWriter::new(database.runtime()));
     let handle = RequestEvidenceHandle::try_new(writer.clone(), begin).unwrap();
-    assert!(handle.bind_source_diagnostic_context(context));
+    assert!(handle.mark_diagnostic_request(&RequestRecordId::parse(request_id).unwrap(), &context));
     let receiver = handle.subscribe_completion_receipt().unwrap();
     assert!(handle.record_requested_model("native-terminal", "native-terminal", None));
     assert!(handle.record_target_identity(
@@ -829,7 +766,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
     assert!(
         handle.record_upstream_request(
             Some("POST".into()),
-            cyder_domain::request_evidence::v22::CapturedUrlV22::capture(
+            cyder_domain::request_evidence::facts::CapturedUrl::capture(
                 "https://synthetic.invalid/v1/chat/completions"
             )
             .ok()
@@ -837,11 +774,7 @@ async fn current_dispatch_receipt(fail_usd: bool) {
     );
     assert!(handle.record_upstream_status(200));
     let wire = WireUsageProfile::for_channel_api(&identity.api()).unwrap();
-    assert!(
-        handle
-            .begin_dispatch_evidence(pricing, vec![], wire, 0, None)
-            .unwrap()
-    );
+    assert!(handle.begin_dispatch_evidence(pricing, wire, 0).unwrap());
     let initial = WireUsageObservation::dispatched(wire);
     for (meter, quantity) in [
         (WireMeter::TokenUncachedInput, 80),
@@ -899,10 +832,9 @@ async fn current_dispatch_receipt(fail_usd: bool) {
     } else {
         assert_eq!(receipt.persistence, RequestCompletionPersistence::Inserted);
         let stored =
-            cyder_database::test_support::v24_terminal_read::load_terminal(&database, request_id)
+            cyder_database::test_support::terminal_read::load_terminal(&database, request_id)
                 .await
                 .unwrap();
-        assert_eq!(stored.input().data.record_format_version, 24);
         assert_eq!(stored.input().data.primary_amount_picos.get(), 175);
         assert_eq!(
             stored
@@ -944,10 +876,83 @@ fn native_table_count(database: &TestDatabase, table: &str) -> i64 {
         .count
 }
 #[tokio::test]
-async fn current_dispatch_v21_completion_follows_real_cost7_commit() {
+async fn native_dispatch_completion_follows_the_committed_request() {
     current_dispatch_receipt(false).await;
 }
 #[tokio::test]
-async fn current_dispatch_v21_failure_receipt_has_no_partially_committed_graph() {
+async fn native_dispatch_failure_receipt_has_no_partial_commit() {
     current_dispatch_receipt(true).await;
+}
+
+#[tokio::test]
+async fn cumulative_transform_snapshots_are_saved_once_and_collection_failure_keeps_reliable_status()
+ {
+    use cyder_domain::request_evidence::{
+        TransformAction, TransformOutcomeKind, TransformPhase, TransformReasonCode,
+        TransformSemanticUnit,
+        facts::{DiagnosticUnavailableReason, TransformStatus},
+    };
+    use cyder_transform::{
+        TransformDiagnosticCollector, TransformDiagnosticFact, TransformRunFact, TransformSide,
+    };
+    let db = TestDatabase::new_sqlite_default("native-transform-snapshots.sqlite").await;
+    seed_diagnostic_identities(&db).await;
+    let request_id = "13000000-0000-4000-8000-000000000041";
+    let writer = Arc::new(EvidenceWriter::new(db.runtime()));
+    let handle = RequestEvidenceHandle::try_new(writer.clone(), start(request_id)).unwrap();
+    let mut producer = TransformDiagnosticCollector::default();
+    let fact = TransformDiagnosticFact {
+        sequence: 0,
+        phase: TransformPhase::RequestDecode,
+        semantic_unit: TransformSemanticUnit::RequestEnvelope,
+        outcome: TransformOutcomeKind::ControlledLossMajor,
+        action: TransformAction::Drop,
+        reason_code: TransformReasonCode::UnsupportedContent,
+        safe_summary: None,
+    };
+    producer.record_run_fact(TransformSide::Request, TransformRunFact::SemanticLoss);
+    producer.record(fact.clone());
+    assert!(handle.record_transform_diagnostics(
+        TransformSegment::Request,
+        &producer.snapshot(),
+        None
+    ));
+    producer.record(fact);
+    let snapshot = producer.snapshot();
+    assert!(handle.record_transform_diagnostics(TransformSegment::Request, &snapshot, None));
+    writer.inject_transform_collection_failure_for_test(true);
+    assert!(handle.record_transform_diagnostics(TransformSegment::Request, &snapshot, None));
+    handle.record_transform_run_fact(TransformSide::Request, TransformRunFact::Interrupted);
+    let error = ErrorFacts::try_new(
+        ProxyErrorCode::InvalidRequestError,
+        400,
+        None,
+        None,
+        "synthetic pre-dispatch rejection",
+    )
+    .unwrap();
+    assert_eq!(
+        handle
+            .finish_error_async(ExecutionStage::Parse, ResponseVisibility::NotVisible, error)
+            .await,
+        RequestEvidenceFinish::Submitted
+    );
+    assert!(!handle.record_transform_diagnostics(TransformSegment::Request, &snapshot, None));
+    assert_eq!(writer.flush().await.unwrap().inserted, 1);
+    let stored = cyder_database::test_support::terminal_read::load_terminal(&db, request_id)
+        .await
+        .unwrap();
+    let data = &stored.input().data;
+    assert_eq!(data.request_transform_status, TransformStatus::Lossy);
+    assert_eq!(data.response_transform_status, TransformStatus::NotExecuted);
+    let diagnostics = data.diagnostic_json.as_ref().unwrap();
+    assert_eq!(diagnostics.request.events.len(), 1);
+    assert_eq!(diagnostics.request.events[0].occurrence_count.get(), 2);
+    assert_eq!(
+        diagnostics.request.unavailable_reason,
+        Some(DiagnosticUnavailableReason::CollectionFailed)
+    );
+    assert!(diagnostics.response.events.is_empty());
+    assert!(writer.close_and_drain().await.completed);
+    db.runtime().close_and_drain().await;
 }

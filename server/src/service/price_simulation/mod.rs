@@ -7,24 +7,22 @@ use super::{
     },
 };
 use cyder_database::{
-    catalog_v2::{CatalogV2PersistenceError, CatalogV2Repository},
+    catalog::{CatalogPersistenceError, CatalogRepository},
     runtime::DatabaseRuntime,
 };
 use cyder_domain::{
     cost::{
         price_calculation::{
-            PriceCalculationCoverage, PriceCalculationImage, PriceCalculationIssue,
-            input::SimulationUsage,
-            v5::{PriceCalculationInputV5, PriceCalculationV5, calculate_price_v5},
+            PriceCalculation, PriceCalculationCoverage, PriceCalculationImage,
+            PriceCalculationInput, PriceCalculationIssue, calculate_price, input::SimulationUsage,
         },
         rate_card::{
-            CurrencyCode,
-            v2::{PriceSelectorV2, SelectedUnitPriceSourceV2},
-            v5::{PricingPayloadV5, SelectedPriceProfileV5, ValidatedPricingPayloadV5},
+            CurrencyCode, PriceSelector, PricingPayload, SelectedPriceProfile,
+            SelectedUnitPriceSource, ValidatedPricingPayload,
         },
-        rating::v7::FrozenScheduleSelectionV2,
     },
     model::BillingScene,
+    request_evidence::facts::{FactId, ScheduleReference},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -48,7 +46,7 @@ pub(crate) struct DraftPriceSimulationRequest {
     pub currency: String,
     pub pricing_at: i64,
     #[serde(deserialize_with = "crate::service::rating_context::wire::deserialize")]
-    pub pricing_payload: PricingPayloadV5,
+    pub pricing_payload: PricingPayload,
     pub schedule_id: Option<i64>,
     pub usage: SimulationUsage,
 }
@@ -93,21 +91,19 @@ pub(crate) struct SimulationContext {
     pub accounting_generation: Option<u64>,
     pub rate_card_id: Option<i64>,
     pub rate_card_version_id: Option<i64>,
-    pub rate_card_schema_version: Option<u16>,
-    pub pricing_digest: Option<String>,
-    pub selected_profile: Option<SelectedPriceProfileV5>,
-    pub schedule: Option<FrozenScheduleSelectionV2>,
+    pub selected_profile: Option<SelectedPriceProfile>,
+    pub schedule: Option<ScheduleReference>,
     pub valid_until: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct SimulationLine {
     pub ordinal: u16,
-    pub selector: PriceSelectorV2,
+    pub selector: PriceSelector,
     pub quantity: String,
     pub unit_amount_picos: String,
     pub amount_picos: String,
-    pub price_source: SelectedUnitPriceSourceV2,
+    pub price_source: SelectedUnitPriceSource,
 }
 
 #[derive(Debug, Serialize)]
@@ -121,7 +117,7 @@ pub(crate) struct PriceSimulationResponse {
     pub tier_basis_quantity: Option<String>,
     pub selected_tier_min_quantity: Option<String>,
     pub subtotal_before_adjustment_picos: Option<String>,
-    pub adjustment_factor_ppm: Option<i64>,
+    pub adjustment_factor_permille: Option<i64>,
     pub subtotal_after_adjustment_picos: Option<String>,
     pub lines: Vec<SimulationLine>,
     pub issues: Vec<PriceCalculationIssue>,
@@ -130,12 +126,10 @@ pub(crate) struct PriceSimulationResponse {
 fn invalid(error: impl std::fmt::Display) -> PriceSimulationError {
     PriceSimulationError::Invalid(error.to_string())
 }
-fn persistence(error: CatalogV2PersistenceError) -> PriceSimulationError {
+fn persistence(error: CatalogPersistenceError) -> PriceSimulationError {
     if matches!(
         error,
-        CatalogV2PersistenceError::Persistence(cyder_database::error::PersistenceError::NotFound(
-            _
-        ))
+        CatalogPersistenceError::Persistence(cyder_database::error::PersistenceError::NotFound(_))
     ) {
         PriceSimulationError::NotFound
     } else {
@@ -159,7 +153,7 @@ fn unavailable(
         tier_basis_quantity: None,
         selected_tier_min_quantity: None,
         subtotal_before_adjustment_picos: None,
-        adjustment_factor_ppm: None,
+        adjustment_factor_permille: None,
         subtotal_after_adjustment_picos: None,
         lines: vec![],
         issues: vec![],
@@ -171,14 +165,14 @@ fn calculate(
     at: i64,
     context: SimulationContext,
     currency: &CurrencyCode,
-    pricing: &ValidatedPricingPayloadV5,
+    pricing: &ValidatedPricingPayload,
     usage: &SimulationUsage,
     factor: Option<i64>,
 ) -> Result<PriceSimulationResponse, PriceSimulationError> {
     let schedule_match = context.schedule.as_ref().map(|v| v.matched);
     let profile = pricing.selected_profile(schedule_match).map_err(invalid)?.1;
     let quantities = usage
-        .normalized_quantities_v5(scene, profile)
+        .normalized_owner_quantities(scene, profile)
         .map_err(invalid)?;
     let specs = usage.image_specs().map_err(invalid)?;
     let images = specs
@@ -190,7 +184,7 @@ fn calculate(
             native_id: None,
         })
         .collect::<Vec<_>>();
-    let PriceCalculationV5 {
+    let PriceCalculation {
         currency,
         coverage,
         tier_basis_quantity,
@@ -200,7 +194,7 @@ fn calculate(
         lines,
         issues,
         ..
-    } = calculate_price_v5(PriceCalculationInputV5 {
+    } = calculate_price(PriceCalculationInput {
         currency,
         pricing,
         schedule_match,
@@ -209,7 +203,7 @@ fn calculate(
         quantities: &quantities,
         image_results: &images,
         pricing_at: at,
-        adjustment_factor_ppm: factor,
+        adjustment_factor_permille: factor,
     })
     .map_err(invalid)?;
     let known = matches!(
@@ -229,7 +223,7 @@ fn calculate(
             .then_some(pre_adjustment_amount_picos)
             .flatten()
             .map(|v| v.to_string()),
-        adjustment_factor_ppm: factor,
+        adjustment_factor_permille: factor,
         subtotal_after_adjustment_picos: known
             .then_some(adjusted_amount_picos)
             .flatten()
@@ -238,7 +232,7 @@ fn calculate(
             .into_iter()
             .enumerate()
             .map(|(ordinal, line)| SimulationLine {
-                ordinal: u16::try_from(ordinal).expect("bounded V5 calculation line count"),
+                ordinal: u16::try_from(ordinal).expect("bounded calculation line count"),
                 selector: line.selector,
                 quantity: line.quantity.to_string(),
                 unit_amount_picos: line.unit_amount_picos.to_string(),
@@ -299,7 +293,7 @@ async fn simulate_model_read(
     let pricing_generation = catalog.pricing_generation();
     let accounting_generation = catalog.accounting_generation();
     check_generations(catalog, pricing_generation, Some(accounting_generation))?;
-    let model = CatalogV2Repository::get_model(database, model_id)
+    let model = CatalogRepository::get_model(database, model_id)
         .await
         .map_err(persistence)?;
     if model.root.deleted_at.is_some()
@@ -311,7 +305,7 @@ async fn simulate_model_read(
     {
         return Err(PriceSimulationError::NotFound);
     }
-    let profile = CatalogV2Repository::list_accounting_profiles(database, Some(model_id))
+    let profile = CatalogRepository::list_accounting_profiles(database, Some(model_id))
         .await
         .map_err(persistence)?
         .into_iter()
@@ -332,8 +326,6 @@ async fn simulate_model_read(
         accounting_generation: Some(accounting_generation),
         rate_card_id: profile.current.rate_card_id,
         rate_card_version_id: None,
-        rate_card_schema_version: None,
-        pricing_digest: None,
         selected_profile: None,
         schedule: None,
         valid_until: None,
@@ -352,8 +344,6 @@ async fn simulate_model_read(
             Ok(resolution) => {
                 let price = resolution.price;
                 context.rate_card_version_id = Some(price.version_id());
-                context.rate_card_schema_version = Some(5);
-                context.pricing_digest = Some(price.rate_card.pricing().digest().to_hex());
                 context.selected_profile = Some(price.selected_profile().map_err(invalid)?);
                 context.schedule = price.schedule().cloned();
                 context.valid_until = resolution.valid_until;
@@ -364,7 +354,10 @@ async fn simulate_model_read(
                     price.currency(),
                     price.rate_card.pricing(),
                     &request.usage,
-                    price.adjustment.map(|v| v.factor_ppm),
+                    price
+                        .adjustment
+                        .as_ref()
+                        .map(|v| i64::from(v.factor_permille())),
                 )?
             }
             Err(failure) => {
@@ -401,10 +394,10 @@ async fn simulate_model_read(
             SimulationUnavailableReason::MissingBinding,
         )
     };
-    let latest_model = CatalogV2Repository::get_model(database, model_id)
+    let latest_model = CatalogRepository::get_model(database, model_id)
         .await
         .map_err(persistence)?;
-    let latest_profile = CatalogV2Repository::get_accounting_profile(database, profile.root.id)
+    let latest_profile = CatalogRepository::get_accounting_profile(database, profile.root.id)
         .await
         .map_err(persistence)?;
     let latest_snapshot = catalog
@@ -430,8 +423,8 @@ pub(crate) async fn simulate_draft(
     }
     request.usage.validate(request.scene).map_err(invalid)?;
     let currency = CurrencyCode::parse(&request.currency).map_err(invalid)?;
-    // Structural V5 validation deliberately does not invoke publication validation.
-    let pricing = ValidatedPricingPayloadV5::try_new(
+    // A draft is structurally validated without publication writes.
+    let pricing = ValidatedPricingPayload::try_new(
         request.scene,
         request.schedule_id,
         request.pricing_payload,
@@ -442,13 +435,18 @@ pub(crate) async fn simulate_draft(
     let schedule = if let Some(id) = pricing.schedule_id() {
         match resolve_price_schedule(catalog, id, request.pricing_at).await {
             Ok((version, boundary)) => Some((
-                FrozenScheduleSelectionV2::from_version(&version, request.pricing_at)
-                    .map_err(invalid)?,
+                ScheduleReference {
+                    schedule_version_id: FactId::try_new(version.id).map_err(invalid)?,
+                    matched: version
+                        .preview_at(request.pricing_at)
+                        .map_err(invalid)?
+                        .matched,
+                },
                 boundary,
             )),
             Err(reason) => {
                 check_generations(catalog, generation, None)?;
-                let mut context = draft_context(generation, pricing.digest().to_hex());
+                let mut context = draft_context(generation);
                 context.valid_until = reason.valid_until;
                 let mut response = unavailable(
                     request.scene,
@@ -468,7 +466,7 @@ pub(crate) async fn simulate_draft(
         None
     };
     let matched = schedule.as_ref().map(|(value, _)| value.matched);
-    let mut context = draft_context(generation, pricing.digest().to_hex());
+    let mut context = draft_context(generation);
     context.selected_profile = Some(pricing.selected_profile(matched).map_err(invalid)?.0);
     if let Some((schedule, boundary)) = schedule {
         context.schedule = Some(schedule);
@@ -487,7 +485,7 @@ pub(crate) async fn simulate_draft(
     Ok(result)
 }
 
-fn draft_context(generation: u64, digest: String) -> SimulationContext {
+fn draft_context(generation: u64) -> SimulationContext {
     SimulationContext {
         kind: SimulationContextKind::Draft,
         model_id: None,
@@ -497,8 +495,6 @@ fn draft_context(generation: u64, digest: String) -> SimulationContext {
         accounting_generation: None,
         rate_card_id: None,
         rate_card_version_id: None,
-        rate_card_schema_version: Some(5),
-        pricing_digest: Some(digest),
         selected_profile: None,
         schedule: None,
         valid_until: None,

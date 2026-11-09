@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     cost::rate_card::CurrencyCode,
     enums::{AccountCurrency, CreditSettlementStatus},
-    usage::v2::{TOKEN_OUTPUT_STANDARD, UsageQuantitySource, UsageQuantityValue},
+    usage::observation::{TOKEN_OUTPUT_STANDARD, UsageQuantitySource, UsageQuantityValue},
 };
 
 fn identity(id: i64, name: &str) -> OperationsFrozenIdentity {
@@ -684,7 +684,7 @@ fn frozen_label_uses_source_time_and_request_id_for_latest_name() {
 
 #[test]
 fn image_leaves_and_unknown_non_text_usage_survive_both_views_without_containers() {
-    use crate::usage::v2::{
+    use crate::usage::observation::{
         UsageCache, UsageDirection, UsageMeasure, UsageModality, UsageObservationScope,
         UsagePurpose, UsageQuantityKey, UsageUnknownReason,
     };

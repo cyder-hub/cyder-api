@@ -1,7 +1,8 @@
 //! Exact native summaries; every currency keeps its saved original and USD share.
-use super::AdminStatisticsDefinition;
 use cyder_database::statistics::{StatisticsOperationsResources, facts::*};
-use cyder_domain::statistics::{KnownQuantity, StatisticsRange, operations::*, quality::*, v24::*};
+use cyder_domain::statistics::{
+    KnownQuantity, StatisticsRange, operations::*, quality::*, request::*,
+};
 use serde_json::{Value, json};
 
 pub(super) fn filter_mask(f: OperationsFilters) -> u32 {
@@ -31,10 +32,10 @@ fn ratio(v: Option<QualityRatio>) -> Value {
     v.map(|v| json!({"numerator":v.numerator.to_string(),"denominator":v.denominator.to_string()}))
         .unwrap_or(Value::Null)
 }
-fn summary(v: &StatisticsAdminSummaryV24, view: OperationsView) -> Result<Value, String> {
+fn summary(v: &StatisticsAdminSummary, view: OperationsView) -> Result<Value, String> {
     let total = v.requests.total().map_err(|e| e.to_string())?;
     let q = v.usage.quantities;
-    let amounts = |map: &std::collections::BTreeMap<_, CurrencyAmountV24>| {
+    let amounts = |map: &std::collections::BTreeMap<_, CurrencyAmount>| {
         map.iter().map(|(currency,amount)|json!({"currency":currency,"amount_picos":amount.original_picos.to_string(),"usd_amount_picos":amount.usd_picos.to_string()})).collect::<Vec<_>>()
     };
     Ok(json!({
@@ -45,9 +46,9 @@ fn summary(v: &StatisticsAdminSummaryV24, view: OperationsView) -> Result<Value,
         "money":{"pricing":amounts(&v.money.pricing),"cost":amounts(&v.money.cost),"wallet":amounts(&v.money.wallet)}
     }))
 }
-fn meta(scope: &StatisticsAdminScopeV24) -> Value {
+fn meta(scope: &StatisticsAdminScope) -> Value {
     let t = &scope.time;
-    json!({"definition":AdminStatisticsDefinition::CURRENT,"view":scope.view,"query_complete":true,
+    json!({"view":scope.view,"query_complete":true,
         "time":{"selection":t.selection,"timezone":t.timezone,"as_of_ms":t.as_of_ms,"current":t.current,"previous":t.previous,"previous_unavailable":t.previous_unavailable,"granularity":t.granularity,"adjustments":t.adjustments}})
 }
 fn quantile(v: Option<QualityQuantile>) -> Value {
@@ -61,8 +62,8 @@ fn rate(v: QualityOutputRate) -> Value {
     json!({"output_tokens":v.output_tokens.to_string(),"interval_ms":v.interval_ms.to_string(),"valid_samples":v.valid_samples.to_string(),"missing_samples":v.missing_samples.to_string(),"not_applicable_samples":v.not_applicable_samples.to_string()})
 }
 pub(super) fn current(
-    scope: &StatisticsAdminScopeV24,
-    v: StatisticsAdminCurrentV24,
+    scope: &StatisticsAdminScope,
+    v: StatisticsAdminCurrent,
 ) -> Result<Value, String> {
     if v.trend.len() != scope.time.current_buckets.len() {
         return Err("current trend bucket mismatch".into());
@@ -84,35 +85,35 @@ pub(super) fn current(
     Ok(result)
 }
 pub(super) fn period(
-    scope: &StatisticsAdminScopeV24,
-    v: StatisticsAdminSummaryV24,
+    scope: &StatisticsAdminScope,
+    v: StatisticsAdminSummary,
 ) -> Result<Value, String> {
     let mut result = meta(scope);
     result["summary"] = summary(&v, scope.view)?;
     Ok(result)
 }
 pub(super) fn analysis(
-    scope: &StatisticsAdminScopeV24,
+    scope: &StatisticsAdminScope,
     v: OperationsQualityTotals,
 ) -> Result<Value, String> {
     let mut result = meta(scope);
     result["quality"] = json!({"total_duration":timing(&v.total_duration),"first_response":timing(&v.first_response),"ttft":timing(&v.ttft),"generation_output_rate":rate(v.output_rate),"end_to_end_output_rate":rate(v.end_to_end_output_rate)});
     Ok(result)
 }
-fn group(v: StatisticsGroupV24) -> Value {
+fn group(v: StatisticsGroup) -> Value {
     let (kind, id) = match v {
-        StatisticsGroupV24::Provider(id) => ("PROVIDER", Some(id)),
-        StatisticsGroupV24::Physical(id) => ("PHYSICAL", Some(id)),
-        StatisticsGroupV24::Logical(id) => ("LOGICAL", Some(id)),
-        StatisticsGroupV24::PhysicalDirect => ("PHYSICAL_DIRECT", None),
-        StatisticsGroupV24::Unknown => ("UNKNOWN", None),
+        StatisticsGroup::Provider(id) => ("PROVIDER", Some(id)),
+        StatisticsGroup::Physical(id) => ("PHYSICAL", Some(id)),
+        StatisticsGroup::Logical(id) => ("LOGICAL", Some(id)),
+        StatisticsGroup::PhysicalDirect => ("PHYSICAL_DIRECT", None),
+        StatisticsGroup::Unknown => ("UNKNOWN", None),
     };
     json!({"kind":kind,"id":id.map(|id|id.to_string())})
 }
 pub(super) fn models(
-    scope: &StatisticsAdminScopeV24,
-    grouping: StatisticsGroupingV24,
-    v: StatisticsAdminModelsV24,
+    scope: &StatisticsAdminScope,
+    grouping: StatisticsGrouping,
+    v: StatisticsAdminModels,
 ) -> Result<Value, String> {
     let mut result = meta(scope);
     result["grouping"] = json!(grouping);
@@ -122,7 +123,7 @@ pub(super) fn models(
     Ok(result)
 }
 pub(super) fn options(
-    scope: &StatisticsAdminScopeV24,
+    scope: &StatisticsAdminScope,
     v: FactOperationsOptionsSnapshot,
 ) -> Result<Value, String> {
     let mut result = meta(scope);
@@ -147,15 +148,15 @@ pub(super) fn options(
 }
 pub(super) fn overview(v: StatisticsOperationsResources) -> Result<Value, String> {
     Ok(
-        json!({"definition":AdminStatisticsDefinition::CURRENT,"query_complete":true,"resources":{"providers":v.providers.to_string(),"models":v.models.to_string(),"logical_models":v.logical_models.to_string(),"rate_cards":v.rate_cards.to_string(),"user_groups":v.user_groups.to_string(),"users":v.users.to_string(),"enabled_users":v.enabled_users.to_string()}}),
+        json!({"query_complete":true,"resources":{"providers":v.providers.to_string(),"models":v.models.to_string(),"logical_models":v.logical_models.to_string(),"rate_cards":v.rate_cards.to_string(),"user_groups":v.user_groups.to_string(),"users":v.users.to_string(),"enabled_users":v.enabled_users.to_string()}}),
     )
 }
 pub(super) fn home(
     anchor: i64,
     today: Option<StatisticsRange>,
-    v: StatisticsAdminSummaryV24,
+    v: StatisticsAdminSummary,
 ) -> Result<Value, String> {
     Ok(
-        json!({"definition":AdminStatisticsDefinition::CURRENT,"view":"REQUEST","as_of_ms":anchor,"range":today,"scope":if today.is_some(){"TODAY"}else{"RETAINED_HISTORY"},"query_complete":true,"summary":summary(&v,OperationsView::Request)?}),
+        json!({"view":"REQUEST","as_of_ms":anchor,"range":today,"scope":if today.is_some(){"TODAY"}else{"RETAINED_HISTORY"},"query_complete":true,"summary":summary(&v,OperationsView::Request)?}),
     )
 }

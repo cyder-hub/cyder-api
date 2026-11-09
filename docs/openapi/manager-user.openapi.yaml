@@ -172,12 +172,6 @@ paths:
       operationId: enableUserPlan
       requestBody: { $ref: '#/components/requestBodies/ExpectedRevision' }
       responses: { '200': { $ref: '#/components/responses/Plan' }, default: { $ref: '#/components/responses/Error' } }
-  /api/admin/user/keys/{key_id}/owner:
-    parameters: [{ $ref: '#/components/parameters/KeyId' }]
-    get:
-      operationId: resolveUserKeyOwner
-      description: Resolves an existing Key deep link to its owning User ID.
-      responses: { '200': { $ref: '#/components/responses/OwnerId' }, default: { $ref: '#/components/responses/Error' } }
   /api/admin/user/{user_id}/keys:
     parameters: [{ $ref: '#/components/parameters/UserId' }]
     get:
@@ -265,7 +259,6 @@ components:
     WalletAdjustment: { description: Wallet adjustment receipt, content: { application/json: { schema: { $ref: '#/components/schemas/WalletAdjustmentEnvelope' } } } }
     PlanOptional: { description: Current plan or null, content: { application/json: { schema: { $ref: '#/components/schemas/PlanOptionalEnvelope' } } } }
     Plan: { description: Plan, content: { application/json: { schema: { $ref: '#/components/schemas/PlanEnvelope' } } } }
-    OwnerId: { description: Owning User ID, content: { application/json: { schema: { $ref: '#/components/schemas/OwnerIdEnvelope' } } } }
     KeyPage: { description: Keys under one User, content: { application/json: { schema: { $ref: '#/components/schemas/KeyPageEnvelope' } } } }
     KeyDetail: { description: Key detail, content: { application/json: { schema: { $ref: '#/components/schemas/KeyDetailEnvelope' } } } }
     IssuedKey: { description: Key with plaintext secret, content: { application/json: { schema: { $ref: '#/components/schemas/IssuedKeyEnvelope' } } } }
@@ -419,7 +412,7 @@ components:
     Wallet:
       type: object
       additionalProperties: false
-      required: [user_id, currency_code, revision, updated_at, available_amount_picos, consumed_amount_picos, unknown_exposure_count]
+      required: [user_id, currency_code, revision, updated_at, available_amount_picos, consumed_amount_picos]
       properties:
         user_id: { type: integer, format: int64, minimum: 1 }
         currency_code: { type: string, enum: [CNY, USD] }
@@ -427,16 +420,14 @@ components:
         updated_at: { type: integer, format: int64, minimum: 0 }
         available_amount_picos: { type: string, pattern: '^-?(0|[1-9][0-9]*)$' }
         consumed_amount_picos: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
-        unknown_exposure_count: { type: integer, format: int64, minimum: 0 }
     User:
       type: object
-      required: [id, username, nickname, role, has_password, credential_revision, is_enabled, rate_limit_rpm, max_concurrent_requests, revision, policy_revision, created_at, updated_at, wallet]
+      required: [id, username, nickname, role, credential_revision, is_enabled, rate_limit_rpm, max_concurrent_requests, revision, policy_revision, created_at, updated_at, wallet]
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
         nickname: { type: string }
         role: { type: string, enum: [admin, manager, user] }
-        has_password: { type: boolean }
         credential_revision: { type: integer, format: int64, minimum: 0 }
         is_enabled: { type: boolean }
         rate_limit_rpm: { type: [integer, 'null'], format: int32 }
@@ -521,7 +512,6 @@ components:
     WalletAdjustmentEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/WalletAdjustment' } } }
     PlanOptionalEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { oneOf: [{ $ref: '#/components/schemas/Plan' }, { type: 'null' }] } } }
     PlanEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/Plan' } } }
-    OwnerIdEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: integer, format: int64 } } }
     KeyPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/KeyPage' } } }
     KeyDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/KeyDetail' } } }
     IssuedKeyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/IssuedKey' } } }

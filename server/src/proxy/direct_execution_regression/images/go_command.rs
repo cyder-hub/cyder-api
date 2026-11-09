@@ -32,7 +32,7 @@ async fn go_command_saved_session_survives_fresh_database_and_app_runtime_and_ve
         .await;
     assert_eq!(consume(response).await.0, StatusCode::OK);
     original
-        .assert_v24(&old_id, "CONVERSATION", "SUCCESS", true)
+        .assert_native_terminal(&old_id, "CONVERSATION", "SUCCESS", true)
         .await;
     original.app_state.flush_request_records().await;
     original.database.runtime().close_and_drain().await;
@@ -55,7 +55,7 @@ async fn go_command_saved_session_survives_fresh_database_and_app_runtime_and_ve
     app_state.catalog().reload().await;
     app_state
         .infra()
-        .set_provider_url_rewrite_for_test("https://r102-images.example", &upstream.base_url);
+        .set_provider_url_rewrite_for_test("https://images.example", &upstream.base_url);
     let reopened = ImageRouterFixture {
         database,
         app_state,

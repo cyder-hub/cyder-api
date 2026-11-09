@@ -171,7 +171,6 @@ pub(crate) async fn fixture(
             updated_at: 1_700_000_000_000,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: channel,
-            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config,
         },
     )
@@ -315,7 +314,6 @@ async fn directory_provider(
             updated_at: now,
             credential_selection_mode: input.credential_selection_mode,
             channel_type: input.channel_type,
-            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: input.channel_config,
         },
     )
@@ -360,7 +358,7 @@ async fn directory_model(
             created_at: now,
         },
     };
-    CatalogV2Repository::insert_model(state.database(), model.clone())
+    CatalogRepository::insert_model(state.database(), model.clone())
         .await
         .unwrap();
     model
@@ -447,7 +445,7 @@ async fn saved_read_matches_disabled_models_and_conflicts_without_generation_or_
         },
     )
     .await;
-    CatalogV2Repository::delete_model(
+    CatalogRepository::delete_model(
         state.database(),
         deleted.root.id,
         deleted.root.revision,
@@ -973,7 +971,6 @@ async fn public_cline_directory_validates_supplied_saved_selection_without_decry
             is_enabled: true,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::VertexAi,
-            config_structure_version: cyder_domain::channel::CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::VertexAi(cyder_domain::channel::VertexChannelConfig {
                 project: "saved-project".into(),
                 location: "us-central1".into(),
@@ -1040,7 +1037,6 @@ async fn provider_revision_changes_during_http_make_the_result_incomplete() {
             is_enabled: current.is_enabled,
             credential_selection_mode: current.credential_selection_mode.clone(),
             channel_type: current.channel_type,
-            config_structure_version: current.config_structure_version,
             channel_config: current.channel_config.clone(),
         },
     )

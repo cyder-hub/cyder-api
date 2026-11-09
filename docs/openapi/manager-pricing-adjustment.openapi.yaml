@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Pricing Adjustment API
   version: 1.0.0-pre.10
-  description: Immutable model-owned adjustment intervals. All times are Unix milliseconds; factors use integer parts per million. Business writes remain atomic; one independent best-effort result follows selected management mutations.
+  description: Immutable model-owned adjustment intervals. All times are Unix milliseconds; factor_permille is an integer from 0 through 1000000, with 1000 meaning one. Business writes remain atomic; one independent best-effort result follows selected management mutations.
 servers:
   - url: /
 security:
@@ -25,7 +25,7 @@ paths:
   /api/admin/pricing-adjustment:
     post:
       operationId: createPricingAdjustment
-      description: Requires server now <= starts_at < ends_at and no overlapping effective interval for the model. Server created_at is sampled after acquiring the pricing write lock. Zero and factors through 10000000 are valid; missing prices remain unknown. No update or archive operation exists.
+      description: Requires server now <= starts_at < ends_at and no overlapping effective interval for the model. Server created_at is sampled after acquiring the pricing write lock. Zero and factors through 1000000 are valid; missing prices remain unknown. No update or archive operation exists.
       requestBody:
         required: true
         content:
@@ -33,12 +33,12 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [model_id, name, factor_ppm, starts_at, ends_at]
+              required: [model_id, name, factor_permille, starts_at, ends_at]
               properties:
                 model_id: {type: integer, format: int64, minimum: 1}
                 name: {type: string}
                 description: {type: [string, 'null']}
-                factor_ppm: {type: integer, minimum: 0, maximum: 10000000}
+                factor_permille: {type: integer, minimum: 0, maximum: 1000000}
                 starts_at: {type: integer, format: int64, minimum: 0}
                 ends_at: {type: integer, format: int64, minimum: 0}
       responses:
@@ -86,13 +86,13 @@ components:
   schemas:
     Adjustment:
       type: object
-      required: [id, model_id, name, description, factor_ppm, starts_at, ends_at, stopped_at, created_at, phase]
+      required: [id, model_id, name, description, factor_permille, starts_at, ends_at, stopped_at, created_at, phase]
       properties:
         id: {type: integer, format: int64}
         model_id: {type: integer, format: int64}
         name: {type: string}
         description: {type: [string, 'null']}
-        factor_ppm: {type: integer, minimum: 0, maximum: 10000000}
+        factor_permille: {type: integer, minimum: 0, maximum: 1000000}
         starts_at: {type: integer, format: int64}
         ends_at: {type: integer, format: int64}
         stopped_at: {type: [integer, 'null'], format: int64}

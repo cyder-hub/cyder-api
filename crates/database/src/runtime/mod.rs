@@ -40,15 +40,12 @@ const RUNTIME_CLOSED: u8 = 2;
 struct DatabaseRuntimeInner {
     #[cfg(any(test, feature = "test-support"))]
     test_measurement: Mutex<Option<DatabaseMeasurement>>,
-    #[cfg(any(test, feature = "test-support"))]
-    historical_statistics_fixture: std::sync::atomic::AtomicI64,
-    #[cfg(any(test, feature = "test-support"))]
-    historical_summary_available: std::sync::atomic::AtomicBool,
     id_generator: Arc<IdGenerator>,
     pool: RuntimePool,
     capacity: Arc<Semaphore>,
     waiters: Arc<Semaphore>,
     background_capacity: Arc<Semaphore>,
+    sqlite_write: Arc<Semaphore>,
     background_limit: usize,
     queue_wait_timeout: Duration,
     operation_deadline: Duration,
@@ -79,40 +76,6 @@ impl fmt::Debug for DatabaseRuntime {
 impl DatabaseRuntime {
     pub fn id_generator(&self) -> &Arc<IdGenerator> {
         &self.inner.id_generator
-    }
-
-    pub(crate) fn statistics_summary_enabled(&self) -> bool {
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            self.inner
-                .historical_summary_available
-                .load(std::sync::atomic::Ordering::Acquire)
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        {
-            true
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_historical_summary_available(&self, available: bool) {
-        self.inner
-            .historical_summary_available
-            .store(available, std::sync::atomic::Ordering::Release);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_historical_statistics_fixture(&self, historical: i64) {
-        self.inner
-            .historical_statistics_fixture
-            .store(historical, std::sync::atomic::Ordering::Release);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn historical_statistics_epoch(&self) -> i64 {
-        self.inner
-            .historical_statistics_fixture
-            .load(std::sync::atomic::Ordering::Acquire)
     }
 }
 

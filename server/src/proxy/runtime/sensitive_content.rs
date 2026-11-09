@@ -395,13 +395,6 @@ fn processing_error() -> ProxyError {
         "Sensitive content request preparation failed.",
     )
 }
-pub(crate) fn missing_user_error() -> ProxyError {
-    gateway(
-        ProxyErrorCode::SensitiveContentPolicyUnavailable,
-        "Authenticated consumption User is unavailable.",
-    )
-}
-
 struct PrivateJson(Value);
 impl Drop for PrivateJson {
     fn drop(&mut self) {

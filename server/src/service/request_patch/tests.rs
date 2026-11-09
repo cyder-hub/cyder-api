@@ -1,64 +1,130 @@
 use super::*;
 use cyder_domain::{
-    channel::ApiRequestContractId,
+    channel::{ApiRequestContractId, ChannelType},
     enums::{RequestPatchOperation, RequestPatchPlacement},
+    request_patch::CatalogRequestPatchRule,
 };
-
+fn catalog_variant(
+    contract: ApiRequestContractId,
+    placement: RequestPatchPlacement,
+    target: &str,
+    operation: RequestPatchOperation,
+) -> CatalogRequestPatchVariant {
+    CatalogRequestPatchVariant {
+        id: 1,
+        version_id: 11,
+        provider_id: 10,
+        request_contract: contract,
+        model_id: None,
+        suffix: Some("strict".into()),
+        enabled: true,
+        expose_in_models: true,
+        rules: vec![CatalogRequestPatchRule {
+            variant_id: 1,
+            version_id: 11,
+            ordinal: 1,
+            placement,
+            target: target.into(),
+            operation,
+            value_json: (operation == RequestPatchOperation::Set).then(|| "\"transparent\"".into()),
+            description: None,
+            created_at: 1,
+            updated_at: 1,
+        }],
+    }
+}
 #[test]
-fn preview_cache_conversion_rejects_responses_stateless_targets() {
+fn catalog_plan_rejects_responses_stateless_targets() {
     for target in [
         "/store",
         "/previous_response_id/value",
         "/conversation/id",
         "/background",
     ] {
-        let input = RequestPatchVariantInput {
-            provider_id: 10,
-            request_contract: ApiRequestContractId::Responses,
-            model_id: None,
-            suffix: Some("stateless".to_string()),
-            enabled: true,
-            expose_in_models: true,
-            rules: vec![cyder_domain::request_patch::RequestPatchRuleInput {
-                placement: RequestPatchPlacement::Body,
-                target: target.to_string(),
-                operation: RequestPatchOperation::Remove,
-                value_json: None,
-                description: None,
-            }],
-        };
-        assert!(
-            cache_variant_from_preview_input(&input, None).is_err(),
-            "{target}"
+        let variant = catalog_variant(
+            ApiRequestContractId::Responses,
+            RequestPatchPlacement::Body,
+            target,
+            RequestPatchOperation::Remove,
         );
+        let plan = resolve_request_patch_plan(
+            &[variant],
+            10,
+            ChannelType::Openai,
+            ApiRequestContractId::Responses,
+            None,
+            Some("strict"),
+        );
+        assert!(!plan.executable, "{target}");
+        assert!(!plan.exposed_in_models);
     }
 }
-
 #[test]
-fn preview_cache_conversion_rejects_unsupported_observability_headers() {
-    for target in cyder_domain::request_patch::UNSUPPORTED_OBSERVABILITY_HEADERS {
+fn catalog_plan_rejects_unsupported_observability_and_encoding_headers() {
+    let targets = cyder_domain::request_patch::UNSUPPORTED_OBSERVABILITY_HEADERS
+        .iter()
+        .copied()
+        .chain(["content-type", "content-encoding"]);
+    for target in targets {
         for operation in [RequestPatchOperation::Set, RequestPatchOperation::Remove] {
-            let input = RequestPatchVariantInput {
-                provider_id: 10,
-                request_contract: ApiRequestContractId::Responses,
-                model_id: None,
-                suffix: Some("observability-boundary".to_string()),
-                enabled: true,
-                expose_in_models: true,
-                rules: vec![cyder_domain::request_patch::RequestPatchRuleInput {
-                    placement: RequestPatchPlacement::Header,
-                    target: target.to_ascii_uppercase(),
-                    operation,
-                    value_json: (operation == RequestPatchOperation::Set)
-                        .then(|| Some(serde_json::json!("blocked"))),
-                    description: None,
-                }],
-            };
-            assert!(
-                cache_variant_from_preview_input(&input, None).is_err(),
-                "{operation:?} {target}"
+            let variant = catalog_variant(
+                ApiRequestContractId::Responses,
+                RequestPatchPlacement::Header,
+                &target.to_ascii_uppercase(),
+                operation,
             );
+            let plan = resolve_request_patch_plan(
+                &[variant],
+                10,
+                ChannelType::Openai,
+                ApiRequestContractId::Responses,
+                None,
+                Some("strict"),
+            );
+            assert!(!plan.executable, "{target}");
+            assert!(!plan.exposed_in_models);
         }
+    }
+}
+#[test]
+fn three_image_contracts_keep_background_rules_executable_without_unlocking_other_contracts() {
+    for (channel, contract, allowed) in [
+        (
+            ChannelType::Openai,
+            ApiRequestContractId::ImagesGenerations,
+            true,
+        ),
+        (ChannelType::Openai, ApiRequestContractId::ImagesEdits, true),
+        (
+            ChannelType::Openrouter,
+            ApiRequestContractId::OpenrouterImages,
+            true,
+        ),
+        (
+            ChannelType::Siliconflow,
+            ApiRequestContractId::SiliconflowImages,
+            false,
+        ),
+        (
+            ChannelType::Gemini,
+            ApiRequestContractId::GeminiGenerateContent,
+            false,
+        ),
+        (ChannelType::Openai, ApiRequestContractId::Responses, false),
+    ] {
+        let variant = catalog_variant(
+            contract,
+            RequestPatchPlacement::Body,
+            "/background",
+            RequestPatchOperation::Set,
+        );
+        let plan =
+            resolve_request_patch_plan(&[variant], 10, channel, contract, None, Some("strict"));
+        assert_eq!(
+            plan.executable, allowed,
+            "{contract:?}: {:?}",
+            plan.failure_reason
+        );
     }
 }
 
@@ -73,9 +139,7 @@ async fn persisted_current_patch_versions_keep_four_layers_real_identities_and_t
         },
     };
     use cyder_domain::{
-        channel::{
-            CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig,
-        },
+        channel::{ChannelConfig, ChannelType, KnownApiRootConfig},
         enums::ProviderApiKeyMode,
         model::*,
         request_patch::*,
@@ -119,7 +183,6 @@ async fn persisted_current_patch_versions_keep_four_layers_real_identities_and_t
                 updated_at: NOW,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             },
         )
@@ -141,7 +204,9 @@ async fn persisted_current_patch_versions_keep_four_layers_real_identities_and_t
         suffix: Option<&str>,
         rules: Vec<RequestPatchRuleInput>,
     ) -> VersionedRequestPatchVariant {
-        let payload = RequestPatchRulesPayload::from_inputs(&rules).unwrap();
+        let payload =
+            RequestPatchRulesPayload::from_inputs(ApiRequestContractId::ChatCompletions, &rules)
+                .unwrap();
         VersionedRequestPatchVariant {
             root: RequestPatchVariantRoot {
                 id,
@@ -161,18 +226,15 @@ async fn persisted_current_patch_versions_keep_four_layers_real_identities_and_t
                 suffix: suffix.map(str::to_owned),
                 is_enabled: true,
                 expose_in_models: suffix.is_some(),
-                rules_schema_version: REQUEST_PATCH_RULES_SCHEMA_VERSION,
                 rules_payload: payload.canonical().into(),
-                payload_hash: payload.digest(),
                 created_at: NOW,
             },
         }
     }
-    let db =
-        TestDatabase::new_sqlite_phase1_for_test("patch-service-current-layers.sqlite", NOW).await;
+    let db = TestDatabase::new_sqlite_default("patch-service-current-layers.sqlite").await;
     provider(&db, 1).await;
     let runtime = db.runtime();
-    cyder_database::catalog_v2::CatalogV2Repository::insert_model(
+    cyder_database::catalog::CatalogRepository::insert_model(
         &runtime,
         model(20, 1, &[ModelCapability::Conversation]),
     )

@@ -150,7 +150,6 @@
       "ACCESS": "This account cannot read these statistics.",
       "BUSY": "The query capacity is full. Retry this block later.",
       "TIMEOUT": "The query timed out. Retry this block.",
-      "DEFINITION_CONFLICT": "The statistics definition changed. Reload the application before querying again.",
       "UNAVAILABLE": "This block could not be loaded."
     },
     "retry": "Retry",
@@ -280,7 +279,6 @@
     "searchLast4": "Key last four",
     "searchTerm": "Search text",
     "search": "Search",
-    "legacyLinkMissing": "The linked Key is unavailable. Search for its user instead.",
     "invalidUserLink": "Invalid user link.",
     "username": "Username",
     "nickname": "Nickname",
@@ -316,18 +314,14 @@
     "generatedPassword": "Generated password",
     "passwordAcknowledge": "I have saved the password",
     "loginCredential": "Login credential",
-    "passwordReady": "Password configured",
-    "passwordMissing": "No password configured. Initialize it before this user can sign in.",
     "credentialRevision": "Credential revision {revision}",
     "resetPassword": "Reset password",
-    "initializePassword": "Initialize password",
     "resetUnknown": "The reset response was uncertain. The current credential status has been refreshed. Reset explicitly to issue a new password.",
     "resetStatusUnavailable": "The reset response was uncertain and credential status could not be refreshed. Check status before resetting again.",
     "wallet": "Shared wallet",
     "consumed": "Consumed",
     "adjustWallet": "Adjust wallet",
     "negativeBalance": "Balance is negative; new billable requests may be blocked.",
-    "unknownExposure": "{count} requests have unknown exposure.",
     "operation": "Operation",
     "add": "Add",
     "deduct": "Deduct",
@@ -393,7 +387,7 @@
     "adjustmentDelta": "Actual adjustment delta",
     "adjustmentHistoricalResult": "Historical balance after this adjustment"
   },
-  "rateCardV3": {
+  "rateCardSchedule": {
     "scheduleTitle": "Shared pricing schedule",
     "scheduleImpact": "This Rate Card references the schedule root. Its effective version is selected at request time; publishing a schedule version affects every linked Rate Card.",
     "manageSchedule": "Manage schedule",
@@ -779,43 +773,6 @@
       "confirm": "Delete Provider"
     }
   },
-  "publicNameImpact": {
-    "previewLoading": "Loading the authoritative public-name impact...",
-    "previewFailed": "The public-name impact could not be loaded. Nothing can be applied without a valid preview.",
-    "operation": "Registry operation",
-    "owner": "Owner {base} (Logical #{id})",
-    "suffix": "Suffix {suffix}",
-    "staleTitle": "The public-name preview is stale",
-    "staleDescription": "Registry inputs changed after this preview. Nothing was applied. Load a fresh preview before confirming again.",
-    "repreview": "Load fresh preview",
-    "committedTitle": "Database committed; Registry runtime is fail-closed",
-    "committedDescription": "The change is already saved, but the trusted Models Catalog could not be published. Saved state was refreshed and the operation will not be replayed.",
-    "refreshFailed": "The change was saved, but state refresh failed: {error}",
-    "classification": {
-      "FAMILY_UNCHANGED": "Family unchanged",
-      "PURE_ADDITION": "Pure addition",
-      "DESTRUCTIVE": "Names removed"
-    },
-    "counts": {
-      "added": "Added",
-      "removed": "Removed",
-      "retained": "Retained",
-      "diagnostics": "Diagnostics"
-    },
-    "sections": {
-      "added": "Added public names ({count})",
-      "removed": "Removed public names ({count})",
-      "retained": "Retained public names ({count})",
-      "diagnostics": "Diagnostics requiring repair ({count})"
-    },
-    "diagnostic": {
-      "invalid_base_name": "Invalid Logical base name",
-      "invalid_suffix": "Invalid Request Patch suffix",
-      "invalid_public_name": "Invalid derived public name",
-      "public_name_conflict": "Public name has multiple Logical owners",
-      "missing_target_model": "Logical target Model is missing"
-    }
-  },
   "dashboard": {
     "title": "Home",
     "period": {
@@ -1148,7 +1105,7 @@
   },
   "portableConfigPage": {
     "title": "Portable Config",
-    "unavailable": "Import and export are unavailable during channel development. Portable Config will be rebuilt in R10.10; old packages cannot be imported.",
+    "unavailable": "Configuration import and export are unavailable.",
     "export": "Export",
     "import": "Import"
   },
@@ -1302,9 +1259,6 @@
       "ECB": "European Central Bank (ECB)",
       "MANUAL": "Manual"
     }
-  },
-  "costPage": {
-    "title": "Cost Explorer"
   },
   "providerRuntimePage": {
     "title": "Provider Runtime",
@@ -1705,7 +1659,6 @@
     "inspect": "Inspect current account",
     "inspectRequired": "Inspect current state before starting another action. The command will not be replayed.",
     "results": {
-      "passwordRequired": "Initialize this account’s password before assigning the manager role.",
       "changed": "The change is complete. All previous browser sessions have been revoked.",
       "noop": "No change was needed; no sessions were revoked.",
       "conflict": "The account changed. Current versions were reloaded; review them and start a new action.",
@@ -2215,7 +2168,7 @@
         "selectedProfile": "Selected price profile",
         "bandOrdinal": "Band ordinal",
         "bandMinimum": "Minimum input tokens",
-        "adjustmentFactor": "Adjustment factor (ppm)",
+        "adjustmentFactor": "Adjustment factor (‰)",
         "unadjustedSubtotal": "Unadjusted subtotal",
         "usageQuantity": "Usage quantity",
         "unitPrice": "Unit price",
@@ -3697,6 +3650,16 @@
         "families": "Families",
         "names": "Names",
         "diagnostics": "Diagnostics"
+      },
+      "diagnostic": {
+        "invalid_base_name": "Invalid Logical base name",
+        "invalid_suffix": "Invalid Request Patch suffix",
+        "invalid_public_name": "Invalid derived public name",
+        "public_name_conflict": "Public name has multiple Logical owners",
+        "missing_target_model": "Logical target Model is missing",
+        "missing_provider": "Provider is missing",
+        "invalid_patch_scope": "Invalid Request Patch scope",
+        "duplicate_patch_scope": "Duplicate Request Patch scope"
       }
     },
     "rename": {
@@ -3877,26 +3840,23 @@
       "details": "Details",
       "editRule": "Edit Rule",
       "editVariant": "Edit Variant",
-      "preview": "Preview",
       "refresh": "Refresh",
-      "restore": "Restore"
+      "reenable": "Re-enable",
+      "deleteConfiguration": "Delete configuration"
     },
     "alert": {
       "created": "Request Patch Variant created.",
       "updated": "Request Patch Variant updated.",
       "deleted": "Request Patch Variant deleted.",
-      "restored": "Request Patch suffix inheritance restored.",
       "saveFailed": "Failed to save Request Patch Variant: {error}",
-      "deleteFailed": "Failed to delete Request Patch Variant: {error}"
+      "deleteFailed": "Failed to delete Request Patch Variant: {error}",
+      "reenabled": "Configuration re-enabled.",
+      "committedTitle": "Saved; runtime synchronization failed",
+      "committedDescription": "Inspect the current configuration and runtime state before another command."
     },
     "delete": {
       "title": "Delete Request Patch Variant?",
       "description": "Delete Variant {variant}? Its rules and exposure metadata will no longer be active."
-    },
-    "impact": {
-      "title": "Apply Request Patch identity change?",
-      "description": "Review affected public names, Providers, request contracts, suffixes, and Variants before applying this fingerprint-bound mutation.",
-      "confirm": "Apply Variant change"
     },
     "editor": {
       "addTitle": "Add Request Patch Variant",
@@ -3921,15 +3881,19 @@
       "valueHelp": "HEADER and QUERY accept JSON scalar values. BODY accepts any JSON value.",
       "valuePlaceholder": "Use valid JSON, for example: \"Bearer token\", true, 1, null",
       "removeValuePlaceholder": "REMOVE does not accept a value.",
-      "descriptionPlaceholder": "Optional note for operators and future debugging."
+      "descriptionPlaceholder": "Optional note for operators and future debugging.",
+      "multipartBodyHelp": "BODY rules work with JSON edits. Final multipart file uploads cannot apply BODY rules; use HEADER/QUERY rules or a separate configuration."
     },
-    "emptyRules": "No Rules in this Variant.",
+    "emptyRules": "No rules. Base and Provider suffix configurations require rules. A Model suffix may inherit matching Provider rules or be disabled to mask it.",
     "errors": {
       "target": "Target is required.",
       "required": "SET Rules require a JSON value.",
       "suffixRequired": "A suffix is required for this Model Variant.",
       "invalid": "Value must be valid JSON.",
-      "previewInvalid": "Preview did not produce a valid executable Variant."
+      "previewInvalid": "Preview did not produce a valid executable Variant.",
+      "rulesRequired": "This layer requires at least one rule. Disable it to pause or delete the configuration to remove the layer.",
+      "inheritanceRequired": "No enabled matching Provider configuration with rules is available to inherit.",
+      "reservedHeader": "The gateway owns this header; it cannot be set or removed."
     },
     "fields": {
       "description": "Description",
@@ -3968,20 +3932,6 @@
       "QUERY": "Query Parameter",
       "BODY": "Body JSON"
     },
-    "preview": {
-      "title": "Variant Preview",
-      "valid": "Valid",
-      "invalid": "Needs attention",
-      "layers": "Four-layer result",
-      "ruleCount": "Rules",
-      "effectiveRules": "Effective Rules",
-      "affectedModels": "Affected models",
-      "conflicts": "Conflicts",
-      "executable": "Executable",
-      "exposed": "Exposed in models",
-      "yes": "Yes",
-      "no": "No"
-    },
     "explain": {
       "layers": "Four-layer evaluation",
       "effective": "Effective Rules",
@@ -3995,7 +3945,6 @@
       "modelOverride": "Model override",
       "metadataOverride": "Metadata override",
       "metadataOverrideDescription": "Enabled with no Model Rules. The inherited effective set currently contains {count} Rule(s).",
-      "tombstone": "Disabled tombstone",
       "tombstoneDescription": "This disabled zero-rule Variant masks the inherited suffix. Restore deletes the tombstone.",
       "unboundDormant": "Unbound / dormant",
       "contractSupported": "Supported by current channel",
@@ -4003,7 +3952,8 @@
       "contractDormantDescription": "The Variant is preserved unchanged and can become applicable again after a channel switch.",
       "executable": "Executable",
       "notExecutable": "Not executable",
-      "reservedNotExposed": "This suffix still reserves its public-name identity but is not currently exposed in model discovery."
+      "reservedNotExposed": "This suffix still reserves its public-name identity but is not currently exposed in model discovery.",
+      "masked": "Masked"
     },
     "status": {
       "Effective": "Effective",
@@ -4021,7 +3971,9 @@
       "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
       "COMPATIBLE_RERANK": "Compatible Rerank",
       "SILICONFLOW_IMAGES": "SiliconFlow Images",
-      "OPENROUTER_IMAGES": "OpenRouter Images"
+      "OPENROUTER_IMAGES": "OpenRouter Images",
+      "IMAGES_GENERATIONS": "Images Generations",
+      "IMAGES_EDITS": "Images Edits"
     },
     "applicability": {
       "APPLICABLE": "Applicable",
@@ -4038,7 +3990,9 @@
       "InvalidRuleJson": "{target}: the stored JSON is invalid",
       "RuleBudget": "{target}: the rule budget is exceeded",
       "KnownParameterShape": "{target}: the known parameter shape is invalid"
-    }
+    },
+    "deleteDescription": "Delete this configuration layer and retain its history.",
+    "deleteModelDescription": "Delete this Model override. An existing matching Provider configuration will be inherited; history is retained."
   },
   "creditAccount": {
     "moneyHelp": "Enter a non-negative decimal with up to 6 places. It is submitted as exact integer micros.",
@@ -4596,7 +4550,6 @@
     },
     "status": {
       "active": "Active",
-      "archived": "Archived",
       "current": "Current",
       "future": "Future"
     },
@@ -4826,7 +4779,7 @@
       "name": "Name",
       "note": "Description",
       "factor": "Factor",
-      "factorHint": "Enter 0 through 10 with up to six decimal places. 1 means unchanged.",
+      "factorHint": "Enter 0 through 1000 with up to three decimal places. 1 means unchanged.",
       "startsAt": "Starts at",
       "endsAt": "Ends at"
     },
@@ -4894,7 +4847,7 @@
       "createFailed": "Failed to create model: {error}"
     }
   },
-  "rateCardV2": {
+  "rateCard": {
     "scene": "Billing scene",
     "identityImmutable": "Scene and currency are immutable after creation. The initial pricing payload becomes Version 1.",
     "immutableIdentity": "Scene, currency, and every saved Version are immutable. Create a future Version for pricing changes.",
@@ -4997,7 +4950,7 @@
       "sceneSaved": "Billing scene saved."
     }
   },
-  "recordV2": {
+  "recordUsageLabels": {
     "adminDiagnostic": "Admin diagnostic",
     "diagnosticCase": "Diagnostic case",
     "diagnosticEntry": "Diagnostic entry",
@@ -5112,35 +5065,6 @@
     "rateCardIdentity": "Rate Card / version ID",
     "rateCardEffectiveFrom": "Version effective from",
     "pricingInputs": "Schema / profile / schedule version ID"
-  },
-  "costV2": {
-    "description": "Cost projection health, bounded reconciliation, and USD backfill. Per-request source and account amounts are available in Request Records.",
-    "loadFailed": "Unable to load Cost Analysis status.",
-    "reconcileFailed": "Unable to run reconciliation.",
-    "backfillFailed": "Unable to start USD backfill.",
-    "projection": "Cost Analysis projection",
-    "generatedAt": "Generated {value}",
-    "schema": "Schema version",
-    "background": "Accepting background work",
-    "requestEvidence": "Request cost evidence",
-    "openRecords": "Open Request Records",
-    "reconciliation": "Reconciliation",
-    "reconciliationHint": "Repair missing projections inside a bounded time range.",
-    "start": "Start",
-    "end": "End",
-    "invalidRange": "Choose a valid start before the end.",
-    "runReconciliation": "Run reconciliation",
-    "reconciliationResult": "Pending {pending} · repaired {repaired} · failed {failed}",
-    "usdBackfill": "USD backfill",
-    "usdBackfillHint": "Project USD values for eligible historical V17 cost components.",
-    "startBackfill": "Start USD backfill",
-    "status": "Status",
-    "scanned": "Scanned",
-    "succeeded": "Succeeded",
-    "skipped": "Skipped",
-    "failed": "Failed",
-    "finished": "Finished",
-    "noBackfill": "No USD backfill run has been recorded."
   },
   "homeStats": {
     "loading": "Loading today's gateway statistics…",
@@ -5332,7 +5256,7 @@
     "nonFinalFacts": "Non-final facts",
     "noUsage": "No typed usage metrics were recorded."
   },
-  "providerRuntimeV2": {
+  "providerRuntime": {
     "providers": "Providers",
     "requests": "Requests",
     "success": "Succeeded",
@@ -6080,10 +6004,10 @@
       "DIAGNOSTIC_CONSUMER_KEY": "Diagnostic consumer Key",
       "FX_AUTOMATIC_ENABLED": "Automatic FX source",
       "GROUP_DEFAULT_ACTION": "Group default action",
-      "ADJUSTMENT_FACTOR_PPM": "Adjustment factor",
       "STARTS_AT": "Starts at",
       "ENDS_AT": "Ends at",
-      "DESCRIPTION_EDITED": "Description"
+      "DESCRIPTION_EDITED": "Description",
+      "ADJUSTMENT_FACTOR_PERMILLE": "Adjustment factor"
     },
     "scenes": {
       "CONVERSATION": "Conversation",
@@ -6099,7 +6023,6 @@
     "after": "After",
     "edited": "Changed",
     "changesTitle": "Changes",
-    "knownChanges": "Known changes",
     "versionTitle": "Exact historical versions",
     "financialTitle": "Financial references",
     "transaction": "Posted transaction",
@@ -6410,8 +6333,7 @@
       "INVALID_FILE": "The download was incomplete or invalid. Try again."
     }
   },
-  "recordV22": {
-    "retiredFilters": "This link uses retired filters. Reset the filters to run a new query.",
+  "recordMoneyLabels": {
     "money": {
       "valuation": "Valuation",
       "cost": "Cost",
@@ -6508,7 +6430,7 @@
     "invalidMoneyRange": "Enter a valid original-currency amount range, with up to 12 decimal places and a minimum no greater than the maximum.",
     "priceIssues": "Price details"
   },
-  "statisticsV22": {
+  "statisticsLabels": {
     "usageDetails": "Detailed usage",
     "usageDetailsHelp": "Read saved usage to show primary and tool quantities by category. Money and request totals remain based on stored summaries.",
     "owners": "Primary and tool contributions",
@@ -6524,7 +6446,7 @@
       "end_to_end_output_rate": "All eligible successful primaries, including non-streaming: ΣN × 1000 / Σ(E−S). S is actual dispatch; tools do not add samples."
     }
   },
-  "recordV23": {
+  "recordDiagnosticLabels": {
     "request": "Request conversion",
     "response": "Response conversion",
     "statuses": {
@@ -6550,13 +6472,11 @@
     "defaultMaxTokens": "The target protocol requires max_tokens. The gateway supplied {value} because the request did not specify it.",
     "defaultMaxTokensMissing": "The gateway supplied a required token limit; its value was not recorded.",
     "availability": {
-      "HISTORICAL_NOT_COLLECTED": "Historically uncollected",
       "COMPLETE": "Collection complete",
       "PARTIAL": "Partially collected",
       "UNAVAILABLE": "Details unavailable"
     },
     "availabilityHelp": {
-      "HISTORICAL_NOT_COLLECTED": "This saved request predates side-level conversion evidence.",
       "COMPLETE": "All recorded significant actions are available.",
       "PARTIAL": "Collection did not complete. Available actions are retained below.",
       "UNAVAILABLE": "Details are unavailable; the saved conversion status is still shown."
@@ -6564,7 +6484,6 @@
     "reasons": {
       "COLLECTION_FAILED": "Action collection did not complete.",
       "OBSERVATION_FAILED": "Runtime observation did not complete.",
-      "ENCODING_FAILED": "Diagnostic encoding did not complete.",
       "MISSING_SAVED_DIAGNOSTIC": "No diagnostic details were saved.",
       "INVALID_SAVED_DIAGNOSTIC": "Some saved diagnostics could not be read safely."
     },

@@ -404,17 +404,6 @@ impl WireUsageObservation {
         }
         Ok(())
     }
-
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        WireUsageProfile,
-        WireMeterValues,
-        WireDetailValues,
-        Vec<WireObservationIssue>,
-    ) {
-        (self.profile, self.meters, self.details, self.issues)
-    }
 }
 
 fn observe_value(

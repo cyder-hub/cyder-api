@@ -1,4 +1,3 @@
-import { ADMIN_STATISTICS_DEFINITION } from "../../../services/types/adminStatistics.ts";
 import { adminTimeForRange } from "../../../utils/operationsStatisticsPresentation.ts";
 import { REQUEST_ERROR_CODES, REQUEST_TRANSFORM_STATUSES } from "../../../services/types/records.ts";
 import type { LocationQuery, LocationQueryRaw, RouteLocationRaw } from "vue-router";
@@ -163,9 +162,6 @@ const recordTabs = new Set<string>(RECORD_TABS);
 const payloadStages = new Set<string>(PAYLOAD_ROUTE_STAGES);
 const payloadModes = new Set<string>(PAYLOAD_ROUTE_MODES);
 
-const isRetiredRecordFilter = (key: string) => key.startsWith("transform_") ||
-  ["stream_mode", "upstream_protocol", "upstream_protocol_is_null", "terminal_stage", "amount_min", "amount_max", "amount_picos_min", "amount_picos_max", "known_token_lower_bound_min", "known_token_lower_bound_max"].includes(key);
-
 export interface ParsedRecordRouteState {
   filters: RecordFilters;
   cursor: string;
@@ -173,7 +169,6 @@ export interface ParsedRecordRouteState {
   selectedRequestId: string;
   recordTab: RecordTab;
   invalidRecordTab: boolean;
-  retiredFilterKeys: string[];
   payloadStage: PayloadRouteStage;
   payloadMode: PayloadAnalysisMode;
   invalidPayloadParams: boolean;
@@ -193,7 +188,6 @@ export function parseRecordRouteState(query: LocationQuery): ParsedRecordRouteSt
   let stage = selectedRequestId && stageValid ? rawStage as PayloadRouteStage : DEFAULT_PAYLOAD_ROUTE_STAGE;
   if (mode === "events" && stage !== "upstream_response" && stage !== "downstream_response") stage = "upstream_response";
   return {
-    retiredFilterKeys: Object.keys(query).filter(isRetiredRecordFilter),
     filters: {
       money_metric: text("money_metric") === "COST" || text("money_metric") === "WALLET_DEBIT" ? text("money_metric") as RecordFilters["money_metric"] : "VALUATION",
       has_pricing_adjustment: text("has_pricing_adjustment") === "true" || text("has_pricing_adjustment") === "false" ? text("has_pricing_adjustment") as RecordFilters["has_pricing_adjustment"] : "ALL",      view: enumValue(text("view"), new Set(OPERATIONS_VIEWS)),
@@ -264,7 +258,7 @@ export function buildOperationsHistoryScope(filters:RecordFilters,context:import
   const from=timestampParam(filters.received_at_from),to=timestampParam(filters.received_at_to);
   return {
     time:from!==undefined&&to!==undefined?adminTimeForRange({start_ms:Math.floor(from/1000)*1000,end_ms:Math.floor(to/1000)*1000},context.timezone):{kind:'PRESET',preset:'LAST_THIRTY_DAYS'},
-    as_of_ms:context.server_time_ms,expected_definition:ADMIN_STATISTICS_DEFINITION,
+    as_of_ms:context.server_time_ms,
     view:filters.view==='ALL'?'REQUEST':filters.view,
     filters:{user_id:filters.user_id||undefined,api_key_id:filters.api_key_id||undefined,provider_id:filters.provider_id||undefined,
       physical_model_id:filters.model_id||undefined,primary_model_id:filters.primary_model_id||undefined,logical_model_id:filters.logical_model_id||undefined,
@@ -337,7 +331,6 @@ export function mergeRecordFiltersIntoQuery(
   limit = DEFAULT_RECORD_LIMIT,
 ): LocationQueryRaw {
   const next: LocationQueryRaw = { ...current };
-  for (const key of Object.keys(next)) if (isRetiredRecordFilter(key)) delete next[key];
   for (const key of RECORD_LIST_ROUTE_KEYS) delete next[key];
   for (const [filterKey, routeKey] of Object.entries(ROUTE_FILTER_KEYS) as Array<[keyof RecordFilters, string]>) {
     const value = filters[filterKey];
@@ -361,7 +354,7 @@ export const recordListRouteMatches = (
   limit = DEFAULT_RECORD_LIMIT,
 ) => {
   const parsed = parseRecordRouteState(query);
-  return parsed.retiredFilterKeys.length === 0 && recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
+  return recordFilterSignature(parsed.filters, parsed.cursor, parsed.limit) ===
     recordFilterSignature(filters, cursor, limit);
 };
 

@@ -198,7 +198,7 @@ impl<'de> Deserialize<'de> for SecretEncryptionConfig {
 }
 
 impl SecretEncryptionConfig {
-    /// Safe key identifiers accepted by the one-shot R10.2 authentication
+    /// Safe key identifiers accepted by the one-shot authentication
     /// transfer. Key material is never returned.
     pub fn maintenance_key_fingerprints(&self) -> Vec<String> {
         let mut values = Vec::with_capacity(2);

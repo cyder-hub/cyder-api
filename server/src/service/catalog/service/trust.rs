@@ -325,15 +325,6 @@ impl CatalogService {
         &self,
         committed: bool,
     ) -> Result<Arc<CacheModelsCatalog>, CatalogSyncError> {
-        let cache_key = CacheKey::ModelsCatalog.to_compact_string();
-        self.models_catalog_cache
-            .delete(&cache_key)
-            .await
-            .map_err(|source| CatalogSyncError {
-                stage: CatalogSyncStage::Invalidate,
-                committed,
-                source: source.into(),
-            })?;
         let catalog = self
             .load_models_catalog()
             .await
@@ -341,14 +332,6 @@ impl CatalogService {
                 stage: CatalogSyncStage::Load,
                 committed,
                 source,
-            })?;
-        self.models_catalog_cache
-            .set_positive(&cache_key, &catalog)
-            .await
-            .map_err(|source| CatalogSyncError {
-                stage: CatalogSyncStage::Publish,
-                committed,
-                source: source.into(),
             })?;
         Ok(Arc::new(catalog))
     }
@@ -393,6 +376,7 @@ impl CatalogService {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn begin_api_key_snapshot_mutations(
         &self,
         mut targets: Vec<ApiKeySnapshotMutationTarget>,
@@ -427,41 +411,7 @@ impl CatalogService {
         Ok(ApiKeySnapshotMutationFenceSet { fences })
     }
 
-    pub(crate) async fn finish_api_key_snapshot_mutations_committed(
-        &self,
-        fences: ApiKeySnapshotMutationFenceSet,
-        committed_at: i64,
-    ) -> Vec<ApiKeySnapshotSyncFailure> {
-        let mut failures = Vec::new();
-        for fence in fences.fences {
-            let api_key_id = fence.api_key_id;
-            if let Err(error) = self
-                .finish_api_key_snapshot_mutation_committed(fence, committed_at)
-                .await
-            {
-                failures.push(ApiKeySnapshotSyncFailure { api_key_id, error });
-            }
-        }
-        failures
-    }
-
-    pub(crate) async fn finish_api_key_snapshot_mutations_uncommitted(
-        &self,
-        fences: ApiKeySnapshotMutationFenceSet,
-    ) -> Vec<ApiKeySnapshotSyncFailure> {
-        let mut failures = Vec::new();
-        for fence in fences.fences {
-            let api_key_id = fence.api_key_id;
-            if let Err(error) = self
-                .finish_api_key_snapshot_mutation_uncommitted(fence)
-                .await
-            {
-                failures.push(ApiKeySnapshotSyncFailure { api_key_id, error });
-            }
-        }
-        failures
-    }
-
+    #[cfg(test)]
     pub(crate) async fn finish_api_key_snapshot_mutations_noop(
         &self,
         fences: ApiKeySnapshotMutationFenceSet,
@@ -747,15 +697,6 @@ impl CatalogService {
             ModelsCatalogRuntimeState::Mutating => "mutating",
             ModelsCatalogRuntimeState::Stale { .. } => "stale",
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn install_models_catalog_snapshot_for_test(
-        &self,
-        snapshot: CacheModelsCatalog,
-    ) {
-        *self.models_catalog_runtime_state.write().await =
-            ModelsCatalogRuntimeState::Trusted(Arc::new(snapshot));
     }
 
     #[cfg(test)]

@@ -508,9 +508,7 @@ components:
             cycle_id:
               $ref: "#/components/schemas/EntityId"
             transaction_id:
-              anyOf:
-                - $ref: "#/components/schemas/EntityId"
-                - type: "null"
+              $ref: "#/components/schemas/EntityId"
     FieldChange:
       oneOf:
         - type: object
@@ -784,7 +782,7 @@ components:
             field:
               type: string
               enum:
-                - ADJUSTMENT_FACTOR_PPM
+                - ADJUSTMENT_FACTOR_PERMILLE
             change:
               type: object
               additionalProperties: false
@@ -797,12 +795,14 @@ components:
                     - type: integer
                       format: int64
                       minimum: 0
+                      maximum: 1000000
                     - type: "null"
                 after:
                   anyOf:
                     - type: integer
                       format: int64
                       minimum: 0
+                      maximum: 1000000
                     - type: "null"
         - type: object
           additionalProperties: false
@@ -1225,10 +1225,10 @@ components:
         - type: object
           additionalProperties: false
           required:
-            - outcome
+            - kind
             - changes
           properties:
-            outcome:
+            kind:
               type: string
               enum:
                 - APPLIED
@@ -1239,19 +1239,19 @@ components:
         - type: object
           additionalProperties: false
           required:
-            - outcome
+            - kind
           properties:
-            outcome:
+            kind:
               type: string
               enum:
                 - NOOP
         - type: object
           additionalProperties: false
           required:
-            - outcome
+            - kind
             - reason
           properties:
-            outcome:
+            kind:
               type: string
               enum:
                 - FAILED
@@ -1260,17 +1260,15 @@ components:
         - type: object
           additionalProperties: false
           required:
-            - outcome
+            - kind
             - reason
           properties:
-            outcome:
+            kind:
               type: string
               enum:
                 - UNKNOWN
             reason:
               $ref: "#/components/schemas/UnknownReason"
-            known_changes:
-              $ref: "#/components/schemas/Changes"
     BatchItem:
       type: object
       additionalProperties: false
@@ -1324,8 +1322,6 @@ components:
                 - UNKNOWN
             reason:
               $ref: "#/components/schemas/UnknownReason"
-            known_changes:
-              $ref: "#/components/schemas/Changes"
         - type: object
           additionalProperties: false
           required:
@@ -1354,12 +1350,8 @@ components:
       type: object
       additionalProperties: false
       required:
-        - schema_version
         - content
       properties:
-        schema_version:
-          type: integer
-          const: 1
         content:
           $ref: "#/components/schemas/RecordContent"
     AssociationReference:
@@ -1441,9 +1433,7 @@ components:
             cycle_id:
               $ref: "#/components/schemas/EntityId"
             transaction_id:
-              anyOf:
-                - $ref: "#/components/schemas/EntityId"
-                - type: "null"
+              $ref: "#/components/schemas/EntityId"
     Association:
       type: object
       additionalProperties: false

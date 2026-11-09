@@ -1,7 +1,5 @@
 //! User search over persisted readonly credential masks without secret access.
 
-use super::{UserRepository, UserRepositoryError};
-use crate::runtime::DatabaseRuntime;
 #[derive(Clone, Debug)]
 pub struct UserSearch {
     pub name: Option<String>,
@@ -20,8 +18,6 @@ impl Default for UserSearch {
         }
     }
 }
-
-pub type UserSearchPage = super::v2::UserPageV2;
 
 pub(super) fn pattern(value: Option<String>, before: bool, after: bool) -> Option<String> {
     value.and_then(|value| {
@@ -44,13 +40,4 @@ pub(super) fn pattern(value: Option<String>, before: bool, after: bool) -> Optio
         }
         Some(result)
     })
-}
-
-impl UserRepository {
-    pub async fn search(
-        database: &DatabaseRuntime,
-        filter: UserSearch,
-    ) -> Result<super::v2::UserPageV2, UserRepositoryError> {
-        super::v2::UserRepositoryV2::search(database, filter).await
-    }
 }

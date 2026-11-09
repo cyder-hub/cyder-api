@@ -1,20 +1,20 @@
 use super::*;
 
 #[tokio::test]
-async fn v24_records_reject_all_retired_ranges_and_keep_saved_money_selector() {
+async fn record_ranges_and_saved_money_selector_are_closed() {
     use axum::{
         body::{Body, to_bytes},
         http::Request,
     };
     use cyder_database::{
-        TestDatabase, terminal_v24::TerminalStoreV24, test_support::v24_terminal as fixture,
+        TestDatabase, terminal::TerminalStore, test_support::terminal as fixture,
     };
     use tower::ServiceExt;
-    let db = TestDatabase::new_sqlite_default("v24-record-http-ranges.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("record-http-ranges.sqlite").await;
     let mode = cyder_domain::cost::accounting::AccountingMode::WalletAndCost;
     fixture::seed(&db, mode, true).await;
     fixture::seed_tools(&db, 3).await;
-    TerminalStoreV24::persist(&db, fixture::input_with_tools(12345, mode, 3))
+    TerminalStore::persist(&db, fixture::input_with_tools(12345, mode, 3))
         .await
         .unwrap();
     let state = crate::service::app_state::create_test_app_state(db.clone()).await;
@@ -158,7 +158,7 @@ fn current_request_evidence_routes_build() {
 }
 
 #[test]
-fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
+fn request_record_openapi_matches_current_query_and_artifact_contracts() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../../docs/openapi/manager-request-record.openapi.yaml"
     ))
@@ -232,17 +232,13 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
             "missing list parameter {name}"
         );
     }
-    assert_eq!(
-        schemas["RequestEvidenceRuntime"]["properties"]["evidence_schema_version"]["const"]
-            .as_u64(),
-        Some(24)
-    );
+
     for field in [
         "billing_profile_version_id",
         "rate_card_version_id",
         "schedule",
         "pricing_adjustment_id",
-        "adjustment_factor_ppm",
+        "adjustment_factor_permille",
         "usage",
         "images",
         "fx",
@@ -264,17 +260,6 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "amount_picos_max",
     ] {
         assert!(!parameter_names.contains(name), "retired filter {name}");
-    }
-    for schema in ["DiagnosticFacts", "ArtifactList"] {
-        assert_eq!(
-            schemas[schema]["properties"]["record_format_version"]["const"],
-            serde_yaml::to_value(24).unwrap()
-        );
-        assert!(
-            schemas[schema]["properties"]["record_format_version"]
-                .get("enum")
-                .is_none()
-        );
     }
     let diagnostic = &schemas["DiagnosticFacts"];
     assert!(diagnostic["properties"].get("billing").is_none());
@@ -300,13 +285,7 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
     );
     assert_eq!(
         schemas["TransformDiagnosticSide"]["properties"]["availability"]["enum"],
-        serde_yaml::to_value([
-            "HISTORICAL_NOT_COLLECTED",
-            "COMPLETE",
-            "PARTIAL",
-            "UNAVAILABLE"
-        ])
-        .unwrap()
+        serde_yaml::to_value(["COMPLETE", "PARTIAL", "UNAVAILABLE"]).unwrap()
     );
     for old in [
         "diagnostic_case_id",
@@ -358,7 +337,6 @@ fn r102_request_record_openapi_matches_current_query_and_artifact_contracts() {
         "cost_components",
         "cost_lines",
         "credit_settlement",
-        "diagnostics_schema_version",
         "pricing_quantity",
     ] {
         assert!(!serialized.contains(retired));
@@ -376,11 +354,11 @@ fn sensitive_content_openapi_details_share_closed_summary_and_historical_null() 
     ))
     .unwrap();
     let schemas = &manager["components"]["schemas"];
-    for name in ["SensitiveContentSummaryV1", "SensitivePresetId"] {
+    for name in ["SensitiveContentSummary", "SensitivePresetId"] {
         assert_eq!(schemas[name], own["components"]["schemas"][name]);
     }
     assert_eq!(
-        schemas["SensitiveContentSummaryV1"]["additionalProperties"].as_bool(),
+        schemas["SensitiveContentSummary"]["additionalProperties"].as_bool(),
         Some(false)
     );
     let detail = &schemas["RequestRecordDetail"];
@@ -400,10 +378,9 @@ fn sensitive_content_openapi_details_share_closed_summary_and_historical_null() 
             .iter()
             .any(|value| value["type"].as_str() == Some("null"))
     );
-    assert!(
-        variants.iter().any(|value| value["$ref"].as_str()
-            == Some("#/components/schemas/SensitiveContentSummaryV1"))
-    );
+    assert!(variants.iter().any(
+        |value| value["$ref"].as_str() == Some("#/components/schemas/SensitiveContentSummary")
+    ));
 }
 
 #[test]

@@ -105,7 +105,7 @@ impl Counts {
         })
     }
 }
-fn counts(value: PersonalTotalsV22) -> OperationsRequestCounts {
+fn counts(value: PersonalTotals) -> OperationsRequestCounts {
     OperationsRequestCounts {
         success: value.requests.success_count,
         error: value.requests.error_count,
@@ -115,7 +115,7 @@ fn counts(value: PersonalTotalsV22) -> OperationsRequestCounts {
 
 fn core(
     requests: OperationsRequestCounts,
-    usage: RequestUsageTotalsV22,
+    usage: RequestUsageTotals,
     wallet: SelfStatisticsWalletTotals,
     partial: u64,
 ) -> Result<CoreSummary, SelfAccountError> {

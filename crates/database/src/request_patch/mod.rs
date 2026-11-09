@@ -5,28 +5,24 @@ use thiserror::Error;
 use crate::DbResult;
 use crate::error::PersistenceError;
 use crate::logical_public_name::{
-    LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepository,
-    LogicalPublicNameRepositoryError, logical_public_name_transaction, validate_final_state,
-    validate_projected_final_state, verify_impact_contract_version, verify_impact_fingerprint,
+    LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError,
+    logical_public_name_transaction, validate_final_state, validate_projected_final_state,
 };
 use crate::runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute};
 #[cfg(any(test, feature = "test-support"))]
-use cyder_domain::canonical::{CanonicalJsonCodec, ContentDigest};
+use cyder_domain::canonical::CanonicalJsonCodec;
 use cyder_domain::channel::ApiRequestContractId;
 use cyder_domain::enums::{RequestPatchOperation, RequestPatchPlacement};
 use cyder_domain::logical_model::{
-    LogicalPublicNameImpactFingerprint, LogicalPublicNameImpactOperation,
-    LogicalPublicNameImpactRoot, LogicalPublicNameImpactRootKind, LogicalPublicNameImpactV2,
-    LogicalPublicNamePatchVariantState, LogicalPublicNameRegistry,
+    LogicalPublicNamePatchVariantState, LogicalPublicNameRegistry, RegistryMutationScope,
 };
 #[cfg(any(test, feature = "test-support"))]
 use cyder_domain::payload::{MAX_REQUEST_PATCH_JSON_DEPTH, MAX_REQUEST_PATCH_PAYLOAD_BYTES};
 use cyder_domain::request_patch::{
-    NormalizedRequestPatchRule, RequestPatchPublicNameMutationClass, RequestPatchRulePayloadV1,
-    RequestPatchRulesPayload, RequestPatchScopeState, RequestPatchVariantInput,
-    RequestPatchVariantRoot, RequestPatchVariantVersion, VersionedRequestPatchVariant,
-    classify_request_patch_public_name_mutation, is_body_ancestor_or_descendant,
-    normalize_variant_input, normalize_variant_input_for_replace,
+    NormalizedRequestPatchRule, RequestPatchRulePayload, RequestPatchRulesPayload,
+    RequestPatchScopeState, RequestPatchVariantInput, RequestPatchVariantRoot,
+    RequestPatchVariantVersion, VersionedRequestPatchVariant, is_body_ancestor_or_descendant,
+    normalize_variant_input,
 };
 use versioned_repository::{CurrentPatchRow, current_patch_projection};
 use versioned_write::{
@@ -35,9 +31,6 @@ use versioned_write::{
 
 mod versioned_repository;
 mod versioned_write;
-
-mod _postgres_model {}
-mod _sqlite_model {}
 
 pub use versioned_repository::{RequestPatchVersionedReadError, RequestPatchVersionedRepository};
 pub use versioned_write::{RequestPatchVersionedWriteError, RequestPatchVersionedWriter};
@@ -67,9 +60,8 @@ pub struct RequestPatchRule {
     pub operation: RequestPatchOperation,
     pub value_json: Option<String>,
     pub description: Option<String>,
-    pub deleted_at: Option<i64>,
+    #[serde(skip)]
     pub created_at: i64,
-    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,41 +71,11 @@ pub struct RequestPatchVariantAggregate {
     pub rules: Vec<RequestPatchRule>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RequestPatchPreviewConflict {
-    pub existing_variant_id: i64,
-    pub existing_model_id: Option<i64>,
-    pub existing_suffix: Option<String>,
-    pub placement: RequestPatchPlacement,
-    pub candidate_target: String,
-    pub existing_target: String,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RequestPatchVariantPreview {
-    pub suffix: Option<String>,
-    pub rule_count: usize,
-    pub conflicts: Vec<RequestPatchPreviewConflict>,
-    pub affected_model_count: usize,
-    pub valid: bool,
-    pub failure_reason: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RequestPatchPublicNameMutationOperation {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatchOperation {
     Create,
     Replace,
     Delete,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RequestPatchPublicNameMutationPreview {
-    pub operation: RequestPatchPublicNameMutationOperation,
-    pub classification: RequestPatchPublicNameMutationClass,
-    pub impact: LogicalPublicNameImpactV2,
-    pub state_fingerprint: LogicalPublicNameImpactFingerprint,
 }
 
 #[derive(Debug, Error)]
@@ -122,13 +84,6 @@ pub enum RequestPatchMutationError {
     Persistence(#[from] PersistenceError),
     #[error(transparent)]
     PublicName(#[from] LogicalPublicNameRepositoryError),
-    #[error(
-        "request patch Variant {variant_id} {operation:?} changes reserved public names and requires Preview/Apply"
-    )]
-    PreviewRequired {
-        operation: RequestPatchPublicNameMutationOperation,
-        variant_id: i64,
-    },
 }
 
 impl From<RequestPatchVersionedWriteError> for RequestPatchMutationError {
@@ -176,8 +131,8 @@ fn dto_from_domain(
     aggregate: VersionedRequestPatchVariant,
 ) -> DbResult<RequestPatchVariantAggregate> {
     let payload = RequestPatchRulesPayload::decode(
+        aggregate.root.request_contract,
         &aggregate.current.rules_payload,
-        aggregate.current.payload_hash,
     )
     .map_err(|_| {
         PersistenceError::DatabaseFatal(Some(
@@ -189,7 +144,7 @@ fn dto_from_domain(
         .iter()
         .map(|rule| {
             let (ordinal, placement, target, operation, value_json, description) = match rule {
-                RequestPatchRulePayloadV1::Set {
+                RequestPatchRulePayload::Set {
                     ordinal,
                     placement,
                     target,
@@ -203,7 +158,7 @@ fn dto_from_domain(
                     Some(value_json.to_string()),
                     description.clone(),
                 ),
-                RequestPatchRulePayloadV1::Remove {
+                RequestPatchRulePayload::Remove {
                     ordinal,
                     placement,
                     target,
@@ -225,9 +180,7 @@ fn dto_from_domain(
                 operation,
                 value_json,
                 description,
-                deleted_at: None,
                 created_at: aggregate.current.created_at,
-                updated_at: aggregate.current.created_at,
             }
         })
         .collect();
@@ -265,13 +218,13 @@ macro_rules! current_patch_query {
     };
 }
 
-fn patch_impact_root(
+fn patch_mutation_scope(
     before: &LogicalPublicNameDatabaseSnapshot,
     after: &LogicalPublicNameDatabaseSnapshot,
     variant_id: i64,
     provider_id: i64,
     model_id: Option<i64>,
-) -> LogicalPublicNameImpactRoot {
+) -> RequestPatchMutationResult<RegistryMutationScope> {
     let target_by_logical = before
         .state
         .logical_models
@@ -293,31 +246,30 @@ fn patch_impact_root(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    LogicalPublicNameImpactRoot {
-        kind: LogicalPublicNameImpactRootKind::PatchVariant,
-        id: variant_id,
+    RegistryMutationScope::try_new(
         affected_logical_model_ids,
-        affected_provider_ids: vec![provider_id],
-        affected_variant_ids: vec![variant_id],
-    }
+        vec![provider_id],
+        vec![variant_id],
+    )
+    .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())).into())
 }
 
-fn build_patch_impact(
+fn project_patch_registry(
     before: &LogicalPublicNameDatabaseSnapshot,
-    operation: RequestPatchPublicNameMutationOperation,
+    operation: PatchOperation,
     variant_id: i64,
     provider_id: i64,
     request_contract: ApiRequestContractId,
     model_id: Option<i64>,
     suffix: Option<String>,
     enabled: bool,
-) -> RequestPatchMutationResult<LogicalPublicNameImpactV2> {
+) -> RequestPatchMutationResult<(RegistryMutationScope, LogicalPublicNameRegistry)> {
     let mut after = before.clone();
     after
         .state
         .patch_variants
         .retain(|variant| variant.variant_id != variant_id);
-    if operation != RequestPatchPublicNameMutationOperation::Delete {
+    if operation != PatchOperation::Delete {
         after
             .state
             .patch_variants
@@ -331,30 +283,9 @@ fn build_patch_impact(
             });
     }
     after.registry = LogicalPublicNameRegistry::build(&after.state);
-    let root = patch_impact_root(before, &after, variant_id, provider_id, model_id);
-    validate_final_state(&root, before, &after)?;
-    let impact_operation = if operation == RequestPatchPublicNameMutationOperation::Delete {
-        LogicalPublicNameImpactOperation::PatchVariantDelete
-    } else {
-        LogicalPublicNameImpactOperation::PatchVariantUpdate
-    };
-    Ok(before.build_impact(impact_operation, root, &after)?)
-}
-
-fn mutation_preview(
-    operation: RequestPatchPublicNameMutationOperation,
-    impact: LogicalPublicNameImpactV2,
-) -> RequestPatchMutationResult<RequestPatchPublicNameMutationPreview> {
-    let classification = classify_request_patch_public_name_mutation(&impact);
-    let state_fingerprint = impact
-        .fingerprint()
-        .map_err(LogicalPublicNameRepositoryError::from)?;
-    Ok(RequestPatchPublicNameMutationPreview {
-        operation,
-        classification,
-        impact,
-        state_fingerprint,
-    })
+    let scope = patch_mutation_scope(before, &after, variant_id, provider_id, model_id)?;
+    validate_final_state(&scope, before, &after)?;
+    Ok((scope, after.registry))
 }
 
 fn body_conflicts(
@@ -362,11 +293,10 @@ fn body_conflicts(
     existing: &[RequestPatchVariantAggregate],
     input: &RequestPatchVariantInput,
     exclude_variant_id: Option<i64>,
-) -> Vec<RequestPatchPreviewConflict> {
+) -> bool {
     if !input.enabled {
-        return Vec::new();
+        return false;
     }
-    let mut conflicts = Vec::new();
     for aggregate in existing.iter().filter(|aggregate| {
         Some(aggregate.variant.id) != exclude_variant_id
             && aggregate.variant.is_enabled
@@ -386,227 +316,54 @@ fn body_conflicts(
                     && existing_rule.placement == RequestPatchPlacement::Body
                     && is_body_ancestor_or_descendant(&candidate_rule.target, &existing_rule.target)
                 {
-                    conflicts.push(RequestPatchPreviewConflict {
-                        existing_variant_id: aggregate.variant.id,
-                        existing_model_id: aggregate.variant.model_id,
-                        existing_suffix: aggregate.variant.current_suffix.clone(),
-                        placement: RequestPatchPlacement::Body,
-                        candidate_target: candidate_rule.target.clone(),
-                        existing_target: existing_rule.target.clone(),
-                        reason: "BODY_PARENT_CHILD_CONFLICT".to_string(),
-                    });
+                    return true;
                 }
             }
         }
     }
-    conflicts
+    false
 }
 
 pub struct RequestPatchVariantRepository;
 
 impl RequestPatchVariantRepository {
-    pub async fn preview(
-        database: &DatabaseRuntime,
-        input: &RequestPatchVariantInput,
-        exclude_variant_id: Option<i64>,
-    ) -> DbResult<RequestPatchVariantPreview> {
-        let (suffix, normalized) = normalize_variant(input, exclude_variant_id.is_some())?;
-        let snapshot = LogicalPublicNameRepository::snapshot(database)
-            .await
-            .map_err(|error| match error {
-                LogicalPublicNameRepositoryError::Persistence(error) => error,
-                _ => PersistenceError::DatabaseFatal(Some(
-                    "Request Patch namespace snapshot failed".into(),
-                )),
-            })?;
-        scope_from_snapshot(&snapshot, input.provider_id, input.model_id)?;
-        let existing = Self::list_by_provider_ids(database, &[input.provider_id]).await?;
-        let conflicts = body_conflicts(&normalized, &existing, input, exclude_variant_id);
-        let affected_model_count = snapshot
-            .state
-            .target_models
-            .iter()
-            .filter(|model| {
-                model.provider_id == input.provider_id
-                    && input.model_id.is_none_or(|id| id == model.model_id)
-            })
-            .count();
-        Ok(RequestPatchVariantPreview {
-            suffix,
-            rule_count: normalized.len(),
-            valid: conflicts.is_empty(),
-            failure_reason: (!conflicts.is_empty())
-                .then(|| "request patch conflicts with an active layer".into()),
-            conflicts,
-            affected_model_count,
-        })
-    }
-    #[cfg(any(test, feature = "test-support"))]
     pub async fn create(
         database: &DatabaseRuntime,
         input: &RequestPatchVariantInput,
     ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-        stored(
-            patch_operation(
-                database,
-                RequestPatchPublicNameMutationOperation::Create,
-                database.id_generator().generate_id(),
-                Some(input.clone()),
-                PatchAccess::Direct,
-            )
-            .await?,
-        )
+        Self::create_with_id(database, database.id_generator().generate_id(), input).await
     }
-
     pub async fn create_with_id(
         database: &DatabaseRuntime,
         variant_id: i64,
         input: &RequestPatchVariantInput,
     ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-        stored(
-            patch_operation(
-                database,
-                RequestPatchPublicNameMutationOperation::Create,
-                variant_id,
-                Some(input.clone()),
-                PatchAccess::Direct,
-            )
-            .await?,
-        )
-    }
-    pub async fn preview_create_public_names(
-        database: &DatabaseRuntime,
-        input: &RequestPatchVariantInput,
-    ) -> RequestPatchMutationResult<RequestPatchPublicNameMutationPreview> {
-        Ok(patch_operation(
+        patch_operation(
             database,
-            RequestPatchPublicNameMutationOperation::Create,
-            database.id_generator().generate_id(),
-            Some(input.clone()),
-            PatchAccess::Preview,
-        )
-        .await?
-        .0)
-    }
-    pub async fn apply_create(
-        database: &DatabaseRuntime,
-        variant_id: i64,
-        input: &RequestPatchVariantInput,
-        contract_version: u16,
-        fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-        verify_impact_contract_version(contract_version)?;
-        stored(
-            patch_operation(
-                database,
-                RequestPatchPublicNameMutationOperation::Create,
-                variant_id,
-                Some(input.clone()),
-                PatchAccess::Apply(fingerprint),
-            )
-            .await?,
-        )
-    }
-
-    pub async fn preview_replace_public_names(
-        database: &DatabaseRuntime,
-        variant_id: i64,
-        input: &RequestPatchVariantInput,
-    ) -> RequestPatchMutationResult<RequestPatchPublicNameMutationPreview> {
-        Ok(patch_operation(
-            database,
-            RequestPatchPublicNameMutationOperation::Replace,
+            PatchOperation::Create,
             variant_id,
             Some(input.clone()),
-            PatchAccess::Preview,
         )
-        .await?
-        .0)
+        .await
     }
     pub async fn replace(
         database: &DatabaseRuntime,
         variant_id: i64,
         input: &RequestPatchVariantInput,
     ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-        stored(
-            patch_operation(
-                database,
-                RequestPatchPublicNameMutationOperation::Replace,
-                variant_id,
-                Some(input.clone()),
-                PatchAccess::Direct,
-            )
-            .await?,
-        )
-    }
-
-    pub async fn apply_replace(
-        database: &DatabaseRuntime,
-        variant_id: i64,
-        input: &RequestPatchVariantInput,
-        contract_version: u16,
-        fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-        verify_impact_contract_version(contract_version)?;
-        stored(
-            patch_operation(
-                database,
-                RequestPatchPublicNameMutationOperation::Replace,
-                variant_id,
-                Some(input.clone()),
-                PatchAccess::Apply(fingerprint),
-            )
-            .await?,
-        )
-    }
-
-    pub async fn preview_delete_public_names(
-        database: &DatabaseRuntime,
-        variant_id: i64,
-    ) -> RequestPatchMutationResult<RequestPatchPublicNameMutationPreview> {
-        Ok(patch_operation(
+        patch_operation(
             database,
-            RequestPatchPublicNameMutationOperation::Delete,
+            PatchOperation::Replace,
             variant_id,
-            None,
-            PatchAccess::Preview,
+            Some(input.clone()),
         )
-        .await?
-        .0)
+        .await
     }
     pub async fn soft_delete(
         database: &DatabaseRuntime,
         variant_id: i64,
     ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-        stored(
-            patch_operation(
-                database,
-                RequestPatchPublicNameMutationOperation::Delete,
-                variant_id,
-                None,
-                PatchAccess::Direct,
-            )
-            .await?,
-        )
-    }
-
-    pub async fn apply_soft_delete(
-        database: &DatabaseRuntime,
-        variant_id: i64,
-        contract_version: u16,
-        fingerprint: LogicalPublicNameImpactFingerprint,
-    ) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-        verify_impact_contract_version(contract_version)?;
-        stored(
-            patch_operation(
-                database,
-                RequestPatchPublicNameMutationOperation::Delete,
-                variant_id,
-                None,
-                PatchAccess::Apply(fingerprint),
-            )
-            .await?,
-        )
+        patch_operation(database, PatchOperation::Delete, variant_id, None).await
     }
 
     pub async fn get(
@@ -687,7 +444,7 @@ impl RequestPatchVariantRepository {
                     rule.target.clone()
                 };
                 match rule.operation {
-                    RequestPatchOperation::Set => Ok(RequestPatchRulePayloadV1::Set {
+                    RequestPatchOperation::Set => Ok(RequestPatchRulePayload::Set {
                         ordinal: rule.ordinal,
                         placement: rule.placement,
                         target,
@@ -702,7 +459,7 @@ impl RequestPatchVariantRepository {
                         .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?,
                         description: rule.description.clone(),
                     }),
-                    RequestPatchOperation::Remove => Ok(RequestPatchRulePayloadV1::Remove {
+                    RequestPatchOperation::Remove => Ok(RequestPatchRulePayload::Remove {
                         ordinal: rule.ordinal,
                         placement: rule.placement,
                         target,
@@ -719,12 +476,6 @@ impl RequestPatchVariantRepository {
         let canonical = codec
             .encode(&payload_rules)
             .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
-        let payload_hash = ContentDigest::compute(
-            cyder_domain::request_patch::REQUEST_PATCH_RULES_DIGEST_DOMAIN,
-            cyder_domain::request_patch::REQUEST_PATCH_RULES_SCHEMA_VERSION,
-            &canonical,
-        )
-        .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
         let rules_payload = String::from_utf8(canonical.into_vec())
             .map_err(|error| PersistenceError::ParamInvalid(Some(error.to_string())))?;
         let current_version_id = aggregate.variant.current_version_id;
@@ -736,37 +487,15 @@ impl RequestPatchVariantRepository {
         let suffix = aggregate.variant.current_suffix;
         let is_enabled = aggregate.variant.is_enabled;
         let expose_in_models = aggregate.variant.expose_in_models;
-        let now = Utc::now().timestamp_millis();
+        let now = Utc::now()
+            .timestamp_millis()
+            .max(aggregate.variant.updated_at);
         database
             .run_db(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
-                    async_db_execute!(connection as conn, {
+                    async_db_execute!(connection as conn, no_models, {
                         use diesel_async::AsyncConnection;
                         conn.transaction(async move |conn| {
-                            diesel_async::RunQueryDsl::execute(
-                                diesel::insert_into(request_patch_variant_version::table).values((
-                                    request_patch_variant_version::dsl::id.eq(next_version_id),
-                                    request_patch_variant_version::dsl::variant_id.eq(variant_id),
-                                    request_patch_variant_version::dsl::suffix.eq(&suffix),
-                                    request_patch_variant_version::dsl::is_enabled.eq(is_enabled),
-                                    request_patch_variant_version::dsl::expose_in_models
-                                        .eq(expose_in_models),
-                                    request_patch_variant_version::dsl::rules_schema_version.eq(
-                                        i16::try_from(cyder_domain::request_patch::REQUEST_PATCH_RULES_SCHEMA_VERSION)
-                                            .map_err(|_| PersistenceError::DatabaseFatal(Some(
-                                                "rules schema version overflow".to_string(),
-                                            )))?,
-                                    ),
-                                    request_patch_variant_version::dsl::rules_payload
-                                        .eq(&rules_payload),
-                                    request_patch_variant_version::dsl::payload_hash
-                                        .eq(payload_hash.as_bytes().as_slice()),
-                                    request_patch_variant_version::dsl::created_at.eq(now),
-                                )),
-                                &mut *conn,
-                            )
-                            .await
-                            .map_err(PersistenceError::from)?;
                             let updated = diesel_async::RunQueryDsl::execute(
                                 diesel::update(
                                     request_patch_variant::table
@@ -796,6 +525,22 @@ impl RequestPatchVariantRepository {
                                     "test Request Patch revision changed".to_string(),
                                 )));
                             }
+                            diesel_async::RunQueryDsl::execute(
+                                diesel::insert_into(request_patch_variant_version::table).values((
+                                    request_patch_variant_version::dsl::id.eq(next_version_id),
+                                    request_patch_variant_version::dsl::variant_id.eq(variant_id),
+                                    request_patch_variant_version::dsl::suffix.eq(&suffix),
+                                    request_patch_variant_version::dsl::is_enabled.eq(is_enabled),
+                                    request_patch_variant_version::dsl::expose_in_models
+                                        .eq(expose_in_models),
+                                    request_patch_variant_version::dsl::rules_payload
+                                        .eq(&rules_payload),
+                                    request_patch_variant_version::dsl::created_at.eq(now),
+                                )),
+                                &mut *conn,
+                            )
+                            .await
+                            .map_err(PersistenceError::from)?;
                             Ok(())
                         })
                         .await
@@ -808,33 +553,11 @@ impl RequestPatchVariantRepository {
 
 fn normalize_variant(
     input: &RequestPatchVariantInput,
-    for_replace: bool,
 ) -> DbResult<(Option<String>, Vec<NormalizedRequestPatchRule>)> {
-    (if for_replace {
-        normalize_variant_input_for_replace(input)
-    } else {
-        normalize_variant_input(input)
-    })
-    .map_err(|error| PersistenceError::ParamInvalid(error.into_message()))
+    normalize_variant_input(input)
+        .map_err(|error| PersistenceError::ParamInvalid(error.into_message()))
 }
 
-#[derive(Clone, Copy)]
-enum PatchAccess {
-    Preview,
-    Direct,
-    Apply(LogicalPublicNameImpactFingerprint),
-}
-
-type PatchOutcome = (
-    RequestPatchPublicNameMutationPreview,
-    Option<RequestPatchVariantAggregate>,
-);
-fn stored(outcome: PatchOutcome) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
-    outcome.1.ok_or_else(|| {
-        PersistenceError::DatabaseFatal(Some("Request Patch mutation returned no aggregate".into()))
-            .into()
-    })
-}
 fn scope_from_snapshot(
     snapshot: &LogicalPublicNameDatabaseSnapshot,
     provider_id: i64,
@@ -875,11 +598,10 @@ fn scope_from_snapshot(
 }
 async fn patch_operation(
     database: &DatabaseRuntime,
-    operation: RequestPatchPublicNameMutationOperation,
+    operation: PatchOperation,
     variant_id: i64,
     input: Option<RequestPatchVariantInput>,
-    access: PatchAccess,
-) -> RequestPatchMutationResult<PatchOutcome> {
+) -> RequestPatchMutationResult<RequestPatchVariantAggregate> {
     let version_id = database.id_generator().generate_id();
     database.run_domain_error(DatabaseWorkload::Foreground, move |connection| {
         Box::pin(async move {
@@ -892,15 +614,14 @@ async fn patch_operation(
                 ).await.map_err(PersistenceError::from)?;
                 let domains = rows.into_iter().map(|row| row.decode().map_err(read_error)).collect::<DbResult<Vec<_>>>()?;
                 let current = domains.iter().find(|aggregate| aggregate.root.id == variant_id).cloned();
-                if operation == RequestPatchPublicNameMutationOperation::Create && current.is_some() {
+                if operation == PatchOperation::Create && current.is_some() {
                     return Err(PersistenceError::ParamInvalid(Some("Request Patch identity is already used".into())).into());
                 }
-                if operation != RequestPatchPublicNameMutationOperation::Create && current.is_none() {
+                if operation != PatchOperation::Create && current.is_none() {
                     return Err(PersistenceError::NotFound(Some("Request Patch Variant not found".into())).into());
                 }
                 let (provider_id, request_contract, model_id, suffix, enabled, scope) = if let Some(input) = &input {
-                    let (suffix, normalized) = normalize_variant(input,
-                        operation == RequestPatchPublicNameMutationOperation::Replace)?;
+                    let (suffix, normalized) = normalize_variant(input)?;
                     let scope = scope_from_snapshot(&before, input.provider_id, input.model_id)?;
                     if let Some(current) = &current {
                         if current.root.provider_id != input.provider_id ||
@@ -921,7 +642,7 @@ async fn patch_operation(
                                 "enabled Model suffix requires effective Provider suffix Rules".into())).into());
                         }
                     }
-                    if !body_conflicts(&normalized, &existing, input, Some(variant_id)).is_empty() {
+                    if body_conflicts(&normalized, &existing, input, Some(variant_id)) {
                         return Err(PersistenceError::ParamInvalid(Some("Request Patch conflicts with an active layer".into())).into());
                     }
                     if domains.iter().any(|aggregate| aggregate.root.id != variant_id &&
@@ -936,53 +657,43 @@ async fn patch_operation(
                     (root.provider_id, root.request_contract, root.model_id, None, false,
                         scope_from_snapshot(&before, root.provider_id, root.model_id)?)
                 };
-                let impact = build_patch_impact(&before, operation, variant_id, provider_id,
+                let (registry_scope, projected) = project_patch_registry(&before, operation, variant_id, provider_id,
                     request_contract, model_id, suffix.clone(), enabled)?;
-                let preview = mutation_preview(operation, impact)?;
-                match access {
-                    PatchAccess::Preview => return Ok((preview, None)),
-                    PatchAccess::Direct if preview.classification == RequestPatchPublicNameMutationClass::Destructive =>
-                        return Err(RequestPatchMutationError::PreviewRequired { operation, variant_id }),
-                    PatchAccess::Apply(expected) => verify_impact_fingerprint(expected, &preview.impact)?,
-                    PatchAccess::Direct => {}
-                }
                 let now = Utc::now().timestamp_millis().max(0);
                 match operation {
-                    RequestPatchPublicNameMutationOperation::Create => {
+                    PatchOperation::Create => {
                         let input = input.as_ref().expect("Create requires input");
-                        let payload = RequestPatchRulesPayload::from_inputs(&input.rules)?;
+                        let payload = RequestPatchRulesPayload::from_inputs(request_contract, &input.rules)?;
                         let aggregate = VersionedRequestPatchVariant {
                             root: RequestPatchVariantRoot { id: variant_id, provider_id, request_contract, model_id,
                                 current_version_id: version_id, current_suffix: suffix.clone(), revision: 0, deleted_at: None,
                                 created_at: now, updated_at: now },
                             current: RequestPatchVariantVersion { id: version_id, variant_id,
                                 suffix, is_enabled: input.enabled, expose_in_models: input.expose_in_models,
-                                rules_schema_version: cyder_domain::request_patch::REQUEST_PATCH_RULES_SCHEMA_VERSION,
-                                rules_payload: payload.canonical().into(), payload_hash: payload.digest(), created_at: now },
+                                rules_payload: payload.canonical().into(), created_at: now },
                         };
                         aggregate.validate(scope)?;
                         create_patch_on_connection!(conn, aggregate);
                     }
-                    RequestPatchPublicNameMutationOperation::Replace => {
+                    PatchOperation::Replace => {
                         let current = current.expect("Replace requires current");
-                        let now = now.max(current.current.created_at);
+                        let now = now.max(current.root.updated_at).max(current.current.created_at);
                         let plan = current.plan_update(current.root.revision, version_id, now,
                             input.expect("Replace requires input"), scope)?;
                         append_patch_on_connection!(conn, current.root, plan, now);
                     }
-                    RequestPatchPublicNameMutationOperation::Delete => {
+                    PatchOperation::Delete => {
                         let current = current.expect("Delete requires current");
                         delete_patch_on_connection!(conn, variant_id, current.root.revision, now.max(current.root.updated_at));
                     }
                 }
                 let after = load_snapshot!();
-                validate_final_state(preview.impact.root(), &before, &after)?;
-                validate_projected_final_state(&preview.impact, &after)?;
+                validate_projected_final_state(&registry_scope, &before, &projected, &after)?;
                 let result = diesel_async::RunQueryDsl::first::<CurrentPatchRow>(
                     current_patch_query!().filter(request_patch_variant::dsl::id.eq(variant_id))
                         .select(current_patch_projection!()), &mut *conn,
                 ).await.map_err(PersistenceError::from)?.decode().map_err(read_error)?;
-                Ok((preview, Some(dto_from_domain(result)?)))
+                Ok(dto_from_domain(result)?)
             })
         })
     }).await
@@ -1007,7 +718,7 @@ async fn load_patch_rows(
     database
         .run_db(DatabaseWorkload::Foreground, move |connection| {
             Box::pin(async move {
-                async_db_execute!(connection as conn, {
+                async_db_execute!(connection as conn, no_models, {
                     let mut query = current_patch_query!().into_boxed();
                     if let Some(ids) = variant_ids {
                         query = query.filter(request_patch_variant::dsl::id.eq_any(ids));
@@ -1037,6 +748,3 @@ async fn load_patch_rows(
         })
         .await
 }
-
-#[cfg(test)]
-mod tests;

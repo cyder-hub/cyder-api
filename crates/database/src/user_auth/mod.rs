@@ -1,4 +1,4 @@
-//! Candidate User-owned login persistence. The production cutover is task 10.
+//! User-owned browser credentials, sessions, TOTP and identity mutations.
 
 mod credential;
 mod recovery;

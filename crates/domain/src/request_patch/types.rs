@@ -1,33 +1,11 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
+use super::versioned::RequestPatchRuleIdentity;
 use crate::channel::{
     ApiRequestContractId, ChannelParameterViolation, ChannelType, validate_channel_patch_parameter,
 };
 use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
-use crate::logical_model::LogicalPublicNameImpactV2;
-
-use super::versioned::RequestPatchRuleIdentity;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RequestPatchPublicNameMutationClass {
-    FamilyUnchanged,
-    PureAddition,
-    Destructive,
-}
-
-pub fn classify_request_patch_public_name_mutation(
-    impact: &LogicalPublicNameImpactV2,
-) -> RequestPatchPublicNameMutationClass {
-    if !impact.families_changed() {
-        RequestPatchPublicNameMutationClass::FamilyUnchanged
-    } else if impact.removed_entries().is_empty() {
-        RequestPatchPublicNameMutationClass::PureAddition
-    } else {
-        RequestPatchPublicNameMutationClass::Destructive
-    }
-}
 
 /// Immutable Provider/request-contract-bound Variant snapshot carried by the shared catalog.
 #[derive(Debug, Clone, Serialize, Deserialize, Encode, Decode, PartialEq, Eq)]

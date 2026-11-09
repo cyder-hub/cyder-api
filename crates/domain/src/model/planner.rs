@@ -581,8 +581,8 @@ mod tests {
     use super::*;
     use crate::{
         channel::{
-            CHANNEL_RULES_VERSION, ChannelApiId, ChannelType, FrozenChannelApiIdentity,
-            FrozenChannelApiIdentityInput, GenerationApiPolicy,
+            ChannelApiId, ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
+            GenerationApiPolicy,
         },
         logical_model::capability::{CapabilityLogicalModelRoot, CapabilityLogicalModelVersion},
         model::{CapabilityModelRoot, CapabilityModelVersion},
@@ -901,14 +901,13 @@ mod tests {
             channel_type: ChannelType::Gemini,
             api_id: ChannelApiId::GenerateContent,
         };
-        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
             provider_id: 1,
             provider_version_id: 101,
             model_id: 10,
             model_version_id: 110,
             api,
             request_contract: api.definition().unwrap().request_contract,
-            rules_version: CHANNEL_RULES_VERSION,
         })
         .unwrap();
         let proof = DiagnosticApiSelectionProof::capture(

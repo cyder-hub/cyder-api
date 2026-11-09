@@ -1,9 +1,11 @@
+mod support;
+
+use support::{http::NetworkSentinel, process::isolated_command};
+
 use std::{
     collections::BTreeSet,
     ffi::OsString,
     fs::{self, OpenOptions},
-    io,
-    net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -12,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_cyder-api");
-const TEST_JWT_SECRET: &str = "R91_VALID_JWT_SECRET_CANARY_0123456789_ABCDEFGHIJ";
+const TEST_JWT_SECRET: &str = "VALID_JWT_SECRET_CANARY_0123456789_ABCDEFGHIJ";
 const TEST_ENCRYPTION_KEY: &str =
     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -29,38 +31,6 @@ struct SnapshotEntry {
     length: u64,
     content_hash: Option<[u8; 32]>,
     mode: Option<u32>,
-}
-
-struct NetworkSentinel {
-    role: &'static str,
-    listener: TcpListener,
-    address: SocketAddr,
-}
-
-impl NetworkSentinel {
-    fn bind(role: &'static str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0")
-            .unwrap_or_else(|_| panic!("failed to bind {role} network sentinel"));
-        listener
-            .set_nonblocking(true)
-            .unwrap_or_else(|_| panic!("failed to configure {role} network sentinel"));
-        let address = listener
-            .local_addr()
-            .unwrap_or_else(|_| panic!("failed to inspect {role} network sentinel"));
-        Self {
-            role,
-            listener,
-            address,
-        }
-    }
-
-    fn assert_no_connection(&self) {
-        match self.listener.accept() {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Ok(_) => panic!("offline command connected to the {} sentinel", self.role),
-            Err(_) => panic!("failed to inspect the {} sentinel", self.role),
-        }
-    }
 }
 
 #[test]
@@ -267,7 +237,7 @@ fn performance_collection_defaults_overrides_and_invalid_limits_are_offline() {
 }
 
 #[test]
-fn retired_base_path_yaml_and_environment_fail_offline_without_writes() {
+fn old_base_path_yaml_and_environment_are_unknown_warnings_without_writes() {
     for (name, extra, environment) in [
         ("yaml-null", "base_path: null\n", None),
         ("yaml-value", "base_path: /gateway\n", None),
@@ -295,22 +265,30 @@ fn retired_base_path_yaml_and_environment_fail_offline_without_writes() {
             .args(["check", "config", "--format=json"])
             .output()
             .unwrap();
-        assert_exit(&output, 1);
+        assert_exit(&output, 0);
         assert!(output.stderr.is_empty());
         let report = parse_json(&output);
-        assert!(report["effective_config"].is_null());
-        assert!(
-            report["diagnostics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| {
+        assert!(report["effective_config"].is_object());
+        let diagnostic = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| {
+                if environment.is_some() {
+                    item["source"] == "CYDER_BASE_PATH"
+                } else {
                     item["field"] == "base_path"
-                        && item["code"] == "retired_field"
-                        && item["remediation"]
-                            .as_str()
-                            .is_some_and(|text| text.contains("/app, /api, and /ai"))
-                })
+                }
+            })
+            .unwrap();
+        assert_eq!(diagnostic["severity"], "warning");
+        assert_eq!(
+            diagnostic["code"],
+            if environment.is_some() {
+                "unknown_environment_variable"
+            } else {
+                "unknown_field"
+            }
         );
         assert_eq!(snapshot_tree(root), before);
         assert!(!data_dir.exists());
@@ -323,7 +301,6 @@ fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remed
     let root = temp.path();
     let data_dir = root.join("runtime-data-must-not-exist");
     let config_path = root.join("input/config.yaml");
-    let retired_canary = "RETIRED_CONFIG_VALUE_CANARY";
     let unknown_canary = "UNKNOWN_CONFIG_VALUE_CANARY";
     write_read_only_config(
         &config_path,
@@ -331,7 +308,7 @@ fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remed
             &data_dir.join("db.sqlite"),
             &data_dir.join("artifacts"),
             &format!(
-                "base_path: null\ncost_analysis: '{retired_canary}'\nmetrics:\n  enabled: '{retired_canary}'\nfuture_field: '{unknown_canary}'\n"
+                "db_pool_size: 0\nmetrics:\n  provider_runtime_default_window_seconds: 0\nquery_read:\n  timeout_seconds: 0\nfuture_field: '{unknown_canary}'\n"
             ),
         ),
     );
@@ -353,12 +330,7 @@ fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remed
         assert_exit(output, 1);
         assert_no_canaries(
             output,
-            &[
-                TEST_JWT_SECRET,
-                TEST_ENCRYPTION_KEY,
-                retired_canary,
-                unknown_canary,
-            ],
+            &[TEST_JWT_SECRET, TEST_ENCRYPTION_KEY, unknown_canary],
         );
     }
     assert!(serve.stdout.is_empty());
@@ -372,12 +344,16 @@ fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remed
     );
     let blocks = startup.split("\n\n").collect::<Vec<_>>();
     assert_eq!(blocks.len(), 3);
-    for (index, field) in ["base_path", "cost_analysis", "metrics.enabled"]
-        .into_iter()
-        .enumerate()
+    for (index, field) in [
+        "db_pool_size",
+        "metrics.provider_runtime_default_window_seconds",
+        "query_read.timeout_seconds",
+    ]
+    .into_iter()
+    .enumerate()
     {
-        assert!(blocks[index].contains(&format!("  {}. RetiredField [{field}]:", index + 1)));
-        assert!(blocks[index].contains("\n     Source: "));
+        assert!(blocks[index].contains(&format!("  {}. InvalidValue [{field}]:", index + 1)));
+        assert!(!blocks[index].contains("\n     Source: "));
         assert!(blocks[index].contains("\n     Remediation: "));
     }
     assert!(!startup.contains("future_field"));
@@ -395,19 +371,23 @@ fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remed
     let report = parse_json(&json);
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 4);
-    for field in ["cost_analysis", "metrics.enabled"] {
+    for field in [
+        "db_pool_size",
+        "metrics.provider_runtime_default_window_seconds",
+        "query_read.timeout_seconds",
+    ] {
         let diagnostic = diagnostics
             .iter()
             .find(|item| item["field"] == field)
             .unwrap();
-        let remediation =
-            format!("remove '{field}' from the configuration file; this field has no replacement");
-        assert_eq!(diagnostic["remediation"], remediation);
-        assert!(startup.contains(&remediation));
-        assert!(human.contains(&remediation));
+        assert_eq!(diagnostic["severity"], "error");
+        assert_eq!(diagnostic["code"], "invalid_value");
+        assert!(diagnostic["source"].is_null());
+        let remediation = diagnostic["remediation"].as_str().unwrap();
+        assert!(!remediation.is_empty());
+        assert!(startup.contains(remediation));
+        assert!(human.contains(remediation));
     }
-    assert_eq!(startup.matches("remove base_path").count(), 1);
-    assert_eq!(human.matches("remove base_path").count(), 1);
     assert_eq!(snapshot_tree(root), before);
     assert!(!data_dir.exists());
 }
@@ -456,7 +436,7 @@ fn valid_human_and_json_checks_share_facts_and_leave_read_only_inputs_unchanged(
     }
 
     let document = parse_json(&json);
-    assert_eq!(document["schema_version"], 1);
+
     assert_eq!(document["status"], "valid");
     assert_eq!(document["diagnostics"], serde_json::json!([]));
     assert_top_level_schema(&document);
@@ -476,24 +456,24 @@ fn valid_human_and_json_checks_share_facts_and_leave_read_only_inputs_unchanged(
 
 #[test]
 fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
-    const JWT_CANARY: &str = "R91_NETWORK_JWT_SECRET_CANARY_0123456789_ABCDEFG";
+    const JWT_CANARY: &str = "NETWORK_JWT_SECRET_CANARY_0123456789_ABCDEFG";
     const ENCRYPTION_CANARY: &str =
         "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
-    const DB_USER: &str = "R91_DB_USER_CANARY";
-    const DB_PASSWORD: &str = "R91_DB_PASSWORD_CANARY";
-    const REDIS_USER: &str = "R91_REDIS_USER_CANARY";
-    const REDIS_PASSWORD: &str = "R91_REDIS_PASSWORD_CANARY";
-    const PROXY_USER: &str = "R91_PROXY_USER_CANARY";
-    const PROXY_PASSWORD: &str = "R91_PROXY_PASSWORD_CANARY";
-    const S3_REGION: &str = "r91-region-canary";
-    const S3_BUCKET: &str = "r91-bucket-canary";
-    const S3_PREFIX: &str = "r91/key-prefix-canary";
-    const S3_ACCESS: &str = "R91_S3_ACCESS_CANARY";
-    const S3_SECRET: &str = "R91_S3_SECRET_CANARY";
-    const UNKNOWN_VALUE: &str = "R91_UNKNOWN_VALUE_CANARY";
-    const PROVIDER_VALUE: &str = "R91_PROVIDER_URL_CANARY";
-    const ENV_USER: &str = "R91_ENV_DB_USER_CANARY";
-    const ENV_PASSWORD: &str = "R91_ENV_DB_PASSWORD_CANARY";
+    const DB_USER: &str = "DB_USER_CANARY";
+    const DB_PASSWORD: &str = "DB_PASSWORD_CANARY";
+    const REDIS_USER: &str = "REDIS_USER_CANARY";
+    const REDIS_PASSWORD: &str = "REDIS_PASSWORD_CANARY";
+    const PROXY_USER: &str = "PROXY_USER_CANARY";
+    const PROXY_PASSWORD: &str = "PROXY_PASSWORD_CANARY";
+    const S3_REGION: &str = "region-canary";
+    const S3_BUCKET: &str = "bucket-canary";
+    const S3_PREFIX: &str = "config/key-prefix-canary";
+    const S3_ACCESS: &str = "S3_ACCESS_CANARY";
+    const S3_SECRET: &str = "S3_SECRET_CANARY";
+    const UNKNOWN_VALUE: &str = "UNKNOWN_VALUE_CANARY";
+    const PROVIDER_VALUE: &str = "PROVIDER_URL_CANARY";
+    const ENV_USER: &str = "ENV_DB_USER_CANARY";
+    const ENV_PASSWORD: &str = "ENV_DB_PASSWORD_CANARY";
 
     let postgres = NetworkSentinel::bind("PostgreSQL");
     let redis = NetworkSentinel::bind("Redis");
@@ -511,7 +491,7 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
             "redis:\n",
             "  url: 'redis://{REDIS_USER}:{REDIS_PASSWORD}@{}/0'\n",
             "  pool_size: 4\n",
-            "  key_prefix: 'r91:'\n",
+            "  key_prefix: 'config-fixture:'\n",
             "cache:\n",
             "  catalog:\n",
             "    backend: redis\n",
@@ -529,7 +509,7 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
             "    secret_access_key: '{S3_SECRET}'\n",
             "secret_encryption:\n",
             "  encryption_key: '{ENCRYPTION_CANARY}'\n",
-            "r91_unknown_field: '{UNKNOWN_VALUE}'\n",
+            "config_unknown_field: '{UNKNOWN_VALUE}'\n",
             "provider_probe_url: 'http://{provider_address}/{PROVIDER_VALUE}'\n",
         ),
         postgres.address,
@@ -588,7 +568,7 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
     assert!(output.stderr.is_empty());
     assert_no_canaries(&output, &canaries);
     let report = parse_json(&output);
-    assert_eq!(report["schema_version"], 1);
+
     assert_eq!(report["status"], "valid");
     let codes = report["diagnostics"]
         .as_array()
@@ -622,32 +602,32 @@ fn invalid_secret_types_and_credential_urls_are_value_free_exit_one_reports() {
     let cases = [
         (
             format!(
-                "jwt_secret:\n  - R91_INVALID_JWT_VALUE_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
+                "jwt_secret:\n  - INVALID_JWT_VALUE_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
             ),
-            vec!["R91_INVALID_JWT_VALUE_CANARY", TEST_ENCRYPTION_KEY],
+            vec!["INVALID_JWT_VALUE_CANARY", TEST_ENCRYPTION_KEY],
         ),
         (
             format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nproxy: 'socks5://R91_BAD_PROXY_USER_CANARY:R91_BAD_PROXY_PASSWORD_CANARY@127.0.0.1:9'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
+                "jwt_secret: '{TEST_JWT_SECRET}'\nproxy: 'socks5://BAD_PROXY_USER_CANARY:BAD_PROXY_PASSWORD_CANARY@127.0.0.1:9'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
             ),
             vec![
                 TEST_JWT_SECRET,
                 TEST_ENCRYPTION_KEY,
-                "R91_BAD_PROXY_USER_CANARY",
-                "R91_BAD_PROXY_PASSWORD_CANARY",
+                "BAD_PROXY_USER_CANARY",
+                "BAD_PROXY_PASSWORD_CANARY",
             ],
         ),
         (
             format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nrequest_artifact:\n  backend:\n    type: S3\n    endpoint_url: 'http://R91_BAD_S3_USER_CANARY:R91_BAD_S3_PASSWORD_CANARY@127.0.0.1:9/'\n    region: r91-region\n    bucket: r91-bucket\n    access_key_id: R91_BAD_S3_ACCESS_CANARY\n    secret_access_key: R91_BAD_S3_SECRET_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
+                "jwt_secret: '{TEST_JWT_SECRET}'\nrequest_artifact:\n  backend:\n    type: S3\n    endpoint_url: 'http://BAD_S3_USER_CANARY:BAD_S3_PASSWORD_CANARY@127.0.0.1:9/'\n    region: region\n    bucket: bucket\n    access_key_id: BAD_S3_ACCESS_CANARY\n    secret_access_key: BAD_S3_SECRET_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
             ),
             vec![
                 TEST_JWT_SECRET,
                 TEST_ENCRYPTION_KEY,
-                "R91_BAD_S3_USER_CANARY",
-                "R91_BAD_S3_PASSWORD_CANARY",
-                "R91_BAD_S3_ACCESS_CANARY",
-                "R91_BAD_S3_SECRET_CANARY",
+                "BAD_S3_USER_CANARY",
+                "BAD_S3_PASSWORD_CANARY",
+                "BAD_S3_ACCESS_CANARY",
+                "BAD_S3_SECRET_CANARY",
             ],
         ),
     ];
@@ -668,7 +648,7 @@ fn invalid_secret_types_and_credential_urls_are_value_free_exit_one_reports() {
         assert!(output.stderr.is_empty());
         assert_no_canaries(&output, &canaries);
         let report = parse_json(&output);
-        assert_eq!(report["schema_version"], 1);
+
         assert_eq!(report["status"], "invalid");
         assert!(report["effective_config"].is_null());
         assert!(report["diagnostics"].as_array().is_some_and(|diagnostics| {
@@ -683,7 +663,7 @@ fn invalid_secret_types_and_credential_urls_are_value_free_exit_one_reports() {
 
 #[test]
 fn config_default_file_and_directory_have_exactly_zero_effect() {
-    const LEGACY_CANARY: &str = "R91_CONFIG_DEFAULT_CONTENT_CANARY";
+    const LEGACY_CANARY: &str = "CONFIG_DEFAULT_CONTENT_CANARY";
 
     let temp = tempfile::tempdir().expect("temporary directory should be created");
     let root = temp.path();
@@ -792,13 +772,7 @@ fn base_command(root: &Path, data_dir: &Path, config_path: &Path) -> Command {
 }
 
 fn base_command_without_override(root: &Path, data_dir: &Path) -> Command {
-    let mut command = Command::new(BINARY);
-    command
-        .current_dir(root)
-        .env_clear()
-        .env("CYDER_DATA_DIR", data_dir)
-        .stdin(Stdio::null());
-    command
+    isolated_command(BINARY, root, data_dir)
 }
 
 fn local_config(db_path: &Path, artifact_root: &Path, extra: &str) -> String {
@@ -895,7 +869,6 @@ fn assert_top_level_schema(document: &Value) {
     assert_eq!(
         keys,
         BTreeSet::from([
-            "schema_version",
             "status",
             "sources",
             "diagnostics",

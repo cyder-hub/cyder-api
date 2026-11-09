@@ -16,7 +16,6 @@ pub struct Provider {
     pub updated_at: i64,
     pub credential_selection_mode: ProviderApiKeyMode,
     pub channel_type: ChannelType,
-    pub config_structure_version: u32,
     pub channel_config: ChannelConfig,
 }
 

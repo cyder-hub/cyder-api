@@ -5,15 +5,13 @@ use std::sync::Arc;
 use axum::{
     Json,
     extract::{Path, Query, State},
-    routing::{get, post, put},
+    routing::{get, put},
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
     service::{
-        admin::request_patch::{
-            RequestPatchAdminPublicNameMutationPreview, RequestPatchAdminVariantAggregate,
-        },
+        admin::request_patch::RequestPatchAdminVariantAggregate,
         app_state::{AppState, StateRouter, create_state_router},
         request_patch::resolve_request_patch_plan,
     },
@@ -21,8 +19,7 @@ use crate::{
 };
 use cyder_domain::{
     channel::{ApiRequestContractId, ChannelType},
-    logical_model::LogicalPublicNameImpactFingerprint,
-    request_patch::{RequestPatchEvaluation, RequestPatchVariantInput},
+    request_patch::RequestPatchVariantInput,
 };
 
 use super::ManagerApiError;
@@ -54,73 +51,34 @@ impl RequestPatchVariantListResponse {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(
-    tag = "operation",
-    rename_all = "SCREAMING_SNAKE_CASE",
-    deny_unknown_fields
-)]
-enum RequestPatchMutationPreviewPayload {
-    Create {
-        input: RequestPatchVariantInput,
-    },
-    Replace {
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-    },
-    Delete {
-        variant_id: i64,
-    },
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(
-    tag = "operation",
-    rename_all = "SCREAMING_SNAKE_CASE",
-    deny_unknown_fields
-)]
-enum RequestPatchMutationApplyPayload {
-    Create {
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: String,
-    },
-    Replace {
-        variant_id: i64,
-        input: RequestPatchVariantInput,
-        contract_version: u16,
-        state_fingerprint: String,
-    },
-    Delete {
-        variant_id: i64,
-        contract_version: u16,
-        state_fingerprint: String,
-    },
-}
-
-fn parse_state_fingerprint(
-    value: &str,
-) -> Result<LogicalPublicNameImpactFingerprint, ManagerApiError> {
-    LogicalPublicNameImpactFingerprint::parse_hex(value)
-        .map_err(|error| ManagerApiError::ParamInvalid(Some(error.to_string())))
-}
-
-#[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RequestPatchExplainQuery {
+    #[serde(deserialize_with = "deserialize_patch_contract")]
     request_contract: ApiRequestContractId,
     suffix: Option<String>,
 }
 
+fn deserialize_patch_contract<'de, D>(deserializer: D) -> Result<ApiRequestContractId, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let contract = ApiRequestContractId::deserialize(deserializer)?;
+    if !contract.accepts_patch() {
+        return Err(serde::de::Error::custom(
+            "request contract does not accept Patch rules",
+        ));
+    }
+    Ok(contract)
+}
+
 #[derive(Debug, Serialize)]
 struct RequestPatchExplainResponse {
-    historical_snapshot: bool,
     provider_id: i64,
     channel_type: ChannelType,
     request_contract: ApiRequestContractId,
     model_id: Option<i64>,
     suffix: Option<String>,
-    evaluation: RequestPatchEvaluation,
+    evaluation: serde_json::Value,
 }
 
 async fn list_provider_variants(
@@ -215,135 +173,30 @@ async fn replace_model_variant(
     ))
 }
 
-async fn preview_mutation(
-    app_state: &AppState,
-    provider_id: i64,
-    model_id: Option<i64>,
-    payload: RequestPatchMutationPreviewPayload,
-) -> Result<RequestPatchAdminPublicNameMutationPreview, ManagerApiError> {
-    let service = &app_state.admin().request_patch;
-    Ok(match payload {
-        RequestPatchMutationPreviewPayload::Create { input } => {
-            service
-                .preview_create_public_names(provider_id, model_id, input)
-                .await?
-        }
-        RequestPatchMutationPreviewPayload::Replace { variant_id, input } => {
-            service
-                .preview_replace_public_names(provider_id, model_id, variant_id, input)
-                .await?
-        }
-        RequestPatchMutationPreviewPayload::Delete { variant_id } => {
-            service
-                .preview_delete_public_names(provider_id, model_id, variant_id)
-                .await?
-        }
-    })
-}
-
-async fn preview_provider_mutation(
-    State(app_state): State<Arc<AppState>>,
-    Path(provider_id): Path<i64>,
-    Json(payload): Json<RequestPatchMutationPreviewPayload>,
-) -> Result<HttpResult<RequestPatchAdminPublicNameMutationPreview>, ManagerApiError> {
-    Ok(HttpResult::new(
-        preview_mutation(&app_state, provider_id, None, payload).await?,
-    ))
-}
-
-async fn preview_model_mutation(
-    State(app_state): State<Arc<AppState>>,
-    Path((provider_id, model_id)): Path<(i64, i64)>,
-    Json(payload): Json<RequestPatchMutationPreviewPayload>,
-) -> Result<HttpResult<RequestPatchAdminPublicNameMutationPreview>, ManagerApiError> {
-    Ok(HttpResult::new(
-        preview_mutation(&app_state, provider_id, Some(model_id), payload).await?,
-    ))
-}
-
-async fn apply_mutation(
-    app_state: &AppState,
-    provider_id: i64,
-    model_id: Option<i64>,
-    payload: RequestPatchMutationApplyPayload,
-    actor: &VerifiedOperationActor,
-) -> Result<RequestPatchAdminVariantAggregate, ManagerApiError> {
-    let service = &app_state.admin().request_patch;
-    Ok(match payload {
-        RequestPatchMutationApplyPayload::Create {
-            variant_id,
-            input,
-            contract_version,
-            state_fingerprint,
-        } => {
-            service
-                .apply_create_audited(
-                    actor,
-                    provider_id,
-                    model_id,
-                    variant_id,
-                    input,
-                    contract_version,
-                    parse_state_fingerprint(&state_fingerprint)?,
-                )
-                .await?
-        }
-        RequestPatchMutationApplyPayload::Replace {
-            variant_id,
-            input,
-            contract_version,
-            state_fingerprint,
-        } => {
-            service
-                .apply_replace_audited(
-                    actor,
-                    provider_id,
-                    model_id,
-                    variant_id,
-                    input,
-                    contract_version,
-                    parse_state_fingerprint(&state_fingerprint)?,
-                )
-                .await?
-        }
-        RequestPatchMutationApplyPayload::Delete {
-            variant_id,
-            contract_version,
-            state_fingerprint,
-        } => {
-            service
-                .apply_delete_audited(
-                    actor,
-                    provider_id,
-                    model_id,
-                    variant_id,
-                    contract_version,
-                    parse_state_fingerprint(&state_fingerprint)?,
-                )
-                .await?
-        }
-    })
-}
-
-async fn apply_provider_mutation(
+async fn delete_provider_variant(
     State(app_state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
-    Path(provider_id): Path<i64>,
-    Json(payload): Json<RequestPatchMutationApplyPayload>,
+    Path((provider_id, variant_id)): Path<(i64, i64)>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
     Ok(HttpResult::new(
-        apply_mutation(&app_state, provider_id, None, payload, &actor).await?,
+        app_state
+            .admin()
+            .request_patch
+            .delete_variant_audited(&actor, provider_id, None, variant_id)
+            .await?,
     ))
 }
-
-async fn apply_model_mutation(
+async fn delete_model_variant(
     State(app_state): State<Arc<AppState>>,
     Extension(actor): Extension<VerifiedOperationActor>,
-    Path((provider_id, model_id)): Path<(i64, i64)>,
-    Json(payload): Json<RequestPatchMutationApplyPayload>,
+    Path((provider_id, model_id, variant_id)): Path<(i64, i64, i64)>,
 ) -> Result<HttpResult<RequestPatchAdminVariantAggregate>, ManagerApiError> {
     Ok(HttpResult::new(
-        apply_mutation(&app_state, provider_id, Some(model_id), payload, &actor).await?,
+        app_state
+            .admin()
+            .request_patch
+            .delete_variant_audited(&actor, provider_id, Some(model_id), variant_id)
+            .await?,
     ))
 }
 
@@ -371,13 +224,13 @@ async fn build_explain_response(
         query.suffix.as_deref(),
     );
     Ok(RequestPatchExplainResponse {
-        historical_snapshot: false,
         provider_id,
         channel_type: provider.channel_type,
         request_contract: query.request_contract,
         model_id,
         suffix: query.suffix,
-        evaluation,
+        evaluation: view::explain_evaluation(&evaluation)
+            .map_err(|_| ManagerApiError::InternalServerError(None))?,
     })
 }
 
@@ -408,32 +261,16 @@ pub(super) fn create_request_patch_router() -> StateRouter {
             get(list_provider_variants).post(create_provider_variant),
         )
         .route(
-            "/provider/{provider_id}/request-patches/preview",
-            post(preview_provider_mutation),
-        )
-        .route(
-            "/provider/{provider_id}/request-patches/apply",
-            post(apply_provider_mutation),
-        )
-        .route(
             "/provider/{provider_id}/request-patches/explain",
             get(explain_provider_variants),
         )
         .route(
             "/provider/{provider_id}/request-patches/{variant_id}",
-            put(replace_provider_variant),
+            put(replace_provider_variant).delete(delete_provider_variant),
         )
         .route(
             "/provider/{provider_id}/models/{model_id}/request-patches",
             get(list_model_variants).post(create_model_variant),
-        )
-        .route(
-            "/provider/{provider_id}/models/{model_id}/request-patches/preview",
-            post(preview_model_mutation),
-        )
-        .route(
-            "/provider/{provider_id}/models/{model_id}/request-patches/apply",
-            post(apply_model_mutation),
         )
         .route(
             "/provider/{provider_id}/models/{model_id}/request-patches/explain",
@@ -441,9 +278,11 @@ pub(super) fn create_request_patch_router() -> StateRouter {
         )
         .route(
             "/provider/{provider_id}/models/{model_id}/request-patches/{variant_id}",
-            put(replace_model_variant),
+            put(replace_model_variant).delete(delete_model_variant),
         )
 }
+
+mod view;
 
 #[cfg(test)]
 mod tests;

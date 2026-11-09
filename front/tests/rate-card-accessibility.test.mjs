@@ -84,7 +84,7 @@ test("scene pricing, selectors, dimensions, phases, and adjustment phases are lo
       "STOPPED",
       "EXPIRED",
     ]);
-    assert.equal(Object.keys(locale.rateCardV2.selectors).length, 10);
+    assert.equal(Object.keys(locale.rateCard.selectors).length, 10);
     for (const key of [
       "scene",
       "currencyAlways",
@@ -95,7 +95,7 @@ test("scene pricing, selectors, dimensions, phases, and adjustment phases are lo
       "modelBillingTitle",
       "freeBindingHint",
     ])
-      assert.ok(locale.rateCardV2[key]);
+      assert.ok(locale.rateCard[key]);
   }
 });
 
@@ -136,9 +136,9 @@ test("preview is read-only and persistence always rebuilds and validates the dra
     read("../src/pages/rate-card/RateCardNewPage.vue"),
     read("../src/pages/rate-card/components/RateCardVersionPreview.vue"),
   ]);
-  assert.match(edit, /buildPricingV5Payload/);
+  assert.match(edit, /buildPricingPayload/);
   assert.match(edit, /createRateCardVersion/);
-  assert.match(create, /buildPricingV5Payload/);
+  assert.match(create, /buildPricingPayload/);
   assert.match(create, /createRateCard/);
   assert.match(preview, /Read-only|previewExact/);
   assert.doesNotMatch(
@@ -176,16 +176,18 @@ test("Rate Card pricing quantity is fixed text and previews render the read-only
 });
 
 
-test("Current preview shares V5 prices and the separate calendar binding with save", async () => {
+test("Current preview shares prices and the separate calendar binding with save", async () => {
   const [create, edit, preview, current, common] = await Promise.all([
     readFile(new URL("../src/pages/rate-card/RateCardNewPage.vue", import.meta.url), "utf8"),
     readFile(new URL("../src/pages/rate-card/RateCardEditPage.vue", import.meta.url), "utf8"),
     readFile(new URL("../src/pages/rate-card/components/RateCardVersionPreview.vue", import.meta.url), "utf8"),
-    readFile(new URL("../src/pages/rate-card/composables/pricingProfileV5Editor.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/pages/rate-card/composables/pricingEditor.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/pages/rate-card/composables/pricingProfileEditor.ts", import.meta.url), "utf8"),
   ]);
   assert.match(create, /:schedule-id="previewPricing.scheduleId"/);
   assert.match(edit, /:schedule-id="editor\?\.mode === 'SCHEDULED' \? editor.scheduleId : null"/);
-  assert.match(preview, /pricing\?: PricingPayloadV5/);
-  assert.doesNotMatch(create + edit + current + common, /buildPricingV3|migratedFromLegacySchedule|splitCrossMidnightWindow|function buildPricingPayload/);
+  assert.match(preview, /pricing\?: PricingPayload/);
+  assert.doesNotMatch(create + edit + current + common, /buildPricingV3|migratedFromLegacySchedule|splitCrossMidnightWindow/);
+  assert.doesNotMatch(create + edit + common, /function buildPricingPayload\b/);
+  assert.match(current, /export function buildPricingPayload\(/);
 });

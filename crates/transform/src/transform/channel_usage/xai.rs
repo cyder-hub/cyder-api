@@ -189,8 +189,8 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_raw_usage_keeps_chat_visible_and_reasoning_separate() {
-        let chat = include_bytes!("../testdata/r105_r109/xai-chat-response.json");
+    fn xai_raw_usage_keeps_chat_visible_and_reasoning_separate() {
+        let chat = include_bytes!("../testdata/xai_newapi_sources/xai-chat-response.json");
         let observation = observe(ChannelApiId::ChatCompletions, chat, true).unwrap();
         assert_eq!(observation.profile(), WireUsageProfile::XaiChatConversation);
         assert_eq!(known(&observation, M::TokenUncachedInput), Some(26));
@@ -200,7 +200,8 @@ mod tests {
             matches!(observation.details().get(D::ReasoningOutputTokens), WireValue::Known { quantity, .. } if quantity.get() == 94)
         );
 
-        let responses = include_bytes!("../testdata/r105_r109/xai-responses-response.json");
+        let responses =
+            include_bytes!("../testdata/xai_newapi_sources/xai-responses-response.json");
         let observation = observe(ChannelApiId::Responses, responses, true).unwrap();
         assert_eq!(
             observation.profile(),
@@ -215,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_usage_conflicts_and_missing_values_never_become_zero() {
+    fn xai_usage_conflicts_and_missing_values_never_become_zero() {
         let duplicate = br#"{"usage":{"prompt_tokens":4,"prompt_tokens":5,"completion_tokens":2}}"#;
         let observation = observe(ChannelApiId::ChatCompletions, duplicate, true).unwrap();
         assert_eq!(known(&observation, M::TokenUncachedInput), None);
@@ -242,13 +243,13 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_xai_stream_terminal_usage_is_observed_once() {
+    fn xai_stream_terminal_usage_is_observed_once() {
         let identity = ChannelApiIdentity {
             channel_type: ChannelType::Xai,
             api_id: ChannelApiId::ChatCompletions,
         };
         let mut reducer = WireUsageStreamReducer::new_for_channel_api(&identity).unwrap();
-        let raw = include_str!("../testdata/r105_r109/xai-chat-stream.sse");
+        let raw = include_str!("../testdata/xai_newapi_sources/xai-chat-stream.sse");
         let mut observed_frames = 0;
         for frame in raw
             .split("\n\n")

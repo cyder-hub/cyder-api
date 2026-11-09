@@ -11,10 +11,10 @@
           <Badge :variant="getStatusBadgeVariant(record.status)">{{ label(record.status) }}</Badge>
           <Badge variant="outline">{{ label(record.operation) }}</Badge>
           <Badge variant="outline">{{ label(record.detail.terminal_stage) }}</Badge>
-          <Badge v-if="record.request_source === 'ADMIN_DIAGNOSTIC'" variant="secondary">{{ t("recordV2.adminDiagnostic") }}</Badge>
+          <Badge v-if="record.request_source === 'ADMIN_DIAGNOSTIC'" variant="secondary">{{ t("recordUsageLabels.adminDiagnostic") }}</Badge>
         </div>
         <dl class="mt-4 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
-          <Field :label="t('recordV2.requestId')" :value="record.request_id" mono />
+          <Field :label="t('recordUsageLabels.requestId')" :value="record.request_id" mono />
           <Field v-if="record.requested_model_name !== null" :label="t('recordPage.table.model')" :value="record.requested_model_name" />
           <Field :label="t('recordPage.table.user')" :value="record.user_name" />
           <Field :label="t('recordPage.detail.fields.apiKey')" :value="record.api_key_name" data-record-key-name />
@@ -23,27 +23,27 @@
           <Field v-if="record.provider_credential_mask" :label="t('recordPage.detail.fields.providerCredentialMask')" :value="record.provider_credential_mask" mono data-record-provider-mask />
           <Field :label="t('recordPage.table.time')" :value="formatDate(record.received_at)" />
           <Field :label="t('recordPage.detail.fields.totalDuration')" :value="formatMilliseconds(record.total_duration_ms)" mono />
-          <Field v-if="record.first_response_body_after_ms != null" :label="t('recordV2.firstResponseBody')" :value="formatMilliseconds(record.first_response_body_after_ms)" mono />
+          <Field v-if="record.first_response_body_after_ms != null" :label="t('recordUsageLabels.firstResponseBody')" :value="formatMilliseconds(record.first_response_body_after_ms)" mono />
           <Field v-if="record.first_token_after_ms != null" label="TTFT" :value="formatMilliseconds(record.first_token_after_ms)" mono />
-          <Field :label="t('recordV2.visibility')" :value="label(record.visibility)" />
+          <Field :label="t('recordUsageLabels.visibility')" :value="label(record.visibility)" />
           <template v-if="record.request_source === 'ADMIN_DIAGNOSTIC'">
-            <Field :label="t('recordV2.selectedChannelApi')" :value="`${label(record.channel_type)} · ${label(record.api_id)}`" mono />
+            <Field :label="t('recordUsageLabels.selectedChannelApi')" :value="`${label(record.channel_type)} · ${label(record.api_id)}`" mono />
           </template>
-          <Field v-if="record.totals.usage.status !== null" :label="t('recordV22.usageStatus')" :value="t(`recordV22.usageStatuses.${record.totals.usage.status}`)" />
-          <Field :label="t('recordV22.upstreamReportedModel')" :value="record.upstream_reported_model ?? '—'" />
+          <Field v-if="record.totals.usage.status !== null" :label="t('recordMoneyLabels.usageStatus')" :value="t(`recordMoneyLabels.usageStatuses.${record.totals.usage.status}`)" />
+          <Field :label="t('recordMoneyLabels.upstreamReportedModel')" :value="record.upstream_reported_model ?? '—'" />
         </dl>
         <p v-if="record.error_code" class="mt-4 rounded-md bg-destructive/5 px-3 py-2 text-sm text-destructive">{{ label(record.error_code) }}</p>
       </section>
 
       <section>
-        <h2 class="mb-3 text-sm font-semibold">{{ t("recordV2.usageAndCost") }}</h2>
+        <h2 class="mb-3 text-sm font-semibold">{{ t("recordUsageLabels.usageAndCost") }}</h2>
         <RecordUsageCostPanel :record="record" />
       </section>
 
       <section>
         <div class="flex items-center justify-between gap-3">
           <h2 class="text-sm font-semibold">{{ t("recordPage.detail.tabs.diagnostics") }}</h2>
-          <Button variant="outline" size="sm" @click="$emit('open-diagnostics')">{{ t("recordV2.openDiagnostics") }}</Button>
+          <Button variant="outline" size="sm" @click="$emit('open-diagnostics')">{{ t("recordUsageLabels.openDiagnostics") }}</Button>
         </div>
       </section>
     </div>

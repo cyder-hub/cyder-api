@@ -159,6 +159,14 @@ impl TraceSpan {
         propagate(self.context.clone(), future).await
     }
     pub(crate) fn finish(&mut self, outcome: Outcome) {
+        self.finish_with_stages(outcome, &[]);
+    }
+
+    pub(crate) fn finish_with_stages(
+        &mut self,
+        outcome: Outcome,
+        preceding_stages: &[StageTiming],
+    ) {
         if self.finished {
             return;
         }
@@ -196,6 +204,10 @@ impl TraceSpan {
         }
         event.overlapping_sql = snapshot.overlapping_sql;
         event.stages = stages(&snapshot);
+        for stage in preceding_stages {
+            event.duration_us = event.duration_us.saturating_add(stage.duration_us);
+            event.stages.push(*stage);
+        }
         logger.record(event);
     }
 }
@@ -289,7 +301,7 @@ fn stages(snapshot: &DatabaseObservationSnapshot) -> Vec<StageTiming> {
 mod tests {
     use super::*;
     use crate::service::bootstrap::TestAppStateBuilder;
-    use cyder_database::{TestDatabase, query_v2::QueryV2Repository};
+    use cyder_database::{TestDatabase, query::RequestQueryRepository};
 
     #[tokio::test]
     async fn caller_timeout_has_one_summary_and_one_linked_actual_completion() {
@@ -375,7 +387,7 @@ mod tests {
                 let owner = app.clone();
                 app.metrics()
                     .read_statistics(move || async move {
-                        QueryV2Repository::capture_request_boundary(owner.database())
+                        RequestQueryRepository::capture_boundary(owner.database())
                             .await
                             .map_err(|_| "safe failure".to_owned())?;
                         describe_rows(0);

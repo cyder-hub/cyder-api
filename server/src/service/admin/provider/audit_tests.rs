@@ -12,24 +12,17 @@ use diesel::{QueryableByName, sql_types::BigInt};
 #[derive(QueryableByName)]
 struct AuditId {
     #[diesel(sql_type = BigInt)]
-    id: i64,
+    #[diesel(column_name = id)]
+    _id: i64,
 }
 
 #[tokio::test]
 async fn cancelled_provider_response_preserves_commit_and_cache_with_logging_unavailable() {
     let database = TestDatabase::new_sqlite_default("provider-audit-cancellation.sqlite").await;
     let url = database.database_url().to_owned();
-    drop(
-        StartupDatabaseConnection::establish_with_id_generator(
-            &url,
-            std::time::Duration::from_secs(5),
-            database.runtime().id_generator(),
-        )
-        .unwrap(),
-    );
-    database.refresh_statistics_schema_boundary();
+    drop(StartupDatabaseConnection::establish(&url, std::time::Duration::from_secs(5)).unwrap());
     let state = create_test_app_state(database).await;
-    cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER phase3_provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
+    cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
     let actor = VerifiedOperationActor::from_authorized_context(
         &AuthRequestContext {
             user_id: 7,
@@ -106,17 +99,9 @@ async fn cancelled_provider_response_preserves_commit_and_cache_with_logging_una
 async fn credential_sync_failure_retains_the_saved_key_and_closed_committed_receipt() {
     let database = TestDatabase::new_sqlite_default("provider-credential-audit-sync.sqlite").await;
     let url = database.database_url().to_owned();
-    drop(
-        StartupDatabaseConnection::establish_with_id_generator(
-            &url,
-            std::time::Duration::from_secs(5),
-            database.runtime().id_generator(),
-        )
-        .unwrap(),
-    );
-    database.refresh_statistics_schema_boundary();
+    drop(StartupDatabaseConnection::establish(&url, std::time::Duration::from_secs(5)).unwrap());
     let state = create_test_app_state(database).await;
-    cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER phase3_provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
+    cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap().batch_execute("CREATE TRIGGER provider_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic log failure'); END;").unwrap();
     let actor = VerifiedOperationActor::from_authorized_context(
         &AuthRequestContext {
             user_id: 7,
@@ -142,7 +127,6 @@ async fn credential_sync_failure_retains_the_saved_key_and_closed_committed_rece
             updated_at: 1_700_000_000_000,
             credential_selection_mode: cyder_domain::enums::ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
@@ -205,16 +189,12 @@ async fn credential_sync_failure_retains_the_saved_key_and_closed_committed_rece
 }
 
 #[tokio::test]
-async fn phase3_credential_noop_cas_and_secret_release_do_not_depend_on_logging() {
+async fn credential_noop_cas_and_secret_release_do_not_depend_on_logging() {
     use axum::{body::to_bytes, response::IntoResponse};
     use cyder_database::provider::{
         NewProvider, NewProviderCredential, ProviderCredentialRepository,
     };
-    let db = TestDatabase::new_sqlite_phase1_for_test(
-        "phase1-credential-service.sqlite",
-        1_700_000_000_000,
-    )
-    .await;
+    let db = TestDatabase::new_sqlite_default("credential-service.sqlite").await;
     let url = db.database_url().to_owned();
     let config: crate::config::SecretEncryptionConfig = serde_yaml::from_str(
         "encryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n",
@@ -229,21 +209,20 @@ async fn phase3_credential_noop_cas_and_secret_release_do_not_depend_on_logging(
         state.database(),
         &NewProvider {
             id: provider_id,
-            provider_key: "phase1-service".into(),
+            provider_key: "service".into(),
             name: "Service".into(),
             is_enabled: true,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
             credential_selection_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
         },
     )
     .await
     .unwrap();
     let id = state.database().id_generator().generate_id();
-    let secret = SensitiveSecret::new("phase1-service-private-credential".into());
+    let secret = SensitiveSecret::new("service-private-credential".into());
     let initial = ProviderCredentialRepository::create(
         state.database(),
         &NewProviderCredential {
@@ -285,7 +264,7 @@ async fn phase3_credential_noop_cas_and_secret_release_do_not_depend_on_logging(
     .unwrap();
     let mut inspection =
         cyder_database::test_support::SqliteFixtureConnection::connect(&url).unwrap();
-    inspection.batch_execute("CREATE TRIGGER phase1_noop_audit_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic audit unavailable'); END;").unwrap();
+    inspection.batch_execute("CREATE TRIGGER noop_audit_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic audit unavailable'); END;").unwrap();
     let invalidations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let observed = Arc::clone(&invalidations);
     state
@@ -323,7 +302,7 @@ async fn phase3_credential_noop_cas_and_secret_release_do_not_depend_on_logging(
             .is_empty()
     );
     inspection
-        .batch_execute("DROP TRIGGER phase1_noop_audit_fault;")
+        .batch_execute("DROP TRIGGER noop_audit_fault;")
         .unwrap();
     assert!(matches!(
         state
@@ -352,7 +331,7 @@ async fn phase3_credential_noop_cas_and_secret_release_do_not_depend_on_logging(
             .unwrap(),
         initial
     );
-    inspection.batch_execute("CREATE TRIGGER phase1_sensitive_audit_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic read log unavailable'); END;").unwrap();
+    inspection.batch_execute("CREATE TRIGGER sensitive_audit_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT,'synthetic read log unavailable'); END;").unwrap();
     let value = state
         .admin()
         .provider
@@ -379,7 +358,7 @@ async fn phase3_credential_noop_cas_and_secret_release_do_not_depend_on_logging(
     assert!(!body.to_string().contains("secret_ciphertext"));
     assert!(!body.to_string().contains("secret_hmac"));
     inspection
-        .batch_execute("DROP TRIGGER phase1_sensitive_audit_fault;")
+        .batch_execute("DROP TRIGGER sensitive_audit_fault;")
         .unwrap();
     let left = UpdateProviderCredentialInput {
         expected_revision: 1,

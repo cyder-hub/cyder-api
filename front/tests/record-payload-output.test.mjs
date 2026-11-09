@@ -25,8 +25,8 @@ const artifact = (kind = "DOWNSTREAM_REQUEST", overrides = {}) => ({
   capture_outcome: "COMPLETE",
   partial_reason: null,
   failure_code: null,
-  body_representation: "EXACT_APPLICATION_BODY_V1",
-  storage_format: "GZIP_V1",
+  body_representation: "EXACT_APPLICATION_BODY",
+  storage_format: "GZIP",
   content_type: "JSON",
   content_encoding: "IDENTITY",
   original_size_bytes: 18,
@@ -41,7 +41,7 @@ const artifact = (kind = "DOWNSTREAM_REQUEST", overrides = {}) => ({
   ...overrides,
 });
 const metadata = (artifacts) => ({
-  record_format_version: 24,
+
   request_id: REQUEST_ID,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,
@@ -185,7 +185,7 @@ test("Blob saving uses fixed filenames and always removes anchor and revokes URL
   }
 });
 
-test("schema v1 exports exact diff, search, and SSE parameters without raw bodies", async () => {
+test("native twelve-key exports preserve exact diff, search, and SSE parameters without raw bodies", async () => {
   const left = artifact("DOWNSTREAM_REQUEST");
   const right = artifact("UPSTREAM_REQUEST");
   const fixtures = [
@@ -251,7 +251,6 @@ test("schema v1 exports exact diff, search, and SSE parameters without raw bodie
       generatedAt: "2026-08-22T00:00:00.000Z",
     });
     assert.deepEqual(Object.keys(value), [
-      "schema_version",
       "client_derived",
       "result_kind",
       "generated_at",
@@ -265,7 +264,8 @@ test("schema v1 exports exact diff, search, and SSE parameters without raw bodie
       "stop_reason",
       "result",
     ]);
-    assert.equal(value.schema_version, 1);
+    assert.equal(Object.keys(value).length, 12);
+    assert.equal("schema_version" in value, false);
     assert.equal(value.client_derived, true);
     assert.equal("raw_body" in value, false);
     const blob = payloadExportBlob(value);

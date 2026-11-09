@@ -8,7 +8,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use cyder_domain::request_evidence::{ArtifactKindV4, RequestRecordId};
+use cyder_domain::request_evidence::{ArtifactKind, RequestRecordId};
 use cyder_object_store::{
     ObjectStoreErrorKind, ObjectStoreOperation, ScanRequest, ScanSpace,
     test_support::{FaultScript, InMemoryObjectStore, ScriptedFault},
@@ -46,11 +46,17 @@ impl TestMemoryAccount {
 
 impl ArtifactS3MemoryAccount for TestMemoryAccount {
     fn try_reserve(&self, bytes: usize) -> bool {
-        self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes).filter(|next| *next <= self.limit)
-            })
-            .is_ok()
+        let mut used = self.used.load(Ordering::Acquire);
+        while let Some(next) = used.checked_add(bytes).filter(|next| *next <= self.limit) {
+            match self
+                .used
+                .compare_exchange_weak(used, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return true,
+                Err(current) => used = current,
+            }
+        }
+        false
     }
 
     fn release(&self, bytes: usize) {
@@ -61,7 +67,7 @@ impl ArtifactS3MemoryAccount for TestMemoryAccount {
 fn spec() -> ArtifactObjectStoreSpec {
     ArtifactObjectStoreSpec::try_for_request(
         &RequestRecordId::parse(REQUEST_ID).unwrap(),
-        ArtifactKindV4::DownstreamRequest,
+        ArtifactKind::DownstreamRequest,
     )
     .unwrap()
 }

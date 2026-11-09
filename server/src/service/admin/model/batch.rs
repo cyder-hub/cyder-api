@@ -199,12 +199,12 @@ struct Prepared {
     previous_profile_version: Option<i64>,
 }
 
-fn persistence_reason(error: CatalogV2PersistenceError) -> BatchReason {
+fn persistence_reason(error: CatalogPersistenceError) -> BatchReason {
     match error {
-        CatalogV2PersistenceError::Persistence(
+        CatalogPersistenceError::Persistence(
             cyder_database::error::PersistenceError::NotFound(_),
         ) => BatchReason::ModelNotFound,
-        CatalogV2PersistenceError::RevisionConflict => BatchReason::ModelRevisionConflict,
+        CatalogPersistenceError::RevisionConflict => BatchReason::ModelRevisionConflict,
         _ => BatchReason::Persistence,
     }
 }
@@ -239,7 +239,7 @@ async fn prepare(
     recording: Option<&super::batch_record::BatchRecording>,
 ) -> Result<Prepared, BatchReason> {
     let target = &request.targets()[index];
-    let existing = CatalogV2Repository::get_model(database, target.model_id)
+    let existing = CatalogRepository::get_model(database, target.model_id)
         .await
         .map_err(|error| {
             if let Some(record) = recording {
@@ -310,7 +310,7 @@ async fn prepare(
                 return Err(BatchReason::SceneUnsupported);
             }
             let profile =
-                CatalogV2Repository::list_accounting_profiles(database, Some(target.model_id))
+                CatalogRepository::list_accounting_profiles(database, Some(target.model_id))
                     .await
                     .map_err(|error| {
                         if let Some(record) = recording {
@@ -487,7 +487,7 @@ impl ModelAdminService {
                                 _ => None,
                             });
                         if let Some(plan) = prepared.model_plan {
-                            CatalogV2Repository::commit_model_with_accounting_profiles(
+                            CatalogRepository::commit_model_with_accounting_profiles(
                                 &database,
                                 target.model_id,
                                 plan,
@@ -503,7 +503,7 @@ impl ModelAdminService {
                             })?;
                         }
                         if let Some(plan) = prepared.profile_plan {
-                            CatalogV2Repository::commit_accounting_profile(
+                            CatalogRepository::commit_accounting_profile(
                                 &database,
                                 plan,
                                 prepared.now,
@@ -514,7 +514,7 @@ impl ModelAdminService {
                                     record.fail(index, record::catalog_failure(&error));
                                 }
                                 match error {
-                                    CatalogV2PersistenceError::RevisionConflict => {
+                                    CatalogPersistenceError::RevisionConflict => {
                                         BatchReason::ProfileRevisionConflict
                                     }
                                     _ => persistence_reason(error),

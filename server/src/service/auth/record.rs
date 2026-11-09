@@ -95,16 +95,12 @@ pub(super) fn created(created: &CreatedAuthenticatedUser) -> Result<Changes, Rec
         ..Default::default()
     })
 }
-pub(super) fn password_reset(previously_had_password: bool) -> Changes {
+pub(super) fn password_reset() -> Changes {
     Changes {
         lifecycle: vec![LifecycleChange::SessionsInvalidated],
         secrets: vec![SecretChange {
             field: SecretField::UserPassword,
-            action: if previously_had_password {
-                SecretAction::Replaced
-            } else {
-                SecretAction::Set
-            },
+            action: SecretAction::Replaced,
         }],
         ..Default::default()
     }

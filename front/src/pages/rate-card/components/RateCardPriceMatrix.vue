@@ -15,14 +15,14 @@ import type {
   PriceBand,
   PriceItem,
   PriceProfile,
-  PricingPayloadV5,
+  PricingPayload,
   UnitPrice,
 } from "@/services/types";
 import { formatPicoAmount } from "../composables/rateCardNumbers";
 import { selectorId } from "../composables/pricingProfileEditor";
 import { usePricingQuantityText } from "../composables/pricingQuantity";
 
-const props = defineProps<{ pricing: PricingPayloadV5; scheduleId?: number | null; currency: string }>();
+const props = defineProps<{ pricing: PricingPayload; scheduleId?: number | null; currency: string }>();
 const { t } = useI18n();
 const quantityText = usePricingQuantityText();
 
@@ -60,7 +60,7 @@ function bandLabel(index: number): string {
 function bandTitle(band: PriceBand, index: number): string {
   return index === 0
     ? bandLabel(0)
-    : `${bandLabel(index)} · ${t("rateCardV2.bandFrom", { value: band.min_basis_quantity })}`;
+    : `${bandLabel(index)} · ${t("rateCard.bandFrom", { value: band.min_basis_quantity })}`;
 }
 
 function itemFor(
@@ -77,7 +77,7 @@ function unitAmount(unit: UnitPrice | undefined): string {
   if (unit.mode === "FLAT") {
     return `${formatPicoAmount(unit.amount_picos)} ${props.currency}`;
   }
-  return t("rateCardV2.specRowCount", { count: unit.rows.length });
+  return t("rateCard.specRowCount", { count: unit.rows.length });
 }
 
 function specTable(item: PriceItem | undefined) {
@@ -124,7 +124,7 @@ function specTitle(spec: ImageSpecKey): string {
 
 function dimensionText(item: PriceItem): string {
   const dimensions = specTable(item)?.dimensions;
-  return t("rateCardV2.dimensionSummary", {
+  return t("rateCard.dimensionSummary", {
     pixel: dimensions?.pixel_size ? t("common.yes") : t("common.no"),
     resolution: dimensions?.resolution_tier ? t("common.yes") : t("common.no"),
     quality: dimensions?.quality ? t("common.yes") : t("common.no"),
@@ -134,8 +134,8 @@ function dimensionText(item: PriceItem): string {
 function unmatchedText(item: PriceItem): string {
   const price = specTable(item)?.unmatched_spec_default_price ?? null;
   return price == null
-    ? t("rateCardV2.noUnmatchedDefault")
-    : t("rateCardV2.explicitUnmatchedDefault", {
+    ? t("rateCard.noUnmatchedDefault")
+    : t("rateCard.explicitUnmatchedDefault", {
         amount: formatPicoAmount(price),
         currency: props.currency,
       });
@@ -151,7 +151,7 @@ function triggerLabel(item: PriceItem): string | null {
 
 <template>
   <div data-rate-card-price-matrix class="space-y-3">
-    <div v-if="sharedScheduleId !== null" class="text-xs text-gray-500"><RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: sharedScheduleId } }">{{ $t("rateCardV3.scheduleReference", { id: sharedScheduleId }) }}</RouterLink><p class="mt-1">{{ $t("rateCardV3.currentVsRequest") }}</p></div>
+    <div v-if="sharedScheduleId !== null" class="text-xs text-gray-500"><RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: sharedScheduleId } }">{{ $t("rateCardSchedule.scheduleReference", { id: sharedScheduleId }) }}</RouterLink><p class="mt-1">{{ $t("rateCardSchedule.currentVsRequest") }}</p></div>
 
     <div
       class="hidden overflow-hidden border border-gray-200 md:block"
@@ -176,7 +176,7 @@ function triggerLabel(item: PriceItem): string | null {
             <TableRow>
               <TableCell class="whitespace-normal align-top">
                 <p class="font-medium text-gray-900">
-                  {{ $t(`rateCardV2.selectors.${row.id}`) }}
+                  {{ $t(`rateCard.selectors.${row.id}`) }}
                 </p>
                 <p class="mt-1 text-[11px] text-gray-500">
                   {{ quantityText(row.id)
@@ -218,7 +218,7 @@ function triggerLabel(item: PriceItem): string | null {
                     <TableHeader>
                       <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
                         <TableHead class="min-w-56">
-                          {{ $t("rateCardV2.specification") }}
+                          {{ $t("rateCard.specification") }}
                         </TableHead>
                         <TableHead
                           v-for="(_band, bandIndex) in bands"
@@ -286,7 +286,7 @@ function triggerLabel(item: PriceItem): string | null {
       <section v-for="row in rows" :key="row.id" class="space-y-2 p-3">
         <div>
           <p class="text-sm font-medium text-gray-900">
-            {{ $t(`rateCardV2.selectors.${row.id}`) }}
+            {{ $t(`rateCard.selectors.${row.id}`) }}
           </p>
           <p class="mt-1 text-xs text-gray-500">
             {{ quantityText(row.id)

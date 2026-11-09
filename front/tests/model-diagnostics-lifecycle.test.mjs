@@ -35,7 +35,7 @@ async function load(path, modules, component = false, globals = {}) {
   let source = await readFile(new URL(`../src/${path}`, import.meta.url), "utf8");
   if (component) {
     const parsed = parse(source, { filename: path }); assert.deepEqual(parsed.errors, []);
-    source = compileScript(parsed.descriptor, { id: "phase3-diagnostic-lifecycle" }).content;
+    source = compileScript(parsed.descriptor, { id: "diagnostic-lifecycle" }).content;
   }
   const code = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,

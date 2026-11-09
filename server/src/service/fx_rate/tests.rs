@@ -10,15 +10,15 @@ use tokio::sync::{Notify, Semaphore};
 use super::provider::FxProviderError;
 use super::{FxRateFetcher, FxRateService, FxRateServiceError, FxRefreshOutcome};
 use async_trait::async_trait;
-use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Repository;
-use cyder_domain::fx::v2::{FxFactCandidateV2, FxRefreshErrorCodeV2};
+use cyder_database::fx_rate::FxRateRepository as Repository;
+use cyder_domain::fx::{FxFactCandidate, FxRefreshErrorCode};
 use reqwest::Client;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 
 const NOW: i64 = 1_900_000_000_000;
-fn candidate(n: i64, date: &str) -> FxFactCandidateV2 {
+fn candidate(n: i64, date: &str) -> FxFactCandidate {
     let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
-    FxFactCandidateV2::ecb(
+    FxFactCandidate::ecb(
         date,
         FxRatio::try_new(1, 1).unwrap(),
         date,
@@ -27,12 +27,12 @@ fn candidate(n: i64, date: &str) -> FxFactCandidateV2 {
     .unwrap()
 }
 struct QueueFetcher {
-    responses: Mutex<VecDeque<Result<FxFactCandidateV2, FxProviderError>>>,
+    responses: Mutex<VecDeque<Result<FxFactCandidate, FxProviderError>>>,
     calls: AtomicUsize,
 }
 #[async_trait]
 impl FxRateFetcher for QueueFetcher {
-    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidateV2, FxProviderError> {
+    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidate, FxProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.responses
             .lock()
@@ -49,7 +49,7 @@ struct BlockingFetcher {
 }
 #[async_trait]
 impl FxRateFetcher for BlockingFetcher {
-    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidateV2, FxProviderError> {
+    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidate, FxProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.entered.notify_one();
         self.release.acquire().await.unwrap().forget();
@@ -91,7 +91,7 @@ fn blocking(fail: bool) -> Arc<BlockingFetcher> {
 
 #[tokio::test]
 async fn same_value_date_change_updates_only_process_success_and_restart_has_no_fetch_history() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-process.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-process.sqlite").await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let fetcher = Arc::new(QueueFetcher {
         responses: Mutex::new(
@@ -146,13 +146,13 @@ async fn same_value_date_change_updates_only_process_success_and_restart_has_no_
     let FxRefreshOutcome::Failed { error_code, state } = fx.refresh().await.unwrap() else {
         panic!("fetch failure")
     };
-    assert_eq!(error_code, FxRefreshErrorCodeV2::FetchTimeout);
+    assert_eq!(error_code, FxRefreshErrorCode::FetchTimeout);
     assert_eq!(state.control, first.state);
     assert_eq!(state.refresh.last_success_at(), Some(NOW + 10));
     assert_eq!(state.refresh.last_attempt_at(), Some(NOW + 20));
     assert_eq!(
         state.refresh.last_error_code(),
-        Some(FxRefreshErrorCodeV2::FetchTimeout)
+        Some(FxRefreshErrorCode::FetchTimeout)
     );
     assert_eq!(
         Repository::list(&db, None, 200).await.unwrap().items,
@@ -172,7 +172,7 @@ async fn same_value_date_change_updates_only_process_success_and_restart_has_no_
     let saved = fx
         .manual(
             state.control.pair(),
-            FxFactCandidateV2::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
+            FxFactCandidate::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
         )
         .await
         .unwrap();
@@ -188,7 +188,7 @@ async fn same_value_date_change_updates_only_process_success_and_restart_has_no_
 
 #[tokio::test]
 async fn one_fetch_is_adopted_after_validation_and_a_busy_attempt_is_neutral() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-inflight.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-inflight.sqlite").await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let fetcher = blocking(false);
     let fx = service(&db, fetcher.clone(), clock.clone());
@@ -220,9 +220,9 @@ async fn one_fetch_is_adopted_after_validation_and_a_busy_attempt_is_neutral() {
 
 async fn stale_result(fail: bool) {
     let db = TestDatabase::new_sqlite_default(if fail {
-        "phase2-fx-stale-failure.sqlite"
+        "native-fx-stale-failure.sqlite"
     } else {
-        "phase2-fx-stale-success.sqlite"
+        "native-fx-stale-success.sqlite"
     })
     .await;
     let clock = Arc::new(AtomicI64::new(NOW));
@@ -236,7 +236,7 @@ async fn stale_result(fail: bool) {
     let saved = fx
         .manual(
             expected,
-            FxFactCandidateV2::manual(FxRatio::try_new(7, 1).unwrap(), Some("operator override"))
+            FxFactCandidate::manual(FxRatio::try_new(7, 1).unwrap(), Some("operator override"))
                 .unwrap(),
         )
         .await
@@ -271,7 +271,7 @@ async fn manual_save_discards_a_late_failure() {
 
 #[tokio::test]
 async fn cancellation_releases_single_flight_without_claiming_success() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-cancel.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-cancel.sqlite").await;
     let clock = Arc::new(AtomicI64::new(NOW));
     let fetcher = blocking(false);
     let fx = service(&db, fetcher.clone(), clock.clone());
@@ -304,7 +304,7 @@ async fn cancellation_releases_single_flight_without_claiming_success() {
 
 #[tokio::test]
 async fn database_failure_is_an_error_without_fetch_or_fabricated_missing_state() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-unavailable.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-unavailable.sqlite").await;
     let fetcher = Arc::new(QueueFetcher {
         responses: Mutex::new(VecDeque::new()),
         calls: AtomicUsize::new(0),

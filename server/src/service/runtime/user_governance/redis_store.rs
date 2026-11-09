@@ -13,10 +13,9 @@ use super::types::{
     retry_after_to_next_minute,
 };
 
-const NAMESPACE: &str = "user_governance:v1";
+const NAMESPACE: &str = "user_governance";
 
-// Keep the existing state/lease keys: changing limits or tagging the new
-// policy revision must preserve the minute count and every active lease.
+// A policy publication preserves the current minute count and active leases.
 const PUBLISH_SCRIPT: &str = r#"
 local state_key = KEYS[1]
 local user_revision = ARGV[1]
@@ -37,27 +36,21 @@ local function compare(a,b)
 end
 local current_user = redis.call('HGET', state_key, 'revision')
 local current_policy = redis.call('HGET', state_key, 'policy_revision')
-if current_user then
+if redis.call('EXISTS', state_key) == 1 then
+    if not current_user or not current_policy then return -1 end
     local u = compare(user_revision,current_user)
-    if u == nil then return -1 end
-    if current_policy then
-        local p = compare(policy_revision,current_policy)
-        if p == nil then return -1 end
-        if u <= 0 and p <= 0 and (u < 0 or p < 0) then return 0 end
-        if u < 0 or p < 0 then return -1 end
-        if u == 0 and p == 0 then
-            if redis.call('HGET', state_key, 'enabled') ~= enabled or
-               redis.call('HGET', state_key, 'rpm') ~= rpm or
-               redis.call('HGET', state_key, 'concurrency') ~= concurrency then return -1 end
-            redis.call('EXPIRE', state_key, ttl_seconds)
-            return 0
-        end
-    elseif u < 0 then
-        -- The old cache contains only the real User revision. A fresh DB
-        -- snapshot supplies the independent policy revision; no counter reset.
+    local p = compare(policy_revision,current_policy)
+    if u == nil or p == nil then return -1 end
+    if u <= 0 and p <= 0 and (u < 0 or p < 0) then return 0 end
+    if u < 0 or p < 0 then return -1 end
+    if u == 0 and p == 0 then
+        if redis.call('HGET', state_key, 'enabled') ~= enabled or
+           redis.call('HGET', state_key, 'rpm') ~= rpm or
+           redis.call('HGET', state_key, 'concurrency') ~= concurrency then return -1 end
+        redis.call('EXPIRE', state_key, ttl_seconds)
         return 0
     end
-elseif current_policy then return -1 end
+end
 redis.call('HSET', state_key, 'revision', user_revision, 'policy_revision', policy_revision,
     'enabled', enabled, 'rpm', rpm, 'concurrency', concurrency)
 redis.call('EXPIRE', state_key, ttl_seconds)

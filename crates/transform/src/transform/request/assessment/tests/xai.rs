@@ -8,7 +8,7 @@ fn xai(api_id: ChannelApiId) -> ChannelApiIdentity {
 }
 
 #[test]
-fn r105_r109_xai_four_downstreams_have_explicit_budget_candidate_boundaries() {
+fn xai_four_downstreams_have_explicit_budget_candidate_boundaries() {
     for source in [
         DownstreamProtocol::Openai,
         DownstreamProtocol::Responses,
@@ -70,7 +70,7 @@ fn r105_r109_xai_four_downstreams_have_explicit_budget_candidate_boundaries() {
 }
 
 #[test]
-fn r105_r109_xai_refuses_remote_state_hosted_search_and_tool_model_before_and_after_patch() {
+fn xai_refuses_remote_state_hosted_search_and_tool_model_before_and_after_patch() {
     for api in [ChannelApiId::Responses, ChannelApiId::ChatCompletions] {
         let target = xai(api);
         let source = if api == ChannelApiId::Responses {
@@ -141,7 +141,7 @@ fn r105_r109_xai_refuses_remote_state_hosted_search_and_tool_model_before_and_af
 }
 
 #[test]
-fn r105_r109_xai_business_json_same_names_remain_opaque() {
+fn xai_business_json_same_names_remain_opaque() {
     let mut payload = text_request(DownstreamProtocol::Responses);
     payload["tools"] = json!([{"type":"function","name":"inspect","parameters":{
         "type":"object","properties":{"background":{"type":"boolean"},"file_id":{"type":"string"},"model":{"type":"string"}}
@@ -161,7 +161,7 @@ fn r105_r109_xai_business_json_same_names_remain_opaque() {
 }
 
 #[test]
-fn r105_r109_xai_native_tools_schema_image_input_and_unknown_extension_are_preserved() {
+fn xai_native_tools_schema_image_input_and_unknown_extension_are_preserved() {
     let mut chat = text_request(DownstreamProtocol::Openai);
     chat["messages"] = json!([
         {"role":"user","content":[{"type":"text","text":"describe"},{"type":"image_url","image_url":{"url":"data:image/png;base64,c3ludGhldGlj"}}]},

@@ -46,7 +46,6 @@ export interface EditingProviderData {
   is_enabled: boolean;
   credential_selection_mode: "QUEUE" | "RANDOM";
   channel_type: ChannelType;
-  config_structure_version: number;
   channel_config: ChannelConfig;
   models: LocalEditableModelItem[];
   provider_credentials: LocalProviderCredentialItem[];

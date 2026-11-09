@@ -16,7 +16,7 @@ pub(crate) struct LocalArtifactWriteSuccess {
     pub(crate) stored_size_bytes: i64,
     pub(crate) content_sha256: String,
     pub(crate) object_sha256: String,
-    pub(crate) final_key: super::LocalFinalObjectKeyV1,
+    pub(crate) final_key: super::LocalFinalObjectKey,
     pub(crate) reused_existing: bool,
 }
 
@@ -241,7 +241,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
 
-    use cyder_domain::request_evidence::{ArtifactKindV4, RequestRecordId};
+    use cyder_domain::request_evidence::{ArtifactKind, RequestRecordId};
     use cyder_object_store::{
         LocalStoreOptions, LocalStoreOptionsInput, NamespaceMarker, ObjectStore,
     };
@@ -249,7 +249,7 @@ mod tests {
 
     use super::*;
     use crate::service::artifact::{
-        ARTIFACT_ROOT_MARKER_CONTENT, ARTIFACT_ROOT_MARKER_NAME, ArtifactStagingNonceV1,
+        ARTIFACT_ROOT_MARKER_CONTENT, ARTIFACT_ROOT_MARKER_NAME, ArtifactStagingNonce,
     };
 
     const REQUEST_ID: &str = "5f1cc9e5-12f7-45eb-a020-71a0b742fef5";
@@ -288,8 +288,8 @@ mod tests {
     fn spec(nonce: u8) -> ArtifactLocalObjectStoreSpec {
         ArtifactLocalObjectStoreSpec::try_for_request(
             RequestRecordId::parse(REQUEST_ID).unwrap(),
-            ArtifactKindV4::DownstreamRequest,
-            ArtifactStagingNonceV1::from_bytes([nonce; 16]),
+            ArtifactKind::DownstreamRequest,
+            ArtifactStagingNonce::from_bytes([nonce; 16]),
         )
         .unwrap()
     }

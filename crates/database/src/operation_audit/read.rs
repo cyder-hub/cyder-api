@@ -211,7 +211,6 @@ fn decode<T: serde::de::DeserializeOwned>(v: &str) -> Result<T, Error> {
 }
 #[derive(Deserialize)]
 struct Summary {
-    schema: u32,
     kind: String,
     count: usize,
     modified: usize,
@@ -250,8 +249,7 @@ impl HeaderRow {
             "UNKNOWN" if !operation_kind.is_batch() => OperationResult::Unknown,
             _ => return Err(Error::InvalidStoredEvidence),
         };
-        if summary.schema != DETAIL_SCHEMA_VERSION
-            || result != expected
+        if result != expected
             || target_kind != operation_kind.target_kind()
             || !scope.allows_record_kind(operation_kind)
         {

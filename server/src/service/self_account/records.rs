@@ -5,9 +5,7 @@
 use chrono::Utc;
 use cyder_database::{
     error::PersistenceError,
-    query_v2::v24::{
-        RequestCursorV24, RequestFiltersV24, RequestQueryRepositoryV24, RequestSummaryV24,
-    },
+    query::{RequestCursor, RequestFilters, RequestQueryRepository, RequestSummary},
 };
 use cyder_domain::credit::format_picos_decimal;
 use serde::Serialize;
@@ -87,9 +85,8 @@ pub(crate) struct SelfRecordConsumption {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct SelfRecordDetail {
     pub summary: SelfRecordSummary,
-    pub record_format_version: i64,
     pub billing: SelfBilling,
-    pub sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummaryV1>,
+    pub sensitive_content: Option<cyder_domain::sensitive_content::SensitiveContentSummary>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -123,9 +120,9 @@ impl SelfAccountService {
             Some(cursor) => parse_cursor(cursor)?,
             None => (Utc::now().timestamp_millis(), None),
         };
-        let page = RequestQueryRepositoryV24::list_cursor(
+        let page = RequestQueryRepository::list_cursor(
             &self.database,
-            RequestFiltersV24 {
+            RequestFilters {
                 user_id: Some(subject.user_id()),
                 api_key_id: filters.api_key_id,
                 request_id: None,
@@ -167,7 +164,7 @@ impl SelfAccountService {
             return Err(SelfAccountError::Invalid);
         }
         let current_items = self.current_record_model_options(subject, &search).await?;
-        let options = RequestQueryRepositoryV24::user_filter_options(
+        let options = RequestQueryRepository::user_filter_options(
             &self.database,
             subject.user_id(),
             search,
@@ -200,7 +197,7 @@ impl SelfAccountService {
         subject: &SelfSubject,
         request_id: String,
     ) -> Result<SelfRecordDetail, SelfAccountError> {
-        let request = RequestQueryRepositoryV24::get_user_detail(
+        let request = RequestQueryRepository::get_user_detail(
             &self.database,
             subject.user_id(),
             request_id.clone(),
@@ -217,7 +214,6 @@ impl SelfAccountService {
         .await
         .map_err(read_error)?;
         Ok(SelfRecordDetail {
-            record_format_version: request.summary.data.record_format_version,
             summary: project_summary(request.summary),
             billing,
             sensitive_content,
@@ -232,7 +228,7 @@ fn read_error(error: PersistenceError) -> SelfAccountError {
     }
 }
 
-fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursorV24>), SelfAccountError> {
+fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursor>), SelfAccountError> {
     let parts = value.split(':').collect::<Vec<_>>();
     let [snapshot, received, record] = parts.as_slice() else {
         return Err(SelfAccountError::Invalid);
@@ -251,27 +247,25 @@ fn parse_cursor(value: &str) -> Result<(i64, Option<RequestCursorV24>), SelfAcco
     }
     Ok((
         snapshot,
-        Some(RequestCursorV24 {
+        Some(RequestCursor {
             received_at: received,
             record_id: record,
         }),
     ))
 }
 
-fn project_summary(raw: RequestSummaryV24) -> SelfRecordSummary {
+fn project_summary(raw: RequestSummary) -> SelfRecordSummary {
     let error = public_error(&raw.record.status, raw.record.error_code.as_deref());
     let consumption = public_consumption(
         match raw.totals.wallet_settlement_status {
-            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::NotRequired => {
+            cyder_domain::request_evidence::facts::WalletSettlementStatus::NotRequired => {
                 "NOT_REQUIRED"
             }
-            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::Settled => "SETTLED",
-            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::PartiallySettled => {
+            cyder_domain::request_evidence::facts::WalletSettlementStatus::Settled => "SETTLED",
+            cyder_domain::request_evidence::facts::WalletSettlementStatus::PartiallySettled => {
                 "PARTIALLY_SETTLED"
             }
-            cyder_domain::request_evidence::v24::WalletSettlementStatusV22::Unsettled => {
-                "UNSETTLED"
-            }
+            cyder_domain::request_evidence::facts::WalletSettlementStatus::Unsettled => "UNSETTLED",
         },
         raw.totals.wallet_amount_picos.get(),
         raw.data.wallet_currency_code.clone(),
@@ -298,13 +292,13 @@ fn project_summary(raw: RequestSummaryV24) -> SelfRecordSummary {
         usage: SelfRecordUsage {
             status: raw.totals.usage.status.map(|s| {
                 match s {
-                    cyder_domain::request_evidence::v24::UsageStatusV22::FinalComplete => {
+                    cyder_domain::request_evidence::facts::UsageStatus::FinalComplete => {
                         "FINAL_COMPLETE"
                     }
-                    cyder_domain::request_evidence::v24::UsageStatusV22::FinalPartial => {
+                    cyder_domain::request_evidence::facts::UsageStatus::FinalPartial => {
                         "FINAL_PARTIAL"
                     }
-                    cyder_domain::request_evidence::v24::UsageStatusV22::NonFinal => "NON_FINAL",
+                    cyder_domain::request_evidence::facts::UsageStatus::NonFinal => "NON_FINAL",
                 }
                 .to_owned()
             }),

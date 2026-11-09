@@ -9,25 +9,15 @@ use std::{
 use futures::FutureExt;
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use crate::service::performance_log::StageTiming;
 use crate::{
     config::EvidenceWriterConfig,
     service::{
         artifact::ArtifactOwnershipGuard,
         lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard},
-        runtime::credit::CreditRuntimeLease,
     },
 };
 use cyder_database::runtime::{DatabaseBackendKind, DatabaseRuntime};
-#[cfg(test)]
-use cyder_database::{
-    credit_account::CreditAccountSnapshot,
-    terminal_v17::{TerminalStoreV17, TerminalStoreV17Error},
-    terminal_v18::{TerminalStoreV18, TerminalStoreV18Error},
-    terminal_v19::{TerminalStoreV19, TerminalStoreV19Error},
-    terminal_v20::{TerminalStoreV20, TerminalStoreV20Error},
-    terminal_v21::{TerminalStoreV21, TerminalStoreV21Error},
-    user::{UserAccountSnapshot, UserRepository},
-};
 
 use super::{
     EvidenceDrainReport, EvidenceErrorCategory, EvidenceFlushReport, EvidenceGapReason,
@@ -39,40 +29,24 @@ use super::{
 mod admission;
 mod barrier;
 mod dispatcher;
-mod input;
 #[cfg(test)]
-mod native_v23_tests;
+mod native_tests;
 mod persistence;
-mod sink;
 mod state;
 #[cfg(test)]
 mod tests;
 
 use admission::{AdmissionWaiterGuard, ByteReservation, PendingAdmission, SubmissionResources};
 use barrier::{BarrierTotals, FlushBarrierState};
+pub(crate) use cyder_database::terminal::TerminalRequestInput;
 use dispatcher::{BufferedSubmission, SubmissionPhase, run_dispatcher, supervise_dispatcher};
-pub(crate) use input::TerminalRequestInput;
-#[cfg(test)]
-use persistence::retry_delay;
 use persistence::{
-    EvidencePersister, RepositoryEvidencePersister, RetrySleeper, TerminalPersistOutcome,
-    TerminalPersistenceError, TokioRetrySleeper, process_submission,
+    EvidencePersister, RepositoryEvidencePersister, RetrySleeper, TokioRetrySleeper,
+    process_submission,
 };
-use sink::{
-    NotificationOutcome, PostCommitNotification, dispatch_post_commit_notification,
-    run_notification_worker,
-};
-#[cfg(test)]
-use state::{EVIDENCE_FAILURE_LOG_WINDOW_MS, FailureLogDecision};
 use state::{EvidenceLogThrottle, WriterRuntimeState, WriterShared};
 
-pub(crate) use admission::{EvidenceAdmissionResult, EvidenceSubmission};
-#[cfg(test)]
-pub(crate) use sink::TestRequestRecordPersistedSinkHub;
-pub(crate) use sink::{
-    RequestRecordPersistedContext, RequestRecordPersistedSink, RequestRecordPersistedSinkError,
-};
-
+pub(crate) use admission::{EvidenceAdmissionResult, EvidenceReservation, EvidenceSubmission};
 /// Bounded, process-local ingress for immutable terminal Evidence Envelopes.
 ///
 /// Once admitted, an input retains its payload byte reservation; native inputs
@@ -80,19 +54,17 @@ pub(crate) use sink::{
 /// through queueing and persistence. This is not a durable queue: process abort,
 /// SIGKILL, power loss, or host loss can still lose an in-memory tail.
 pub(crate) struct EvidenceWriter {
+    preparation: tokio::sync::Mutex<()>,
     sender: Mutex<Option<mpsc::Sender<BufferedSubmission>>>,
     worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    notification_sender: Mutex<Option<mpsc::Sender<PostCommitNotification>>>,
-    notification_worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
     persistence_terminal_guard: Option<TaskTerminalGuard>,
-    post_commit_terminal_guard: Option<TaskTerminalGuard>,
     admission_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     waiter_slots: Arc<Semaphore>,
     drain_overdue_after: Duration,
     shared: Arc<WriterShared>,
     id_generator: Arc<cyder_domain::id::IdGenerator>,
     #[cfg(test)]
-    native_capture: Mutex<Option<mpsc::Sender<super::terminal_v24::NativeTerminalInputV24>>>,
+    native_capture: Mutex<Option<mpsc::Sender<super::terminal::TerminalRequestInput>>>,
     #[cfg(test)]
     transform_collection_failure: std::sync::atomic::AtomicBool,
 }
@@ -100,7 +72,6 @@ pub(crate) struct EvidenceWriter {
 #[derive(Clone, Debug)]
 pub(crate) struct EvidenceTaskReporters {
     pub(crate) persistence: TaskReporter,
-    pub(crate) post_commit: TaskReporter,
 }
 
 impl EvidenceWriter {
@@ -134,30 +105,15 @@ impl EvidenceWriter {
         Self::with_dependencies(database, config, persister, sleeper, None, None)
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_config_and_sink(
+    pub(crate) fn with_config_and_task_reporters(
         database: Arc<DatabaseRuntime>,
         config: EvidenceWriterConfig,
-        sink: Arc<dyn RequestRecordPersistedSink>,
-    ) -> Self {
-        let persister: Arc<dyn EvidencePersister> = Arc::new(RepositoryEvidencePersister {
-            database: Arc::clone(&database),
-            performance: None,
-        });
-        let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
-        Self::with_dependencies(database, config, persister, sleeper, Some(sink), None)
-    }
-
-    pub(crate) fn with_config_sink_and_task_reporters(
-        database: Arc<DatabaseRuntime>,
-        config: EvidenceWriterConfig,
-        sink: Arc<dyn RequestRecordPersistedSink>,
         task_reporters: EvidenceTaskReporters,
         performance: Arc<crate::service::performance_log::PerformanceLog>,
     ) -> Self {
         let persister: Arc<dyn EvidencePersister> = Arc::new(RepositoryEvidencePersister {
             database: Arc::clone(&database),
-            performance: Some(performance),
+            performance: Some(Arc::clone(&performance)),
         });
         let sleeper: Arc<dyn RetrySleeper> = Arc::new(TokioRetrySleeper);
         Self::with_dependencies(
@@ -165,8 +121,8 @@ impl EvidenceWriter {
             config,
             persister,
             sleeper,
-            Some(sink),
             Some(task_reporters),
+            Some(performance),
         )
     }
 
@@ -175,16 +131,17 @@ impl EvidenceWriter {
         config: EvidenceWriterConfig,
         persister: Arc<dyn EvidencePersister>,
         sleeper: Arc<dyn RetrySleeper>,
-        sink: Option<Arc<dyn RequestRecordPersistedSink>>,
         task_reporters: Option<EvidenceTaskReporters>,
+        performance: Option<Arc<crate::service::performance_log::PerformanceLog>>,
     ) -> Self {
         config
             .validate()
             .expect("validated EvidenceWriterConfig should construct writer");
         let (sender, receiver) = mpsc::channel::<BufferedSubmission>(config.queue_capacity);
-        let (notification_sender, notification_receiver) =
-            mpsc::channel::<PostCommitNotification>(config.queue_capacity);
         let shared = Arc::new(WriterShared {
+            #[cfg(test)]
+            persistence_gate: Mutex::new(None),
+            performance,
             config: config.clone(),
             state: Mutex::new(WriterRuntimeState::default()),
             log_throttle: Mutex::new(EvidenceLogThrottle::default()),
@@ -192,28 +149,20 @@ impl EvidenceWriter {
             persistence_task_reporter: task_reporters
                 .as_ref()
                 .map(|reporters| reporters.persistence.clone()),
-            post_commit_task_reporter: task_reporters
-                .as_ref()
-                .map(|reporters| reporters.post_commit.clone()),
         });
         let drain_overdue_after = database.operation_deadline();
         let concurrency =
             persistence_concurrency(database.backend(), database.background_capacity());
         let worker_shared = Arc::clone(&shared);
-        let worker_notification_sender = notification_sender.clone();
         let persistence_terminal_guard = task_reporters
             .as_ref()
             .map(|reporters| reporters.persistence.terminal_guard());
-        let post_commit_terminal_guard = task_reporters
-            .as_ref()
-            .map(|reporters| reporters.post_commit.terminal_guard());
         let worker = tokio::spawn(supervise_dispatcher(
             run_dispatcher(
                 receiver,
                 persister,
                 sleeper,
                 Arc::clone(&worker_shared),
-                worker_notification_sender,
                 concurrency,
             ),
             worker_shared,
@@ -221,19 +170,11 @@ impl EvidenceWriter {
                 .as_ref()
                 .map(|reporters| reporters.persistence.clone()),
         ));
-        let notification_worker = tokio::spawn(sink::supervise_notification_worker(
-            run_notification_worker(notification_receiver, sink, Arc::clone(&shared)),
-            task_reporters
-                .as_ref()
-                .map(|reporters| reporters.post_commit.clone()),
-        ));
         Self {
+            preparation: tokio::sync::Mutex::new(()),
             sender: Mutex::new(Some(sender)),
             worker: Mutex::new(Some(worker)),
-            notification_sender: Mutex::new(Some(notification_sender)),
-            notification_worker: Mutex::new(Some(notification_worker)),
             persistence_terminal_guard,
-            post_commit_terminal_guard,
             admission_tasks: Mutex::new(Vec::new()),
             waiter_slots: Arc::new(Semaphore::new(config.max_admission_waiters)),
             drain_overdue_after,
@@ -256,23 +197,12 @@ impl EvidenceWriter {
         Self::with_dependencies(database, config, persister, sleeper, None, None)
     }
 
-    #[cfg(test)]
-    fn with_test_dependencies_and_sink(
-        database: Arc<DatabaseRuntime>,
-        config: EvidenceWriterConfig,
-        persister: Arc<dyn EvidencePersister>,
-        sleeper: Arc<dyn RetrySleeper>,
-        sink: Arc<dyn RequestRecordPersistedSink>,
-    ) -> Self {
-        Self::with_dependencies(database, config, persister, sleeper, Some(sink), None)
-    }
-
     /// Observe prepared inputs before persistence; receiving never means committed.
     #[cfg(test)]
     pub(crate) fn capture_native_inputs_for_test(
         &self,
         capacity: usize,
-    ) -> mpsc::Receiver<super::terminal_v24::NativeTerminalInputV24> {
+    ) -> mpsc::Receiver<super::terminal::TerminalRequestInput> {
         assert!((1..=16).contains(&capacity));
         let (sender, receiver) = mpsc::channel(capacity);
         let mut slot = self.native_capture.lock().expect("native capture lock");
@@ -283,7 +213,7 @@ impl EvidenceWriter {
     #[cfg(test)]
     pub(crate) fn capture_native_input_for_test(
         &self,
-        input: &super::terminal_v24::NativeTerminalInputV24,
+        input: &super::terminal::TerminalRequestInput,
     ) {
         if let Some(sender) = self
             .native_capture
@@ -301,26 +231,47 @@ impl EvidenceWriter {
         self.shared.snapshot()
     }
 
-    pub(crate) const fn drain_overdue_after(&self) -> Duration {
-        self.drain_overdue_after
+    pub(crate) async fn prepare_input(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.preparation.lock().await
+    }
+
+    pub(crate) fn record_stage(
+        &self,
+        request_id: &str,
+        stage: crate::service::performance_log::Stage,
+        started: Instant,
+        outcome: crate::service::performance_log::Outcome,
+    ) {
+        self.shared
+            .record_stage(request_id, stage, started, outcome);
     }
 
     #[cfg(test)]
-    async fn abort_persistence_worker_for_test(&self) {
-        let worker = self
-            .worker
+    pub(crate) fn hold_persistence_for_test(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *self
+            .shared
+            .persistence_gate
             .lock()
-            .expect("evidence writer worker lock poisoned")
-            .take();
-        if let Some(worker) = worker {
-            worker.abort();
-            let result = worker.await;
-            assert!(result.is_err(), "aborted worker should fail its Join");
-            self.shared.transition_to_failed();
-            if let Some(terminal_guard) = self.persistence_terminal_guard.as_ref() {
-                terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
-            }
-        }
+            .expect("persistence test gate lock") = Some(Arc::clone(&gate));
+        gate
+    }
+
+    pub(crate) fn can_dispatch(&self) -> bool {
+        let state = self
+            .shared
+            .state
+            .lock()
+            .expect("evidence writer state lock poisoned");
+        state.reservations_open
+            && state.lifecycle == EvidenceWriterLifecycle::Open
+            && state.permanent_failures == 0
+            && state.retry_exhausted == 0
+            && state.worker_panics == 0
+    }
+
+    pub(crate) const fn drain_overdue_after(&self) -> Duration {
+        self.drain_overdue_after
     }
 
     fn next_sequence(&self) -> SubmissionSequence {
@@ -341,6 +292,61 @@ impl EvidenceWriter {
     ) -> EvidenceAdmissionResult {
         self.admit(submission.sequence, submission.input, submission.resources)
             .await
+    }
+
+    pub(crate) async fn reserve_request(
+        &self,
+        finalizer: tokio::sync::OwnedSemaphorePermit,
+    ) -> Result<EvidenceReservation, EvidenceGapReason> {
+        if !self.can_dispatch() {
+            return Err(EvidenceGapReason::WriterNotAccepting);
+        }
+        let sender = self
+            .sender_clone()
+            .ok_or(EvidenceGapReason::WriterNotAccepting)?;
+        let queue = match sender.clone().try_reserve_owned() {
+            Ok(permit) => permit,
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                return Err(EvidenceGapReason::WriterNotAccepting);
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                let permit = Arc::clone(&self.waiter_slots)
+                    .try_acquire_owned()
+                    .map_err(|_| EvidenceGapReason::AdmissionWaitersFull)?;
+                let _waiter = AdmissionWaiterGuard::new(Arc::clone(&self.shared), permit);
+                tokio::time::timeout(
+                    Duration::from_millis(self.shared.config.admission_wait_timeout_ms),
+                    sender.reserve_owned(),
+                )
+                .await
+                .map_err(|_| EvidenceGapReason::AdmissionTimeout)?
+                .map_err(|_| EvidenceGapReason::WriterNotAccepting)?
+            }
+        };
+        {
+            let mut state = self
+                .shared
+                .state
+                .lock()
+                .expect("evidence writer state lock poisoned");
+            if !state.reservations_open
+                || state.lifecycle != EvidenceWriterLifecycle::Open
+                || state.permanent_failures != 0
+                || state.retry_exhausted != 0
+                || state.worker_panics != 0
+            {
+                return Err(EvidenceGapReason::WriterNotAccepting);
+            }
+            state.reservations_active += 1;
+        }
+        let (completion, _) = tokio::sync::watch::channel(None);
+        Ok(EvidenceReservation {
+            shared: Arc::clone(&self.shared),
+            queue: Some(queue),
+            _finalizer: finalizer,
+            completion,
+            timings: Vec::new(),
+        })
     }
 
     pub(crate) fn complete_freeze_gap(
@@ -373,10 +379,7 @@ impl EvidenceWriter {
     }
 
     #[cfg(test)]
-    pub(crate) async fn admit_input(
-        &self,
-        input: impl Into<TerminalRequestInput>,
-    ) -> EvidenceAdmissionResult {
+    pub(crate) async fn admit_input(&self, input: TerminalRequestInput) -> EvidenceAdmissionResult {
         let submission = EvidenceSubmission::new(self.next_sequence(), input);
         self.admit_submission(submission).await
     }
@@ -387,11 +390,37 @@ impl EvidenceWriter {
         input: TerminalRequestInput,
         mut resources: SubmissionResources,
     ) -> EvidenceAdmissionResult {
-        let request_id = input.request_id().clone();
-        let reservation = match input
+        let request_id = input.terminal().input().record.request_id.clone();
+        let bytes = input
             .buffered_size_bytes()
-            .and_then(|bytes| self.shared.reserve_bytes(bytes))
-        {
+            .map_err(|_| EvidenceGapReason::EnvelopeExceedsBufferBudget);
+        let byte_started = Instant::now();
+        let reserved = resources.reservation.is_some();
+        let byte_result = if reserved {
+            match bytes {
+                Ok(bytes) => self.wait_for_bytes(bytes).await,
+                Err(reason) => Err(reason),
+            }
+        } else {
+            bytes.and_then(|bytes| self.shared.reserve_bytes(bytes))
+        };
+        if reserved && byte_result.is_err() {
+            self.record_stage(
+                request_id.as_str(),
+                crate::service::performance_log::Stage::WriterByteWait,
+                byte_started,
+                if byte_result.is_ok() {
+                    crate::service::performance_log::Outcome::Success
+                } else {
+                    crate::service::performance_log::Outcome::Failure
+                },
+            );
+        }
+        resources.timings.push(StageTiming::elapsed(
+            crate::service::performance_log::Stage::WriterByteWait,
+            byte_started,
+        ));
+        let reservation = match byte_result {
             Ok(reservation) => reservation,
             Err(reason) => {
                 resources.complete_receipt(RequestCompletionPersistence::Failed {
@@ -401,6 +430,19 @@ impl EvidenceWriter {
                 return self.admission_gap(sequence, &request_id, reason);
             }
         };
+        if let Some(permit) = resources.reservation.as_mut().and_then(|r| r.queue.take()) {
+            self.enqueue(
+                permit,
+                PendingAdmission::new(
+                    sequence,
+                    input,
+                    resources,
+                    reservation,
+                    Arc::clone(&self.shared),
+                ),
+            );
+            return EvidenceAdmissionResult::Accepted(sequence);
+        }
         let pending = PendingAdmission::new(
             sequence,
             input,
@@ -470,85 +512,21 @@ impl EvidenceWriter {
         }
     }
 
-    #[cfg(test)]
-    fn admit_detached(
-        &self,
-        sequence: SubmissionSequence,
-        input: impl Into<TerminalRequestInput>,
-    ) -> EvidenceAdmissionResult {
-        let input = input.into();
-        let request_id = input.request_id().clone();
-        let reservation = match input
-            .buffered_size_bytes()
-            .and_then(|bytes| self.shared.reserve_bytes(bytes))
-        {
-            Ok(reservation) => reservation,
-            Err(reason) => return self.admission_gap(sequence, &request_id, reason),
-        };
-        let pending = PendingAdmission::new(
-            sequence,
-            input,
-            SubmissionResources::default(),
-            reservation,
-            Arc::clone(&self.shared),
-        );
-        let Some(sender) = self.sender_clone() else {
-            pending.fail(EvidenceGapReason::WriterNotAccepting);
-            return EvidenceAdmissionResult::Gap {
-                sequence,
-                reason: EvidenceGapReason::WriterNotAccepting,
-            };
-        };
-        match sender.clone().try_reserve_owned() {
-            Ok(permit) => {
-                self.enqueue(permit, pending);
-                EvidenceAdmissionResult::Accepted(sequence)
-            }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                pending.fail(EvidenceGapReason::WriterNotAccepting);
-                EvidenceAdmissionResult::Gap {
-                    sequence,
-                    reason: EvidenceGapReason::WriterNotAccepting,
+    async fn wait_for_bytes(&self, bytes: usize) -> Result<ByteReservation, EvidenceGapReason> {
+        let wait = async {
+            loop {
+                let changed = self.shared.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                match self.shared.reserve_bytes(bytes) {
+                    Err(EvidenceGapReason::BufferBudgetExhausted) => changed.await,
+                    result => return result,
                 }
             }
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                let waiter = match Arc::clone(&self.waiter_slots).try_acquire_owned() {
-                    Ok(permit) => AdmissionWaiterGuard::new(Arc::clone(&self.shared), permit),
-                    Err(_) => {
-                        pending.fail(EvidenceGapReason::AdmissionWaitersFull);
-                        return EvidenceAdmissionResult::Gap {
-                            sequence,
-                            reason: EvidenceGapReason::AdmissionWaitersFull,
-                        };
-                    }
-                };
-                let shared = Arc::clone(&self.shared);
-                let timeout = Duration::from_millis(shared.config.admission_wait_timeout_ms);
-                let task = tokio::spawn(async move {
-                    let result = tokio::time::timeout(timeout, sender.reserve_owned()).await;
-                    drop(waiter);
-                    match result {
-                        Ok(Ok(permit)) => {
-                            shared.mark_enqueued();
-                            permit.send(pending.into_buffered());
-                        }
-                        Ok(Err(_)) => {
-                            pending.fail(EvidenceGapReason::WriterNotAccepting);
-                        }
-                        Err(_) => {
-                            pending.fail(EvidenceGapReason::AdmissionTimeout);
-                        }
-                    }
-                });
-                let mut tasks = self
-                    .admission_tasks
-                    .lock()
-                    .expect("evidence admission task registry lock poisoned");
-                tasks.retain(|task| !task.is_finished());
-                tasks.push(task);
-                EvidenceAdmissionResult::Accepted(sequence)
-            }
-        }
+        };
+        tokio::time::timeout(self.drain_overdue_after, wait)
+            .await
+            .unwrap_or(Err(EvidenceGapReason::AdmissionTimeout))
     }
 
     fn sender_clone(&self) -> Option<mpsc::Sender<BufferedSubmission>> {
@@ -590,9 +568,6 @@ impl EvidenceWriter {
             conflicts: barrier.totals.conflicts,
             gaps: barrier.totals.gaps,
             retry_attempts: barrier.totals.retry_attempts,
-            notification_completed: barrier.totals.notification_completed,
-            notification_deferred: barrier.totals.notification_deferred,
-            notification_failed: barrier.totals.notification_failed,
             admission_waiters_high_water: barrier.admission_waiters_high_water,
             elapsed_ms: duration_millis(started_at.elapsed()),
         };
@@ -613,13 +588,32 @@ impl EvidenceWriter {
         if let Some(guard) = self.persistence_terminal_guard.as_ref() {
             guard.request_stop();
         }
-        if let Some(guard) = self.post_commit_terminal_guard.as_ref() {
-            guard.request_stop();
-        }
         let started_at = Instant::now();
-        let mut timed_out = tokio::time::timeout_at(deadline, self.wait_for_finalizations())
-            .await
-            .is_err();
+        self.shared
+            .state
+            .lock()
+            .expect("evidence writer state lock poisoned")
+            .reservations_open = false;
+        let pending = async {
+            loop {
+                let changed = self.shared.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if self
+                    .shared
+                    .state
+                    .lock()
+                    .expect("evidence writer state lock poisoned")
+                    .reservations_active
+                    == 0
+                {
+                    break;
+                }
+                changed.await;
+            }
+            self.wait_for_finalizations().await;
+        };
+        let mut timed_out = tokio::time::timeout_at(deadline, pending).await.is_err();
         let mut aborted = 0_usize;
         let mut unfinished_handles = 0_usize;
         let (owns_drain, barrier) = self.shared.begin_drain();
@@ -637,7 +631,6 @@ impl EvidenceWriter {
                         self.snapshot().queue_depth
                             + self.snapshot().in_flight
                             + self.snapshot().admission_waiters
-                            + self.snapshot().notification_pending
                             + self.snapshot().finalizations_active,
                     );
                 }
@@ -746,58 +739,6 @@ impl EvidenceWriter {
             }
         }
 
-        let notification_sender = self
-            .notification_sender
-            .lock()
-            .expect("post-commit notification sender lock poisoned")
-            .take();
-        drop(notification_sender);
-        let notification_worker = self
-            .notification_worker
-            .lock()
-            .expect("post-commit notification worker lock poisoned")
-            .take();
-        if let Some(mut notification_worker) = notification_worker {
-            let result = match tokio::time::timeout_at(deadline, &mut notification_worker).await {
-                Ok(result) => Some(result),
-                Err(_) => {
-                    crate::warn_event!(
-                        "request_evidence.persisted_sink_drain_overdue",
-                        pending = self.snapshot().notification_pending,
-                        unfinished = self.snapshot().notification_pending,
-                    );
-                    notification_worker.abort();
-                    aborted = aborted.saturating_add(1);
-                    unfinished_handles = unfinished_handles.saturating_add(1);
-                    timed_out = true;
-                    None
-                }
-            };
-            if let Some(terminal_guard) = self.post_commit_terminal_guard.as_ref() {
-                if result.as_ref().is_some_and(Result::is_ok)
-                    || (result.is_some() && terminal_guard.stop_requested())
-                {
-                    terminal_guard.report_stopped();
-                } else if result.is_some() {
-                    terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
-                }
-            }
-            let retain_notification_worker = result.is_none();
-            if let Some(Err(error)) = result {
-                crate::error_event!(
-                    "request_evidence.persisted_sink_worker_join_failed",
-                    panicked = error.is_panic(),
-                    cancelled = error.is_cancelled(),
-                );
-            }
-            if retain_notification_worker {
-                self.notification_worker
-                    .lock()
-                    .expect("post-commit notification worker lock poisoned")
-                    .replace(notification_worker);
-            }
-        }
-
         let (completed_sequence, totals) = match barrier {
             Some((_target, receiver)) if !timed_out => {
                 match tokio::time::timeout_at(deadline, receiver).await {
@@ -816,9 +757,15 @@ impl EvidenceWriter {
             .queue_depth
             .saturating_add(snapshot.in_flight)
             .saturating_add(snapshot.admission_waiters)
-            .saturating_add(snapshot.notification_pending)
             .saturating_add(snapshot.finalizations_active)
             .saturating_add(unfinished_handles);
+        let unfinished = unfinished.max(
+            self.shared
+                .state
+                .lock()
+                .expect("evidence writer state lock poisoned")
+                .reservations_active,
+        );
         let report = super::EvidenceDrainReport {
             target_sequence,
             completed_sequence,
@@ -826,9 +773,6 @@ impl EvidenceWriter {
             already_persisted: totals.already_persisted,
             conflicts: totals.conflicts,
             gaps: totals.gaps,
-            notification_completed: totals.notification_completed,
-            notification_deferred: totals.notification_deferred,
-            notification_failed: totals.notification_failed,
             elapsed_ms: duration_millis(started_at.elapsed()),
             completed: !timed_out && unfinished == 0,
             completed_count: usize::from(!timed_out && unfinished == 0),
@@ -846,9 +790,6 @@ impl EvidenceWriter {
             already_persisted = report.already_persisted,
             conflicts = report.conflicts,
             gaps = report.gaps,
-            notification_completed = report.notification_completed,
-            notification_deferred = report.notification_deferred,
-            notification_failed = report.notification_failed,
             elapsed_ms = report.elapsed_ms,
         );
         report
@@ -869,9 +810,6 @@ impl EvidenceWriter {
             already_persisted: totals.already_persisted,
             conflicts: totals.conflicts,
             gaps: totals.gaps,
-            notification_completed: totals.notification_completed,
-            notification_deferred: totals.notification_deferred,
-            notification_failed: totals.notification_failed,
             elapsed_ms: duration_millis(started_at.elapsed()),
             completed: false,
             completed_count: 0,

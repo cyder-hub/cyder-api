@@ -844,7 +844,7 @@ fn test_unified_request_to_openai_ignores_unregistered_passthrough_keys() {
 }
 
 #[test]
-fn r104_r107_openrouter_chat_images_survive_the_projection_they_are_allowed_on() {
+fn openrouter_chat_images_survive_the_projection_they_are_allowed_on() {
     let inline = "data:image/png;base64,aGVsbG8tc3ludGhldGljLXBuZw==";
     let remote = "https://images.example.invalid/generated-2.png";
     let response = |images: Value| {

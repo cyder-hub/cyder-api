@@ -1,57 +1,130 @@
 use super::*;
 
-fn r105_r109_cache_providers() -> Vec<CacheProvider> {
+#[tokio::test]
+async fn native_catalog_retains_all_eighteen_sources_without_generic_mirrors() {
+    use cyder_database::provider::{NewProvider, ProviderRepository};
     use cyder_domain::{
-        channel::{
-            CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, DeploymentRootConfig,
-            GenerationApiPolicy, KnownApiRootConfig,
-        },
+        channel::{ChannelConfig, ChannelConfigShape, ChannelType, GenerationApiPolicy},
         enums::ProviderApiKeyMode,
     };
-    [ChannelType::Xai, ChannelType::NewApi]
-        .into_iter()
-        .enumerate()
-        .map(|(index, channel_type)| CacheProvider {
-            id: index as i64 + 1,
-            version_id: index as i64 + 11,
-            provider_key: channel_type.as_str().to_lowercase(),
-            name: channel_type.as_str().to_string(),
-            provider_api_key_mode: ProviderApiKeyMode::Queue,
-            channel_type,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
-            channel_config: match channel_type {
-                ChannelType::Xai => {
-                    ChannelConfig::Xai(KnownApiRootConfig::for_channel(channel_type))
-                }
-                ChannelType::NewApi => ChannelConfig::NewApi(DeploymentRootConfig {
-                    base_url: "https://new.example/gateway".into(),
-                    use_proxy: true,
-                    generation_api_policy: GenerationApiPolicy::initial(channel_type),
-                }),
-                _ => unreachable!(),
+    let database = cyder_database::TestDatabase::new_sqlite_default("catalog-sources.sqlite").await;
+    let runtime = database.runtime();
+    for (index, channel) in ChannelType::ALL.into_iter().enumerate() {
+        let mut config = match channel.definition().config_shape {
+            ChannelConfigShape::KnownApiRoot => serde_json::json!({"base_url_override":null}),
+            ChannelConfigShape::CompatibleApiRoot => {
+                serde_json::json!({"base_url":"https://source.invalid/v1"})
+            }
+            ChannelConfigShape::DeploymentRoot => {
+                serde_json::json!({"base_url":"https://source.invalid/gateway"})
+            }
+            ChannelConfigShape::VertexDeployment => {
+                serde_json::json!({"project":"native-project","location":"us-central1"})
+            }
+        };
+        config["use_proxy"] = serde_json::json!(false);
+        config["generation_api_policy"] =
+            serde_json::to_value(GenerationApiPolicy::initial(channel)).unwrap();
+        ProviderRepository::create(
+            &runtime,
+            &NewProvider {
+                id: index as i64 + 1,
+                provider_key: format!("source-{index}"),
+                name: channel.as_str().into(),
+                is_enabled: true,
+                created_at: 1,
+                updated_at: 1,
+                credential_selection_mode: ProviderApiKeyMode::Queue,
+                channel_type: channel,
+                channel_config: ChannelConfig::from_json(channel, &config.to_string()).unwrap(),
             },
-            is_enabled: true,
-        })
-        .collect()
+        )
+        .await
+        .unwrap();
+    }
+    let catalog = CatalogService::new(runtime.clone(), true).await;
+    let snapshot = catalog.get_models_catalog().await.unwrap();
+    assert_eq!(snapshot.providers.len(), 18);
+    for channel in ChannelType::ALL {
+        let provider = snapshot
+            .providers
+            .iter()
+            .find(|p| p.channel_type == channel)
+            .unwrap();
+        provider.channel_config.validate_for(channel).unwrap();
+        assert!(Arc::ptr_eq(
+            &snapshot,
+            &catalog.get_models_catalog().await.unwrap()
+        ));
+    }
+    catalog.reload().await;
+    assert_eq!(
+        catalog.get_models_catalog().await.unwrap().providers.len(),
+        18
+    );
+    catalog.clear_cache().await;
+    assert_eq!(
+        catalog.get_models_catalog().await.unwrap().providers.len(),
+        18
+    );
+    runtime.close_and_drain().await;
 }
 
 #[tokio::test]
-async fn r105_r109_memory_catalog_round_trips_new_channel_types() {
-    use crate::service::cache::{CacheBackend, types::CacheEntry};
-    let cache = MemoryCacheBackend::<CacheProvider>::new();
-    for provider in r105_r109_cache_providers() {
-        let key = provider.provider_key.clone();
-        cache
-            .set(
-                &key,
-                Arc::new(CacheEntry::Positive(Arc::new(provider.clone()))),
-                None,
-            )
-            .await
-            .unwrap();
-        let restored = cache.get(&key).await.unwrap().unwrap();
-        assert_eq!(restored.as_ref(), &CacheEntry::Positive(Arc::new(provider)));
-    }
+async fn native_catalog_and_credential_load_failures_preserve_closed_publication() {
+    let database =
+        cyder_database::TestDatabase::new_sqlite_default("catalog-load-failure.sqlite").await;
+    let runtime = database.runtime();
+    let catalog = CatalogService::new(runtime.clone(), true).await;
+    let before = catalog.get_models_catalog().await.unwrap();
+    database
+        .execute_batch("ALTER TABLE model RENAME TO unavailable_model;")
+        .await
+        .unwrap();
+    catalog.reload().await;
+    assert!(catalog.get_models_catalog().await.is_err());
+    assert_eq!(catalog.models_catalog_trust_state_for_test().await, "stale");
+    database
+        .execute_batch("ALTER TABLE unavailable_model RENAME TO model;")
+        .await
+        .unwrap();
+    let recovered = catalog.get_models_catalog().await.unwrap();
+    assert!(!Arc::ptr_eq(&before, &recovered));
+
+    cyder_database::provider::ProviderRepository::create(
+        &runtime,
+        &cyder_database::provider::NewProvider {
+            id: 1,
+            provider_key: "native".into(),
+            name: "Native".into(),
+            is_enabled: true,
+            created_at: 1,
+            updated_at: 1,
+            credential_selection_mode: cyder_domain::enums::ProviderApiKeyMode::Queue,
+            channel_type: cyder_domain::channel::ChannelType::Openai,
+            channel_config: cyder_domain::channel::ChannelConfig::Openai(
+                cyder_domain::channel::KnownApiRootConfig::for_channel(
+                    cyder_domain::channel::ChannelType::Openai,
+                ),
+            ),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(catalog.get_provider_api_keys(1).await.unwrap().is_empty());
+    database
+        .execute_batch("ALTER TABLE provider_credential RENAME TO unavailable_credential;")
+        .await
+        .unwrap();
+    assert!(catalog.invalidate_provider_api_keys(1).await.is_err());
+    database
+        .execute_batch("ALTER TABLE unavailable_credential RENAME TO provider_credential;")
+        .await
+        .unwrap();
+    assert!(catalog.get_provider_api_keys(1).await.is_err());
+    catalog.invalidate_provider_api_keys(1).await.unwrap();
+    assert!(catalog.get_provider_api_keys(1).await.unwrap().is_empty());
+    runtime.close_and_drain().await;
 }
 
 #[test]
@@ -63,18 +136,16 @@ fn cache_backend_status_reports_memory_without_redis_configuration() {
 
 #[tokio::test]
 async fn models_catalog_reload_retains_current_billing_profiles() {
-    let database = cyder_database::TestDatabase::new_sqlite_default(
-        "r102-models-catalog-billing-profiles.sqlite",
-    )
-    .await;
-    database.upgrade_to_current_boundary_for_test().unwrap();
+    let database =
+        cyder_database::TestDatabase::new_sqlite_default("models-catalog-billing-profiles.sqlite")
+            .await;
     database
         .execute_batch(
             "BEGIN;
              INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
              VALUES(1,2,'deepseek','DeepSeek',0,1,1);
-             INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_structure_version,config_json)
-             VALUES(2,1,TRUE,'QUEUE',1,'DEEPSEEK',2,'{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
+             INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_json)
+             VALUES(2,1,TRUE,'QUEUE',1,'DEEPSEEK','{\"base_url_override\":null,\"use_proxy\":false,\"generation_api_policy\":{\"default_api\":\"chat_completions\",\"disabled_apis\":[]}}');
              INSERT INTO model(id,provider_id,current_version_id,current_public_name,revision,created_at,updated_at)
              VALUES(10,1,11,'deepseek-flash',0,1,1);
              INSERT INTO model_version_capability(model_version_id,capability)
@@ -153,159 +224,30 @@ async fn api_key_snapshot_fences_fail_closed_and_acquire_in_stable_hash_order() 
 }
 
 #[tokio::test]
-async fn redis_catalog_schema_prefix_isolated_restart_and_retired_namespace_contract() {
-    use crate::service::{
-        cache::{CacheBackend, redis::RedisCacheBackend, types::CacheEntry},
-        redis::RedisPool,
-    };
-    use bb8_redis::{RedisConnectionManager, bb8::Pool};
-
-    assert_eq!(CATALOG_CACHE_SCHEMA_PREFIX, "price_v4:");
-    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"provider_credential_revision:"));
-    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"user_group_access:"));
-    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"home_usage_accounting:"));
-    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10509:"));
-    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10407:"));
-    assert!(
-        RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r10608:"),
-        "the R10.6/R10.8 prefix must be retired so old bincode is never read as a new structure"
-    );
-    assert!(RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&"r102:"));
-    assert!(!RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&CATALOG_CACHE_SCHEMA_PREFIX));
-    let Ok(url) = std::env::var("CYDER_TEST_REDIS_URL") else {
-        println!("skipping catalog Redis namespace test: CYDER_TEST_REDIS_URL is not set");
-        return;
-    };
-    let manager = RedisConnectionManager::new(url).expect("valid dedicated Redis URL");
-    let pool: RedisPool = Pool::builder()
-        .max_size(2)
-        .build(manager)
-        .await
-        .expect("dedicated Redis pool");
-    let run = format!(
-        "cyder-test:{}:{}:",
-        std::process::id(),
-        crate::service::id_generator::generate_id()
-    );
-    let current_prefix = format!("{run}{CATALOG_CACHE_SCHEMA_PREFIX}");
-    let current = RedisCacheBackend::<Vec<String>>::new(pool.clone(), current_prefix.clone());
-    let key = "models";
-    // Every retired namespace must stay unreadable from the current one,
-    // including the R10.6/R10.8 prefix whose bincode shape this increment
-    // changed by adding channel types.
-    let mut retired_backends = Vec::new();
-    for prefix in [
-        "provider_credential_revision:",
-        "r10407:",
-        "r10608:",
-        "r102:",
-        "user_group_access:",
-    ] {
-        assert!(
-            RETIRED_CATALOG_CACHE_SCHEMA_PREFIXES.contains(&prefix),
-            "{prefix} must be retired"
-        );
-        let retired = RedisCacheBackend::<Vec<String>>::new(pool.clone(), format!("{run}{prefix}"));
-        retired
-            .set(
-                key,
-                Arc::new(CacheEntry::Positive(Arc::new(vec!["stale".into()]))),
-                None,
-            )
-            .await
-            .unwrap();
-        assert!(
-            current.get(key).await.unwrap().is_none(),
-            "the current namespace must never read {prefix}"
-        );
-        retired_backends.push(retired);
-    }
-    current
-        .set(
-            key,
-            Arc::new(CacheEntry::Positive(Arc::new(vec!["current".into()]))),
-            None,
-        )
-        .await
-        .unwrap();
-
-    let provider_cache =
-        RedisCacheBackend::<CacheProvider>::new(pool.clone(), current_prefix.clone());
-    for provider in r105_r109_cache_providers() {
-        let key = provider.provider_key.clone();
-        provider_cache
-            .set(
-                &key,
-                Arc::new(CacheEntry::Positive(Arc::new(provider.clone()))),
-                None,
-            )
-            .await
-            .unwrap();
-        let restarted_provider_cache =
-            RedisCacheBackend::<CacheProvider>::new(pool.clone(), current_prefix.clone());
-        assert_eq!(
-            restarted_provider_cache
-                .get(&key)
-                .await
-                .unwrap()
-                .unwrap()
-                .as_ref(),
-            &CacheEntry::Positive(Arc::new(provider))
-        );
-    }
-    let unrelated = RedisCacheBackend::<Vec<String>>::new(pool.clone(), format!("{run}unrelated:"));
-    unrelated
-        .set(
-            key,
-            Arc::new(CacheEntry::Positive(Arc::new(vec!["keep".into()]))),
-            None,
-        )
-        .await
-        .unwrap();
-    let restarted = RedisCacheBackend::<Vec<String>>::new(pool, current_prefix);
-    let restored = restarted.get(key).await.unwrap().unwrap();
-    assert_eq!(
-        restored.as_ref(),
-        &CacheEntry::Positive(Arc::new(vec!["current".into()]))
-    );
-    for retired in retired_backends {
-        retired.clear().await.unwrap();
-        assert!(retired.get(key).await.unwrap().is_none());
-    }
-    // Clearing a retired namespace must not remove the current entry.
-    assert!(restarted.get(key).await.unwrap().is_some());
-    restarted.clear().await.unwrap();
-    assert!(unrelated.get(key).await.unwrap().is_some());
-    unrelated.clear().await.unwrap();
-}
-
-#[tokio::test]
-async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
-    use cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5 as Rates;
+async fn native_rate_timeline_and_published_snapshot_read_actual_json() {
+    use cyder_database::catalog::rate_card::RateCardPricingRepository as Rates;
     use cyder_domain::{
         cost::rate_card::{
-            ChargeTrigger, CurrencyCode,
-            v2::PriceSelectorV2,
-            v5::*,
-            v5::{PriceBandV5, PriceItemV5, UnitPriceV5},
+            ChargeTrigger, CurrencyCode, PriceBand, PriceItem, PriceProfile, PriceSelector,
+            PricingPayload, RateCardAggregate, RateCardRoot, RateCardVersion, TierMode, UnitPrice,
+            ValidatedPricingPayload,
         },
         model::BillingScene,
     };
     let now = chrono::Utc::now().timestamp_millis();
-    let db =
-        cyder_database::TestDatabase::new_sqlite_default("current-v4-price-cache.sqlite").await;
+    let db = cyder_database::TestDatabase::new_sqlite_default("native-price-cache.sqlite").await;
     let rt = db.runtime();
-    let pricing = ValidatedPricingPayloadV5::try_new(
+    let pricing = ValidatedPricingPayload::try_new(
         BillingScene::Conversation,
         None,
-        PricingPayloadV5 {
-            standard: Some(PriceProfileV5 {
-                tier_mode: TierModeV5::None,
-                base: PriceBandV5 {
+        PricingPayload {
+            standard: Some(PriceProfile {
+                tier_mode: TierMode::None,
+                base: PriceBand {
                     min_basis_quantity: 0,
-                    items: vec![PriceItemV5 {
-                        selector: PriceSelectorV2::RequestCount,
-                        unit_price: UnitPriceV5::Flat {
+                    items: vec![PriceItem {
+                        selector: PriceSelector::RequestCount,
+                        unit_price: UnitPrice::Flat {
                             amount_picos: 9_007_199_254_740_993,
                         },
                         charge_trigger: Some(ChargeTrigger::UpstreamDispatched),
@@ -317,8 +259,8 @@ async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
         },
     )
     .unwrap();
-    let initial = RateCardAggregateV5 {
-        root: RateCardRootV5 {
+    let initial = RateCardAggregate {
+        root: RateCardRoot {
             id: 10,
             name_key: "current".into(),
             name: "Current".into(),
@@ -326,18 +268,15 @@ async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
             scene: BillingScene::Conversation,
             currency_code: CurrencyCode::parse("USD").unwrap(),
             revision: 0,
-            archived_at: None,
             created_at: 1,
             updated_at: 1,
         },
-        versions: vec![RateCardVersionV5 {
+        versions: vec![RateCardVersion {
             id: 9000,
             rate_card_id: 10,
             effective_from: 100,
-            pricing_schema_version: 5,
             pricing_payload: pricing.canonical().into(),
             schedule_id: None,
-            payload_hash: pricing.digest(),
             cancelled_at: None,
             cancellation_reason: None,
             created_at: 1,
@@ -359,7 +298,6 @@ async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(published.pricing_schema_version, 5);
     assert_eq!(
         (*published).clone().try_into_rating_snapshot().unwrap(),
         pricing
@@ -368,7 +306,7 @@ async fn current_v4_rate_timeline_and_published_snapshot_read_actual_json() {
     forged.schedule_id = Some(99);
     assert!(forged.try_into_rating_snapshot().is_err());
     let mut obsolete = (*published).clone();
-    obsolete.pricing_schema_version = 3;
+    obsolete.pricing_payload = "{}".into();
     assert!(obsolete.try_into_rating_snapshot().is_err());
     assert!(
         catalog

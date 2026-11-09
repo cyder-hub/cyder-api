@@ -6,7 +6,22 @@ import type {
   RequestPatchRuleInput,
   RequestPatchVariantInput,
   RequestPatchPlacement,
+  ChannelDefinition,
+  PatchCapableRequestContract,
 } from "@/services/types";
+import { PATCH_CAPABLE_REQUEST_CONTRACTS } from "../services/types/requestPatch.ts";
+
+const patchContracts: ReadonlySet<string> = new Set(PATCH_CAPABLE_REQUEST_CONTRACTS);
+export function supportedPatchContracts(definition: Pick<ChannelDefinition, "apis"> | undefined): Set<PatchCapableRequestContract> {
+  return new Set((definition?.apis ?? []).flatMap(api => patchContracts.has(api.request_contract) ? [api.request_contract as PatchCapableRequestContract] : []));
+}
+
+const reservedHeaders = new Set([
+  "authorization", "proxy-authorization", "api-key", "x-api-key", "x-goog-api-key",
+  "anthropic-version", "cookie", "host", "content-length", "transfer-encoding",
+  "accept-encoding", "content-type", "content-encoding", "x-request-id", "x-client-request-id",
+  "request-id", "x-amzn-requestid", "x-amz-request-id", "traceparent", "tracestate", "baggage",
+]);
 
 export interface RequestPatchRuleEditorState {
   placement: RequestPatchPlacement;
@@ -53,6 +68,10 @@ export function buildRequestPatchRuleInput(
     return { input: null, error: "target" };
   }
 
+  if (form.placement === "HEADER" && (reservedHeaders.has(target.toLowerCase()) || target.toLowerCase().endsWith("-request-id"))) {
+    return { input: null, error: "reservedHeader" };
+  }
+
   const parsed = parseRequestPatchValue(form.value_json_text, form.operation);
   if (parsed.error) {
     return { input: null, error: parsed.error };
@@ -72,7 +91,12 @@ export function buildRequestPatchRuleInput(
 
 export function buildRequestPatchVariantPayload(
   state: RequestPatchVariantEditorState,
+  canInheritRules = false,
 ): { payload: RequestPatchVariantInput | null; error: string | null } {
+  if (state.rules.length === 0) {
+    if (state.model_id === null || state.suffix === null) return { payload: null, error: "rulesRequired" };
+    if (state.enabled && !canInheritRules) return { payload: null, error: "inheritanceRequired" };
+  }
   const rules: RequestPatchRuleInput[] = [];
   for (const rule of state.rules) {
     const result = buildRequestPatchRuleInput(rule);

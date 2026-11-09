@@ -5,7 +5,7 @@ fn portable_config_routes_build() {
     let _ = create_portable_config_router();
 }
 
-/// R10.9 Portable Config remains a closed product boundary during channel
+/// Portable Config remains a closed product boundary during channel
 /// development: every original route answers 503 before reading a body,
 /// passphrase, or configuration package, and the answer stays uncacheable.
 #[tokio::test]
@@ -16,7 +16,7 @@ async fn portable_config_stays_unavailable_without_extracting_a_request_body() {
     use std::sync::Arc;
     use tower::ServiceExt;
 
-    let database = TestDatabase::new_sqlite_default("r104-r107-portable-boundary.sqlite").await;
+    let database = TestDatabase::new_sqlite_default("portable-boundary.sqlite").await;
     let app_state = crate::service::app_state::create_test_app_state(database.clone()).await;
     let sentinel = "portable-secret-must-not-be-read";
 

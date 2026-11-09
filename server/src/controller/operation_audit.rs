@@ -182,10 +182,20 @@ mod tests {
             }
         }
         assert_eq!(schema["EntityId"]["type"].as_str(), Some("string"));
+
         assert_eq!(
-            schema["RecordDetail"]["properties"]["schema_version"]["const"].as_i64(),
-            Some(1)
+            schema["RecordDetail"]["required"],
+            serde_yaml::to_value(["content"]).unwrap()
         );
+        for outcome in schema["BatchItemOutcome"]["oneOf"].as_sequence().unwrap() {
+            assert!(outcome["properties"].get("kind").is_some());
+            assert!(outcome["properties"].get("outcome").is_none());
+            assert!(outcome["properties"].get("known_changes").is_none());
+        }
+        let serialized = serde_yaml::to_string(&schema).unwrap();
+        assert!(!serialized.contains("known_changes"));
+        assert!(!serialized.contains("ADJUSTMENT_FACTOR_PPM"));
+        assert!(serialized.contains("ADJUSTMENT_FACTOR_PERMILLE"));
         assert_eq!(
             schema["OperationResult"]["enum"]
                 .as_sequence()

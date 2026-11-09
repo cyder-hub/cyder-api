@@ -83,6 +83,7 @@ impl ChannelRequestTarget {
         self.upstream_protocol
     }
 
+    #[cfg(test)]
     pub(crate) const fn response_adapter(&self) -> ChannelResponseAdapter {
         self.response_adapter
     }
@@ -95,6 +96,7 @@ impl ChannelRequestTarget {
         &self.method
     }
 
+    #[cfg(test)]
     pub(crate) const fn mode(&self) -> ChannelRequestMode {
         self.mode
     }
@@ -635,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_twelve_targets_preserve_roots_proxy_and_single_bearer() {
+    fn twelve_targets_preserve_roots_proxy_and_single_bearer() {
         use ChannelApiId as I;
         use ChannelType as C;
         let cases = [
@@ -729,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_stream_gemini_escaping_and_invalid_roots() {
+    fn stream_gemini_escaping_and_invalid_roots() {
         use ChannelApiId as I;
         use ChannelType as C;
         let default_xai = ChannelConfig::Xai(KnownApiRootConfig::for_channel(C::Xai));
@@ -1081,10 +1083,10 @@ mod tests {
     }
 
     #[test]
-    fn r104_r107_targets_auth_and_stream_actions_are_exact_and_secret_free() {
+    fn targets_auth_and_stream_actions_are_exact_and_secret_free() {
         use ChannelApiId as I;
         use ChannelType as C;
-        let credential = ProviderCredential::for_test(9, "r10407-provider-secret");
+        let credential = ProviderCredential::for_test(9, "provider-secret");
 
         for (channel, api, mode, expected) in [
             (
@@ -1175,7 +1177,7 @@ mod tests {
                 "{channel:?}/{api:?} Patch acceptance"
             );
             assert!(
-                !target.url().as_str().contains("r10407-provider-secret")
+                !target.url().as_str().contains("provider-secret")
                     && !target.url().as_str().contains("sk-")
                     && target.url().username().is_empty()
                     && target.url().password().is_none(),
@@ -1211,11 +1213,11 @@ mod tests {
             assert_eq!(
                 headers[expected_header],
                 if api == I::Messages {
-                    "r10407-provider-secret"
+                    "provider-secret"
                 } else if api == I::GenerateContent {
-                    "r10407-provider-secret"
+                    "provider-secret"
                 } else {
-                    "Bearer r10407-provider-secret"
+                    "Bearer provider-secret"
                 }
             );
             assert_eq!(
@@ -1246,7 +1248,7 @@ mod tests {
             apply_channel_request_authentication(&mut headers, &target, &credential).unwrap();
             assert_eq!(
                 headers.get("authorization").unwrap(),
-                "Bearer r10407-provider-secret"
+                "Bearer provider-secret"
             );
             assert!(!headers.contains_key("x-api-key"));
             assert!(!headers.contains_key("x-goog-api-key"));
@@ -1268,7 +1270,7 @@ mod tests {
     }
 
     #[test]
-    fn r104_r107_default_roots_do_not_duplicate_a_version_segment_or_keep_a_trailing_slash() {
+    fn default_roots_do_not_duplicate_a_version_segment_or_keep_a_trailing_slash() {
         use ChannelApiId as I;
         use ChannelType as C;
         for (channel, api, expected) in [

@@ -1,8 +1,5 @@
 //! Artifact business-key and codec adapter for the generic Local object store.
 
-#[cfg(test)]
-pub(crate) use super::ArtifactStagingNonceV1;
-
 mod key;
 mod writer;
 

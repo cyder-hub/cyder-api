@@ -1,7 +1,7 @@
 //! Transient provider-wire usage parsing state.
 //!
 //! These types describe values while decoding a provider response. They are
-//! never persisted or rated; the server projects them into Usage V2 component
+//! never persisted or rated; the server projects them into Usage component
 //! observations before Evidence finalization.
 
 mod meter;
@@ -18,22 +18,26 @@ pub enum WireFinality {
     NonFinal,
 }
 
-pub fn issue_reason_v2(reason: WireIssueReason) -> cyder_domain::usage::v2::UsageV2IssueReason {
-    use cyder_domain::usage::v2::UsageV2IssueReason as V2;
+pub fn usage_issue_reason(
+    reason: WireIssueReason,
+) -> cyder_domain::usage::observation::UsageIssueReason {
+    use cyder_domain::usage::observation::UsageIssueReason;
     match reason {
-        WireIssueReason::ArithmeticOverflow => V2::ArithmeticOverflow,
+        WireIssueReason::ArithmeticOverflow => UsageIssueReason::ArithmeticOverflow,
         WireIssueReason::ComponentConflict | WireIssueReason::MalformedValue => {
-            V2::ConflictingObservation
+            UsageIssueReason::ConflictingObservation
         }
-        WireIssueReason::SnapshotRegression => V2::SnapshotRegression,
+        WireIssueReason::SnapshotRegression => UsageIssueReason::SnapshotRegression,
         WireIssueReason::ExpectedFieldMissing | WireIssueReason::TerminalUsageNotObserved => {
-            V2::TerminalNotObserved
+            UsageIssueReason::TerminalNotObserved
         }
     }
 }
 
-pub fn field_quantity_key(field: WireField) -> Option<cyder_domain::usage::v2::UsageQuantityKey> {
-    use cyder_domain::usage::v2::{
+pub fn field_quantity_key(
+    field: WireField,
+) -> Option<cyder_domain::usage::observation::UsageQuantityKey> {
+    use cyder_domain::usage::observation::{
         IMAGE_OUTPUT_FINAL, UsageCache, UsageDirection, UsageMeasure, UsageModality,
         UsageObservationScope, UsagePurpose, UsageQuantityKey,
     };

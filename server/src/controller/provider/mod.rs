@@ -24,32 +24,22 @@ use crate::{
         },
         app_state::{AppState, StateRouter, create_state_router},
     },
-    utils::{HttpResult, auth::ManagerAuthContext},
+    utils::{HttpResult, auth::ManagementAuthContext},
 };
 use cyder_database::provider::BootstrapProviderResult;
 use cyder_domain::{
-    channel::{CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelDefinition, ChannelType},
+    channel::{ChannelConfig, ChannelDefinition, ChannelType},
     enums::ProviderApiKeyMode,
     provider::{ProviderAggregate, ProviderCredentialSummary, ProviderSummaryItem},
 };
 
 use super::ManagerApiError;
-#[cfg(test)]
-use super::auth::authorize_secret_governance_command;
-#[cfg(not(test))]
 use super::web_auth::authorize_secret_governance_command;
 
 mod balance;
 mod check;
 mod model_discovery;
 mod model_import;
-
-#[derive(Serialize)]
-struct ChannelDefinitionResponse {
-    config_structure_version: u32,
-    #[serde(flatten)]
-    definition: ChannelDefinition,
-}
 
 #[derive(Serialize)]
 struct ProviderModelDetailResponse {
@@ -86,15 +76,11 @@ impl From<ProviderAdminDetail> for ProviderDetailResponse {
     }
 }
 
-async fn list_channel_definitions()
--> Result<HttpResult<Vec<ChannelDefinitionResponse>>, ManagerApiError> {
+async fn list_channel_definitions() -> Result<HttpResult<Vec<ChannelDefinition>>, ManagerApiError> {
     Ok(HttpResult::new(
         ChannelType::ALL
             .into_iter()
-            .map(|channel_type| ChannelDefinitionResponse {
-                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
-                definition: channel_type.definition(),
-            })
+            .map(ChannelType::definition)
             .collect(),
     ))
 }
@@ -331,7 +317,7 @@ struct UpdateProviderCredentialPayload {
 
 async fn reveal_provider_credential(
     State(app_state): State<Arc<AppState>>,
-    Extension(auth_context): Extension<ManagerAuthContext>,
+    Extension(auth_context): Extension<ManagementAuthContext>,
     AuditExtension(actor): AuditExtension<VerifiedOperationActor>,
     Path((provider_id, key_id)): Path<(i64, i64)>,
 ) -> Result<Response, Response> {
@@ -451,7 +437,8 @@ struct BootstrapProviderPayload {
     credential: String,
     credential_description: Option<String>,
     #[serde(default)]
-    perform_check: bool,
+    #[serde(rename = "perform_check")]
+    _perform_check: bool,
 }
 
 #[derive(Serialize)]

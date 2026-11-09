@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::{ApiKeySnapshot, ArtifactKindV4};
+use cyder_domain::request_evidence::ArtifactKind;
 use cyder_domain::user::UserIdentity;
 use std::{future::Future, sync::Arc};
 
@@ -23,7 +23,10 @@ use super::{
     request_query::ProxyQuery,
     response_materializer::{DownstreamArtifactApplicability, materialize_error_response},
     runtime::{
-        log_writer::{finish_request_evidence_error, finish_request_evidence_error_async},
+        log_writer::{
+            finish_request_evidence_error, finish_request_evidence_error_async,
+            record_request_evidence_timing,
+        },
         route_resolver::{ExecutionPlan, ExecutionPlanBuildError, build_execution_plan},
     },
     utility::{UtilityExecutionInput, UtilityOperation, execute_utility_proxy},
@@ -150,6 +153,7 @@ impl Drop for RequestEvidenceDropFinalizer {
             self.cancellation.current_stage(),
             self.response_visibility.current(),
         );
+        record_request_evidence_timing(&self.evidence, &self.cancellation.timing());
         finish_request_evidence_error(&self.evidence, &error);
     }
 }
@@ -383,7 +387,7 @@ impl OperationAdapter {
             })?;
         let original_headers = request.headers().clone();
         let downstream_method = request.method().as_str().to_string();
-        let downstream_request_url = cyder_domain::request_evidence::v22::CapturedUrlV22::capture(
+        let downstream_request_url = cyder_domain::request_evidence::facts::CapturedUrl::capture(
             request
                 .uri()
                 .path_and_query()
@@ -498,7 +502,7 @@ impl OperationAdapter {
                     .client_request_id
                     .as_ref()
                     .map(|value| value.as_str().to_string()),
-                api_key: crate::service::request_evidence::RequestApiKeyIdentity::Current {
+                api_key: cyder_domain::request_evidence::ApiKeySnapshot {
                     id: api_key.id,
                     credential_id: api_key.credential_id,
                     name: api_key.name.clone(),
@@ -583,6 +587,7 @@ impl OperationAdapter {
                 )
                 .await;
                 let terminal_error = materialized.terminal_error.unwrap_or_else(|| error.clone());
+                record_request_evidence_timing(&evidence, &drop_finalizer.cancellation.timing());
                 finish_request_evidence_error_async(&evidence, &terminal_error).await;
                 match materialized.response {
                     Some(response) => Ok(response),
@@ -601,7 +606,7 @@ impl OperationAdapter {
         headers: &HeaderMap,
         query_params: &ProxyQuery,
         request_context: &ProxyRequestContext,
-    ) -> Result<(Arc<CacheApiKey>, Option<UserIdentity>), ProxyError> {
+    ) -> Result<(Arc<CacheApiKey>, UserIdentity), ProxyError> {
         let observation = request_context.observation();
         let downstream_protocol = self.route_metadata.downstream_protocol;
         let result = match self.auth {
@@ -876,7 +881,6 @@ async fn execute_images_operation(
         ImagesExecutionInput {
             cancellation,
             api_key: context.api_key,
-            operation: operation.operation,
             execution_plan,
             original_headers: context.original_headers,
             request_context: context.request_context,
@@ -906,10 +910,10 @@ async fn parse_downstream_request(
     )
     .await?;
     let (parsed, artifact_capture) = outcome.into_parts();
-    if !evidence.record_artifact_capture(ArtifactKindV4::DownstreamRequest, artifact_capture) {
+    if !evidence.record_artifact_capture(ArtifactKind::DownstreamRequest, artifact_capture) {
         crate::error_event!(
             "artifact.capture_slot_rejected",
-            artifact_kind = ArtifactKindV4::DownstreamRequest.as_str(),
+            artifact_kind = ArtifactKind::DownstreamRequest.as_str(),
         );
     }
     parsed

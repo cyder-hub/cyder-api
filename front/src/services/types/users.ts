@@ -13,7 +13,6 @@ export interface UserWallet {
   updated_at: number;
   available_amount_picos: string;
   consumed_amount_picos: string;
-  unknown_exposure_count: number;
 }
 
 export interface User {
@@ -21,7 +20,6 @@ export interface User {
   username: string;
   nickname: string;
   role: "admin" | "manager" | "user";
-  has_password: boolean;
   credential_revision: number;
   is_enabled: boolean;
   rate_limit_rpm: number | null;

@@ -30,7 +30,6 @@ export interface AuthSessionDependencies {
   getAccessToken: () => string | null;
   setAccessToken: (token: string) => void;
   clearAccessToken: () => void;
-  clearLegacyAuthStorage: () => void;
   requestAccess: () => Promise<UserAuthAccess>;
   getTotpStatusRequest: () => Promise<UserTotpStatus>;
   loginWithPassword: (username: string, password: string) => Promise<UserPasswordLoginResult>;
@@ -94,7 +93,6 @@ export function createAuthSessionActions(deps: AuthSessionDependencies) {
   let lifecycleGeneration = 0;
   let pendingRecovery: UserTotpRecoveryResult | null = null;
   let logoutInProgress = false;
-  deps.clearLegacyAuthStorage();
 
   const installAccess = (access: UserAuthAccess): string => {
     const previous = currentAccountSubject();

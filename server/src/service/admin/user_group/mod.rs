@@ -431,6 +431,7 @@ impl UserGroupAdminService {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn recover(
         &self,
     ) -> Result<crate::service::user_model_access::AccessStateId, UserGroupAdminError> {

@@ -11,10 +11,7 @@ use axum::{
     http::{Request, header},
 };
 use cyder_database::{TestDatabase, sensitive_content::SensitivePolicyRepository};
-use cyder_domain::{
-    credit::AccountCurrency,
-    sensitive_content::{ExactRuleDraft, Replacement, RuleAction},
-};
+use cyder_domain::sensitive_content::{ExactRuleDraft, Replacement, RuleAction};
 use serde_json::Value;
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -28,9 +25,13 @@ const PREVIEW: &str = "/me/sensitive-content/preview";
 
 async fn fixture(name: &str) -> (TestDatabase, Arc<AppState>, String) {
     let database = TestDatabase::new_sqlite_default(name).await;
-    drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
-        database.database_url(), Duration::from_secs(5), database.runtime().id_generator().as_ref(), AccountCurrency::Usd,
-    ).unwrap());
+    drop(
+        cyder_database::startup::StartupDatabaseConnection::establish(
+            database.database_url(),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
     let state = create_test_app_state_with_secret_encryption_key(database.clone(), KEY).await;
     let admin = state
         .auth()

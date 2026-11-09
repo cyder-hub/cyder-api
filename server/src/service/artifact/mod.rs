@@ -2,8 +2,8 @@
 
 use cyder_domain::request_evidence::*;
 
-pub(crate) const ARTIFACT_ROOT_MARKER_NAME: &str = ".cyder-request-artifact-root-v1";
-pub(crate) const ARTIFACT_ROOT_MARKER_CONTENT: &[u8] = b"cyder-request-artifact-root:v1\n";
+pub(crate) const ARTIFACT_ROOT_MARKER_NAME: &str = ".cyder-request-artifact-root";
+pub(crate) const ARTIFACT_ROOT_MARKER_CONTENT: &[u8] = b"cyder-request-artifact-root\n";
 
 pub(crate) mod adapter;
 pub(crate) mod backend;

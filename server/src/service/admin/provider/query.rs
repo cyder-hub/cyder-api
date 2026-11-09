@@ -188,7 +188,7 @@ impl ProviderAdminService {
         let (cache_model, upstream_model_name) = match (input.model_id, input.draft_model) {
             (Some(model_id), None) => {
                 let aggregate =
-                    cyder_database::catalog_v2::CatalogV2Repository::get_model(&database, model_id)
+                    cyder_database::catalog::CatalogRepository::get_model(&database, model_id)
                         .await
                         .map_err(|error| ProviderAdminError::Invariant(Some(error.to_string())))?;
                 if aggregate.root.provider_id != provider_id

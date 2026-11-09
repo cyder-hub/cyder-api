@@ -28,25 +28,25 @@ import {
   validateRateCardIdentity,
 } from "./composables/rateCardCreateState";
 import {
-  buildPricingV5Payload,
-  buildPricingV5Structure,
-  createEmptyPricingV5Editor,
-} from "./composables/pricingProfileV5Editor";
+  buildPricingPayload,
+  buildPricingStructure,
+  createEmptyPricingEditor,
+} from "./composables/pricingEditor";
 
 const router = useRouter();
 const { t } = useI18n();
 const form = ref(createRateCardCreateState());
-const editor = ref(createEmptyPricingV5Editor(form.value.scene));
+const editor = ref(createEmptyPricingEditor(form.value.scene));
 const issues = ref<{ path: string; code: string; message: string }[]>([]);
 const error = ref<string | null>(null);
 const submitting = ref(false);
 const previewOpen = ref(false);
 const simulationOpen = ref(false);
 const simulationTarget = computed<PriceSimulationTarget>(() => {
-  const structure = buildPricingV5Structure(editor.value, form.value.scene);
+  const structure = buildPricingStructure(editor.value, form.value.scene);
   return { kind: "DRAFT", scene: form.value.scene, currency: form.value.currency, scheduleId: editor.value?.mode === "SCHEDULED" ? editor.value.scheduleId : null, pricing: structure.ok ? structure.pricing : null };
 });
-const previewPricing = ref<ReturnType<typeof buildPricingV5Payload> | null>(null);
+const previewPricing = ref<ReturnType<typeof buildPricingPayload> | null>(null);
 const scenes: BillingScene[] = [
   "CONVERSATION",
   "IMAGE_GENERATION",
@@ -60,19 +60,19 @@ const validation = computed(() => validateRateCardIdentity(form.value));
 
 function changeScene(value: unknown): void {
   form.value.scene = String(value) as BillingScene;
-  editor.value = createEmptyPricingV5Editor(form.value.scene);
+  editor.value = createEmptyPricingEditor(form.value.scene);
   issues.value = [];
   previewOpen.value = false;
 }
 function preview(): void {
-  const result = buildPricingV5Payload(editor.value, form.value.scene);
+  const result = buildPricingPayload(editor.value, form.value.scene);
   previewPricing.value = result;
   issues.value = result.ok ? [] : result.issues;
   previewOpen.value = result.ok;
 }
 async function submit(): Promise<void> {
   if (!validation.value.valid || submitting.value) return;
-  const result = buildPricingV5Payload(editor.value, form.value.scene);
+  const result = buildPricingPayload(editor.value, form.value.scene);
   if (!result.ok) {
     issues.value = result.issues;
     return;
@@ -81,7 +81,7 @@ async function submit(): Promise<void> {
   error.value = null;
   try {
     const created = await createRateCard({
-      pricing_schema_version: 5,
+
       name: form.value.name.trim(),
       description: form.value.description.trim() || null,
       scene: form.value.scene,
@@ -92,7 +92,7 @@ async function submit(): Promise<void> {
     });
     await router.replace({ name: RouteName.RateCardEdit, params: { id: created.id } });
   } catch (cause) {
-    error.value = normalizeError(cause, t("rateCardV2.errors.create")).message;
+    error.value = normalizeError(cause, t("rateCard.errors.create")).message;
   } finally {
     submitting.value = false;
   }
@@ -134,7 +134,7 @@ async function submit(): Promise<void> {
           >
         </div>
         <div>
-          <Label for="rate-card-scene">{{ $t("rateCardV2.scene") }}</Label
+          <Label for="rate-card-scene">{{ $t("rateCard.scene") }}</Label
           ><Select :model-value="form.scene" @update:model-value="changeScene"
             ><SelectTrigger id="rate-card-scene" class="mt-1.5 w-full"
               ><SelectValue /></SelectTrigger
@@ -160,7 +160,7 @@ async function submit(): Promise<void> {
           />
         </div>
       </div>
-      <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.identityImmutable')" />
+      <HelpHint :label="$t('common.details')" :content="$t('rateCard.identityImmutable')" />
     </section>
 
     <RateCardVersionEditor
@@ -180,7 +180,7 @@ async function submit(): Promise<void> {
       <ul class="mt-2 space-y-1">
         <li v-for="issue in issues" :key="`${issue.path}:${issue.code}`">
           <span class="font-mono">{{ issue.path }}</span
-          >: {{ issue.code === "schedule_required" ? $t("rateCardV3.scheduleRequired") : issue.message }}
+          >: {{ issue.code === "schedule_required" ? $t("rateCardSchedule.scheduleRequired") : issue.message }}
         </li>
       </ul>
     </div>

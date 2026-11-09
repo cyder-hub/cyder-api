@@ -2,7 +2,7 @@ use super::*;
 use crate::service::cache::types::{CacheLogicalModel, CacheModelRateCardBinding};
 use cyder_database::user_group::GroupAccessSnapshot;
 use cyder_domain::{
-    channel::{CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig},
+    channel::{ChannelConfig, ChannelType, KnownApiRootConfig},
     cost::accounting::AccountingMode,
     enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     logical_model::LogicalPublicNameEntry,
@@ -20,7 +20,6 @@ fn fixture() -> (CacheModelsCatalog, PublishedGroupAccessSnapshot) {
             name: "Visible Provider".into(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             is_enabled: true,
         }],
@@ -133,6 +132,55 @@ fn get(
     name: &str,
 ) -> Option<SelfModelConnection> {
     build_connection(c, a, 7, name, 1_000)
+}
+
+#[test]
+fn native_connection_has_exact_seven_fields_and_retains_business_and_sdk_versions() {
+    let (catalog, access) = fixture();
+    let value = serde_json::to_value(get(&catalog, &access, "alias-41").unwrap()).unwrap();
+    let keys = |value: &serde_json::Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(
+        keys(&value),
+        [
+            "name",
+            "base_name",
+            "suffix",
+            "identity",
+            "versions",
+            "as_of_ms",
+            "cells"
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+    );
+    assert_eq!(
+        keys(&value["versions"]),
+        [
+            "provider",
+            "physical_model",
+            "logical_model",
+            "group_access"
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+    );
+    assert!(!value["cells"].as_array().unwrap().is_empty());
+    for cell in value["cells"].as_array().unwrap() {
+        assert!(matches!(
+            cell["sdk_api_version"].as_str(),
+            Some("v1" | "v1beta")
+        ));
+        assert_eq!(cell["body_planning_required"], true);
+    }
 }
 
 #[test]

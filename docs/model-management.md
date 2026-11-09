@@ -1,6 +1,6 @@
 # 模型维护与价格试算
 
-本说明面向唯一 admin 和固定 manager。两者均可维护渠道及上游凭据、物理/Logical 模型、Request Patch 的读写/预览/应用/解释、价格、用户组和成员关联，也可发现/导入模型、有限批量维护、价格试算及渠道余额查询。上游凭据明文查看需要本人 `secret_governance` 二次验证；用户账号、他人钱包/计划/限额/Key、全局 Key 数量策略和诊断身份写入仅限 admin，见[固定权限矩阵](user-foundation.md#fixed-browser-identities-and-permissions)。普通 User 在 `/app/account/models` 查看当前可见模型和[接入示例](connection-examples.md)，在本人记录中查看实际钱包扣款。
+本说明面向唯一 admin 和固定 manager。两者均可维护渠道及上游凭据、物理/Logical 模型、Request Patch 的普通维护、重新启用、Explain 和 Registry、价格、用户组和成员关联，也可发现/导入模型、有限批量维护、价格试算及渠道余额查询。上游凭据明文查看需要本人 `secret_governance` 二次验证；用户账号、他人钱包/计划/限额/Key、全局 Key 数量策略和诊断身份写入仅限 admin，见[固定权限矩阵](user-foundation.md#fixed-browser-identities-and-permissions)。普通 User 在 `/app/account/models` 查看当前可见模型和[接入示例](connection-examples.md)，在本人记录中查看实际钱包扣款。
 
 ## 调用名与授权
 
@@ -13,10 +13,10 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 ## 从已保存渠道读取模型
 
 1. 保存 Provider 及其凭据，再在渠道编辑页打开读取模型弹窗。读取使用已保存配置；未保存的渠道、URL 或 Secret 编辑不参与请求。
-2. 选择该渠道的一条启用且兼容的已保存凭据。只有一条可用凭据时自动选中。ClinePass 同样需要选择已保存凭据作为读取上下文，但公开目录请求不解密或发送其 Secret。
+2. 需要认证的目录选择一条启用且兼容的已保存凭据；只有一条时自动选中。ClinePass 使用所选凭据作为读取上下文，但不发送 Secret。Command Code 公开目录不要求凭据；显式选择时仍检查归属及状态，不发送 Secret。
 3. 等待完整读取，再搜索、勾选条目并添加。初始不选中任何条目；本页选择有明确范围，每批最多 100 个，超过上限不会默默截取。部分读取会展示失败原因及已取得条目，但不能勾选添加，需手动重新读取。
 
-固定适配支持现有 16 种 Channel 中的 15 种：
+固定适配支持现有 18 种 Source 中的 17 种：
 
 | Channel | 固定名单路径（相对已解析根） | 名称与认证 |
 | --- | --- | --- |
@@ -24,10 +24,12 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 | Anthropic、Anthropic Compatible | API root + `/models` | `x-api-key` 与固定 Anthropic 版本；游标分页 |
 | Gemini、Gemini Compatible | API root + `/models` | `x-goog-api-key`；分页；只移除资源名首个 `models/` 前缀 |
 | CLIProxyAPI、New API | deployment root + `/v1/models` | Bearer；`data[].id` |
+| OpenCode Go | API root + `/v1/models` | Bearer；`data[].id` |
+| Command Code | API root + `/models` | 公开目录，读取模型 ID；匿名；显式所选凭据仅提供读取上下文 |
 | ClinePass | API root + `/ai/cline/recommended-models` | 公开目录，只读取 `clinePass[].id`，保留 `cline-pass/` 前缀 |
 | Vertex AI | 不支持本轮名单读取 | 手工添加模型 |
 
-读取不猜测备用 URL、不跟随重定向、不重试、不发生成请求、不导入能力或价格。ClinePass 的公开推荐目录不能证明所选凭据或套餐可调用。其他名单也不能证明生成能力；添加后按实际渠道合同检查需要的操作。
+读取不猜测备用 URL、不跟随重定向、不重试、不发生成请求、不导入能力或价格。ClinePass 和 Command Code 的公开目录不能证明所选凭据或套餐可调用。其他名单也不能证明生成能力；添加后按实际渠道合同检查需要的操作。
 
 读取复用 `outbound_http.auxiliary_total_timeout_seconds`，默认 60 秒；网络、解码、解析及所有分页共用一个 deadline，测试另以 10 秒验证整段超时。当前进程最多同时读取两个 Provider，同一 Provider 一个，忙时拒绝而不排队。最多 50 页、5000 个去重 ID；每页 raw/decoded 各 4 MiB，累计各 16 MiB，返回投影 16 MiB。超限、重复游标、无进展、非法结构、超时或配置版本改变均不能报告完整。关闭弹窗或切换渠道、凭据会取消请求并隔离迟到结果。
 
@@ -43,7 +45,7 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 
 ## 只读价格试算
 
-已保存模型的场景价卡面板，以及新建/编辑价卡的 V4 草稿入口，共用试算弹窗。保存模型按 expected model/profile revision、场景和指定 `pricing_at` 选择有效价卡、时段及价格调整；草稿按当前未保存 V4 价格结构与货币计算。Current 不读取/执行旧 V2；迁移后的旧模型先保持 VALUATION_ONLY/无卡，重新绑定合法 V4 后才能按该价格试算。
+已保存模型的场景价卡面板，以及新建/编辑价卡的草稿入口，共用试算弹窗。保存模型按 expected model/profile revision、场景和指定 `pricing_at` 选择有效价卡、时段及价格调整；草稿按当前未保存价格结构与货币计算。
 
 输入手工用量，或选择短请求、日常、长上下文、缓存读/写、1/4 张图片、图片输入 1k/8k 等预设。预设是人为假设，不是能力承诺或供应商保证。保存模型的图片规格选项来自试算时间生效的未取消价卡版本，支持历史与未来版本的不同质量/分辨率；草稿选项来自当前草稿。仍需按实际请求填写规格。未知用量明确保持未知，省略用量按合同为零；总输入用于阶梯匹配，缓存分区分别计价，不重复收费。
 
@@ -68,9 +70,9 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 
 模型、场景配置、Logical Model 和 Request Patch 的真实业务事务独立于操作记录；结果形成后仅尽力写入一条类型化记录，记录失败不会回滚或改变响应。普通无变化不记录，批量一条包含所有项目和 Applied/Noop/Failed/Unknown；没有父子或开始/结束阶段。准确版本、场景与实际变化保留，Patch 值、全文、URL、Secret 和自由错误不入记录。预览及入口权限/解析拒绝不记录。
 
-导入与批量命令先保存父操作，再按实际事务关联各个提交子项。部分失败保留成功子项，运行时同步失败保留已提交事实；断开请求后，已经开始的 writer 完成提交和同步记录，未开始的项停止，父命令结果保持未知。失败或拒绝的已知尝试在存储可用时记录封闭结果；目标尚未解析时明确标记，不推断对象存在或归属。
+导入和批量命令逐项执行业务事务。已经开始的 writer 在请求断开后继续完成提交和运行时同步，尚未开始的项停止。操作记录只在结果形成后独立尽力写一条，记录实际已应用、无需修改、失败和未知项目，不形成父子操作或补写队列。
 
-收到已提交但同步失败的回执时，创建界面保留保存后的身份并停止创建流程；编辑及计费界面读取当前保存状态。补充阶段写入失败不能撤销已有提交，也不能把实际同步成功显示为回滚。操作记录查询界面由后续运营任务接入；当前这些事实已经持久保存。
+收到已提交但同步失败的回执时，创建界面保留保存后的身份并停止创建流程；编辑及计费界面读取当前保存状态。管理操作记录页可按动作、结果、时间和精确目标筛选，见[操作记录](operation-audit.md)。
 
 ## 本人钱包与敏感防护交叉行为
 
@@ -78,6 +80,4 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 
 敏感防护 Provider 排除绑定实际稳定 Provider ID。通过 Logical 可见的 Provider 同样可选择；改绑 A→B 不把 A 的排除复制给 B。已存不可见或删除 Provider ID 仍可移除。上游成功后恢复失败仍按已观察 Usage 和冻结钱包策略计费；不会因本地失败抹去真实上游事实。详见 [敏感内容防护](sensitive-content.md) 与 [本人 API](openapi/self-account.openapi.yaml)。
 
-本轮验收使用模拟上游、SQLite、专用 PostgreSQL 17 和真实 Chrome 桌面/移动流程。它验证管理与网关合同，不证明真实供应商套餐、生成质量或外部价卡正确性。
-
-当前价格分档仅支持 NONE 或 INPUT_TOTAL_TOKENS；详情使用真实版本 ID 与 effective_from，无发布序号。当前升级与完整恢复集见[三期升级说明](database-refactor-phase3-upgrade.md)；29→30保留已有钱包/启用计划，仅更早前缀跨越28/29时执行其冻结重置。
+当前价格分档支持 NONE 或 INPUT_TOTAL_TOKENS；详情使用真实版本 ID 与 effective_from，无发布序号。新安装输入与存储要求见[部署说明](deployment.md)。

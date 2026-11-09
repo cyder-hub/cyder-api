@@ -30,10 +30,8 @@ pub(in crate::proxy) enum UtilityResponseKind {
 
 #[derive(Clone, Debug)]
 pub(crate) struct UtilityOperation {
-    pub name: String,
     pub request_operation: RequestOperation,
     pub downstream_protocol: DownstreamProtocol,
-    pub downstream_path: String,
 }
 
 impl UtilityOperation {
@@ -1429,7 +1427,7 @@ mod tests {
     }
 
     #[test]
-    fn r104_r107_openrouter_embeddings_accept_the_four_declared_input_forms() {
+    fn openrouter_embeddings_accept_the_four_declared_input_forms() {
         let api = api(ChannelType::Openrouter, ChannelApiId::Embeddings);
         for input in [
             json!("a text"),
@@ -1455,7 +1453,7 @@ mod tests {
     }
 
     #[test]
-    fn r104_r107_openrouter_embeddings_refuse_unverified_inputs_and_controls() {
+    fn openrouter_embeddings_refuse_unverified_inputs_and_controls() {
         let api = api(ChannelType::Openrouter, ChannelApiId::Embeddings);
         for (label, body) in [
             (
@@ -1494,7 +1492,7 @@ mod tests {
     }
 
     #[test]
-    fn r104_r107_openrouter_rerank_is_text_only_and_bounded() {
+    fn openrouter_rerank_is_text_only_and_bounded() {
         let api = api(ChannelType::Openrouter, ChannelApiId::Rerank);
         assert!(
             validate_rerank_request(
@@ -1543,20 +1541,20 @@ mod tests {
     }
 
     #[test]
-    fn r104_r107_openrouter_utility_responses_require_ordered_results_and_encoding() {
+    fn openrouter_utility_responses_require_ordered_results_and_encoding() {
         let fixture = |name: &str| -> serde_json::Value {
             serde_json::from_str(match name {
                 "float" => include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../crates/transform/src/transform/testdata/r104_r107/openrouter-embeddings-response.json"
+                    "/../crates/transform/src/transform/testdata/zen_sources/openrouter-embeddings-response.json"
                 )),
                 "base64" => include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../crates/transform/src/transform/testdata/r104_r107/openrouter-embeddings-base64-response.json"
+                    "/../crates/transform/src/transform/testdata/zen_sources/openrouter-embeddings-base64-response.json"
                 )),
                 _ => include_str!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/../crates/transform/src/transform/testdata/r104_r107/openrouter-rerank-response.json"
+                    "/../crates/transform/src/transform/testdata/zen_sources/openrouter-rerank-response.json"
                 )),
             })
             .unwrap()
@@ -1648,7 +1646,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_text_utility_validates_original_field_names_and_indices() {
+    fn newapi_text_utility_validates_original_field_names_and_indices() {
         let embedding = api(ChannelType::NewApi, ChannelApiId::Embeddings);
         for input in [json!("text"), json!(["first", "second"])] {
             assert!(

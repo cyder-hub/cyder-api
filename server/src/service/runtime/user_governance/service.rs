@@ -4,8 +4,6 @@ use std::{
 };
 
 use chrono::Utc;
-#[cfg(test)]
-use cyder_database::credit_replenishment::CreditReplenishmentRepositoryError;
 use cyder_database::{
     runtime::DatabaseRuntime,
     user::{UserRepository, UserRepositoryError, UserUpdateResult},
@@ -43,9 +41,6 @@ impl UserGovernanceClock for UtcUserGovernanceClock {
 pub enum UserPolicyUpdateError {
     #[error(transparent)]
     Repository(#[from] UserRepositoryError),
-    #[cfg(test)]
-    #[error(transparent)]
-    Replenishment(#[from] CreditReplenishmentRepositoryError),
     #[error(
         "User {user_id} revision {revision} committed but runtime policy was not published: {cause}"
     )]

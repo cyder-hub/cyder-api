@@ -29,7 +29,7 @@
       <p class="font-medium text-gray-900">{{ label }}</p>
       <p class="text-gray-600">{{ statusLabel }}</p>
       <dl v-if="details" class="space-y-1 text-gray-600">
-        <div v-if="details.caseId" class="flex justify-between gap-3"><dt>{{ $t('recordV2.diagnosticCase') }}</dt><dd class="text-right">{{ $t(`providerEditPage.diagnostics.case.${details.caseId}`) }}</dd></div>
+        <div v-if="details.caseId" class="flex justify-between gap-3"><dt>{{ $t('recordUsageLabels.diagnosticCase') }}</dt><dd class="text-right">{{ $t(`providerEditPage.diagnostics.case.${details.caseId}`) }}</dd></div>
         <div v-if="details.api" class="flex justify-between gap-3"><dt>{{ $t('providerEditPage.diagnostics.api') }}</dt><dd class="truncate font-mono">{{ details.api }}</dd></div>
         <div v-if="details.credential" class="flex justify-between gap-3"><dt>{{ $t('providerEditPage.diagnostics.credential') }}</dt><dd class="truncate">{{ details.credential }}</dd></div>
         <div v-if="!details.result && details.elapsedMs !== undefined" class="flex justify-between gap-3"><dt>{{ $t('providerEditPage.diagnostics.elapsed') }}</dt><dd>{{ formatSeconds(Math.round(details.elapsedMs)) }} s</dd></div>

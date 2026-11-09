@@ -1,4 +1,4 @@
-// Registered migration30 schema: 43 business tables, 389 columns.
+// New-install business schema: 43 tables, 386 columns. Technical registration is Diesel-owned.
 
 diesel::table! {
     api_key (id) {
@@ -23,7 +23,6 @@ diesel::table! {
         key_mask -> Text,
         secret_ciphertext -> Nullable<Binary>,
         secret_nonce -> Nullable<Binary>,
-        secret_format_version -> Nullable<Integer>,
         secret_key_fingerprint -> Nullable<Text>,
         created_at -> BigInt,
         revoked_at -> Nullable<BigInt>,
@@ -36,7 +35,6 @@ diesel::table! {
         currency_code -> Text,
         available_amount_picos -> BigInt,
         consumed_amount_picos -> BigInt,
-        unknown_exposure_count -> BigInt,
         revision -> BigInt,
         updated_at -> BigInt,
     }
@@ -109,7 +107,6 @@ diesel::table! {
 diesel::table! {
     fx_rate_fact (id) {
         id -> BigInt,
-        base_currency -> Text,
         quote_currency -> Text,
         rate_numerator -> BigInt,
         rate_denominator -> BigInt,
@@ -228,7 +225,7 @@ diesel::table! {
         model_id -> BigInt,
         name -> Text,
         description -> Nullable<Text>,
-        factor_ppm -> BigInt,
+        factor_permille -> BigInt,
         starts_at -> BigInt,
         ends_at -> BigInt,
         stopped_at -> Nullable<BigInt>,
@@ -253,9 +250,7 @@ diesel::table! {
         id -> BigInt,
         schedule_id -> BigInt,
         effective_from -> BigInt,
-        schema_version -> Integer,
         schedule_payload -> Text,
-        canonical_sha256 -> Binary,
         cancelled_at -> Nullable<BigInt>,
         cancellation_reason -> Nullable<Text>,
         created_at -> BigInt,
@@ -283,7 +278,6 @@ diesel::table! {
         key_mask -> Text,
         secret_ciphertext -> Nullable<Binary>,
         secret_nonce -> Nullable<Binary>,
-        secret_format_version -> Nullable<Integer>,
         secret_key_fingerprint -> Nullable<Text>,
         secret_hmac -> Nullable<Text>,
         is_enabled -> Bool,
@@ -303,7 +297,6 @@ diesel::table! {
         credential_selection_mode -> Text,
         created_at -> BigInt,
         channel_type -> Text,
-        config_structure_version -> Integer,
         config_json -> Text,
     }
 }
@@ -328,10 +321,8 @@ diesel::table! {
         id -> BigInt,
         rate_card_id -> BigInt,
         effective_from -> BigInt,
-        pricing_schema_version -> BigInt,
         pricing_payload -> Text,
         schedule_id -> Nullable<BigInt>,
-        canonical_sha256 -> Binary,
         cancelled_at -> Nullable<BigInt>,
         cancellation_reason -> Nullable<Text>,
         created_at -> BigInt,
@@ -379,9 +370,7 @@ diesel::table! {
         suffix -> Nullable<Text>,
         is_enabled -> Bool,
         expose_in_models -> Bool,
-        rules_schema_version -> SmallInt,
         rules_payload -> Text,
-        payload_hash -> Binary,
         created_at -> BigInt,
     }
 }
@@ -424,7 +413,6 @@ diesel::table! {
 diesel::table! {
     request_record_data (request_record_id) {
         request_record_id -> BigInt,
-        record_format_version -> BigInt,
         first_response_body_after_ms -> Nullable<BigInt>,
         first_token_after_ms -> Nullable<BigInt>,
         primary_usage_flags -> Integer,
@@ -446,6 +434,8 @@ diesel::table! {
         primary_wallet_settlement_status -> Text,
         accounting_flags -> Integer,
         pricing_flags -> Integer,
+        rate_card_version_id -> Nullable<BigInt>,
+        pricing_adjustment_id -> Nullable<BigInt>,
         request_transform_status -> Text,
         response_transform_status -> Text,
         detail_json -> Text,
@@ -480,6 +470,8 @@ diesel::table! {
         wallet_settlement_status -> Text,
         accounting_flags -> Integer,
         pricing_flags -> Integer,
+        rate_card_version_id -> Nullable<BigInt>,
+        pricing_adjustment_id -> Nullable<BigInt>,
         detail_json -> Text,
         billing_json -> Text,
     }
@@ -488,9 +480,7 @@ diesel::table! {
 diesel::table! {
     request_sensitive_content_summary (request_record_id) {
         request_record_id -> BigInt,
-        schema_version -> Integer,
         summary_payload -> Text,
-        summary_sha256 -> Binary,
     }
 }
 
@@ -498,7 +488,6 @@ diesel::table! {
     system_setting (setting_key) {
         setting_key -> Text,
         value_json -> Text,
-        schema_version -> Integer,
         revision -> BigInt,
         updated_at -> BigInt,
     }
@@ -569,10 +558,8 @@ diesel::table! {
     user_sensitive_content_policy (user_id) {
         user_id -> BigInt,
         policy_revision -> BigInt,
-        payload_format_version -> Integer,
         ciphertext -> Binary,
         nonce -> Binary,
-        secret_format_version -> Integer,
         key_fingerprint -> Text,
         created_at -> BigInt,
         updated_at -> BigInt,
@@ -584,11 +571,9 @@ diesel::table! {
         user_id -> BigInt,
         secret_ciphertext -> Binary,
         secret_nonce -> Binary,
-        secret_format_version -> Integer,
         secret_key_fingerprint -> Text,
         last_accepted_step -> BigInt,
         enabled_at -> BigInt,
-        binding_version -> Text,
     }
 }
 
@@ -610,7 +595,7 @@ diesel::table! {
         created_at -> BigInt,
         updated_at -> BigInt,
         role -> Text,
-        password_verifier -> Nullable<Text>,
+        password_verifier -> Text,
         credential_epoch -> Text,
         credential_revision -> BigInt,
     }

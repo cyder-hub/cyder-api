@@ -83,6 +83,7 @@ impl DiagnosticChannelTarget {
         &self.proof
     }
 
+    #[cfg(test)]
     pub fn credential(&self) -> &ProviderCredentialSummary {
         &self.credential
     }
@@ -193,14 +194,13 @@ pub fn resolve_diagnostic_channel_target(
         None
     };
 
-    let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+    let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
         provider_id: input.provider.id,
         provider_version_id: input.provider.version_id,
         model_id: input.model.id,
         model_version_id: input.model.version_id,
         api: input.api,
         request_contract: selected.request_contract,
-        rules_version: selected.rules_version,
     })
     .map_err(|_| DiagnosticTargetError::InvalidProof)?;
     let policy = FrozenGenerationApiPolicy::capture(
@@ -255,8 +255,8 @@ mod tests {
     use super::*;
     use cyder_domain::{
         channel::{
-            CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig, ChannelCredentialForm,
-            ChannelType, GenerationApiPolicy, KnownApiRootConfig,
+            ChannelApiId, ChannelConfig, ChannelCredentialForm, ChannelType, GenerationApiPolicy,
+            KnownApiRootConfig,
         },
         enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
         request_evidence::{ChannelApiSelectionReason, DiagnosticSelectionException},
@@ -271,7 +271,6 @@ mod tests {
             name: "Provider".into(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig {
                 base_url_override: None,
                 use_proxy: false,

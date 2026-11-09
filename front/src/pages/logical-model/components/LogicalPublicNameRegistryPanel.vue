@@ -48,7 +48,7 @@ defineEmits<{ refresh: [] }>();
           {{ $t("logicalModelPage.registry.untrusted") }}
         </div>
         <div v-for="diagnostic in report.diagnostics" :key="`${diagnostic.key.kind}-${diagnostic.key.public_name}-${diagnostic.key.variant_ids.join('-')}`" class="border-t border-red-100 pt-2 first:border-0 first:pt-0">
-          <p class="text-xs font-medium text-red-800">{{ $t(`publicNameImpact.diagnostic.${diagnostic.key.kind}`) }}</p>
+          <p class="text-xs font-medium text-red-800">{{ $t(`logicalModelPage.registry.diagnostic.${diagnostic.key.kind}`) }}</p>
           <p class="mt-1 break-all font-mono text-[11px] text-red-700">
             {{ diagnostic.key.public_name || "-" }} · Logical {{ diagnostic.key.logical_model_ids.map((id) => `#${id}`).join(", ") || "-" }} · Provider {{ diagnostic.key.provider_ids.map((id) => `#${id}`).join(", ") || "-" }} · Variant {{ diagnostic.key.variant_ids.map((id) => `#${id}`).join(", ") || "-" }}
           </p>

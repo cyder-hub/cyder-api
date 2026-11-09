@@ -380,7 +380,7 @@ paths:
       description: >-
         Saved Provider/Model/Credential input is a compatibility adapter over formal model
         diagnostics and therefore creates normal RequestRecord, usage, cost, settlement, and
-        native V23 request-source/transform evidence under the configured consumer API Key. A request carrying
+        native request-source/transform evidence under the configured consumer API Key. A request carrying
         unsaved draft_channel input remains a temporary connection probe and does not create
         formal evidence or wallet charges.
         Neither path creates a management operation record or audit admission barrier.
@@ -534,20 +534,12 @@ paths:
 
   /api/admin/provider/{provider_id}/request-patches:
     $ref: "#/components/pathItems/ProviderPatches"
-  /api/admin/provider/{provider_id}/request-patches/preview:
-    $ref: "#/components/pathItems/PatchPreview"
-  /api/admin/provider/{provider_id}/request-patches/apply:
-    $ref: "#/components/pathItems/PatchApply"
   /api/admin/provider/{provider_id}/request-patches/explain:
     $ref: "#/components/pathItems/PatchExplain"
   /api/admin/provider/{provider_id}/request-patches/{variant_id}:
     $ref: "#/components/pathItems/PatchVariant"
   /api/admin/provider/{provider_id}/models/{model_id}/request-patches:
     $ref: "#/components/pathItems/ModelPatches"
-  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/preview:
-    $ref: "#/components/pathItems/PatchPreview"
-  /api/admin/provider/{provider_id}/models/{model_id}/request-patches/apply:
-    $ref: "#/components/pathItems/PatchApply"
   /api/admin/provider/{provider_id}/models/{model_id}/request-patches/explain:
     $ref: "#/components/pathItems/PatchExplain"
   /api/admin/provider/{provider_id}/models/{model_id}/request-patches/{variant_id}:
@@ -989,11 +981,9 @@ components:
     ChannelDefinition:
       type: object
       additionalProperties: false
-      required: [config_structure_version, channel_type, rules_version, credential_form, config_shape, options_shape, default_base_url, allows_base_url_override, model_discovery, apis, generation_api_priority]
+      required: [channel_type, credential_form, config_shape, options_shape, default_base_url, allows_base_url_override, model_discovery, apis, generation_api_priority]
       properties:
-        config_structure_version: { type: integer, const: 2 }
         channel_type: { $ref: "#/components/schemas/ChannelType" }
-        rules_version: { type: integer, description: Frozen Channel Rules version this definition belongs to. }
         credential_form: { type: string, enum: [API_KEY, VERTEX_SERVICE_ACCOUNT] }
         config_shape: { type: string, enum: [KNOWN_API_ROOT, COMPATIBLE_API_ROOT, DEPLOYMENT_ROOT, VERTEX_DEPLOYMENT] }
         options_shape: { $ref: "#/components/schemas/ChannelOptionsShape" }
@@ -1283,13 +1273,16 @@ components:
         expected_revision: { type: integer, format: int64, minimum: 0 }
         accounting_mode: { $ref: "#/components/schemas/AccountingMode" }
         rate_card_id: { type: [integer, "null"], format: int64, minimum: 1, description: Stable Rate Card root; omitted or null clears the binding and is rejected for wallet-enabled policy. Dispatch also requires an effective Version. }
+    PatchRequestContractId:
+      type: string
+      enum: [CHAT_COMPLETIONS, RESPONSES, ANTHROPIC_MESSAGES, GEMINI_GENERATE_CONTENT, IMAGES_GENERATIONS, IMAGES_EDITS, SILICONFLOW_IMAGES, OPENROUTER_IMAGES]
     RequestPatchVariantInput:
       type: object
       additionalProperties: false
-      required: [provider_id, request_contract, model_id, suffix, enabled, expose_in_models, rules]
+      required: [provider_id, request_contract, enabled, expose_in_models, rules]
       properties:
         provider_id: { type: integer, format: int64, minimum: 1 }
-        request_contract: { $ref: "#/components/schemas/ApiRequestContractId" }
+        request_contract: { $ref: "#/components/schemas/PatchRequestContractId" }
         model_id: { type: [integer, "null"], format: int64, minimum: 1 }
         suffix: { type: [string, "null"] }
         enabled: { type: boolean }
@@ -1299,18 +1292,26 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [placement, target, operation, description]
+            required: [placement, target, operation]
             properties:
               placement: { type: string, enum: [HEADER, QUERY, BODY] }
               target: { type: string }
               operation: { type: string, enum: [SET, REMOVE] }
               value_json: {}
               description: { type: [string, "null"] }
-    PatchMutationPreview:
-      oneOf:
-        - { type: object, required: [operation, input], properties: { operation: { const: CREATE }, input: { $ref: "#/components/schemas/RequestPatchVariantInput" } } }
-        - { type: object, required: [operation, variant_id, input], properties: { operation: { const: REPLACE }, variant_id: { type: integer }, input: { $ref: "#/components/schemas/RequestPatchVariantInput" } } }
-        - { type: object, required: [operation, variant_id], properties: { operation: { const: DELETE }, variant_id: { type: integer } } }
+    RequestPatchRuleRead:
+      type: object
+      additionalProperties: false
+      required: [version_id, ordinal, placement, target, operation, value_json, description]
+      description: Rules retain the real immutable version and ordinal. value_json is normalized JSON text on reads; writes accept an actual JSON value. Derived rule timestamps are omitted, including Explain rules.
+      properties:
+        version_id: { type: integer, format: int64, minimum: 1 }
+        ordinal: { type: integer, minimum: 1 }
+        placement: { type: string, enum: [HEADER, QUERY, BODY] }
+        target: { type: string }
+        operation: { type: string, enum: [SET, REMOVE] }
+        value_json: { type: [string, "null"] }
+        description: { type: [string, "null"] }
     ManagerError:
       type: object
       additionalProperties: true
@@ -1323,28 +1324,36 @@ components:
     ProviderPatches:
       parameters: [{ $ref: "#/components/parameters/ProviderRouteId" }]
       get: { operationId: listProviderRequestPatches, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
-      post: { operationId: createProviderRequestPatch, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
+      post:
+        operationId: createProviderRequestPatch
+        requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RequestPatchVariantInput" } } } }
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
     ModelPatches:
       parameters: [{ $ref: "#/components/parameters/ProviderRouteId" }, { $ref: "#/components/parameters/ModelRouteId" }]
       get: { operationId: listModelRequestPatches, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
-      post: { operationId: createModelRequestPatch, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
-    PatchPreview:
       post:
-        operationId: previewRequestPatchMutation
-        requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PatchMutationPreview" } } } }
-        responses: { "200": { $ref: "#/components/responses/DataObject" } }
-    PatchApply:
-      post: { operationId: applyRequestPatchMutation, responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" } } }
+        operationId: createModelRequestPatch
+        requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RequestPatchVariantInput" } } } }
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
     PatchExplain:
       get:
         operationId: explainRequestPatch
+        description: Current effective plan with real Registry identity and rule versions; no historical_snapshot or derived rule timestamps.
         parameters:
-          - { name: request_contract, in: query, required: true, schema: { $ref: "#/components/schemas/ApiRequestContractId" } }
+          - { name: request_contract, in: query, required: true, schema: { $ref: "#/components/schemas/PatchRequestContractId" } }
           - { name: suffix, in: query, required: false, schema: { type: string } }
         responses: { "200": { $ref: "#/components/responses/DataObject" } }
     PatchVariant:
       parameters: [{ $ref: "#/components/parameters/VariantId" }]
-      put: { operationId: replaceRequestPatch, responses: { "200": { $ref: "#/components/responses/DataObject" } } }
+      put:
+        operationId: replaceRequestPatch
+        description: Replace the current configuration. Re-enabling the same root preserves its rules and does not implicitly restore model exposure.
+        requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RequestPatchVariantInput" } } } }
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
+      delete:
+        operationId: deleteRequestPatch
+        description: Delete this current configuration without a body. Deleting a model configuration restores Provider inheritance.
+        responses: { "200": { $ref: "#/components/responses/DataObject" }, "409": { $ref: "#/components/responses/ManagerError" }, "503": { $ref: "#/components/responses/ManagerError" } }
   responses:
     ChannelDefinitions:
       description: Code-owned Channel definitions in ChannelType order; the client renders typed controls from this response and never invents defaults.

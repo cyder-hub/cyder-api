@@ -505,12 +505,12 @@ fn set_value_byte_limit_counts_utf8_and_json_escaping() {
 fn contract_protection_distinguishes_images_background_and_responses_background() {
     let responses = RequestPatchProtectionContext {
         request_contract: ApiRequestContractId::Responses,
-        operation: crate::enums::RequestOperation::Conversation,
+
         multipart: false,
     };
     let images = RequestPatchProtectionContext {
-        request_contract: ApiRequestContractId::Responses,
-        operation: crate::enums::RequestOperation::ImageGeneration,
+        request_contract: ApiRequestContractId::ImagesGenerations,
+
         multipart: false,
     };
     assert!(
@@ -561,5 +561,167 @@ fn semantic_projection_detects_parent_replacement_removal_and_reordering() {
         ]}),
     ] {
         assert!(validate_semantic_identity_unchanged(&before, &after).is_err());
+    }
+}
+
+#[test]
+fn codec_and_management_background_follow_contract_and_final_body_form() {
+    use crate::request_patch::RequestPatchRulesPayload;
+    for contract in [
+        ApiRequestContractId::ImagesGenerations,
+        ApiRequestContractId::ImagesEdits,
+        ApiRequestContractId::OpenrouterImages,
+        ApiRequestContractId::SiliconflowImages,
+        ApiRequestContractId::GeminiGenerateContent,
+        ApiRequestContractId::Responses,
+    ] {
+        let supports = matches!(
+            contract,
+            ApiRequestContractId::ImagesGenerations
+                | ApiRequestContractId::ImagesEdits
+                | ApiRequestContractId::OpenrouterImages
+        );
+        let rules = vec![rule(
+            RequestPatchPlacement::Body,
+            "/background",
+            RequestPatchOperation::Set,
+            Some(json!("transparent")),
+        )];
+        let input = RequestPatchVariantInput {
+            provider_id: 1,
+            request_contract: contract,
+            model_id: None,
+            suffix: None,
+            enabled: true,
+            expose_in_models: false,
+            rules: rules.clone(),
+        };
+        assert_eq!(normalize_variant_input(&input).is_ok(), supports);
+        let payload = RequestPatchRulesPayload::from_inputs(contract, &rules);
+        assert_eq!(payload.is_ok(), supports);
+        if let Ok(payload) = payload {
+            assert!(RequestPatchRulesPayload::decode(contract, payload.canonical()).is_ok());
+        }
+        let context = RequestPatchProtectionContext {
+            request_contract: contract,
+
+            multipart: true,
+        };
+        assert!(normalize_rules_for_context(&rules, context).is_err());
+        assert!(
+            normalize_rules_for_context(
+                &[rule(
+                    RequestPatchPlacement::Body,
+                    "/ordinary",
+                    RequestPatchOperation::Remove,
+                    None
+                )],
+                context
+            )
+            .is_err()
+        );
+        assert!(
+            normalize_rules_for_context(
+                &[rule(
+                    RequestPatchPlacement::Header,
+                    "x-custom",
+                    RequestPatchOperation::Set,
+                    Some(json!("accepted"))
+                )],
+                context
+            )
+            .is_ok()
+        );
+    }
+    for value in [
+        json!(null),
+        json!(false),
+        json!(""),
+        json!("x".repeat(129)),
+        json!("new\nline"),
+    ] {
+        assert!(
+            crate::request_patch::RequestPatchRulesPayload::from_inputs(
+                ApiRequestContractId::ImagesGenerations,
+                &[rule(
+                    RequestPatchPlacement::Body,
+                    "/background",
+                    RequestPatchOperation::Set,
+                    Some(value)
+                )]
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        crate::request_patch::RequestPatchRulesPayload::from_inputs(
+            ApiRequestContractId::ImagesGenerations,
+            &[rule(
+                RequestPatchPlacement::Body,
+                "/background",
+                RequestPatchOperation::Set,
+                Some(json!("vendor-extension"))
+            )]
+        )
+        .is_ok()
+    );
+    for format in ["png", "webp", "jpeg"] {
+        let rules = [
+            rule(
+                RequestPatchPlacement::Body,
+                "/background",
+                RequestPatchOperation::Set,
+                Some(json!("transparent")),
+            ),
+            rule(
+                RequestPatchPlacement::Body,
+                "/output_format",
+                RequestPatchOperation::Set,
+                Some(json!(format)),
+            ),
+        ];
+        assert_eq!(
+            crate::request_patch::RequestPatchRulesPayload::from_inputs(
+                ApiRequestContractId::OpenrouterImages,
+                &rules
+            )
+            .is_ok(),
+            format != "jpeg"
+        );
+    }
+}
+
+#[test]
+fn encoder_headers_and_empty_base_are_rejected_in_both_states() {
+    for operation in [RequestPatchOperation::Set, RequestPatchOperation::Remove] {
+        for target in ["Content-Type", "CONTENT-ENCODING"] {
+            assert!(
+                normalize_rules(&[rule(
+                    RequestPatchPlacement::Header,
+                    target,
+                    operation,
+                    if operation == RequestPatchOperation::Set {
+                        Some(json!("value"))
+                    } else {
+                        None
+                    }
+                )])
+                .is_err()
+            );
+        }
+    }
+    for enabled in [false, true] {
+        for model_id in [None, Some(2)] {
+            let input = RequestPatchVariantInput {
+                provider_id: 1,
+                request_contract: ApiRequestContractId::ChatCompletions,
+                model_id,
+                suffix: None,
+                enabled,
+                expose_in_models: false,
+                rules: vec![],
+            };
+            assert!(normalize_variant_input(&input).is_err());
+        }
     }
 }

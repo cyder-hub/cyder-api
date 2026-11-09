@@ -4,14 +4,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    canonical::{CanonicalJsonCodec, CanonicalJsonError, ContentDigest, ContentDigestError},
+    canonical::{CanonicalJsonCodec, CanonicalJsonError},
     request_evidence::RequestRecordId,
 };
 
 use super::{RuleAction, RuleId, limits::*};
-
-pub const SUMMARY_SCHEMA_VERSION: u32 = 1;
-pub const SUMMARY_DIGEST_DOMAIN: &str = "request-sensitive-content-summary";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -56,13 +53,11 @@ pub struct RuleSummary {
 /// Closed, safe fields only. Rule IDs cannot accept arbitrary labels or text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SensitiveContentSummaryInputV1 {
-    pub schema_version: u32,
+pub struct SensitiveContentSummaryInput {
     pub request_id: RequestRecordId,
     pub user_id: i64,
     pub provider_id: Option<i64>,
     pub policy_revision: Option<i64>,
-    pub catalog_version: u32,
     pub status: EvaluationStatus,
     pub candidates: u64,
     pub replacements: u64,
@@ -73,15 +68,13 @@ pub struct SensitiveContentSummaryInputV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct SensitiveContentSummaryV1 {
+pub struct SensitiveContentSummary {
     #[serde(flatten)]
-    input: SensitiveContentSummaryInputV1,
+    input: SensitiveContentSummaryInput,
 }
 
 #[derive(Debug, Error)]
 pub enum SummaryError {
-    #[error("unsupported sensitive content summary version")]
-    UnsupportedVersion,
     #[error("inconsistent sensitive content summary")]
     Inconsistent,
     #[error("sensitive content summary budget exceeded")]
@@ -90,15 +83,10 @@ pub enum SummaryError {
     NonCanonical,
     #[error("sensitive content summary canonical encoding failed")]
     Canonical(#[from] CanonicalJsonError),
-    #[error("sensitive content summary digest failed")]
-    Digest(#[from] ContentDigestError),
 }
 
-impl SensitiveContentSummaryV1 {
-    pub fn try_new(mut input: SensitiveContentSummaryInputV1) -> Result<Self, SummaryError> {
-        if input.schema_version != SUMMARY_SCHEMA_VERSION || input.catalog_version == 0 {
-            return Err(SummaryError::UnsupportedVersion);
-        }
+impl SensitiveContentSummary {
+    pub fn try_new(mut input: SensitiveContentSummaryInput) -> Result<Self, SummaryError> {
         RequestRecordId::parse(input.request_id.as_str())
             .map_err(|_| SummaryError::Inconsistent)?;
         if input.user_id <= 0
@@ -184,31 +172,37 @@ impl SensitiveContentSummaryV1 {
     pub fn has_rule_hits(&self) -> bool {
         self.input.candidates > 0 && self.input.policy_revision.is_some()
     }
-    pub fn input(&self) -> &SensitiveContentSummaryInputV1 {
+    pub fn input(&self) -> &SensitiveContentSummaryInput {
         &self.input
     }
     pub fn request_id(&self) -> &RequestRecordId {
         &self.input.request_id
     }
-    pub fn schema_version(&self) -> u32 {
-        self.input.schema_version
-    }
+
     pub fn canonical_payload(&self) -> Result<String, SummaryError> {
         let bytes = codec().encode(self)?;
         String::from_utf8(bytes.into_vec()).map_err(|_| SummaryError::NonCanonical)
     }
-    pub fn content_digest(&self) -> Result<ContentDigest, SummaryError> {
-        Ok(ContentDigest::compute(
-            SUMMARY_DIGEST_DOMAIN,
-            self.input.schema_version,
-            &codec().encode(self)?,
-        )?)
-    }
+
     pub fn decode(payload: &str) -> Result<Self, SummaryError> {
         if payload.len() > MAX_SUMMARY_BYTES {
             return Err(SummaryError::TooLarge);
         }
-        let value = Self::try_new(codec().decode(payload.as_bytes())?)?;
+        let value: serde_json::Value = codec().decode(payload.as_bytes())?;
+        if !value.is_object()
+            || value
+                .get("rules")
+                .and_then(serde_json::Value::as_array)
+                .is_none_or(|rules| {
+                    rules
+                        .iter()
+                        .any(|rule| !rule.is_object() || !rule["rule_id"].is_object())
+                })
+        {
+            return Err(SummaryError::Inconsistent);
+        }
+        let value =
+            Self::try_new(serde_json::from_value(value).map_err(|_| SummaryError::Inconsistent)?)?;
         if value.canonical_payload()?.as_bytes() != payload.as_bytes() {
             return Err(SummaryError::NonCanonical);
         }

@@ -25,8 +25,8 @@ const artifact = (kind, overrides = {}) => ({
   capture_outcome: "COMPLETE",
   partial_reason: null,
   failure_code: null,
-  body_representation: "EXACT_APPLICATION_BODY_V1",
-  storage_format: "GZIP_V1",
+  body_representation: "EXACT_APPLICATION_BODY",
+  storage_format: "GZIP",
   content_type: "JSON",
   content_encoding: "IDENTITY",
   original_size_bytes: 18,
@@ -42,7 +42,7 @@ const artifact = (kind, overrides = {}) => ({
 });
 
 const artifactList = (requestId, artifacts, overrides = {}) => ({
-  record_format_version: 24,
+
   request_id: requestId,
   actual_response_mode: "NON_STREAMING",
   downstream_http_status: 200,
@@ -71,17 +71,17 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-test("V24 S3 metadata for a 429 response loads all four stages without fetching bodies", async () => {
+test("native S3 metadata for a 429 response loads all four stages without fetching bodies", async () => {
   const requestId = "d753dcfb-e9f2-4be7-a9ab-592340c899a5";
   const sizes = [[134604, 36362], [134737, 36506], [162, 158], [435, 296]];
-  for (const version of [24]) {
+  {
     const metadata = artifactList(requestId, REQUEST_ARTIFACT_KINDS.map((kind, index) => artifact(kind, {
       storage_backend: "S3",
       original_size_bytes: sizes[index][0],
       stored_size_bytes: sizes[index][1],
       captured_at: 1793122733902,
       object_state_updated_at: 1793122734799,
-    })), { record_format_version: version, downstream_http_status: 429 });
+    })), { downstream_http_status: 429 });
     let reads = 0, bodies = 0;
     const payload = useRecordPayload(key => key, {
       getRequestRecordArtifacts: async () => { reads++; return metadata; },
@@ -89,12 +89,11 @@ test("V24 S3 metadata for a 429 response loads all four stages without fetching 
     });
     await payload.loadMetadata(requestId);
     await payload.loadMetadata(requestId);
-    assert.equal(payload.metadataError.value, null, `version ${version} metadata is valid`);
+    assert.equal(payload.metadataError.value, null, "native metadata is valid");
     assert.equal(payload.metadataLoaded.value, true);
     assert.deepEqual(payload.metadata.value, metadata);
     assert.equal(reads, 1);
     assert.equal(bodies, 0);
-    for (const unknown of [21, 22, 23, 25]) assert.throws(() => validateArtifactList(requestId, { ...metadata, record_format_version: unknown }));
     assert.throws(() => validateArtifactList("another-request", metadata));
     assert.throws(() => validateArtifactList(requestId, { ...metadata, artifacts: [...metadata.artifacts, metadata.artifacts[0]] }));
     assert.throws(() => validateArtifactList(requestId, { ...metadata, artifacts: [artifact("DOWNSTREAM_REQUEST", { storage_backend: "UNKNOWN" })] }));
@@ -259,7 +258,7 @@ test("2 MiB boundary, JSON fallback, UTF-8, and opaque payload rules are exact",
   );
 });
 
-test("schema v4 metadata accepts Local/S3/null, rejects unknown backends, and validates all field matrices", () => {
+test("native metadata accepts Local/S3/null, rejects unknown backends, and validates all field matrices", () => {
   const requestId = "018f0f55-0000-7000-8000-000000000000";
   const four = REQUEST_ARTIFACT_KINDS.map((kind) => artifact(kind));
   assert.deepEqual(
@@ -298,7 +297,7 @@ test("schema v4 metadata accepts Local/S3/null, rejects unknown backends, and va
   assert.throws(() =>
     validateArtifactList(requestId, {
       ...artifactList(requestId, four),
-      record_format_version: 21,
+      request_id: "another-request",
     }),
   );
   assert.throws(() =>

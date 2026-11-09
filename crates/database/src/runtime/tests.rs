@@ -25,6 +25,67 @@ struct CountValue {
     value: i64,
 }
 
+#[tokio::test]
+async fn sqlite_write_admission_keeps_reads_available_and_survives_caller_cancellation() {
+    let database = TestDatabase::new_sqlite_default("write-admission-owner.sqlite").await;
+    let runtime = database.runtime();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let owner = Arc::clone(&runtime);
+    let first = tokio::spawn(async move {
+        owner
+            .run_write_domain_error::<_, PersistenceError, _>(
+                DatabaseWorkload::Foreground,
+                move |_| {
+                    Box::pin(async move {
+                        entered.send(()).unwrap();
+                        released.await.unwrap();
+                        Ok(())
+                    })
+                },
+            )
+            .await
+    });
+    started.await.unwrap();
+    first.abort();
+    let _ = first.await;
+    let (entered, mut started) = tokio::sync::oneshot::channel();
+    let owner = Arc::clone(&runtime);
+    let second = tokio::spawn(async move {
+        owner
+            .run_write_domain_error::<_, PersistenceError, _>(
+                DatabaseWorkload::Foreground,
+                move |_| {
+                    Box::pin(async move {
+                        entered.send(()).unwrap();
+                        Ok(())
+                    })
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while runtime.snapshot().waiting == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        started.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    // Waiting writers consume neither a pool connection nor a reader slot.
+    tokio::time::timeout(Duration::from_secs(1), runtime.readiness_probe())
+        .await
+        .unwrap()
+        .unwrap();
+    release.send(()).unwrap();
+    started.await.unwrap();
+    second.await.unwrap().unwrap();
+    assert!(runtime.close_and_drain().await.completed);
+}
+
 #[derive(QueryableByName)]
 struct SynchronousMode {
     #[diesel(sql_type = Integer)]
@@ -655,18 +716,11 @@ async fn background_limit_reserves_capacity_for_foreground() {
 #[tokio::test]
 #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved() {
-    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
-    const DATABASE_NAME: &str = "cyder_schema_test";
-    const DATABASE_USER: &str = "postgres";
-
-    let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 database")
-    });
-    let version = TestDatabase::reset_dedicated_postgres17_schema(
-        &database_url,
-        DATABASE_NAME,
-        DATABASE_USER,
-    );
+    let mut resource = crate::test_support::fresh::OwnedPostgres::new();
+    let database_url = resource.url().to_owned();
+    let version = resource
+        .database
+        .text("SELECT current_setting('server_version_num') AS value");
     assert!(version.starts_with("17"));
     let database = TestDatabase::new_postgres_with_config(
         &database_url,
@@ -780,18 +834,11 @@ async fn postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved(
 #[tokio::test]
 #[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_background_capacity_four_preserves_foreground_fairness() {
-    const DATABASE_URL_ENV: &str = "CYDER_TEST_POSTGRES_URL";
-    const DATABASE_NAME: &str = "cyder_schema_test";
-    const DATABASE_USER: &str = "postgres";
-
-    let database_url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| {
-        panic!("{DATABASE_URL_ENV} must point to the dedicated PostgreSQL 17 database")
-    });
-    let version = TestDatabase::reset_dedicated_postgres17_schema(
-        &database_url,
-        DATABASE_NAME,
-        DATABASE_USER,
-    );
+    let mut resource = crate::test_support::fresh::OwnedPostgres::new();
+    let database_url = resource.url().to_owned();
+    let version = resource
+        .database
+        .text("SELECT current_setting('server_version_num') AS value");
     assert!(version.starts_with("170"));
     let database =
         TestDatabase::new_postgres_with_config(&database_url, 5, runtime_config(8)).await;
@@ -985,7 +1032,7 @@ async fn operation_admitted_before_shutdown_cannot_register_after_drain() {
         TestDatabase::new_sqlite("runtime-register-after-drain.sqlite", 1, runtime_config(2)).await;
     let runtime = database.runtime();
     let admission = runtime
-        .admit(DatabaseWorkload::Foreground)
+        .admit(DatabaseWorkload::Foreground, false)
         .await
         .expect("operation should be admitted while runtime is open");
 

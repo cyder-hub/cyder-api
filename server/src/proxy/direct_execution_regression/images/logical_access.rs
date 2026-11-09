@@ -26,7 +26,7 @@ async fn logical_only_primary_does_not_authorize_its_independent_hosted_image_to
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert!(upstream.requests().await.is_empty());
     fixture
-        .assert_v24(&request_id, "CONVERSATION", "ERROR", false)
+        .assert_native_terminal(&request_id, "CONVERSATION", "ERROR", false)
         .await;
     fixture.close().await;
     upstream.stop().await;
@@ -146,7 +146,7 @@ async fn logical_only_rebinding_after_dispatch_preserves_old_identity_and_new_ca
     );
     assert_eq!(old.record.model_id, Some(old_model_id));
     fixture
-        .assert_v24(&old_request_id, "IMAGE_GENERATION", "SUCCESS", true)
+        .assert_native_terminal(&old_request_id, "IMAGE_GENERATION", "SUCCESS", true)
         .await;
     let (response, new_request_id) = fixture
         .post_json(

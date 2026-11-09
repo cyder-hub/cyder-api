@@ -278,8 +278,8 @@ fn valid_segment(value: &str) -> bool {
 
 fn namespace_prefix(space: ScanSpace) -> &'static str {
     match space {
-        ScanSpace::Objects => "objects/v1",
-        ScanSpace::Staging => "staging/v1",
+        ScanSpace::Objects => "objects",
+        ScanSpace::Staging => "staging",
         ScanSpace::Multipart => "multipart",
     }
 }

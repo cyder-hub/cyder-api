@@ -1,12 +1,12 @@
+#[cfg(any(test, feature = "test-support"))]
+use crate::runtime::DatabaseBackendKind;
 use crate::{
     error::PersistenceError,
-    runtime::{
-        DatabaseBackendKind, DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute,
-    },
+    runtime::{DatabaseRuntime, DatabaseWorkload, db_execute as async_db_execute},
 };
-use cyder_domain::user::{
-    UserAdmissionPolicy, UserAdmissionPolicyDraft, UserAdmissionPolicyState, UserError,
-};
+#[cfg(any(test, feature = "test-support"))]
+use cyder_domain::user::UserAdmissionPolicyDraft;
+use cyder_domain::user::{UserAdmissionPolicy, UserAdmissionPolicyState, UserError};
 use diesel::{
     QueryableByName,
     sql_types::{BigInt, Integer, Nullable},
@@ -135,7 +135,7 @@ impl UserAdmissionPolicyRepository {
         }
         let backend = database.backend();
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(
                         connection as conn,

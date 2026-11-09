@@ -4,8 +4,6 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use cyder_tools::log::warn;
-
 use super::paths::ConfigPaths;
 
 pub const CYDER_DATA_DIR_ENV: &str = "CYDER_DATA_DIR";
@@ -111,7 +109,6 @@ pub fn prepare_runtime_paths(paths: &ConfigPaths) -> Result<(), RuntimePathPrepa
     create_dir(&paths.persistence.config_dir, "create config directory")?;
     create_dir(&paths.persistence.db_dir, "create database directory")?;
     create_dir(&paths.persistence.tmp_dir, "create temporary directory")?;
-    warn_about_retired_managed_config_files(&paths.persistence.config_dir);
     Ok(())
 }
 
@@ -124,18 +121,6 @@ fn create_dir(path: &Path, operation: &'static str) -> Result<(), RuntimePathPre
         path: path.to_path_buf(),
         source,
     })
-}
-
-fn warn_about_retired_managed_config_files(config_dir: &Path) {
-    for file_name in ["config.override.yaml", "config.override.history.jsonl"] {
-        let path = config_dir.join(file_name);
-        if path.exists() {
-            warn!(
-                "ignoring retired managed configuration file '{}'; move any required settings to config.yaml and restart",
-                path.display()
-            );
-        }
-    }
 }
 
 pub fn resolve_path_set(

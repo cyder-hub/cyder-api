@@ -526,9 +526,7 @@ mod tests {
         CacheLogicalModel, CacheModelRateCardBinding, CacheProvider,
     };
     use cyder_domain::{
-        channel::{
-            CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType, KnownApiRootConfig,
-        },
+        channel::{ChannelConfig, ChannelType, KnownApiRootConfig},
         cost::accounting::AccountingMode,
         enums::ProviderApiKeyMode,
         logical_model::LogicalPublicNameEntry,
@@ -547,7 +545,6 @@ mod tests {
                 name: "Visible Provider".into(),
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
                 channel_type: ChannelType::Openai,
-                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
                 is_enabled: true,
             }],

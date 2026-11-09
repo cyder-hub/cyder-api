@@ -280,7 +280,7 @@ mod tests {
     }
     fn fixture() -> Value {
         serde_json::from_str(include_str!(
-            "testdata/r103/clinepass_non_stream_wrapped.json"
+            "testdata/channel_contracts/clinepass_non_stream_wrapped.json"
         ))
         .unwrap()
     }
@@ -658,7 +658,7 @@ mod tool_response_tests {
             api_id: ChannelApiId::ChatCompletions,
         };
         let mut wrapped: Value = serde_json::from_str(include_str!(
-            "testdata/r103/clinepass_non_stream_wrapped.json"
+            "testdata/channel_contracts/clinepass_non_stream_wrapped.json"
         ))
         .unwrap();
         wrapped["data"]["choices"][0]["finish_reason"] = json!("tool_calls");

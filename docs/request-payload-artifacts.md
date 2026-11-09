@@ -1,6 +1,6 @@
 # Request and Response Payload Artifacts and Analysis
 
-Cyder R4.8 stores complete application-Body evidence and readable atomic stream prefixes in exactly one startup-selected Artifact backend: Local or S3. R4.9 analyzes that evidence on demand in the administrator's browser without adding a server-side analyzer, index, or derived Artifact. Artifact schema v4 has four canonical stages:
+Cyder stores complete application-Body evidence and readable atomic stream prefixes in exactly one startup-selected Artifact backend: Local or S3. The browser analyzes that evidence on demand in the administrator's browser without adding a server-side analyzer, index, or derived Artifact. The metadata describes four canonical stages:
 
 1. `DOWNSTREAM_REQUEST`: exact application bytes collected after downstream API-key authentication and before protocol parsing.
 2. `UPSTREAM_REQUEST`: final serialized bytes passed to the selected upstream transport after Transform, Request Patch, Conversation sensitive-content protection, and final shape validation.
@@ -73,7 +73,7 @@ request_artifact:
   reconcile_batch_size: 128
 ```
 
-`LOCAL` and `S3` are mutually exclusive. Retired flat `local_root`, `min_free_bytes`, and `min_free_percent` fields are rejected with a migration error. `root: null` resolves once to `<resolved data_dir>/artifacts`; an explicit Local root must be absolute. The Local adapter fails closed for unsafe permissions, symlinks, wrong types, substituted entries, dangerous paths, or an unowned non-empty directory.
+`LOCAL` and `S3` are mutually exclusive. `root: null` resolves once to `<resolved data_dir>/artifacts`; an explicit Local root must be absolute. The Local adapter fails closed for unsafe permissions, symlinks, wrong types, substituted entries, dangerous paths, or an unowned non-empty directory.
 
 Common validation bounds are:
 
@@ -139,23 +139,23 @@ Reconciliation uses independent cursors for startup probe objects, multipart upl
 - HeadObject patrol changes only 404 to `MISSING` and size mismatch to `CORRUPT`; it does not download every object.
 - Recovery re-runs the full namespace/policy/ordinary/multipart gate before reopening writes. There is no manual reset or Local fallback.
 
-Authenticated `GET /api/admin/request-artifacts/runtime` returns exactly schema version, `LOCAL | S3`, lifecycle, accepting, 14 low-cardinality error counts, last error class/time, and recovery time. It rejects query parameters and never returns a locator, credential, URL, full SDK error, object/request identity, or hash.
+Authenticated `GET /api/admin/request-artifacts/runtime` returns `LOCAL | S3`, lifecycle, accepting, 14 low-cardinality error counts, last error class/time, and recovery time. It rejects query parameters and never returns a locator, credential, URL, full SDK error, object/request identity, or hash.
 
 ## Backend and location changes
 
-R4.8 is a direct startup cutover, not migration or replication. Before changing Local↔S3, Local root, or any S3 endpoint/bucket/prefix:
-
-1. Stop the single Cyder instance and take the required database/object backup.
-2. Ensure all request-derived evidence is empty: RequestRecords, their Artifact/diagnostic rows, and derived request/rollup state. There is no runtime auto-clear command; use an operator-owned empty target or separately verified backup/reset procedure before changing the backend.
-3. Change the base YAML and restart. Startup rejects any Artifact row whose stored backend differs from the selected backend.
-
-The switch does not copy, adopt, or delete physical objects. Local→S3 leaves old Local files; S3→Local or S3 location changes leave old S3 objects. Cleanup, retention, migration, and manual deletion remain separately designed future work. Do not point the new backend at those old objects and assume they have been adopted.
+Artifact configuration is selected at startup. Backend and location changes do
+not copy, adopt or delete physical objects. Startup rejects rows whose saved
+backend differs from the configured backend. A fresh installation must use an
+independent empty Local root or empty dedicated S3 namespace, as described in
+[Deployment](deployment.md). Existing installations must preserve the matching
+database and managed objects; the product offers no cross-backend transfer or
+metadata reset command.
 
 ## Manager API and Record Payload tab
 
 The living contract is [manager-request-record.openapi.yaml](openapi/manager-request-record.openapi.yaml).
 
-- `GET /api/admin/request-records/{request_id}/artifacts` returns schema version 4, actual response facts, and zero to four canonical entries. `storage_backend` is `LOCAL`, `S3`, or null for FAILED.
+- `GET /api/admin/request-records/{request_id}/artifacts` returns actual response facts, and zero to four canonical entries. `storage_backend` is `LOCAL`, `S3`, or null for FAILED.
 - `GET /api/admin/request-records/{request_id}/artifacts/{artifact_kind}/content` accepts the four fixed lower-case kinds and serves the verified stored gzip representation.
 - `GET /api/admin/request-artifacts/runtime` exposes only the frozen operational projection described above.
 
@@ -193,10 +193,10 @@ Additional fixed analyzer limits include 100,000 JSON nodes at depth 128, 4 KiB 
 ### Copy, download, and export
 
 - Copy accepts only an already bounded UTF-8 string no larger than 2 MiB, with the byte gate repeated immediately before the Clipboard call. Preview copies label truncation and original counts. Copy failure is visible and does not count as success.
-- Raw download is one selected Artifact streamed through the authenticated Manager content route into a direct browser Blob. It has no R4.9 120-second or 512 MiB analysis cap and does not use `Content-Length` as decoded progress. Filenames are fixed ASCII `cyder-{request_id}-{artifact-kind}.{json|txt|bin}` values. Object URLs and temporary anchors are revoked/removed on success and failure.
-- Derived export requires a sensitive-data confirmation and contains exactly one bounded completed result in schema version 1, with its action parameters, capture/read/analysis evidence, limits, ranges, truncation and stop reason. It never embeds raw Artifact bodies and uses a fixed mode filename. Cancelling the confirmation creates neither a Blob nor a download.
+- Raw download is one selected Artifact streamed through the authenticated Manager content route into a direct browser Blob. It has no 120-second or 512 MiB analysis cap and does not use `Content-Length` as decoded progress. Filenames are fixed ASCII `cyder-{request_id}-{artifact-kind}.{json|txt|bin}` values. Object URLs and temporary anchors are revoked/removed on success and failure.
+- Derived export requires a sensitive-data confirmation and contains exactly one bounded completed result with its action parameters, capture/read/analysis evidence, limits, ranges, truncation and stop reason. It never embeds raw Artifact bodies and uses a fixed mode filename. Cancelling the confirmation creates neither a Blob nor a download.
 
-Local and S3 are intentionally indistinguishable to the workbench: the same application bytes produce the same stage eligibility, analyzer result, copied text, schema-v1 export, and raw Blob bytes. The backend appears only as metadata evidence. All outputs remain sensitive because even bounded paths, values, snippets, SSE data, and derived differences can contain prompts, tool arguments, secrets, or Provider error details.
+Local and S3 are intentionally indistinguishable to the workbench: the same application bytes produce the same stage eligibility, analyzer result, copied text, derived export, and raw Blob bytes. The backend appears only as metadata evidence. All outputs remain sensitive because even bounded paths, values, snippets, SSE data, and derived differences can contain prompts, tool arguments, secrets, or Provider error details.
 
 ## Operator response and non-goals
 
@@ -205,12 +205,8 @@ Local and S3 are intentionally indistinguishable to the workbench: the same appl
 - `MISSING` or `CORRUPT`: restore only the exact managed object bytes from a trusted backup. Do not edit gzip objects in place.
 - `DEGRADED`: fix permissions, policy, capacity, network, TLS, service health, or unknown namespace contents. Historical reads remain allowed when safe; new capture stays closed until recovery succeeds.
 
-The Artifact service has no multi-member gzip, index, Range API, presigned URL, cross-backend copy, dual write, automatic fallback, cleanup command, retention/deletion product, response sanitizer, server-side diff/search/export, bundle, replay, or native MinIO runtime path. R4.9 browser analysis does not change that storage/API boundary.
+The Artifact service has no multi-member gzip, index, Range API, presigned URL, cross-backend copy, dual write, automatic fallback, cleanup command, retention/deletion product, response sanitizer, server-side diff/search/export, bundle, replay, or native MinIO runtime path. Browser analysis does not change that storage/API boundary.
 
-The R10.2 business-schema cutover uses a new Artifact root or S3 prefix so the
-new reconciler cannot classify old metadata or objects as current orphans. The
-full stop, rebuild, verification, and rollback sequence is in the
-[R10.2 operator cutover](r10.2-operator-cutover.md).
-
-The surrounding Manager, outbound, deployment, and R9.7 acceptance boundaries
-are summarized in [Security hardening and acceptance](security-hardening.md).
+Use a consistent database, selected configuration, Secrets and Artifact namespace
+for recovery. See [Deployment](deployment.md) and
+[Security hardening](security-hardening.md) for operator responsibilities.

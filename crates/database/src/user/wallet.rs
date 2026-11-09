@@ -1,29 +1,27 @@
 //! User-bound wallet adjustments, independent of management operation records.
 use super::UserRepositoryError;
-pub use crate::credit_account::v2::{
-    WalletAdjustmentInputV2 as UserWalletAdjustmentInput,
-    WalletAdjustmentResultV2 as UserWalletAdjustmentResult,
+pub use crate::credit_account::{
+    WalletAdjustmentInput as UserWalletAdjustmentInput,
+    WalletAdjustmentResult as UserWalletAdjustmentResult,
 };
 use crate::{
-    credit_account::v2::{WalletRepositoryErrorV2, WalletRepositoryV2},
+    credit_account::{WalletRepository, WalletRepositoryError},
     runtime::DatabaseRuntime,
 };
-use cyder_domain::credit::{CreditAmountError, v2::CreditErrorV2};
+use cyder_domain::credit::{CreditAmountError, wallet::CreditError};
 pub struct UserWalletRepository;
-impl From<WalletRepositoryErrorV2> for UserRepositoryError {
-    fn from(error: WalletRepositoryErrorV2) -> Self {
+impl From<WalletRepositoryError> for UserRepositoryError {
+    fn from(error: WalletRepositoryError) -> Self {
         match error {
-            WalletRepositoryErrorV2::NotFound(id) => Self::NotFound(id),
-            WalletRepositoryErrorV2::Database(error) => Self::Database(error),
-            WalletRepositoryErrorV2::Persistence(error) => Self::Runtime(error),
-            WalletRepositoryErrorV2::Domain(error) => match error {
-                CreditErrorV2::Conflict => Self::AdjustmentConflict,
-                CreditErrorV2::Overflow => {
-                    Self::InvalidAmount(CreditAmountError::ArithmeticOverflow)
-                }
-                CreditErrorV2::Amount(error) => Self::InvalidAmount(error),
-                CreditErrorV2::Invalid(message) => Self::InvalidKey(message.into()),
-                CreditErrorV2::Integrity(_) | CreditErrorV2::Calendar(_) => Self::Inconsistent,
+            WalletRepositoryError::NotFound(id) => Self::NotFound(id),
+            WalletRepositoryError::Database(error) => Self::Database(error),
+            WalletRepositoryError::Persistence(error) => Self::Runtime(error),
+            WalletRepositoryError::Domain(error) => match error {
+                CreditError::Conflict => Self::AdjustmentConflict,
+                CreditError::Overflow => Self::InvalidAmount(CreditAmountError::ArithmeticOverflow),
+                CreditError::Amount(error) => Self::InvalidAmount(error),
+                CreditError::Invalid(message) => Self::InvalidKey(message.into()),
+                CreditError::Integrity(_) | CreditError::Calendar(_) => Self::Inconsistent,
             },
         }
     }
@@ -33,6 +31,6 @@ impl UserWalletRepository {
         database: &DatabaseRuntime,
         input: UserWalletAdjustmentInput,
     ) -> Result<UserWalletAdjustmentResult, UserRepositoryError> {
-        Ok(WalletRepositoryV2::adjust(database, input).await?)
+        Ok(WalletRepository::adjust(database, input).await?)
     }
 }

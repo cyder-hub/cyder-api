@@ -5,12 +5,8 @@ use cyder_database::pricing_schedule::{
     ReferencingRateCardVersion,
 };
 use cyder_domain::cost::pricing_schedule::{
-    PRICING_SCHEDULE_SCHEMA_VERSION, PricingScheduleError, PricingSchedulePayloadV1,
-    PricingSchedulePreviewV1, ValidatedPricingScheduleV1,
-    v2::{
-        PricingScheduleAggregateV2, PricingScheduleRootV2, PricingScheduleVersionV2,
-        normalize_schedule_name,
-    },
+    PricingScheduleAggregate, PricingScheduleError, PricingSchedulePayload, PricingSchedulePreview,
+    PricingScheduleRoot, PricingScheduleVersion, ValidatedPricingSchedule, normalize_schedule_name,
 };
 use serde::Serialize;
 
@@ -45,7 +41,7 @@ pub struct CreatePricingScheduleInput {
     pub name: String,
     pub description: Option<String>,
     pub effective_from: i64,
-    pub payload: PricingSchedulePayloadV1,
+    pub payload: PricingSchedulePayload,
 }
 
 #[derive(Clone)]
@@ -60,13 +56,13 @@ pub struct UpdatePricingScheduleInput {
 pub struct PublishPricingScheduleInput {
     pub expected_revision: i64,
     pub effective_from: i64,
-    pub payload: PricingSchedulePayloadV1,
+    pub payload: PricingSchedulePayload,
 }
 
 #[derive(Clone)]
 pub struct PreviewPricingScheduleInput {
     pub pricing_at: i64,
-    pub payload: Option<PricingSchedulePayloadV1>,
+    pub payload: Option<PricingSchedulePayload>,
     pub version_id: Option<i64>,
 }
 
@@ -77,9 +73,7 @@ pub struct PricingScheduleVersionDetail {
     pub created_at: i64,
     pub cancelled_at: Option<i64>,
     pub cancellation_reason: Option<String>,
-    pub schema_version: u32,
-    pub payload_sha256: String,
-    pub payload: PricingSchedulePayloadV1,
+    pub payload: PricingSchedulePayload,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -235,9 +229,9 @@ impl PricingScheduleAdminService {
             let now = now();
             let id = db.id_generator().generate_id();
             let version_id = db.id_generator().generate_id();
-            let payload = ValidatedPricingScheduleV1::try_new(input.payload)?;
-            let aggregate = PricingScheduleAggregateV2 {
-                root: PricingScheduleRootV2 {
+            let payload = ValidatedPricingSchedule::try_new(input.payload)?;
+            let aggregate = PricingScheduleAggregate {
+                root: PricingScheduleRoot {
                     id,
 
                     name: normalize_schedule_name(&input.name)?,
@@ -248,7 +242,7 @@ impl PricingScheduleAdminService {
                     updated_at: now,
                     archived_at: None,
                 },
-                versions: vec![PricingScheduleVersionV2 {
+                versions: vec![PricingScheduleVersion {
                     id: version_id,
                     schedule_id: id,
 
@@ -256,9 +250,7 @@ impl PricingScheduleAdminService {
                     created_at: now,
                     cancelled_at: None,
                     cancellation_reason: None,
-                    schema_version: PRICING_SCHEDULE_SCHEMA_VERSION,
                     canonical_payload: payload.canonical().to_owned(),
-                    payload_digest: payload.digest(),
                 }],
             };
             aggregate.validate(now)?;
@@ -350,7 +342,7 @@ impl PricingScheduleAdminService {
                 }
             }
             let before = aggregate.root.clone();
-            let root = PricingScheduleRootV2 {
+            let root = PricingScheduleRoot {
                 name: normalized_name,
                 description: input.description,
                 revision: new_revision,
@@ -362,7 +354,7 @@ impl PricingScheduleAdminService {
                 },
                 ..aggregate.root
             };
-            let projected = PricingScheduleAggregateV2 {
+            let projected = PricingScheduleAggregate {
                 root: root.clone(),
                 versions: aggregate.versions,
             };
@@ -447,7 +439,7 @@ impl PricingScheduleAdminService {
         let record = self.record.clone();
         tokio::spawn(async move {
             let now = now();
-            let payload = ValidatedPricingScheduleV1::try_new(input.payload)?;
+            let payload = ValidatedPricingSchedule::try_new(input.payload)?;
             let version_id = db.id_generator().generate_id();
             let new_revision = input.expected_revision.checked_add(1).ok_or_else(|| {
                 PricingScheduleAdminError::InvalidInput("revision overflow".into())
@@ -483,7 +475,7 @@ impl PricingScheduleAdminService {
                     return Err(error.into());
                 }
             };
-            let cyder_domain::cost::pricing_schedule::v2::PricingScheduleVersionPlanV2::Create {
+            let cyder_domain::cost::pricing_schedule::PricingScheduleVersionPlan::Create {
                 ref version,
                 ..
             } = plan;
@@ -583,7 +575,7 @@ impl PricingScheduleAdminService {
                     return Err(error.into());
                 }
             };
-            let cyder_domain::cost::pricing_schedule::v2::PricingScheduleCancellationPlanV2::Cancel {
+            let cyder_domain::cost::pricing_schedule::PricingScheduleCancellationPlan::Cancel {
                 new_revision,
                 ref reason,
                 ..
@@ -620,10 +612,16 @@ impl PricingScheduleAdminService {
                 return Err(error.into());
             }
             if let Some(record) = &record {
-                record.applied(Some(id), || Ok(Changes {
-                    versions: vec![VersionReference::Retained { version_kind: VersionKind::PricingSchedule, id: EntityId::new(version_id)? }],
-                    lifecycle: vec![LifecycleChange::VersionCancelled], ..Default::default()
-                }));
+                record.applied(Some(id), || {
+                    Ok(Changes {
+                        versions: vec![VersionReference::Retained {
+                            version_kind: VersionKind::PricingSchedule,
+                            id: EntityId::new(version_id)?,
+                        }],
+                        lifecycle: vec![LifecycleChange::VersionCancelled],
+                        ..Default::default()
+                    })
+                });
             }
             let sync = catalog
                 .finish_pricing_schedule_mutation_committed(fence, now)
@@ -638,9 +636,9 @@ impl PricingScheduleAdminService {
     pub async fn preview(
         &self,
         input: PreviewPricingScheduleInput,
-    ) -> Result<PricingSchedulePreviewV1, PricingScheduleAdminError> {
+    ) -> Result<PricingSchedulePreview, PricingScheduleAdminError> {
         match (input.payload, input.version_id) {
-            (Some(payload), None) => Ok(ValidatedPricingScheduleV1::try_new(payload)?.preview_at(
+            (Some(payload), None) => Ok(ValidatedPricingSchedule::try_new(payload)?.preview_at(
                 input.pricing_at,
                 None,
                 None,
@@ -693,7 +691,7 @@ fn now() -> i64 {
 
 async fn project_detail(
     db: &cyder_database::runtime::DatabaseRuntime,
-    mut aggregate: PricingScheduleAggregateV2,
+    mut aggregate: PricingScheduleAggregate,
     now: i64,
 ) -> Result<PricingScheduleDetail, PricingScheduleAdminError> {
     let references =
@@ -727,8 +725,6 @@ async fn project_detail(
                 created_at: version.created_at,
                 cancelled_at: version.cancelled_at,
                 cancellation_reason: version.cancellation_reason,
-                schema_version: version.schema_version,
-                payload_sha256: version.payload_digest.to_hex(),
                 payload,
             })
         })
@@ -760,7 +756,7 @@ mod tests {
 
     use cyder_database::TestDatabase;
     use cyder_domain::cost::pricing_schedule::{
-        BaseDayKindV1, BaseRuleV1, MatchReasonV1, MinuteIntervalV1, PricingSchedulePayloadV1,
+        BaseDayKind, BaseRule, MatchReason, MinuteInterval, PricingSchedulePayload,
     };
 
     use crate::service::catalog::CatalogService;
@@ -771,14 +767,14 @@ mod tests {
         UpdatePricingScheduleInput,
     };
 
-    fn payload() -> PricingSchedulePayloadV1 {
-        PricingSchedulePayloadV1 {
+    fn payload() -> PricingSchedulePayload {
+        PricingSchedulePayload {
             timezone: "Asia/Shanghai".into(),
-            rules: vec![BaseRuleV1 {
+            rules: vec![BaseRule {
                 rule_key: "every".into(),
                 name: "Every day".into(),
-                day_kind: BaseDayKindV1::EveryDay,
-                intervals: vec![MinuteIntervalV1 {
+                day_kind: BaseDayKind::EveryDay,
+                intervals: vec![MinuteInterval {
                     start_minute: 0,
                     end_minute: 1440,
                 }],
@@ -823,7 +819,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(draft.reason, MatchReasonV1::BaseRule);
+        assert_eq!(draft.reason, MatchReason::BaseRule);
         let published = service
             .preview(PreviewPricingScheduleInput {
                 pricing_at: first_effective,
@@ -832,7 +828,7 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(published.reason, MatchReasonV1::BaseRule);
+        assert_eq!(published.reason, MatchReason::BaseRule);
         assert_eq!(published.schedule_id, Some(created.id));
         assert!(matches!(
             service
@@ -1047,10 +1043,7 @@ mod tests {
             .unwrap();
         assert_eq!(cancelled.revision, 1);
         assert!(cancelled.versions[0].cancelled_at.is_some());
-        assert_eq!(
-            cancelled.versions[0].payload_sha256,
-            created.versions[0].payload_sha256
-        );
+        assert_eq!(cancelled.versions[0].payload, created.versions[0].payload);
         let (timeline, _) = catalog
             .get_pricing_schedule_timeline(created.id, now())
             .await

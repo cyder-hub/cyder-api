@@ -4,7 +4,7 @@ use crate::{
     service::query_read::{QueryReadError, QueryReadExecutor},
 };
 use cyder_database::{
-    query_v2::{ProviderRuntimeV2, RequestStatV2},
+    query::{ProviderRuntime, RequestStat},
     runtime::DatabaseRuntime,
     statistics::StatisticsRepository,
 };
@@ -56,6 +56,7 @@ impl MetricsService {
         self.query_reads.query(fetch).await
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn close_query_reads(&self) {
         self.query_reads.close();
     }
@@ -198,7 +199,7 @@ impl MetricsService {
         &self,
         from_ms: i64,
         to_ms: i64,
-    ) -> Result<RequestStatV2, MetricsError> {
+    ) -> Result<RequestStat, MetricsError> {
         cyder_database::statistics::facts::validate_management_range(from_ms, to_ms)?;
         let db = Arc::clone(&self.database);
         self.read_facts(move || async move {
@@ -210,7 +211,7 @@ impl MetricsService {
         &self,
         from_ms: i64,
         to_ms: i64,
-    ) -> Result<Vec<ProviderRuntimeV2>, MetricsError> {
+    ) -> Result<Vec<ProviderRuntime>, MetricsError> {
         cyder_database::statistics::facts::validate_management_range(from_ms, to_ms)?;
         let db = Arc::clone(&self.database);
         self.read_facts(move || async move {

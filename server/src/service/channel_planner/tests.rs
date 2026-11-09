@@ -2,9 +2,8 @@ use std::sync::Arc;
 
 use cyder_domain::{
     channel::{
-        ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig,
-        ChannelCredentialForm, ChannelType, CompatibleApiRootConfig, DeploymentRootConfig,
-        KnownApiRootConfig,
+        ApiRequestContractId, ChannelApiId, ChannelConfig, ChannelCredentialForm, ChannelType,
+        CompatibleApiRootConfig, DeploymentRootConfig, KnownApiRootConfig,
     },
     enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     request_evidence::ChannelApiSelectionReason,
@@ -60,14 +59,13 @@ fn provider(channel_type: ChannelType) -> CacheProvider {
         name: "Provider".to_string(),
         provider_api_key_mode: ProviderApiKeyMode::Queue,
         channel_type,
-        config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
         channel_config,
         is_enabled: true,
     }
 }
 
 #[test]
-fn r105_r109_static_candidates_exclude_disabled_apis_before_dispatch() {
+fn static_candidates_exclude_disabled_apis_before_dispatch() {
     for (channel, disabled, expected_total) in [
         (ChannelType::Xai, ChannelApiId::Responses, 4),
         (ChannelType::NewApi, ChannelApiId::Responses, 8),
@@ -125,7 +123,7 @@ fn r105_r109_static_candidates_exclude_disabled_apis_before_dispatch() {
 }
 
 #[test]
-fn r105_r109_static_candidates_feed_frozen_protocol_default_and_remaining_selection() {
+fn static_candidates_feed_frozen_protocol_default_and_remaining_selection() {
     use cyder_domain::request_evidence::{
         FrozenGenerationApiPolicy, FrozenGenerationSelection, GenerationCandidateDisposition,
         GenerationCandidateEvidence, GenerationCandidateExclusion, GenerationCandidateLoss,
@@ -324,7 +322,6 @@ fn credential(form: ChannelCredentialForm) -> CacheProviderKey {
         updated_at: 1,
         secret_ciphertext: vec![1],
         secret_nonce: vec![2],
-        secret_format_version: 1,
         secret_key_fingerprint: "f".repeat(64),
     }
 }

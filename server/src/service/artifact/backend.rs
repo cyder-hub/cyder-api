@@ -19,13 +19,13 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ArtifactKindV4, ArtifactLocalObjectStoreSpec, ArtifactObjectKeyV1,
-    ArtifactObjectStoreAdapterError, ArtifactObjectStoreSpec, ArtifactS3MemoryAccount,
-    ArtifactS3StreamWriteError, ArtifactS3StreamWriter, ArtifactStorageBackendV4,
-    ArtifactTransportStore, artifact_namespace_marker,
+    ArtifactKind, ArtifactLocalObjectStoreSpec, ArtifactObjectKey, ArtifactObjectStoreAdapterError,
+    ArtifactObjectStoreSpec, ArtifactS3MemoryAccount, ArtifactS3StreamWriteError,
+    ArtifactS3StreamWriter, ArtifactStorageBackend, ArtifactTransportStore,
+    artifact_namespace_marker,
     local::{
-        LocalArtifactStreamWriter, LocalArtifactWriteError, LocalFinalObjectKeyV1,
-        LocalStagingKeyV1, start_artifact_stream, write_artifact,
+        LocalArtifactStreamWriter, LocalArtifactWriteError, LocalFinalObjectKey, LocalStagingKey,
+        start_artifact_stream, write_artifact,
     },
 };
 use cyder_domain::request_evidence::RequestRecordId;
@@ -33,9 +33,9 @@ use cyder_domain::request_evidence::RequestRecordId;
 const STAGING_NONCE_HEX_LEN: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct ArtifactStagingNonceV1([u8; 16]);
+pub(crate) struct ArtifactStagingNonce([u8; 16]);
 
-impl ArtifactStagingNonceV1 {
+impl ArtifactStagingNonce {
     pub(crate) const fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(bytes)
     }
@@ -68,9 +68,9 @@ impl ArtifactStagingNonceV1 {
     }
 }
 
-impl fmt::Debug for ArtifactStagingNonceV1 {
+impl fmt::Debug for ArtifactStagingNonce {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ArtifactStagingNonceV1(<redacted>)")
+        formatter.write_str("ArtifactStagingNonce(<redacted>)")
     }
 }
 
@@ -104,17 +104,6 @@ impl ArtifactObjectBackend {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn in_memory_local(
-        store: Arc<cyder_object_store::test_support::InMemoryObjectStore>,
-        unknown_root_entries: usize,
-    ) -> Self {
-        Self::Local(ArtifactLocalBackend {
-            store: ArtifactTransportStore::in_memory(store),
-            unknown_root_entries,
-        })
-    }
-
     pub(crate) fn s3(
         store: Arc<ObjectStore>,
         operation_timeout: Duration,
@@ -141,10 +130,10 @@ impl ArtifactObjectBackend {
         })
     }
 
-    pub(crate) const fn storage_backend(&self) -> ArtifactStorageBackendV4 {
+    pub(crate) const fn storage_backend(&self) -> ArtifactStorageBackend {
         match self {
-            Self::Local(_) => ArtifactStorageBackendV4::Local,
-            Self::S3(_) => ArtifactStorageBackendV4::S3,
+            Self::Local(_) => ArtifactStorageBackend::Local,
+            Self::S3(_) => ArtifactStorageBackend::S3,
         }
     }
 
@@ -201,9 +190,9 @@ impl ArtifactObjectBackend {
     pub(crate) fn write(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV4,
+        artifact_kind: ArtifactKind,
         body: &Bytes,
-        nonce: ArtifactStagingNonceV1,
+        nonce: ArtifactStagingNonce,
         memory_account: Arc<dyn ArtifactS3MemoryAccount>,
         deadline: tokio::time::Instant,
         cancellation: &CancellationToken,
@@ -220,7 +209,7 @@ impl ArtifactObjectBackend {
                         stored_size_bytes: success.stored_size_bytes,
                         content_sha256: success.content_sha256,
                         object_sha256: success.object_sha256,
-                        storage_backend: ArtifactStorageBackendV4::Local,
+                        storage_backend: ArtifactStorageBackend::Local,
                         object_key: success.final_key.object_key().clone(),
                         reused_existing: success.reused_existing,
                     })
@@ -243,8 +232,8 @@ impl ArtifactObjectBackend {
     pub(crate) fn start_stream(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV4,
-        nonce: ArtifactStagingNonceV1,
+        artifact_kind: ArtifactKind,
+        nonce: ArtifactStagingNonce,
         memory_account: Arc<dyn ArtifactS3MemoryAccount>,
     ) -> Result<ArtifactObjectStreamWriter, ArtifactObjectWriteError> {
         match self {
@@ -304,7 +293,7 @@ impl ArtifactObjectBackend {
                             stored_size_bytes: success.stored_size_bytes,
                             content_sha256: success.content_sha256,
                             object_sha256: success.object_sha256,
-                            storage_backend: ArtifactStorageBackendV4::Local,
+                            storage_backend: ArtifactStorageBackend::Local,
                             object_key: success.final_key.object_key().clone(),
                             reused_existing: success.reused_existing,
                         },
@@ -341,8 +330,8 @@ impl ArtifactObjectBackend {
     pub(crate) fn open(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV4,
-        object_key: &ArtifactObjectKeyV1,
+        artifact_kind: ArtifactKind,
+        object_key: &ArtifactObjectKey,
         expected_stored_size_bytes: u64,
     ) -> Result<ArtifactOpenedObject, ArtifactObjectReadOpenError> {
         let transport_spec =
@@ -368,8 +357,8 @@ impl ArtifactObjectBackend {
     pub(crate) fn head(
         &self,
         request_id: RequestRecordId,
-        artifact_kind: ArtifactKindV4,
-        object_key: &ArtifactObjectKeyV1,
+        artifact_kind: ArtifactKind,
+        object_key: &ArtifactObjectKey,
         expected_stored_size_bytes: u64,
     ) -> Result<(), ArtifactObjectReadOpenError> {
         let transport_spec =
@@ -395,7 +384,7 @@ impl ArtifactObjectBackend {
     }
 
     pub(crate) fn final_scan_cursor(&self) -> ArtifactObjectScanCursor {
-        ArtifactObjectScanCursor::new(ScanSpace::Objects, Some("objects/v1/".to_string()))
+        ArtifactObjectScanCursor::new(ScanSpace::Objects, Some("objects/".to_string()))
     }
 
     pub(crate) fn probe_scan_cursor(
@@ -405,7 +394,7 @@ impl ArtifactObjectBackend {
             Self::Local(_) => Err(ArtifactObjectScanError::Unsupported),
             Self::S3(_) => Ok(ArtifactObjectScanCursor::new(
                 ScanSpace::Objects,
-                Some("staging/v1/probes/".to_string()),
+                Some("staging/probes/".to_string()),
             )),
         }
     }
@@ -417,7 +406,7 @@ impl ArtifactObjectBackend {
             Self::Local(_) => Err(ArtifactObjectScanError::Unsupported),
             Self::S3(_) => Ok(ArtifactObjectScanCursor::new(
                 ScanSpace::Multipart,
-                Some("objects/v1/".to_string()),
+                Some("objects/".to_string()),
             )),
         }
     }
@@ -493,8 +482,8 @@ pub(crate) struct ArtifactObjectWriteSuccess {
     pub(crate) stored_size_bytes: i64,
     pub(crate) content_sha256: String,
     pub(crate) object_sha256: String,
-    pub(crate) storage_backend: ArtifactStorageBackendV4,
-    pub(crate) object_key: ArtifactObjectKeyV1,
+    pub(crate) storage_backend: ArtifactStorageBackend,
+    pub(crate) object_key: ArtifactObjectKey,
     #[allow(dead_code)]
     pub(crate) reused_existing: bool,
 }
@@ -582,7 +571,7 @@ impl ArtifactObjectScanCursor {
                     .staging_key()
                     .zip(entry.modified_at_unix_ms())
                     .and_then(|(transport, modified_at_millis)| {
-                        LocalStagingKeyV1::parse(transport.as_str())
+                        LocalStagingKey::parse(transport.as_str())
                             .ok()
                             .map(|business| ArtifactObjectScannedEntry::Staging {
                                 key: ArtifactObjectStagingKey::Local {
@@ -600,7 +589,7 @@ impl ArtifactObjectScanCursor {
                     .object_key()
                     .zip(entry.modified_at_unix_ms())
                     .and_then(|(transport, modified_at_millis)| {
-                        if self.prefix.as_deref() == Some("staging/v1/probes/") {
+                        if self.prefix.as_deref() == Some("staging/probes/") {
                             canonical_probe_key(transport.as_str()).then(|| {
                                 ArtifactObjectScannedEntry::Probe {
                                     key: transport.clone(),
@@ -608,7 +597,7 @@ impl ArtifactObjectScanCursor {
                                 }
                             })
                         } else {
-                            LocalFinalObjectKeyV1::parse(transport.as_str())
+                            LocalFinalObjectKey::parse(transport.as_str())
                                 .ok()
                                 .map(|business| ArtifactObjectScannedEntry::Final {
                                     key: ArtifactObjectFinalKey {
@@ -627,7 +616,7 @@ impl ArtifactObjectScanCursor {
                     .multipart_upload()
                     .zip(entry.modified_at_unix_ms())
                     .and_then(|(upload, initiated_at_millis)| {
-                        LocalFinalObjectKeyV1::parse(upload.key().as_str())
+                        LocalFinalObjectKey::parse(upload.key().as_str())
                             .ok()
                             .map(|business| ArtifactObjectScannedEntry::Multipart {
                                 business,
@@ -675,7 +664,7 @@ pub(crate) enum ArtifactObjectScannedEntry {
         modified_at_millis: i64,
     },
     Multipart {
-        business: LocalFinalObjectKeyV1,
+        business: LocalFinalObjectKey,
         upload: MultipartUpload,
         initiated_at_millis: i64,
     },
@@ -683,7 +672,7 @@ pub(crate) enum ArtifactObjectScannedEntry {
 
 pub(crate) enum ArtifactObjectStagingKey {
     Local {
-        business: LocalStagingKeyV1,
+        business: LocalStagingKey,
         transport: StagingObjectKey,
     },
 }
@@ -695,7 +684,7 @@ impl ArtifactObjectStagingKey {
         }
     }
 
-    pub(crate) fn artifact_kind(&self) -> ArtifactKindV4 {
+    pub(crate) fn artifact_kind(&self) -> ArtifactKind {
         match self {
             Self::Local { business, .. } => business.artifact_kind(),
         }
@@ -703,7 +692,7 @@ impl ArtifactObjectStagingKey {
 }
 
 pub(crate) struct ArtifactObjectFinalKey {
-    business: LocalFinalObjectKeyV1,
+    business: LocalFinalObjectKey,
     transport: ObjectKey,
 }
 
@@ -712,7 +701,7 @@ impl ArtifactObjectFinalKey {
         self.business.request_id()
     }
 
-    pub(crate) fn artifact_kind(&self) -> ArtifactKindV4 {
+    pub(crate) fn artifact_kind(&self) -> ArtifactKind {
         self.business.artifact_kind()
     }
 }
@@ -820,7 +809,6 @@ fn map_read_store_error(error: ObjectStoreError) -> ArtifactObjectReadOpenError 
 fn canonical_probe_key(value: &str) -> bool {
     let mut components = value.split('/');
     components.next() == Some("staging")
-        && components.next() == Some("v1")
         && components.next() == Some("probes")
         && components
             .next()

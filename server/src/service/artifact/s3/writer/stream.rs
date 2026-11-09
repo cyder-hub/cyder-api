@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 use super::{ARTIFACT_S3_CODEC_INPUT_SLICE_BYTES, ARTIFACT_S3_MULTIPART_THRESHOLD_BYTES};
 use crate::service::artifact::{
     ArtifactCodecCompletion, ArtifactCodecError, ArtifactCodecWriter, ArtifactHashingReader,
-    ArtifactObjectStoreSpec, ArtifactObjectWriteSuccess, ArtifactStorageBackendV4,
+    ArtifactObjectStoreSpec, ArtifactObjectWriteSuccess, ArtifactStorageBackend,
     ArtifactTransportStore,
 };
 
@@ -569,7 +569,7 @@ fn success_from_completion(
         stored_size_bytes: completion.stored_size_bytes,
         content_sha256: completion.content_sha256,
         object_sha256: completion.object_sha256,
-        storage_backend: ArtifactStorageBackendV4::S3,
+        storage_backend: ArtifactStorageBackend::S3,
         object_key: spec.artifact_key().clone(),
         reused_existing,
     }

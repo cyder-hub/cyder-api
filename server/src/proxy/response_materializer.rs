@@ -5,8 +5,8 @@ use axum::{
 };
 use chrono::Utc;
 use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4,
-    FailedArtifactManifestInputV4, RequestRecordId,
+    ArtifactContentEncoding, ArtifactContentType, ArtifactFailureCode, ArtifactKind,
+    FailedArtifactManifestInput, RequestRecordId,
 };
 
 use super::{
@@ -15,7 +15,7 @@ use super::{
 };
 use {
     crate::service::{
-        artifact::{ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactStore},
+        artifact::{ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactStore},
         request_evidence::RequestEvidenceHandle,
         upstream_response::normalize_content_type,
     },
@@ -25,7 +25,6 @@ use {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DownstreamArtifactApplicability {
     Applicable,
-    NotApplicable,
 }
 
 pub(crate) struct MaterializedHttpResponse {
@@ -223,11 +222,11 @@ async fn complete_downstream_capture(
     let content_type = downstream_content_type(&response.headers);
     let original_size_bytes = i64::try_from(response.body.len())
         .expect("bounded downstream response Body size must fit i64");
-    let request = ArtifactCaptureRequestV4::try_new(
+    let request = ArtifactCaptureRequest::try_new(
         request_id.as_str(),
-        ArtifactKindV4::DownstreamResponse,
+        ArtifactKind::DownstreamResponse,
         content_type,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactContentEncoding::Identity,
         response.body.clone(),
         Utc::now().timestamp_millis().max(0),
     );
@@ -235,13 +234,13 @@ async fn complete_downstream_capture(
         Ok(request) => artifact_store.capture_when_available(request).await,
         Err(_error) => {
             crate::error_event!("artifact.downstream_response_capture_contract_invalid",);
-            ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
+            ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInput {
                 request_id: RequestRecordId::parse(request_id.as_str())
                     .expect("authenticated proxy request id must remain valid"),
-                artifact_kind: ArtifactKindV4::DownstreamResponse,
-                failure_code: ArtifactFailureCodeV4::WriterUnavailable,
+                artifact_kind: ArtifactKind::DownstreamResponse,
+                failure_code: ArtifactFailureCode::WriterUnavailable,
                 content_type,
-                content_encoding: ArtifactContentEncodingV4::Identity,
+                content_encoding: ArtifactContentEncoding::Identity,
                 original_size_bytes: Some(original_size_bytes),
                 captured_at: Utc::now().timestamp_millis().max(0),
             })
@@ -251,13 +250,13 @@ async fn complete_downstream_capture(
 }
 
 fn failed_build_capture(request_id: &RequestId) -> ArtifactCaptureHandle {
-    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInputV4 {
+    ArtifactCaptureHandle::try_ready_failed(FailedArtifactManifestInput {
         request_id: RequestRecordId::parse(request_id.as_str())
             .expect("authenticated proxy request id must remain valid"),
-        artifact_kind: ArtifactKindV4::DownstreamResponse,
-        failure_code: ArtifactFailureCodeV4::BodyBuildFailed,
-        content_type: ArtifactContentTypeV4::Unknown,
-        content_encoding: ArtifactContentEncodingV4::Identity,
+        artifact_kind: ArtifactKind::DownstreamResponse,
+        failure_code: ArtifactFailureCode::BodyBuildFailed,
+        content_type: ArtifactContentType::Unknown,
+        content_encoding: ArtifactContentEncoding::Identity,
         original_size_bytes: None,
         captured_at: Utc::now().timestamp_millis().max(0),
     })
@@ -265,17 +264,17 @@ fn failed_build_capture(request_id: &RequestId) -> ArtifactCaptureHandle {
 }
 
 fn record_downstream_capture(evidence: &RequestEvidenceHandle, capture: ArtifactCaptureHandle) {
-    if !evidence.record_artifact_capture(ArtifactKindV4::DownstreamResponse, capture) {
+    if !evidence.record_artifact_capture(ArtifactKind::DownstreamResponse, capture) {
         crate::error_event!(
             "artifact.downstream_response_capture_not_recorded",
-            artifact_kind = ArtifactKindV4::DownstreamResponse.as_str(),
+            artifact_kind = ArtifactKind::DownstreamResponse.as_str(),
             reason = "duplicate_or_terminal",
         );
     }
 }
 
-fn downstream_content_type(headers: &HeaderMap) -> ArtifactContentTypeV4 {
-    ArtifactContentTypeV4::classify(
+fn downstream_content_type(headers: &HeaderMap) -> ArtifactContentType {
+    ArtifactContentType::classify(
         normalize_content_type(headers)
             .as_ref()
             .map(|content_type| content_type.value.as_str()),

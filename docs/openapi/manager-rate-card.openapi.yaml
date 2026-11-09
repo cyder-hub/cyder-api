@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Cyder Manager Rate Card API
   version: 1.0.0-pre.10
-  description: Scene-owned Rate Cards. Current versions use Pricing V5 with an independently bound shared Pricing Schedule root. Effective versions are selected by time; publication counters and historical V2 configuration reads are retired.
+  description: Scene-owned Rate Cards with native price payloads and independently bound shared Pricing Schedules. Immutable versions are selected by effective time.
 servers:
   - url: /
 security:
@@ -22,7 +22,7 @@ paths:
   /api/admin/rate-card/price-simulation:
     post:
       operationId: simulateDraftPrice
-      summary: Calculate an unsaved V5 price draft for one hypothetical successful component
+      summary: Calculate an unsaved price draft for one hypothetical successful component
       description: Read-only; admin and manager may execute. Body limit 4 MiB; canonical pricing limit 3 MiB. Uses saved schedule versions at pricing_at, with no model adjustment, wallet/cost policy, FX, generation, or business writes. Publication timing constraints do not apply to this structural draft validation.
       requestBody:
         required: true
@@ -195,25 +195,24 @@ components:
         scene: { $ref: "#/components/schemas/BillingScene" }
         currency: { type: string, description: Supported CurrencyCode; whitespace is trimmed and letters normalized to uppercase. }
         pricing_at: { type: integer, format: int64, minimum: 0 }
-        pricing_payload: { $ref: "#/components/schemas/PricingPayloadV5" }
+        pricing_payload: { $ref: "#/components/schemas/PricingPayload" }
         schedule_id: { type: [integer, "null"], minimum: 1, description: Independent calendar binding; required exactly for scheduled pricing. }
         usage: { $ref: "#/components/schemas/SimulationUsage" }
     SimulationSchedule:
       type: object
       additionalProperties: false
-      required: [schedule_id, version_id, effective_from, pricing_at, digest, matched, reason]
+      required: [schedule_id, version_id, effective_from, pricing_at, matched, reason]
       properties:
         schedule_id: { type: integer, format: int64 }
         version_id: { type: integer, format: int64 }
         pricing_at: { type: integer, format: int64 }
         effective_from: { type: integer, format: int64 }
-        digest: { type: string, pattern: '^[a-f0-9]{64}$' }
         matched: { type: boolean }
         reason: { type: string, enum: [EXCLUDED_DATE, INCLUDED_DATE, BASE_RULE, NO_MATCH] }
     PriceSimulationContext:
       type: object
       additionalProperties: false
-      required: [kind, model_id, model_revision, profile_revision, pricing_generation, accounting_generation, rate_card_id, rate_card_version_id, rate_card_schema_version, pricing_digest, selected_profile, schedule, valid_until]
+      required: [kind, model_id, model_revision, profile_revision, pricing_generation, accounting_generation, rate_card_id, rate_card_version_id, selected_profile, schedule, valid_until]
       properties:
         kind: { type: string, enum: [MODEL_BINDING, DRAFT] }
         model_id: { type: [integer, "null"], format: int64 }
@@ -223,8 +222,6 @@ components:
         accounting_generation: { type: [integer, "null"], minimum: 0 }
         rate_card_id: { type: [integer, "null"], format: int64 }
         rate_card_version_id: { type: [integer, "null"], format: int64 }
-        rate_card_schema_version: { type: [integer, "null"], enum: [5, null] }
-        pricing_digest: { type: [string, "null"] }
         selected_profile: { type: [string, "null"], enum: [STANDARD, PERIODIC_DEFAULT, PERIODIC_ALTERNATE, null] }
         schedule: { oneOf: [{ $ref: "#/components/schemas/SimulationSchedule" }, { type: "null" }] }
         valid_until: { type: [integer, "null"], format: int64 }
@@ -249,7 +246,7 @@ components:
     PriceSimulationResponse:
       type: object
       additionalProperties: false
-      required: [scene, pricing_at, context, currency, coverage, unavailable_reason, tier_basis_quantity, selected_tier_min_quantity, subtotal_before_adjustment_picos, adjustment_factor_ppm, subtotal_after_adjustment_picos, lines, issues]
+      required: [scene, pricing_at, context, currency, coverage, unavailable_reason, tier_basis_quantity, selected_tier_min_quantity, subtotal_before_adjustment_picos, adjustment_factor_permille, subtotal_after_adjustment_picos, lines, issues]
       properties:
         scene: { $ref: "#/components/schemas/BillingScene" }
         pricing_at: { type: integer, format: int64 }
@@ -260,7 +257,7 @@ components:
         tier_basis_quantity: { type: [string, "null"], pattern: '^[0-9]+$' }
         selected_tier_min_quantity: { type: [string, "null"], pattern: '^[0-9]+$' }
         subtotal_before_adjustment_picos: { type: [string, "null"], pattern: '^[0-9]+$' }
-        adjustment_factor_ppm: { type: [integer, "null"], minimum: 0, maximum: 10000000 }
+        adjustment_factor_permille: { type: [integer, "null"], minimum: 0, maximum: 1000000 }
         subtotal_after_adjustment_picos: { type: [string, "null"], pattern: '^[0-9]+$' }
         lines: { type: array, items: { $ref: "#/components/schemas/PriceSimulationLine" } }
         issues: { type: array, items: { $ref: "#/components/schemas/PriceSimulationIssue" } }
@@ -360,7 +357,7 @@ components:
       properties:
         min_basis_quantity: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
         items: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/PriceItem" } }
-    PriceProfileV5:
+    PriceProfile:
       type: object
       additionalProperties: false
       required: [tier_mode, base, tiers]
@@ -368,47 +365,45 @@ components:
         tier_mode: { type: string, enum: [NONE, INPUT_TOTAL_TOKENS] }
         base: { $ref: "#/components/schemas/PriceBand" }
         tiers: { type: array, maxItems: 32, items: { $ref: "#/components/schemas/PriceBand" } }
-    ScheduledPricingV5:
+    ScheduledPricing:
       type: object
       additionalProperties: false
       required: [default_profile, alternate_profile]
       properties:
-        default_profile: { $ref: "#/components/schemas/PriceProfileV5" }
-        alternate_profile: { $ref: "#/components/schemas/PriceProfileV5" }
-    PricingPayloadV5:
+        default_profile: { $ref: "#/components/schemas/PriceProfile" }
+        alternate_profile: { $ref: "#/components/schemas/PriceProfile" }
+    PricingPayload:
       type: object
       additionalProperties: false
       required: [standard, scheduled]
-      description: Exactly one branch is non-null. The independent version schedule_id is null for standard and a positive existing schedule ID for scheduled. TOKEN units are fixed at 1000000 and IMAGE/REQUEST_COUNT at 1. API quantities and picos prices are exact decimal strings. Digest domain rate_card.pricing.v5 version 5 covers the canonical envelope of schedule_id and pricing_payload.
+      description: Exactly one branch is non-null. The independent version schedule_id is null for standard and a positive existing schedule ID for scheduled. TOKEN units are fixed at 1000000 and IMAGE/REQUEST_COUNT at 1. API quantities and picos prices are exact decimal strings.
       properties:
         standard:
-          oneOf: [{ $ref: "#/components/schemas/PriceProfileV5" }, { type: "null" }]
+          oneOf: [{ $ref: "#/components/schemas/PriceProfile" }, { type: "null" }]
         scheduled:
-          oneOf: [{ $ref: "#/components/schemas/ScheduledPricingV5" }, { type: "null" }]
+          oneOf: [{ $ref: "#/components/schemas/ScheduledPricing" }, { type: "null" }]
     CreateRateCardRequest:
-      example: {pricing_schema_version: 5, schedule_id: null, name: Example, description: null, scene: CONVERSATION, currency_code: USD, effective_from: 1900000000000, pricing: {standard: {tier_mode: NONE, base: {min_basis_quantity: "0", items: [{selector: {kind: REQUEST_COUNT}, unit_price: {mode: FLAT, amount_picos: "1000000"}, charge_trigger: UPSTREAM_DISPATCHED}]}, tiers: []}, scheduled: null}}
+      example: {schedule_id: null, name: Example, description: null, scene: CONVERSATION, currency_code: USD, effective_from: 1900000000000, pricing: {standard: {tier_mode: NONE, base: {min_basis_quantity: "0", items: [{selector: {kind: REQUEST_COUNT}, unit_price: {mode: FLAT, amount_picos: "1000000"}, charge_trigger: UPSTREAM_DISPATCHED}]}, tiers: []}, scheduled: null}}
       type: object
       additionalProperties: false
-      required: [pricing_schema_version, name, scene, currency_code, effective_from, pricing]
+      required: [name, scene, currency_code, effective_from, pricing]
       properties:
-        pricing_schema_version: { type: integer, const: 5 }
         name: { type: string, minLength: 1 }
         description: { type: [string, "null"] }
         scene: { $ref: "#/components/schemas/BillingScene" }
         currency_code: { type: string, enum: [USD, CNY] }
         effective_from: { type: integer, format: int64, minimum: 0 }
         schedule_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        pricing: { $ref: "#/components/schemas/PricingPayloadV5" }
+        pricing: { $ref: "#/components/schemas/PricingPayload" }
     CreateRateCardVersionRequest:
       type: object
       additionalProperties: false
-      required: [pricing_schema_version, expected_revision, effective_from, pricing]
+      required: [expected_revision, effective_from, pricing]
       properties:
-        pricing_schema_version: { type: integer, const: 5 }
         expected_revision: { type: integer, format: int64, minimum: 0 }
         effective_from: { type: integer, format: int64, minimum: 0 }
         schedule_id: { type: [integer, "null"], format: int64, minimum: 1 }
-        pricing: { $ref: "#/components/schemas/PricingPayloadV5" }
+        pricing: { $ref: "#/components/schemas/PricingPayload" }
     CancelRateCardVersionRequest:
       type: object
       additionalProperties: false
@@ -419,21 +414,19 @@ components:
     RateCardVersion:
       type: object
       additionalProperties: false
-      required: [id, schedule_id, effective_from, pricing_schema_version, pricing, payload_hash, cancelled_at, cancellation_reason, created_at]
+      required: [id, schedule_id, effective_from, pricing, cancelled_at, cancellation_reason, created_at]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
         schedule_id: { type: [integer, "null"], format: int64, minimum: 1 }
         effective_from: { type: integer, format: int64, minimum: 0 }
-        pricing_schema_version: { type: integer, enum: [5] }
-        pricing: { $ref: "#/components/schemas/PricingPayloadV5" }
-        payload_hash: { type: string }
+        pricing: { $ref: "#/components/schemas/PricingPayload" }
         cancelled_at: { type: [integer, "null"], format: int64, minimum: 0 }
         cancellation_reason: { type: [string, "null"] }
         created_at: { type: integer, format: int64, minimum: 0 }
     RateCard:
       type: object
       additionalProperties: false
-      required: [id, name, description, scene, currency_code, revision, archived_at, versions]
+      required: [id, name, description, scene, currency_code, revision, versions]
       properties:
         id: { type: integer, format: int64, minimum: 1 }
         name: { type: string }
@@ -441,7 +434,6 @@ components:
         scene: { $ref: "#/components/schemas/BillingScene" }
         currency_code: { type: string, enum: [USD, CNY] }
         revision: { type: integer, format: int64, minimum: 0 }
-        archived_at: { type: [integer, "null"], format: int64, minimum: 0 }
         versions: { type: array, items: { $ref: "#/components/schemas/RateCardVersion" } }
     RateCardEnvelope:
       type: object

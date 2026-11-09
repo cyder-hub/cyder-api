@@ -400,7 +400,7 @@ paths:
     get:
       operationId: listOwnCreditCycles
       description: Actual positive replenishment cycles for the session User, ordered by (executed_at,id)
-        descending with independent c1 position cursors. Ledger v1 cursors are rejected. A fixed
+        descending with independent c1 position cursors. A fixed
         admission-time cutoff excludes later executions. Each page joins the immutable historical rule
         and unique actual ledger once; amount_picos comes from that ledger and natural boundaries derive
         from the stored cycle key and historical timezone. Zero grants have no cycle row. No ownership
@@ -729,7 +729,7 @@ components:
         - schedule_name
         - schedule_description
         - selected_profile
-        - adjustment_factor_ppm
+        - adjustment_factor_permille
         - valid_until
         - tier_basis
         - bands
@@ -770,7 +770,7 @@ components:
           type:
             - string
             - "null"
-        adjustment_factor_ppm:
+        adjustment_factor_permille:
           type:
             - integer
             - "null"
@@ -1006,31 +1006,28 @@ components:
     RecordDetail:
       type: object
       additionalProperties: false
-      required: [sensitive_content, summary, record_format_version, billing]
+      required: [sensitive_content, summary, billing]
       properties:
         sensitive_content:
           anyOf:
             - { type: "null" }
-            - { $ref: "#/components/schemas/SensitiveContentSummaryV1" }
+            - { $ref: "#/components/schemas/SensitiveContentSummary" }
         summary: { $ref: "#/components/schemas/RecordSummary" }
-        record_format_version: { type: integer, const: 24 }
         billing: { $ref: "#/components/schemas/SelfBilling" }
     RecordPageEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordPage' } } }
     RecordOptionsEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordOptions' } } }
     RecordDetailEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { $ref: '#/components/schemas/RecordDetail' } } }
     EmptyEnvelope: { type: object, required: [code, data], properties: { code: { const: 0 }, data: { type: 'null' } } }
-    SensitiveContentSummaryV1:
+    SensitiveContentSummary:
       type: object
       additionalProperties: false
-      required: [schema_version, request_id, user_id, provider_id, policy_revision, catalog_version, status, candidates, replacements, mappings, restorations, failure_reason, rules]
-      description: Independently hashed adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Current V24 persists only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
+      required: [request_id, user_id, provider_id, policy_revision, status, candidates, replacements, mappings, restorations, failure_reason, rules]
+      description: Independent adjunct, at most 64 KiB; contains no word, marker, original, target, affix or free text. Persistence retains only real hit candidates with an applicable frozen policy. Null cannot imply protection was enabled, checked or executed; the retained enum is not a promise to emit zero-hit states.
       properties:
-        schema_version: { const: 1 }
         request_id: { type: string, format: uuid }
         user_id: { type: integer, format: int64, minimum: 1 }
         provider_id: { type: [integer, 'null'], format: int64, minimum: 1 }
         policy_revision: { type: [integer, 'null'], format: int64, minimum: 0 }
-        catalog_version: { type: integer, minimum: 1 }
         status: { type: string, enum: [NOT_APPLICABLE, NOT_EVALUATED, DISABLED, PROVIDER_EXCLUDED, EVALUATED, BLOCKED, FAILED, CANCELLED] }
         candidates: { type: integer, minimum: 0, maximum: 65536 }
         replacements: { type: integer, minimum: 0, maximum: 65536 }
@@ -1133,9 +1130,8 @@ components:
     SensitiveSavedPolicy:
       type: object
       additionalProperties: false
-      required: [format_version, presets, exact_rules, excluded_provider_ids]
+      required: [presets, exact_rules, excluded_provider_ids]
       properties:
-        format_version: { const: 1 }
         presets: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetRule' } }
         exact_rules: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/SensitiveExactSaved' } }
         excluded_provider_ids: { type: array, uniqueItems: true, items: { type: integer, format: int64, minimum: 1 } }
@@ -1196,11 +1192,10 @@ components:
     SensitivePolicyView:
       type: object
       additionalProperties: false
-      required: [revision, policy, catalog_version, catalog, providers, limits, warnings]
+      required: [revision, policy, catalog, providers, limits, warnings]
       properties:
         revision: { type: integer, format: int64, minimum: 0 }
         policy: { $ref: '#/components/schemas/SensitiveSavedPolicy' }
-        catalog_version: { const: 1 }
         catalog: { type: array, minItems: 7, maxItems: 7, items: { $ref: '#/components/schemas/SensitivePresetDescriptor' } }
         providers: { type: array, items: { type: object, additionalProperties: false, required: [id, key, name], properties: { id: { type: integer, format: int64 }, key: { type: string }, name: { type: string } } } }
         limits: { $ref: '#/components/schemas/SensitiveLimits' }
@@ -1682,10 +1677,8 @@ components:
     SelfModelConnection:
       type: object
       additionalProperties: false
-      required: [format_version, route_contract_version, name, base_name, suffix, identity, versions, as_of_ms, cells]
+      required: [name, base_name, suffix, identity, versions, as_of_ms, cells]
       properties:
-        format_version: { const: 1 }
-        route_contract_version: { const: 1 }
         name: { type: string }
         base_name: { type: string }
         suffix: { type: [string, 'null'] }
@@ -2023,7 +2016,7 @@ components:
     SelfWalletPricing:
       type: object
       additionalProperties: false
-      required: [status, currency, subtotal_before_picos, subtotal_after_picos, usd_amount_picos, adjustment_factor_ppm, issues, wallet_settlement_status, wallet_currency, wallet_amount_picos, fx]
+      required: [status, currency, subtotal_before_picos, subtotal_after_picos, usd_amount_picos, adjustment_factor_permille, issues, wallet_settlement_status, wallet_currency, wallet_amount_picos, fx]
       properties:
         status: { $ref: "#/components/schemas/PricingStatus" }
         currency:
@@ -2036,7 +2029,7 @@ components:
             - { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 39 }
         subtotal_after_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19, description: Saved owner P; never recomputed from unit prices or adjustment. }
         usd_amount_picos: { type: string, pattern: "^(0|[1-9][0-9]*)$", maxLength: 19, description: Saved owner U. }
-        adjustment_factor_ppm:
+        adjustment_factor_permille:
           anyOf:
             - { type: "null" }
             - { type: integer }

@@ -7,7 +7,6 @@
           :filters="draftFilters"
           :applied-filters="store.filters"
           :advanced-open="advancedFiltersOpen"
-          :reset-required="retiredFiltersPresent"
           :provider-options="filterOptions.providers"
           :model-options="filterOptions.models"
           :logical-model-options="filterOptions.logicalModels"
@@ -130,7 +129,6 @@ import type { FilterOption, RecordFilters as RecordFilterState } from "./types";
 
 const { t } = useI18n();
 const route = useRoute();
-const retiredFiltersPresent = computed(() => parseRecordRouteState(route.query).retiredFilterKeys.length > 0);
 const router = useRouter();
 const statisticsBacklink=computed(()=>statisticsBacklinkQuery(route.query.statistics_scope));
 const authStore = useAuthStore();
@@ -153,7 +151,7 @@ const filterOptions = reactive({
 const historyRevision=ref(0),historyNames=ref<Record<string,string>>({});
 const verification=ref(accountVerificationState());
 const historyOptions=createRecordHistoryOptions({context:getStatisticsContext,options:getOperationsStatisticsOptions,generation:currentAccountGeneration,
-  blocked:()=>disposed||retiredFiltersPresent.value||verification.value.pending||verification.value.failed||document.visibilityState!=="visible"},()=>historyRevision.value++);
+  blocked:()=>disposed||verification.value.pending||verification.value.failed||document.visibilityState!=="visible"},()=>historyRevision.value++);
 const historyState=computed(()=>{historyRevision.value;return {USER:{...historyOptions.state.USER},KEY:{...historyOptions.state.KEY}};});
 function selectHistory(kind:"USER"|"KEY",key:"user_id"|"api_key_id",id?:string,name?:string|null) {
   if(id&&name)historyNames.value={...historyNames.value,[kind+":"+id]:name};
@@ -250,10 +248,6 @@ const normalizeRoute = async () => {
 const applyRouteState = async (forceList = false) => {
   if (disposed) return;
   const parsed = parseRecordRouteState(route.query);
-  if (parsed.retiredFilterKeys.length) {
-    list.rejectFilters(t("recordV22.retiredFilters"));
-    return;
-  }
   const pendingInputs = [...dirtyInputFilters].map((key) => [key, draftFilters[key]] as const);
   Object.assign(draftFilters, parsed.filters);
   for (const [key, value] of pendingInputs) draftFilters[key] = value as never;
@@ -385,10 +379,6 @@ const exportPayloadResult = () => {
 };
 const retryList = () => {
   const parsed = parseRecordRouteState(route.query);
-  if (parsed.retiredFilterKeys.length) {
-    list.rejectFilters(t("recordV22.retiredFilters"));
-    return;
-  }
   return loadFirst(parsed.filters, parsed.cursor, parsed.limit);
 };
 

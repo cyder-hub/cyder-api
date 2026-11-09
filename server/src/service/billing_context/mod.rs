@@ -1,6 +1,6 @@
 pub(crate) mod accounting;
 
-use crate::service::runtime::credit::{CreditAdmissionError, CreditRuntimeSnapshot};
+use cyder_domain::credit::wallet::CreditWallet;
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -15,11 +15,11 @@ pub(crate) enum BillingPreflightFailureKind {
     PricingAdjustmentUnavailable,
     InvalidRatingContext,
     GlobalFxMissing,
+    #[cfg(test)]
     FxPairMissing,
     FxUnavailable,
     FxIntegrity,
     CreditAccountMissing,
-    CreditAccountClosed,
     CreditBalanceExhausted,
     CreditUnavailable,
     CreditIntegrity,
@@ -41,11 +41,11 @@ impl BillingPreflightFailureKind {
             Self::PricingAdjustmentUnavailable => "pricing_adjustment_unavailable",
             Self::InvalidRatingContext => "invalid_rating_context",
             Self::GlobalFxMissing => "global_fx_missing",
+            #[cfg(test)]
             Self::FxPairMissing => "fx_pair_missing",
             Self::FxUnavailable => "fx_unavailable",
             Self::FxIntegrity => "fx_integrity",
             Self::CreditAccountMissing => "credit_account_missing",
-            Self::CreditAccountClosed => "credit_account_closed",
             Self::CreditBalanceExhausted => "credit_balance_exhausted",
             Self::CreditUnavailable => "credit_unavailable",
             Self::CreditIntegrity => "credit_integrity",
@@ -60,7 +60,7 @@ impl BillingPreflightFailureKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BillingPreflightFailure {
     pub(crate) kind: BillingPreflightFailureKind,
-    pub(crate) credit_snapshot: Option<CreditRuntimeSnapshot>,
+    pub(crate) credit_snapshot: Option<CreditWallet>,
     pub(crate) next_replenishment_at: Option<i64>,
 }
 
@@ -73,10 +73,7 @@ impl BillingPreflightFailure {
         }
     }
 
-    fn with_credit(
-        kind: BillingPreflightFailureKind,
-        credit_snapshot: CreditRuntimeSnapshot,
-    ) -> Self {
+    fn with_credit(kind: BillingPreflightFailureKind, credit_snapshot: CreditWallet) -> Self {
         Self {
             kind,
             credit_snapshot: Some(credit_snapshot),
@@ -87,23 +84,5 @@ impl BillingPreflightFailure {
     fn with_next_replenishment_at(mut self, next_replenishment_at: Option<i64>) -> Self {
         self.next_replenishment_at = next_replenishment_at;
         self
-    }
-}
-
-fn map_credit_failure(error: CreditAdmissionError) -> BillingPreflightFailure {
-    match error {
-        CreditAdmissionError::AccountNotFound => {
-            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditAccountMissing)
-        }
-        CreditAdmissionError::Exhausted(snapshot) => BillingPreflightFailure::with_credit(
-            BillingPreflightFailureKind::CreditBalanceExhausted,
-            snapshot,
-        ),
-        CreditAdmissionError::StateUnavailable(_) => {
-            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditUnavailable)
-        }
-        CreditAdmissionError::Integrity(_) => {
-            BillingPreflightFailure::new(BillingPreflightFailureKind::CreditIntegrity)
-        }
     }
 }

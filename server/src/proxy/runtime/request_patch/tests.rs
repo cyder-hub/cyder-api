@@ -262,3 +262,110 @@ fn runtime_rejects_persisted_forbidden_targets_before_mutation() {
         assert_eq!(body, original, "{target}");
     }
 }
+
+#[test]
+fn json_images_background_is_allowed_but_final_multipart_rejects_body_and_stops_at_failure() {
+    for contract in [
+        ApiRequestContractId::ImagesGenerations,
+        ApiRequestContractId::ImagesEdits,
+        ApiRequestContractId::OpenrouterImages,
+    ] {
+        let mut body = serde_json::json!({"model":"safe"});
+        let mut url = Url::parse("https://example.test").unwrap();
+        let mut headers = HeaderMap::new();
+        let background = runtime_rule(
+            RequestPatchOperation::Set,
+            "/background",
+            Some("\"transparent\""),
+        );
+        apply_request_patches_with_context(
+            &mut body,
+            &mut url,
+            &mut headers,
+            &[background.clone()],
+            RequestPatchProtectionContext {
+                request_contract: contract,
+                multipart: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(body["background"], "transparent");
+        assert_eq!(body["model"], "safe");
+        let mut first = runtime_rule(RequestPatchOperation::Set, "x-before", Some("true"));
+        first.placement = RequestPatchPlacement::Header;
+        let mut last = first.clone();
+        last.target = "x-after".into();
+        let mut multipart_body = Value::Null;
+        let error = apply_request_patches_with_context(
+            &mut multipart_body,
+            &mut url,
+            &mut headers,
+            &[first, background, last],
+            RequestPatchProtectionContext {
+                request_contract: contract,
+                multipart: true,
+            },
+        )
+        .unwrap_err();
+        assert!(error.operator_message().contains("reserved"));
+        assert!(headers.contains_key("x-before"));
+        assert!(!headers.contains_key("x-after"));
+        assert!(multipart_body.is_null());
+    }
+}
+
+#[test]
+fn arrays_missing_objects_scalar_headers_and_duplicate_queries_keep_their_defined_operations() {
+    let mut body = serde_json::json!({"arr":[{"name":"old"},"scalar"]});
+    let mut url =
+        Url::parse("https://example.test/?name=old&other=kept&name=again&Name=distinct").unwrap();
+    let mut headers = HeaderMap::new();
+    let mut query = runtime_rule(RequestPatchOperation::Set, "name", Some("null"));
+    query.placement = RequestPatchPlacement::Query;
+    let mut header = runtime_rule(RequestPatchOperation::Set, "x-number", Some("12"));
+    header.placement = RequestPatchPlacement::Header;
+    apply_request_patches(
+        &mut body,
+        &mut url,
+        &mut headers,
+        &[
+            runtime_rule(RequestPatchOperation::Set, "/arr/0/name", Some("\"new\"")),
+            runtime_rule(RequestPatchOperation::Set, "/missing/0", Some("true")),
+            runtime_rule(RequestPatchOperation::Remove, "/arr/99", None),
+            query,
+            header,
+        ],
+    )
+    .unwrap();
+    assert_eq!(body["arr"][0]["name"], "new");
+    assert_eq!(body["missing"], serde_json::json!({"0":true}));
+    assert_eq!(headers["x-number"], "12");
+    assert_eq!(
+        url.query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("other".into(), "kept".into()),
+            ("Name".into(), "distinct".into()),
+            ("name".into(), "null".into())
+        ]
+    );
+    for (operation, target, value) in [
+        (RequestPatchOperation::Set, "/arr/2", Some("1")),
+        (RequestPatchOperation::Set, "/arr/-", Some("1")),
+        (RequestPatchOperation::Remove, "/arr/1", None),
+    ] {
+        assert!(
+            apply_request_patches(
+                &mut body,
+                &mut url,
+                &mut headers,
+                &[runtime_rule(operation, target, value)]
+            )
+            .is_err(),
+            "{target}"
+        );
+    }
+    assert_eq!(body["arr"].as_array().unwrap().len(), 2);
+}
+use super::apply::apply_request_patches_with_context;

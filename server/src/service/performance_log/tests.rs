@@ -97,6 +97,53 @@ async fn real_jsonl_is_bounded_private_and_drained_with_boot_and_loss_metadata()
     assert!(records.iter().any(|r| r["kind"] == "BOOT"));
     assert!(records.iter().any(|r| r["kind"] == "SHUTDOWN"));
     let request = records.iter().find(|r| r["kind"] == "REQUEST").unwrap();
+    assert_eq!(
+        request
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>(),
+        std::collections::BTreeSet::from([
+            "build_version",
+            "instance_id",
+            "boot_id",
+            "utc_ms",
+            "source",
+            "kind",
+            "operation",
+            "correlation_id",
+            "parent_id",
+            "server_correlation_id",
+            "user_id",
+            "reported_client_loss",
+            "reported_client_loss_unconfirmed",
+            "reported_client_loss_saturated",
+            "outcome",
+            "duration_us",
+            "query_span_ms",
+            "filter_kinds",
+            "page_size",
+            "returned_rows",
+            "sql_count",
+            "sql_duration_us",
+            "database_pending_operations",
+            "max_sql_duration_us",
+            "sql_error_count",
+            "overlapping_sql",
+            "database_operation_id",
+            "completed_after_caller",
+            "database_backend",
+            "slow_database",
+            "stages",
+            "omitted_stages",
+            "unavailable_stages",
+            "collector"
+        ])
+    );
+    assert!(request["collector"].is_null());
+    assert!(request["parent_id"].is_null());
+    assert_eq!(request["build_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(request["stages"].as_array().unwrap().len(), MAX_DETAILS);
     assert_eq!(request["omitted_stages"], 5);
     assert_eq!(request["sql_count"], 3);
@@ -420,4 +467,26 @@ async fn blocked_file_owner_is_aborted_within_absolute_shutdown_deadline() {
     drop(hold);
     log.close_and_drain_until(Deadline::now() + Duration::from_secs(1))
         .await;
+}
+
+#[test]
+fn performance_operations_are_the_ten_current_producers() {
+    for name in [
+        "MANAGEMENT_STATISTICS",
+        "DASHBOARD",
+        "PROVIDER_RUNTIME",
+        "SELF_HOME",
+        "SELF_STATISTICS",
+        "SELF_CREDIT",
+        "RECORDS",
+        "COST_ANALYSIS",
+        "TERMINAL_PERSISTENCE",
+        "COLLECTOR",
+    ] {
+        let operation: Operation = serde_json::from_value(serde_json::json!(name)).unwrap();
+        assert_eq!(serde_json::to_value(operation).unwrap(), name);
+    }
+    for name in ["OPERATIONS_EVALUATION", "PERFORMANCE_EXPORT", "UNKNOWN"] {
+        assert!(serde_json::from_value::<Operation>(serde_json::json!(name)).is_err());
+    }
 }

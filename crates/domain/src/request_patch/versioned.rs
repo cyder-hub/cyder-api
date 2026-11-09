@@ -3,19 +3,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::canonical::{CanonicalJsonCodec, ContentDigest};
+use crate::canonical::CanonicalJsonCodec;
 use crate::channel::ApiRequestContractId;
 use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
 use crate::model::{CurrentPublicNameClaim, CurrentPublicNameOwnerKind};
 use crate::payload::MAX_REQUEST_PATCH_PAYLOAD_BYTES;
 
 use super::{
-    MAX_REQUEST_PATCH_JSON_DEPTH, RequestPatchRuleInput, RequestPatchVariantInput, normalize_rules,
-    normalize_suffix,
+    MAX_REQUEST_PATCH_JSON_DEPTH, RequestPatchRuleInput, RequestPatchVariantInput, normalize_suffix,
 };
 
-pub const REQUEST_PATCH_RULES_SCHEMA_VERSION: u32 = 1;
-pub const REQUEST_PATCH_RULES_DIGEST_DOMAIN: &str = "request_patch.rules";
 const REQUEST_PATCH_PAYLOAD_DEPTH: usize = MAX_REQUEST_PATCH_JSON_DEPTH + 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,9 +36,7 @@ pub struct RequestPatchVariantVersion {
     pub suffix: Option<String>,
     pub is_enabled: bool,
     pub expose_in_models: bool,
-    pub rules_schema_version: u32,
     pub rules_payload: String,
-    pub payload_hash: ContentDigest,
     pub created_at: i64,
 }
 
@@ -57,7 +52,7 @@ pub struct VersionedRequestPatchVariant {
     rename_all = "SCREAMING_SNAKE_CASE",
     deny_unknown_fields
 )]
-pub enum RequestPatchRulePayloadV1 {
+pub enum RequestPatchRulePayload {
     Set {
         ordinal: u16,
         placement: RequestPatchPlacement,
@@ -73,7 +68,7 @@ pub enum RequestPatchRulePayloadV1 {
     },
 }
 
-impl RequestPatchRulePayloadV1 {
+impl RequestPatchRulePayload {
     pub const fn ordinal(&self) -> u16 {
         match self {
             Self::Set { ordinal, .. } | Self::Remove { ordinal, .. } => *ordinal,
@@ -114,8 +109,7 @@ impl RequestPatchRulePayloadV1 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestPatchRulesPayload {
     canonical: String,
-    digest: ContentDigest,
-    rules: Vec<RequestPatchRulePayloadV1>,
+    rules: Vec<RequestPatchRulePayload>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,10 +161,18 @@ pub enum VersionedRequestPatchError {
 
 impl RequestPatchRulesPayload {
     pub fn from_inputs(
+        request_contract: ApiRequestContractId,
         inputs: &[RequestPatchRuleInput],
     ) -> Result<Self, VersionedRequestPatchError> {
-        let normalized =
-            normalize_rules(inputs).map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
+        let normalized = super::normalize_rules_for_context(
+            inputs,
+            super::RequestPatchProtectionContext {
+                request_contract,
+
+                multipart: false,
+            },
+        )
+        .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
         let rules = normalized
             .into_iter()
             .enumerate()
@@ -185,7 +187,7 @@ impl RequestPatchRulesPayload {
                                 .ok_or(VersionedRequestPatchError::InvalidRulesPayload)?,
                         )
                         .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
-                        Ok(RequestPatchRulePayloadV1::Set {
+                        Ok(RequestPatchRulePayload::Set {
                             ordinal,
                             placement: rule.placement,
                             target: rule.target,
@@ -193,7 +195,7 @@ impl RequestPatchRulesPayload {
                             description: rule.description,
                         })
                     }
-                    RequestPatchOperation::Remove => Ok(RequestPatchRulePayloadV1::Remove {
+                    RequestPatchOperation::Remove => Ok(RequestPatchRulePayload::Remove {
                         ordinal,
                         placement: rule.placement,
                         target: rule.target,
@@ -202,78 +204,85 @@ impl RequestPatchRulesPayload {
                 }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Self::from_rules(rules)
+        Self::from_rules(request_contract, rules)
     }
 
     pub fn decode(
+        request_contract: ApiRequestContractId,
         canonical: &str,
-        digest: ContentDigest,
     ) -> Result<Self, VersionedRequestPatchError> {
         let codec = payload_codec()?;
         let canonicalized = codec
             .canonicalize(canonical.as_bytes())
             .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
-        if canonicalized.as_slice() != canonical.as_bytes()
-            || ContentDigest::compute(
-                REQUEST_PATCH_RULES_DIGEST_DOMAIN,
-                REQUEST_PATCH_RULES_SCHEMA_VERSION,
-                &canonicalized,
-            )
-            .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?
-                != digest
+        if canonicalized.as_slice() != canonical.as_bytes() {
+            return Err(VersionedRequestPatchError::InvalidRulesPayload);
+        }
+        let value: Value = codec
+            .decode(canonical.as_bytes())
+            .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
+        if value
+            .as_array()
+            .is_none_or(|rules| rules.iter().any(|rule| !rule.is_object()))
         {
             return Err(VersionedRequestPatchError::InvalidRulesPayload);
         }
-        let rules: Vec<RequestPatchRulePayloadV1> = codec
-            .decode(canonical.as_bytes())
+        let rules: Vec<RequestPatchRulePayload> = serde_json::from_value(value)
             .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
-        Self::validate_rules(&rules)?;
+        Self::validate_rules(request_contract, &rules)?;
         Ok(Self {
-            canonical: canonical.to_string(),
-            digest,
+            canonical: canonical.to_owned(),
             rules,
         })
     }
 
     fn from_rules(
-        rules: Vec<RequestPatchRulePayloadV1>,
+        request_contract: ApiRequestContractId,
+        rules: Vec<RequestPatchRulePayload>,
     ) -> Result<Self, VersionedRequestPatchError> {
-        Self::validate_rules(&rules)?;
+        Self::validate_rules(request_contract, &rules)?;
         let canonical = payload_codec()?
             .encode(&rules)
             .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
-        let digest = ContentDigest::compute(
-            REQUEST_PATCH_RULES_DIGEST_DOMAIN,
-            REQUEST_PATCH_RULES_SCHEMA_VERSION,
-            &canonical,
-        )
-        .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
         let canonical = String::from_utf8(canonical.into_vec())
             .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
-        Ok(Self {
-            canonical,
-            digest,
-            rules,
-        })
+        Ok(Self { canonical, rules })
     }
 
     fn validate_rules(
-        rules: &[RequestPatchRulePayloadV1],
+        request_contract: ApiRequestContractId,
+        rules: &[RequestPatchRulePayload],
     ) -> Result<(), VersionedRequestPatchError> {
-        if rules
-            .iter()
-            .enumerate()
-            .any(|(index, rule)| usize::from(rule.ordinal()) != index + 1)
+        if !request_contract.accepts_patch()
+            || rules
+                .iter()
+                .enumerate()
+                .any(|(index, rule)| usize::from(rule.ordinal()) != index + 1)
         {
             return Err(VersionedRequestPatchError::InvalidRulesPayload);
         }
         let inputs = rules
             .iter()
-            .map(RequestPatchRulePayloadV1::to_input)
+            .map(RequestPatchRulePayload::to_input)
             .collect::<Vec<_>>();
-        let normalized = normalize_rules(&inputs)
-            .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
-        if normalized.len() != rules.len() {
+        let normalized = super::normalize_rules_for_context(
+            &inputs,
+            super::RequestPatchProtectionContext {
+                request_contract,
+
+                multipart: false,
+            },
+        )
+        .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
+        if normalized.len() != rules.len()
+            || normalized.iter().zip(rules).any(|(normalized, rule)| {
+                let target = match rule {
+                    RequestPatchRulePayload::Set { target, .. }
+                    | RequestPatchRulePayload::Remove { target, .. } => target,
+                };
+                normalized.target != *target
+            })
+        {
             return Err(VersionedRequestPatchError::InvalidRulesPayload);
         }
         Ok(())
@@ -283,11 +292,7 @@ impl RequestPatchRulesPayload {
         &self.canonical
     }
 
-    pub const fn digest(&self) -> ContentDigest {
-        self.digest
-    }
-
-    pub fn rules(&self) -> &[RequestPatchRulePayloadV1] {
+    pub fn rules(&self) -> &[RequestPatchRulePayload] {
         &self.rules
     }
 }
@@ -311,7 +316,7 @@ impl VersionedRequestPatchVariant {
         if version.variant_id != self.root.id || version.id == self.current.id {
             return Err(VersionedRequestPatchError::InvalidOwnership);
         }
-        let payload = validate_version(version)?;
+        let payload = validate_version(self.root.request_contract, version)?;
         let expected = self.plan_update(
             *expected_revision,
             version.id,
@@ -326,7 +331,7 @@ impl VersionedRequestPatchVariant {
                 rules: payload
                     .rules()
                     .iter()
-                    .map(RequestPatchRulePayloadV1::to_input)
+                    .map(RequestPatchRulePayload::to_input)
                     .collect(),
             },
             scope,
@@ -358,7 +363,12 @@ impl VersionedRequestPatchVariant {
             return Err(VersionedRequestPatchError::InvalidScope);
         }
         validate_scope(self.root.model_id, scope)?;
-        validate_version(&self.current)?;
+        let payload = validate_version(self.root.request_contract, &self.current)?;
+        if payload.rules().is_empty()
+            && (self.root.current_suffix.is_none() || self.root.model_id.is_none())
+        {
+            return Err(VersionedRequestPatchError::InvalidRulesPayload);
+        }
         Ok(())
     }
 
@@ -383,21 +393,22 @@ impl VersionedRequestPatchVariant {
         {
             return Err(VersionedRequestPatchError::InvalidScope);
         }
+        super::normalize_variant_input(&input)
+            .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
         let suffix = normalize_suffix(input.suffix.as_deref())
             .map_err(|_| VersionedRequestPatchError::InvalidRulesPayload)?;
-        let payload = RequestPatchRulesPayload::from_inputs(&input.rules)?;
+        let payload =
+            RequestPatchRulesPayload::from_inputs(self.root.request_contract, &input.rules)?;
         let version = RequestPatchVariantVersion {
             id: new_version_id,
             variant_id: self.root.id,
             suffix,
             is_enabled: input.enabled,
             expose_in_models: input.expose_in_models,
-            rules_schema_version: REQUEST_PATCH_RULES_SCHEMA_VERSION,
             rules_payload: payload.canonical().to_string(),
-            payload_hash: payload.digest(),
             created_at: now,
         };
-        validate_version(&version)?;
+        validate_version(self.root.request_contract, &version)?;
         if same_behavior(&self.current, &version) {
             return Ok(RequestPatchVersionMutationPlan::Noop);
         }
@@ -414,7 +425,7 @@ impl VersionedRequestPatchVariant {
         &self,
         ordinal: u16,
     ) -> Result<RequestPatchRuleIdentity, VersionedRequestPatchError> {
-        let payload = validate_version(&self.current)?;
+        let payload = validate_version(self.root.request_contract, &self.current)?;
         if ordinal == 0 || usize::from(ordinal) > payload.rules().len() {
             return Err(VersionedRequestPatchError::InvalidRuleIdentity);
         }
@@ -429,7 +440,7 @@ impl VersionedRequestPatchVariant {
         &self,
         affected_models: &[RequestPatchAffectedModel],
     ) -> Result<Vec<CurrentPublicNameClaim>, VersionedRequestPatchError> {
-        validate_version(&self.current)?;
+        validate_version(self.root.request_contract, &self.current)?;
         if self.root.deleted_at.is_some() || self.current.suffix.is_none() {
             return Ok(Vec::new());
         }
@@ -477,12 +488,12 @@ fn validate_scope(
 }
 
 fn validate_version(
+    request_contract: ApiRequestContractId,
     version: &RequestPatchVariantVersion,
 ) -> Result<RequestPatchRulesPayload, VersionedRequestPatchError> {
     if version.id <= 0
         || version.variant_id <= 0
         || version.created_at < 0
-        || version.rules_schema_version != REQUEST_PATCH_RULES_SCHEMA_VERSION
         || (version.expose_in_models && (!version.is_enabled || version.suffix.is_none()))
         || version.suffix.as_deref().is_some_and(|suffix| {
             normalize_suffix(Some(suffix)).ok().flatten().as_deref() != Some(suffix)
@@ -490,16 +501,14 @@ fn validate_version(
     {
         return Err(VersionedRequestPatchError::InvalidRulesPayload);
     }
-    RequestPatchRulesPayload::decode(&version.rules_payload, version.payload_hash)
+    RequestPatchRulesPayload::decode(request_contract, &version.rules_payload)
 }
 
 fn same_behavior(left: &RequestPatchVariantVersion, right: &RequestPatchVariantVersion) -> bool {
     left.suffix == right.suffix
         && left.is_enabled == right.is_enabled
         && left.expose_in_models == right.expose_in_models
-        && left.rules_schema_version == right.rules_schema_version
         && left.rules_payload == right.rules_payload
-        && left.payload_hash == right.payload_hash
 }
 
 fn payload_codec() -> Result<CanonicalJsonCodec, VersionedRequestPatchError> {
@@ -510,6 +519,31 @@ fn payload_codec() -> Result<CanonicalJsonCodec, VersionedRequestPatchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_variant_rejects_empty_base_and_provider_suffix_in_both_states() {
+        for enabled in [false, true] {
+            for (model_id, suffix, valid) in [
+                (None, None, false),
+                (Some(20), None, false),
+                (None, Some("fast"), false),
+                (Some(20), Some("fast"), true),
+            ] {
+                let mut variant = aggregate();
+                variant.root.model_id = model_id;
+                variant.root.current_suffix = suffix.map(str::to_owned);
+                variant.current.suffix = suffix.map(str::to_owned);
+                variant.current.is_enabled = enabled;
+                variant.current.expose_in_models = false;
+                variant.current.rules_payload = "[]".into();
+                let scope = RequestPatchScopeState {
+                    provider_id: 10,
+                    model_provider_id: model_id.map(|_| 10),
+                };
+                assert_eq!(variant.validate(scope).is_ok(), valid);
+            }
+        }
+    }
 
     #[test]
     fn disabled_or_unexposed_suffix_reserves_name_until_explicit_delete() {
@@ -580,7 +614,7 @@ mod tests {
             )
             .unwrap();
         current.validate_mutation_plan(&valid, 2, scope()).unwrap();
-        for mutation in 0..10 {
+        for mutation in 0..9 {
             let mut forged = valid.clone();
             let RequestPatchVersionMutationPlan::AppendVersion {
                 expected_revision,
@@ -595,12 +629,11 @@ mod tests {
                 1 => *new_revision = 3,
                 2 => *new_revision = 5,
                 3 => version.id = 0,
-                4 => version.rules_schema_version = 2,
+                4 => version.suffix = Some("INVALID SUFFIX".into()),
                 5 => version.variant_id = 9,
                 6 => version.id = current.current.id,
                 7 => version.created_at = 1,
                 8 => version.rules_payload.push(' '),
-                9 => version.payload_hash = ContentDigest::try_from_slice(&[0; 32]).unwrap(),
                 _ => unreachable!(),
             }
             assert!(
@@ -685,7 +718,9 @@ mod tests {
     }
 
     fn aggregate() -> VersionedRequestPatchVariant {
-        let payload = RequestPatchRulesPayload::from_inputs(&rules()).unwrap();
+        let payload =
+            RequestPatchRulesPayload::from_inputs(ApiRequestContractId::ChatCompletions, &rules())
+                .unwrap();
         VersionedRequestPatchVariant {
             root: RequestPatchVariantRoot {
                 id: 1,
@@ -705,9 +740,7 @@ mod tests {
                 suffix: Some("tools".into()),
                 is_enabled: true,
                 expose_in_models: true,
-                rules_schema_version: REQUEST_PATCH_RULES_SCHEMA_VERSION,
                 rules_payload: payload.canonical().into(),
-                payload_hash: payload.digest(),
                 created_at: 1,
             },
         }
@@ -721,34 +754,52 @@ mod tests {
     }
 
     #[test]
-    fn rules_and_digest_are_canonical_and_decode_together() {
-        let first = RequestPatchRulesPayload::from_inputs(&rules()).unwrap();
-        let second = RequestPatchRulesPayload::from_inputs(&rules()).unwrap();
+    fn rules_remain_canonical_and_decode_with_their_actual_contract() {
+        let first =
+            RequestPatchRulesPayload::from_inputs(ApiRequestContractId::ChatCompletions, &rules())
+                .unwrap();
+        let second =
+            RequestPatchRulesPayload::from_inputs(ApiRequestContractId::ChatCompletions, &rules())
+                .unwrap();
         assert_eq!(first.canonical(), second.canonical());
-        assert_eq!(first.digest(), second.digest());
         assert_eq!(
-            RequestPatchRulesPayload::decode(first.canonical(), first.digest())
-                .unwrap()
-                .rules(),
+            RequestPatchRulesPayload::decode(
+                ApiRequestContractId::ChatCompletions,
+                first.canonical()
+            )
+            .unwrap()
+            .rules(),
             first.rules()
         );
     }
 
     #[test]
-    fn tampered_payload_or_hash_is_rejected() {
-        let payload = RequestPatchRulesPayload::from_inputs(&rules()).unwrap();
-        let mut tampered = payload.canonical().to_string();
-        tampered.push(' ');
-        assert_eq!(
-            RequestPatchRulesPayload::decode(&tampered, payload.digest()),
-            Err(VersionedRequestPatchError::InvalidRulesPayload)
-        );
-        assert_eq!(
+    fn noncanonical_rules_duplicates_and_unknown_keys_are_rejected() {
+        let payload =
+            RequestPatchRulesPayload::from_inputs(ApiRequestContractId::ChatCompletions, &rules())
+                .unwrap();
+        assert!(
             RequestPatchRulesPayload::decode(
-                payload.canonical(),
-                ContentDigest::try_from_slice(&[0; 32]).unwrap()
-            ),
-            Err(VersionedRequestPatchError::InvalidRulesPayload)
+                ApiRequestContractId::ChatCompletions,
+                &(payload.canonical().to_owned() + " ")
+            )
+            .is_err()
+        );
+        for raw in [
+            r#"[{"description":null,"operation":"REMOVE","ordinal":1,"placement":"BODY","target":"/custom","value_json":null}]"#,
+            r#"[{"description":null,"operation":"REMOVE","ordinal":1,"ordinal":1,"placement":"BODY","target":"/custom"}]"#,
+        ] {
+            assert!(
+                RequestPatchRulesPayload::decode(ApiRequestContractId::ChatCompletions, raw)
+                    .is_err()
+            );
+        }
+        assert!(
+            RequestPatchRulesPayload::decode(
+                ApiRequestContractId::OpenaiEmbeddings,
+                payload.canonical()
+            )
+            .is_err()
         );
     }
 

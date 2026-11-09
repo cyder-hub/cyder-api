@@ -6,9 +6,9 @@ fn parse_and_validate(source: &str) -> Result<CompatibilityMatrix, String> {
 }
 
 fn validate_matrix(matrix: &CompatibilityMatrix, root: &Path) -> Result<(), String> {
-    if matrix.schema_version != SCHEMA_VERSION || matrix.release != CURRENT_RELEASE {
+    if matrix.release != CURRENT_RELEASE {
         return Err(format!(
-            "matrix must use schema {SCHEMA_VERSION} and release {CURRENT_RELEASE}"
+            "matrix must use release {CURRENT_RELEASE}"
         ));
     }
     if matrix.downstream_protocols != DownstreamProtocol::ALL
@@ -31,55 +31,53 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
     let expected = ProductBoundary {
         administrator_model: "single_administrator_gateway".into(),
         max_business_dispatches: 1,
-        evidence_schema: "V24".into(),
-        usage_schema: "V2".into(),
+        evidence_schema: "request_record + request_record_data + request_record_tool".into(),
+        usage_schema: "native_owner_quantities".into(),
         cost_schema: "request_record_data + request_record_tool".into(),
         settlement_schema: "wallet_settlement_status + credit_transaction".into(),
         artifact_schema: "request_artifact".into(),
-        old_business_schema: "rejected".into(),
+        database_installation: "fresh_database_only".into(),
         evidence: vec![
-            "r102-workspace-gate".into(),
-            "r102-postgres-schema".into(),
-            "r102-postgres-metered-image".into(),
-            "r102-postgres-migration".into(),
-            "r102-minio-object-store".into(),
-            "r102-minio-artifact".into(),
-            "r102-browser-tables".into(),
-            "r102-browser-management".into(),
-            "r10608-router-matrix".into(),
-            "r10608-postgres-router".into(),
-            "r10608-redis-catalog".into(),
-            "r10608-migration-auth".into(),
-            "r104r107-provider-lifecycle".into(),
-            "r104r107-openrouter-policy".into(),
-            "r104r107-zen-entry".into(),
-            "r104r107-migration-auth".into(),
-            "r104r107-migration-router".into(),
-            "r104r107-portable-boundary".into(),
-            "r104r107-browser-channel".into(),
-            "r105r109-xai-conversation".into(),
-            "r105r109-newapi-conversation".into(),
-            "r105r109-provider-switch".into(),
-            "r105r109-upgrade-auth".into(),
-            "r105r109-diagnostics".into(),
-            "r105r109-browser-channel".into(),
+            "workspace-gate".into(),
+            "postgres-schema".into(),
+            "postgres-metered-image".into(),
+            "native-postgres-bootstrap".into(),
+            "minio-object-store".into(),
+            "minio-artifact".into(),
+            "native-browser-tables".into(),
+            "native-browser-models".into(),
+            "router-matrix".into(),
+            "postgres-router".into(),
+            "native-redis-catalog".into(),
+            "native-user-authentication".into(),
+            "provider-lifecycle".into(),
+            "openrouter-policy".into(),
+            "zen-entry".into(),
+            "native-role-secret-rotation".into(),
+            "native-key-group-dispatch".into(),
+            "portable-boundary".into(),
+            "native-browser-provider".into(),
+            "xai-conversation".into(),
+            "newapi-conversation".into(),
+            "provider-switch".into(),
+            "native-user-key-diagnostic-selection".into(),
+            "diagnostics".into(),
+            "native-browser-identity".into(),
             "periodic-pricing-shared-route".into(),
-            "phase2-v22-format".into(),
-            "phase2-v22-rating".into(),
-            "phase2-v5-pricing".into(),
-            "phase2-browser-current".into(),
-            "phase3-v23-format".into(),
-            "phase3-v23-terminal".into(),
-            "phase3-browser-current".into(),
-            "v24-format".into(),
-            "v24-rating".into(),
-            "v24-migration".into(),
+            "native-mixed-currency".into(),
+            "native-fixed-unit-pricing".into(),
+            "native-browser-pricing".into(),
+            "native-owner-graph".into(),
+            "native-browser-records".into(),
+            "native-evidence-layout".into(),
+            "native-independent-money".into(),
+            "native-evidence-atomicity".into(),
             "go-command-router".into(),
             "go-command-session".into(),
             "go-command-errors".into(),
             "go-command-billing".into(),
             "go-command-content".into(),
-            "go-command-migration".into(),
+            "go-command-native-configuration".into(),
             "go-command-diagnostics".into(),
             "go-command-directory".into(),
 
@@ -227,9 +225,9 @@ fn validate_generation_cells(cells: &[GenerationCell]) -> Result<(), String> {
             || cell.stream != CellStatus::Verified
             || cell.evidence
                 != [
-                    "r102-transform-quality-gate".to_string(),
-                    "r102-core-contracts".to_string(),
-                    "r10608-router-matrix".to_string(),
+                    "transform-quality-gate".to_string(),
+                    "core-contracts".to_string(),
+                    "router-matrix".to_string(),
                     "go-command-router".to_string(),
                 ]
         {
@@ -273,11 +271,11 @@ fn validate_images(images: &ImageGenerationContract) -> Result<(), String> {
         .flat_map(|cell| cell.evidence.iter().cloned())
         .collect::<BTreeSet<_>>();
     aggregate.extend([
-        "r102-image-boundaries".into(),
-        "r102-image-capacity".into(),
-        "r102-artifact-degraded".into(),
-        "r102-minio-object-store".into(),
-        "r102-minio-artifact".into(),
+        "image-boundaries".into(),
+        "image-capacity".into(),
+        "artifact-degraded".into(),
+        "minio-object-store".into(),
+        "minio-artifact".into(),
     ]);
     if images.evidence.iter().cloned().collect::<BTreeSet<_>>() != aggregate {
         return Err("image aggregate evidence must equal the current cell and resource evidence".into());
@@ -295,22 +293,22 @@ fn expected_image_channels() -> Vec<ImageChannelContract> {
         evidence: ids.iter().map(|value| (*value).into()).collect(),
     };
     vec![
-        cell(C::Openai, "native_generation_and_edit", "responses_image_tool", "native_events", &["r102-native-generation", "r102-native-edit", "r102-native-aliases", "r102-logical-image-acl"]),
-        cell(C::Anthropic, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
-        cell(C::Gemini, "gemini_bridge", "native_generate_content", "bridge_rejected", &["r102-gemini-bridge", "r102-gemini-stream-reject"]),
-        cell(C::VertexAi, "gemini_bridge", "native_generate_content", "bridge_rejected", &["r102-vertex-bridge", "r102-gemini-stream-reject"]),
-        cell(C::OpenaiCompatible, "native_generation_and_edit", "not_inferred", "native_events", &["r102-native-edit", "r102-native-aliases"]),
-        cell(C::ResponsesCompatible, "rejected", "responses_image_tool", "not_applicable", &["r102-independent-image-reject"]),
-        cell(C::AnthropicCompatible, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
-        cell(C::GeminiCompatible, "gemini_bridge", "native_generate_content", "bridge_rejected", &["r102-gemini-compatible-bridge", "r102-gemini-stream-reject"]),
-        cell(C::Deepseek, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
-        cell(C::Clinepass, "rejected", "rejected", "not_applicable", &["r102-independent-image-reject"]),
-        cell(C::Cliproxyapi, "native_generation_and_edit", "gemini_native_and_responses_image_tool", "native_and_conversation_events", &["r10608-cli-images", "r10608-cli-conversation-images"]),
-        cell(C::Siliconflow, "siliconflow_url_generation_and_edit", "rejected", "synchronous_only", &["r10608-siliconflow-images"]),
-        cell(C::Openrouter, "openrouter_json_generation_and_edit", "native_chat_image_output", "native_and_conversation_events", &["r104r107-openrouter-images", "r104r107-openrouter-image-formats", "r104r107-image-stream", "r104r107-buffered-json-stream", "r104r107-conversation-images"]),
-        cell(C::OpencodeZen, "rejected", "not_inferred", "not_applicable", &["r104r107-zen-image-refusal", "r104r107-usage-ownership"]),
-        cell(C::Xai, "xai_json_generation_and_edit", "responses_image_tool_local_binding", "conversation_events_only", &["r105r109-xai-images", "r105r109-xai-tool"]),
-        cell(C::NewApi, "native_generation_and_edit", "chat_gemini_native_and_responses_image_tool", "images_and_conversation_events", &["r105r109-newapi-images", "r105r109-newapi-conversation-images"]),
+        cell(C::Openai, "native_generation_and_edit", "responses_image_tool", "native_events", &["native-generation", "native-edit", "native-aliases", "logical-image-acl"]),
+        cell(C::Anthropic, "rejected", "rejected", "not_applicable", &["independent-image-reject"]),
+        cell(C::Gemini, "gemini_bridge", "native_generate_content", "bridge_rejected", &["gemini-bridge", "gemini-stream-reject"]),
+        cell(C::VertexAi, "gemini_bridge", "native_generate_content", "bridge_rejected", &["vertex-bridge", "gemini-stream-reject"]),
+        cell(C::OpenaiCompatible, "native_generation_and_edit", "not_inferred", "native_events", &["native-edit", "native-aliases"]),
+        cell(C::ResponsesCompatible, "rejected", "responses_image_tool", "not_applicable", &["independent-image-reject"]),
+        cell(C::AnthropicCompatible, "rejected", "rejected", "not_applicable", &["independent-image-reject"]),
+        cell(C::GeminiCompatible, "gemini_bridge", "native_generate_content", "bridge_rejected", &["gemini-compatible-bridge", "gemini-stream-reject"]),
+        cell(C::Deepseek, "rejected", "rejected", "not_applicable", &["independent-image-reject"]),
+        cell(C::Clinepass, "rejected", "rejected", "not_applicable", &["independent-image-reject"]),
+        cell(C::Cliproxyapi, "native_generation_and_edit", "gemini_native_and_responses_image_tool", "native_and_conversation_events", &["cli-images", "cli-conversation-images"]),
+        cell(C::Siliconflow, "siliconflow_url_generation_and_edit", "rejected", "synchronous_only", &["siliconflow-images"]),
+        cell(C::Openrouter, "openrouter_json_generation_and_edit", "native_chat_image_output", "native_and_conversation_events", &["openrouter-images", "openrouter-image-formats", "image-stream", "buffered-json-stream", "conversation-images"]),
+        cell(C::OpencodeZen, "rejected", "not_inferred", "not_applicable", &["zen-image-refusal", "usage-ownership"]),
+        cell(C::Xai, "xai_json_generation_and_edit", "responses_image_tool_local_binding", "conversation_events_only", &["xai-images", "xai-tool"]),
+        cell(C::NewApi, "native_generation_and_edit", "chat_gemini_native_and_responses_image_tool", "images_and_conversation_events", &["newapi-images", "newapi-conversation-images"]),
         cell(C::OpencodeGo, "rejected", "not_inferred", "not_applicable", &["go-command-operations"]),
         cell(C::CommandCode, "rejected", "not_inferred", "not_applicable", &["go-command-operations"]),
     ]
@@ -320,10 +318,10 @@ fn validate_utilities(utilities: &[UtilityContract]) -> Result<(), String> {
     use DownstreamProtocol as D;
     use UpstreamProtocol as U;
     let expected = vec![
-        UtilityContract { name: "models".into(), routes: published_paths_for(&[EndpointId::ModelsList, EndpointId::ModelsRetrieve]), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["r102-utility-contracts".into()] },
-        UtilityContract { name: "embeddings".into(), routes: published_paths_for(&[EndpointId::Embeddings]), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-embedding".into(), "r104r107-utility".into(), "r105r109-newapi-utility".into()] },
-        UtilityContract { name: "rerank".into(), routes: published_paths_for(&[EndpointId::Rerank]), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["r102-utility-contracts".into(), "r10608-siliconflow-rerank".into(), "r104r107-utility".into(), "r104r107-rerank-unknown".into(), "r105r109-newapi-utility".into()] },
-        UtilityContract { name: "countTokens".into(), routes: published_paths_for(&[EndpointId::GeminiCountTokens]), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["r102-utility-contracts".into()] },
+        UtilityContract { name: "models".into(), routes: published_paths_for(&[EndpointId::ModelsList, EndpointId::ModelsRetrieve]), method: "GET".into(), exposed_on: D::ALL.into(), allowed_upstreams: vec![], evidence: vec!["utility-contracts".into()] },
+        UtilityContract { name: "embeddings".into(), routes: published_paths_for(&[EndpointId::Embeddings]), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["utility-contracts".into(), "siliconflow-embedding".into(), "utility".into(), "newapi-utility".into()] },
+        UtilityContract { name: "rerank".into(), routes: published_paths_for(&[EndpointId::Rerank]), method: "POST".into(), exposed_on: vec![D::Openai], allowed_upstreams: vec![U::Openai], evidence: vec!["utility-contracts".into(), "siliconflow-rerank".into(), "utility".into(), "rerank-unknown".into(), "newapi-utility".into()] },
+        UtilityContract { name: "countTokens".into(), routes: published_paths_for(&[EndpointId::GeminiCountTokens]), method: "POST".into(), exposed_on: vec![D::Gemini], allowed_upstreams: vec![U::Gemini], evidence: vec!["utility-contracts".into()] },
     ];
     (utilities == expected)
         .then_some(())
@@ -347,9 +345,7 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
         "image_result",
         "issue",
     ];
-    if usage.schema_version != 2
-        || usage.evidence_schema_version != 24
-        || usage.storage != "request_record_data.billing_json + request_record_tool.billing_json"
+    if usage.storage != "request_record_data.billing_json + request_record_tool.billing_json"
         || usage
             .semantic_dimensions
             .iter()
@@ -359,42 +355,40 @@ fn validate_usage(usage: &UsageContract) -> Result<(), String> {
         || usage.unknown_policy != "explicit_unknown_never_zero_fill"
         || usage.evidence
             != [
-                "r102-usage-v2-domain".to_string(),
-                "r102-rating-v4-domain".to_string(),
-                "r102-evidence-v17-domain".to_string(),
-                "r102-postgres-metered-image".to_string(),
-                "r102-postgres-migration".to_string(),
-                "r10608-billing".to_string(),
-                "r104r107-billing".to_string(),
-                "r104r107-usage-ownership".to_string(),
-                "r104r107-platform-cost".to_string(),
-                "r104r107-svg-flat".to_string(),
-                "r105r109-billing".to_string(),
-                "periodic-pricing-v18-domain".to_string(),
-                "phase2-v22-format".to_string(),
-                "phase2-v22-rating".to_string(),
-                "phase2-v5-pricing".to_string(),
-                "phase3-v23-format".to_string(),
-                "phase3-v23-terminal".to_string(),
-                "v24-format".to_string(),
-                "v24-rating".to_string(),
+                "native-usage-observation".to_string(),
+                "native-partial-rating".to_string(),
+                "native-evidence-validation".to_string(),
+                "postgres-metered-image".to_string(),
+                "native-postgres-bootstrap".to_string(),
+                "siliconflow-billing".to_string(),
+                "openrouter-billing".to_string(),
+                "usage-ownership".to_string(),
+                "platform-cost".to_string(),
+                "svg-flat".to_string(),
+                "xai-newapi-billing".to_string(),
+                "native-frozen-calendar".to_string(),
+                "native-mixed-currency".to_string(),
+                "native-fixed-unit-pricing".to_string(),
+                "native-owner-graph".to_string(),
+                "native-evidence-layout".to_string(),
+                "native-independent-money".to_string(),
                 "go-command-billing".to_string(),
             ]
     {
-        return Err("usage contract must pin Usage V2 keys, Evidence V24, saved primary/tool billing JSON, and explicit unknowns".into());
+        return Err("usage contract must pin native owner quantities, saved primary/tool billing JSON, and explicit unknowns".into());
     }
     Ok(())
 }
 
 fn validate_follow_up(items: &[FollowUp]) -> Result<(), String> {
-    let expected = ["R9.10", "R9.11", "R10.10", "operator"];
+    let expected = ["operator"];
     if items.len() != expected.len()
         || items.iter().map(|item| item.owner.as_str()).collect::<Vec<_>>() != expected
         || items
             .iter()
             .any(|item| item.scope.is_empty() || item.reason.is_empty())
     {
-        return Err("follow-up owners must remain the four explicit release boundaries".into());
+        return Err("follow-up owners must remain the explicit operational boundary".into());
     }
     Ok(())
 }
@@ -454,13 +448,14 @@ fn validate_evidence_reference(item: &Evidence, root: &Path) -> Result<(), Strin
             }
         }
         EvidenceKind::Command => {
-            const COMMANDS: [&str; 6] = [
-                "rtk cargo test --locked --workspace",
-                "rtk cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick",
-                "rtk proxy python3 scripts/schema_contract_check.py --backend postgres",
-                "rtk cargo test --locked -p cyder-object-store fixed_minio_object_store_conformance -- --ignored --nocapture",
-                "rtk cargo test --locked -p cyder-api fixed_minio_artifact_end_to_end -- --ignored --nocapture",
-                "rtk cargo test --locked -p cyder-api --lib direct_execution_regression",
+            const COMMANDS: [&str; 7] = [
+                "cargo test --locked -p cyder-api --lib -- --exact service::auth::tests::totp_users::postgres_rotation_authenticates_all_roles --ignored --test-threads=1",
+                "cargo test --locked --workspace",
+                "cargo run --locked -p cyder-transform --bin transform_quality_gate -- --quick",
+                "cargo test --locked -p cyder-database --features test-support -- --ignored --test-threads=1",
+                "cargo test --locked -p cyder-object-store --features test-support --test contracts s3_ -- --ignored --test-threads=1",
+                "cargo test --locked -p cyder-api --features test-support --test artifact_s3 -- --ignored --test-threads=1",
+                "cargo test --locked -p cyder-api --lib direct_execution_regression",
             ];
             if !COMMANDS.contains(&item.reference.as_str()) {
                 return Err(format!("command evidence '{}' is not allowlisted", item.id));

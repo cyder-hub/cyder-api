@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::ArtifactFailureCodeV4;
+use cyder_domain::request_evidence::ArtifactFailureCode;
 use std::{convert::Infallible, time::Duration};
 
 use chrono::Utc;
@@ -187,7 +187,7 @@ where
 
 pub(super) struct ProxyResponseReadFailure {
     pub(super) error: ProxyError,
-    pub(super) artifact_failure_code: ArtifactFailureCodeV4,
+    pub(super) artifact_failure_code: ArtifactFailureCode,
 }
 
 impl std::ops::Deref for ProxyResponseReadFailure {
@@ -235,7 +235,7 @@ async fn cancellation_read_failure(
                 ResponseVisibility::NotVisible,
             )
             .await,
-        artifact_failure_code: ArtifactFailureCodeV4::BodyReadFailed,
+        artifact_failure_code: ArtifactFailureCode::BodyReadFailed,
     }
 }
 
@@ -308,7 +308,7 @@ pub(super) async fn read_complete_response_with_cancellation(
             coordinator.try_terminate_error(&proxy_error);
             Err(ProxyResponseReadFailure {
                 error: proxy_error,
-                artifact_failure_code: ArtifactFailureCodeV4::BodyReadFailed,
+                artifact_failure_code: ArtifactFailureCode::BodyReadFailed,
             })
         }
     }
@@ -390,7 +390,7 @@ pub(super) async fn capture_error_response_with_deadline(
             coordinator.try_terminate_error(&proxy_error);
             Err(ProxyResponseReadFailure {
                 error: proxy_error,
-                artifact_failure_code: ArtifactFailureCodeV4::BodyReadFailed,
+                artifact_failure_code: ArtifactFailureCode::BodyReadFailed,
             })
         }
     }
@@ -398,7 +398,7 @@ pub(super) async fn capture_error_response_with_deadline(
 
 #[cfg(test)]
 mod tests {
-    use cyder_domain::request_evidence::ArtifactFailureCodeV4;
+    use cyder_domain::request_evidence::ArtifactFailureCode;
     use std::{
         sync::{
             Arc,
@@ -422,7 +422,7 @@ mod tests {
     };
     use crate::service::{
         artifact::{
-            ArtifactCaptureHandle, ArtifactCaptureRequestV4, ArtifactPlaintextReservation,
+            ArtifactCaptureHandle, ArtifactCaptureRequest, ArtifactPlaintextReservation,
             ArtifactStore,
         },
         infra::HttpClientBundle,
@@ -444,17 +444,17 @@ mod tests {
         fn try_reserve_plaintext(
             &self,
             _plaintext_bytes: usize,
-        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
-            Err(ArtifactFailureCodeV4::ByteCapacityExhausted)
+        ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCode> {
+            Err(ArtifactFailureCode::ByteCapacityExhausted)
         }
 
-        fn capture(&self, _request: ArtifactCaptureRequestV4) -> ArtifactCaptureHandle {
+        fn capture(&self, _request: ArtifactCaptureRequest) -> ArtifactCaptureHandle {
             panic!("client supervisor must not submit Artifact captures")
         }
 
         fn capture_with_plaintext_reservation(
             &self,
-            _request: ArtifactCaptureRequestV4,
+            _request: ArtifactCaptureRequest,
             _reservation: ArtifactPlaintextReservation,
         ) -> ArtifactCaptureHandle {
             panic!("client supervisor must not submit Artifact captures")
@@ -581,7 +581,7 @@ mod tests {
         let resolver = Arc::new(ControlledResolver::immediate_failure());
         let bundle = client_bundle_with_resolver(Arc::clone(&resolver));
         let cancellation = ProxyCancellationContext::new();
-        let request = bundle.client.get("http://r3-dns-failure.invalid/");
+        let request = bundle.client.get("http://dns-failure.invalid/");
 
         let error = send_with_deadline(
             &cancellation,
@@ -617,7 +617,7 @@ mod tests {
         )
         .expect("pending resolver client bundle should build");
         let cancellation = ProxyCancellationContext::new();
-        let request = bundle.client.get("http://r3-connect-timeout.invalid/");
+        let request = bundle.client.get("http://connect-timeout.invalid/");
         let task = tokio::spawn(async move {
             send_with_deadline(
                 &cancellation,
@@ -747,7 +747,7 @@ mod tests {
         );
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV4::BodyReadFailed
+            ArtifactFailureCode::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -830,7 +830,7 @@ mod tests {
         );
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV4::BodyReadFailed
+            ArtifactFailureCode::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -886,7 +886,7 @@ mod tests {
         assert_timeout_contract(&error, TimeoutPhase::Total, ResponseVisibility::NotVisible);
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV4::BodyReadFailed
+            ArtifactFailureCode::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -946,7 +946,7 @@ mod tests {
         assert_timeout_contract(&error, TimeoutPhase::Total, ResponseVisibility::NotVisible);
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV4::BodyReadFailed
+            ArtifactFailureCode::BodyReadFailed
         );
         assert_eq!(upstream.request_seen_count(), 1);
         timeout(Duration::from_secs(1), upstream.wait_body_dropped())
@@ -990,7 +990,7 @@ mod tests {
         assert_eq!(error.timeout_phase(), Some(TimeoutPhase::ResponseIdle));
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV4::BodyReadFailed
+            ArtifactFailureCode::BodyReadFailed
         );
     }
 
@@ -1044,7 +1044,7 @@ mod tests {
         assert_eq!(error.response_visibility(), ResponseVisibility::NotVisible);
         assert_eq!(
             error.artifact_failure_code,
-            ArtifactFailureCodeV4::BodyReadFailed
+            ArtifactFailureCode::BodyReadFailed
         );
         assert!(
             timeout(Duration::from_secs(2), socket_dropped_rx)

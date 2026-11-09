@@ -1,6 +1,6 @@
 use cyder_domain::request_evidence::{
-    ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4, ArtifactPartialReasonV4,
-    TransformAction, TransformOutcomeKind, TransformSegmentV3, TransformSemanticUnit,
+    ArtifactContentEncoding, ArtifactContentType, ArtifactKind, ArtifactPartialReason,
+    TransformAction, TransformOutcomeKind, TransformSegment, TransformSemanticUnit,
 };
 use std::sync::Arc;
 
@@ -42,14 +42,14 @@ use {
         proxy_error_category,
         request_context::RequestId,
         runtime::{
-            api_key_lease::ApiKeyRequestLeaseFinalizer,
             log_writer::{finalize_streaming_evidence_context, record_streaming_completion},
+            user_lease::UserRequestLeaseFinalizer,
         },
     },
     crate::service::{
         app_state::AppState,
         artifact::{
-            ArtifactStore, ArtifactStreamCaptureRequestV4, ArtifactStreamFinalOutcomeV4,
+            ArtifactStore, ArtifactStreamCaptureRequest, ArtifactStreamFinalOutcome,
             ArtifactStreamSession,
         },
         request_evidence::{RequestEvidenceHandle, RequestEvidenceStreamingResponseCommit},
@@ -64,7 +64,7 @@ use {
     cyder_transform::{
         FatalStreamEncodeError, FatalStreamErrorFact, SourceStreamTermination, StreamTransformer,
         TransformFailure, TransformOutcomeSummary, encode_fatal_stream_error,
-        merge_transform_summaries, protocols_share_wire_format,
+        merge_transform_summaries,
     },
 };
 
@@ -87,7 +87,7 @@ pub(super) async fn handle_streaming_response_guarded(
     channel_api: cyder_domain::channel::ChannelApiIdentity,
     response: reqwest::Response,
     url: &str,
-    api_key_request_lease: ApiKeyRequestLeaseFinalizer,
+    user_request_lease: UserRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
     response_mode: ProxyResponseMode,
@@ -123,7 +123,7 @@ pub(super) async fn handle_streaming_response_guarded(
             None,
         );
         drop(context);
-        let mut lease = api_key_request_lease;
+        let mut lease = user_request_lease;
         lease.release().await;
         return Err(proxy_error);
     }
@@ -154,7 +154,7 @@ pub(super) async fn handle_streaming_response_guarded(
                     response,
                     url.to_string(),
                     status_code,
-                    api_key_request_lease.with_coordinator(coordinator.clone()),
+                    user_request_lease.with_coordinator(coordinator.clone()),
                     downstream_protocol,
                     upstream_protocol,
                     response_mode,

@@ -1,7 +1,5 @@
 use super::*;
-use crate::service::{
-    admin::model::audit_tests::current_database, runtime::credit::MemoryCreditRuntimeStore,
-};
+use crate::service::admin::model::audit_tests::current_database;
 use cyder_database::user_auth::AuthRequestContext;
 use cyder_domain::{
     operation_audit::records::RecordDetail,
@@ -43,14 +41,10 @@ async fn explicit_user_key_reveal_keeps_admin_permission_current_credential_and_
     let runtime = database.runtime();
     let catalog = Arc::new(CatalogService::new(Arc::clone(&runtime), true).await);
     let config:crate::config::SecretEncryptionConfig=serde_yaml::from_str("downstream_mode: recoverable\nencryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'\n").unwrap();
-    let service = UserAdminService::new(
+    let service = UserAdminService::new_for_test(
         Arc::clone(&runtime),
         catalog,
         Arc::new(UserGovernanceService::new_memory(Arc::clone(&runtime))),
-        Arc::new(CreditRuntimeService::new(
-            Arc::clone(&runtime),
-            Arc::new(MemoryCreditRuntimeStore::default()),
-        )),
         Arc::new(SecretEncryptionService::from_config(&config)),
         chrono_tz::UTC,
     );
@@ -110,7 +104,7 @@ async fn explicit_user_key_reveal_keeps_admin_permission_current_credential_and_
     assert!(rows.iter().all(|row| row["kind"] == "USER_KEY_REVEAL"
         && row["actor"] == "7"
         && row["target"] == issued.key.id.to_string()
-        && row["detail"] == json!({"schema_version":1,"content":{"kind":"SECRET_RELEASED"}})));
+        && row["detail"] == json!({"content":{"kind":"SECRET_RELEASED"}})));
     assert!(
         service
             .reveal_key_audited(&permitted, owner.id + 1, issued.key.id)
@@ -690,4 +684,48 @@ async fn manual_plan_records_real_versions_and_grant_ids_and_skips_noop() {
     assert!(!off.enabled);
     assert_eq!(records(&url).len(), 4);
     state.database().close_and_drain().await;
+}
+
+#[tokio::test]
+async fn plan_grant_requires_the_transaction_returned_with_the_real_cycle() {
+    use cyder_database::{
+        TestDatabase,
+        credit_replenishment::{PlanRepository, PlanSave},
+    };
+    use cyder_domain::credit::{
+        CreditReplenishmentInterval, CreditReplenishmentMode,
+        wallet::{CreditPlanRules, CreditTerms},
+    };
+    let db = TestDatabase::new_sqlite_default("native-plan-grant-record.sqlite").await;
+    db.execute_batch("INSERT INTO users VALUES(1,'grant-owner','Owner',TRUE,0,1,1,'user','$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture','00000000-0000-4000-8000-000000000001',1); INSERT INTO user_admission_policy VALUES(1,NULL,NULL,0,1,1); INSERT INTO credit_account VALUES(1,'USD',0,0,0,1);").await.unwrap();
+    let mut write = PlanRepository::save(
+        &db,
+        PlanSave {
+            user_id: 1,
+            expected_revision: None,
+            initial_enabled: Some(true),
+            now: 2,
+            rules: CreditPlanRules::new(
+                CreditTerms::try_new(CreditReplenishmentMode::FixedGrant, 10_000_000, None)
+                    .unwrap(),
+                CreditReplenishmentInterval::Daily,
+                chrono_tz::UTC,
+            ),
+        },
+    )
+    .await
+    .unwrap();
+    let transaction = write.transaction_id.unwrap();
+    let changes = record::plan(&write).unwrap();
+    let value = serde_json::to_value(&changes).unwrap();
+    assert_eq!(
+        value["financial"][0]["transaction_id"],
+        transaction.to_string()
+    );
+    write.transaction_id = None;
+    assert!(matches!(
+        record::plan(&write),
+        Err(cyder_domain::operation_audit::records::RecordError::InvalidChange)
+    ));
+    db.runtime().close_and_drain().await;
 }

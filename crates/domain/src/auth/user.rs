@@ -9,15 +9,14 @@ use zeroize::Zeroizing;
 use crate::user::UserRole;
 
 use super::{
-    PasswordPolicyError, normalize_password, validate_manager_credential_epoch,
-    validate_manager_credential_fields,
+    PasswordPolicyError, normalize_password, validate_credential_epoch, validate_credential_fields,
 };
 
 pub struct UserCredentialRecord {
     pub user_id: i64,
     pub role: UserRole,
     pub is_enabled: bool,
-    pub password_verifier: Option<String>,
+    pub password_verifier: String,
     pub credential_epoch: String,
     pub credential_revision: i64,
 }
@@ -27,7 +26,7 @@ pub struct UserCredentialState {
     user_id: i64,
     role: UserRole,
     is_enabled: bool,
-    password_verifier: Option<String>,
+    password_verifier: String,
     credential_epoch: String,
     credential_revision: i64,
 }
@@ -39,7 +38,6 @@ impl fmt::Debug for UserCredentialState {
             .field("user_id", &self.user_id)
             .field("role", &self.role)
             .field("is_enabled", &self.is_enabled)
-            .field("has_password", &self.password_verifier.is_some())
             .field("credential_revision", &self.credential_revision)
             .finish_non_exhaustive()
     }
@@ -51,10 +49,6 @@ pub enum UserCredentialStateError {
     InvalidId,
     #[error("the sole administrator cannot be disabled")]
     AdminDisabled,
-    #[error("administrator credentials require a password")]
-    AdminWithoutPassword,
-    #[error("manager credentials require a password")]
-    ManagerWithoutPassword,
     #[error("password verifier must be a bounded Argon2id PHC value")]
     InvalidVerifier,
     #[error("credential epoch must be a canonical UUID")]
@@ -72,17 +66,6 @@ pub enum UserCredentialStateError {
 }
 
 impl UserCredentialState {
-    pub fn historical_user(user_id: i64, epoch: String) -> Result<Self, UserCredentialStateError> {
-        Self::from_record(UserCredentialRecord {
-            user_id,
-            role: UserRole::User,
-            is_enabled: true,
-            password_verifier: None,
-            credential_epoch: epoch,
-            credential_revision: 0,
-        })
-    }
-
     pub fn new_user(
         user_id: i64,
         verifier: String,
@@ -101,23 +84,6 @@ impl UserCredentialState {
         Self::new_with_password(user_id, UserRole::Admin, verifier, epoch, now, now)
     }
 
-    pub fn migrated_admin(
-        user_id: i64,
-        verifier: String,
-        epoch: String,
-        created_at: i64,
-        updated_at: i64,
-    ) -> Result<Self, UserCredentialStateError> {
-        Self::new_with_password(
-            user_id,
-            UserRole::Admin,
-            verifier,
-            epoch,
-            created_at,
-            updated_at,
-        )
-    }
-
     fn new_with_password(
         user_id: i64,
         role: UserRole,
@@ -129,11 +95,14 @@ impl UserCredentialState {
         if created_at < 0 || updated_at < created_at {
             return Err(UserCredentialStateError::InvalidTime);
         }
+        if epoch == "00000000-0000-0000-0000-000000000000" {
+            return Err(UserCredentialStateError::InvalidEpoch);
+        }
         Self::from_record(UserCredentialRecord {
             user_id,
             role,
             is_enabled: true,
-            password_verifier: Some(verifier),
+            password_verifier: verifier,
             credential_epoch: epoch,
             credential_revision: 1,
         })
@@ -146,25 +115,13 @@ impl UserCredentialState {
         if record.role.is_admin() && !record.is_enabled {
             return Err(UserCredentialStateError::AdminDisabled);
         }
-        if record.role.is_admin() && record.password_verifier.is_none() {
-            return Err(UserCredentialStateError::AdminWithoutPassword);
-        }
-        if record.role == UserRole::Manager && record.password_verifier.is_none() {
-            return Err(UserCredentialStateError::ManagerWithoutPassword);
-        }
-        if record.credential_revision < 0 {
+        if record.credential_revision < 1 {
             return Err(UserCredentialStateError::InvalidRevision);
         }
-        validate_manager_credential_epoch(&record.credential_epoch)
+        validate_credential_epoch(&record.credential_epoch)
             .map_err(|_| UserCredentialStateError::InvalidEpoch)?;
-        match &record.password_verifier {
-            None if record.credential_revision == 0 => {}
-            Some(verifier) if record.credential_revision >= 1 => {
-                validate_manager_credential_fields(verifier, &record.credential_epoch)
-                    .map_err(|_| UserCredentialStateError::InvalidVerifier)?;
-            }
-            _ => return Err(UserCredentialStateError::InvalidRevision),
-        }
+        validate_credential_fields(&record.password_verifier, &record.credential_epoch)
+            .map_err(|_| UserCredentialStateError::InvalidVerifier)?;
         Ok(Self {
             user_id: record.user_id,
             role: record.role,
@@ -187,12 +144,8 @@ impl UserCredentialState {
         self.is_enabled
     }
 
-    pub const fn has_password(&self) -> bool {
-        self.password_verifier.is_some()
-    }
-
     pub const fn can_authenticate(&self) -> bool {
-        self.is_enabled && self.has_password()
+        self.is_enabled
     }
 
     pub const fn credential_revision(&self) -> i64 {
@@ -203,8 +156,8 @@ impl UserCredentialState {
         &self.credential_epoch
     }
 
-    pub fn password_verifier(&self) -> Option<&str> {
-        self.password_verifier.as_deref()
+    pub fn password_verifier(&self) -> &str {
+        &self.password_verifier
     }
 
     pub fn replace_password(
@@ -231,7 +184,7 @@ impl UserCredentialState {
             user_id: self.user_id,
             role: self.role,
             is_enabled: self.is_enabled,
-            password_verifier: Some(verifier),
+            password_verifier: verifier,
             credential_epoch: epoch,
             credential_revision: next_revision,
         })
@@ -267,19 +220,55 @@ mod tests {
     const EPOCH_B: &str = "018fa7d8-6a00-7c9a-8f7e-222222222222";
 
     #[test]
-    fn historical_user_cannot_authenticate_until_password_is_initialized() {
-        let old = UserCredentialState::historical_user(7, EPOCH_A.into()).unwrap();
-        assert!(!old.can_authenticate());
-        assert!(!old.has_password());
-        assert_eq!(old.credential_revision(), 0);
-        assert_eq!(old.credential_epoch(), EPOCH_A);
-        let initialized = old
-            .replace_password(0, VERIFIER.into(), EPOCH_B.into(), 100)
+    fn every_role_requires_a_password_and_positive_credential_revision() {
+        for role in [UserRole::Admin, UserRole::Manager, UserRole::User] {
+            for revision in [0, -1] {
+                assert_eq!(
+                    UserCredentialState::from_record(UserCredentialRecord {
+                        user_id: 7,
+                        role,
+                        is_enabled: true,
+                        password_verifier: VERIFIER.into(),
+                        credential_epoch: EPOCH_A.into(),
+                        credential_revision: revision,
+                    }),
+                    Err(UserCredentialStateError::InvalidRevision)
+                );
+            }
+            assert_eq!(
+                UserCredentialState::from_record(UserCredentialRecord {
+                    user_id: 7,
+                    role,
+                    is_enabled: true,
+                    password_verifier: String::new(),
+                    credential_epoch: EPOCH_A.into(),
+                    credential_revision: 1,
+                }),
+                Err(UserCredentialStateError::InvalidVerifier)
+            );
+        }
+        for role in [UserRole::Manager, UserRole::User] {
+            let state = UserCredentialState::from_record(UserCredentialRecord {
+                user_id: 7,
+                role,
+                is_enabled: false,
+                password_verifier: VERIFIER.into(),
+                credential_epoch: EPOCH_A.into(),
+                credential_revision: 1,
+            })
             .unwrap();
-        assert!(initialized.can_authenticate());
-        assert_eq!(initialized.credential_revision(), 1);
-        assert_eq!(initialized.credential_epoch(), EPOCH_B);
-        assert_eq!(initialized.password_verifier(), Some(VERIFIER));
+            assert!(!state.can_authenticate());
+            assert_eq!(state.password_verifier(), VERIFIER);
+        }
+        assert_eq!(
+            UserCredentialState::new_user(
+                7,
+                VERIFIER.into(),
+                "00000000-0000-0000-0000-000000000000".into(),
+                100
+            ),
+            Err(UserCredentialStateError::InvalidEpoch)
+        );
     }
 
     #[test]
@@ -295,12 +284,6 @@ mod tests {
                 .role(),
             UserRole::Admin
         );
-        let migrated =
-            UserCredentialState::migrated_admin(8, VERIFIER.into(), EPOCH_A.into(), 10, 100)
-                .unwrap();
-        assert_eq!(migrated.credential_epoch(), EPOCH_A);
-        assert_eq!(migrated.password_verifier(), Some(VERIFIER));
-        assert_eq!(migrated.credential_revision(), 1);
         assert_eq!(
             UserCredentialState::new_user(7, "plaintext password".into(), EPOCH_A.into(), 100),
             Err(UserCredentialStateError::InvalidVerifier)
@@ -317,7 +300,7 @@ mod tests {
             user_id: 8,
             role: UserRole::Admin,
             is_enabled: false,
-            password_verifier: Some(VERIFIER.into()),
+            password_verifier: VERIFIER.into(),
             credential_epoch: EPOCH_A.into(),
             credential_revision: 1,
         });
@@ -340,7 +323,7 @@ mod tests {
             .unwrap();
         assert_eq!(next.credential_revision(), 2);
         assert_eq!(next.credential_epoch(), EPOCH_B);
-        assert_eq!(next.password_verifier(), Some(VERIFIER));
+        assert_eq!(next.password_verifier(), VERIFIER);
         assert!(!format!("{next:?}").contains(VERIFIER));
         assert!(!format!("{next:?}").contains(EPOCH_B));
     }

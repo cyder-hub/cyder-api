@@ -3,7 +3,7 @@ use std::{fmt, path::PathBuf};
 use super::{FinalConfig, paths::ConfigPaths, report::ConfigPathFact};
 
 pub use super::report::{
-    ConfigCheckReportV1, ConfigDiagnostic, DiagnosticCode, DiagnosticSeverity, FieldSource,
+    ConfigCheckReport, ConfigDiagnostic, DiagnosticCode, DiagnosticSeverity, FieldSource,
     ProvenanceKind,
 };
 
@@ -28,8 +28,8 @@ pub struct ConfigResolution {
 }
 
 impl ConfigResolution {
-    pub fn report(&self) -> ConfigCheckReportV1 {
-        ConfigCheckReportV1::new(
+    pub fn report(&self) -> ConfigCheckReport {
+        ConfigCheckReport::new(
             self.config.as_ref(),
             self.sources.clone(),
             self.diagnostics.clone(),

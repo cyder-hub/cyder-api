@@ -1,10 +1,10 @@
-//! V24 ordinary-column interpretation. Parent and tool pages have independent bounds.
+//! native ordinary-column interpretation. Parent and tool pages have independent bounds.
 pub(in crate::statistics) mod batch;
 pub(super) mod query;
 use super::{
     FactCell, FactContribution, FactMoneyDelta, FactOwnerIdentity, FactRequest, FactRequestDelta,
     FactSnapshot, FactUsageDelta, PersistenceError, integrity,
-    native24::{ParentV24, closed},
+    native::{ParentFacts, closed},
     scan::FactReadPlan,
 };
 pub(in crate::statistics) use batch::load_batch;
@@ -13,26 +13,26 @@ use cyder_domain::{
     cost::rate_card::CurrencyCode,
     credit::AccountCurrency,
     enums::*,
-    request_evidence::v24::*,
+    request_evidence::facts::*,
     statistics::{
         TokenTotals,
         operations::*,
         quality::*,
+        request::{RequestUsageAccumulator, UsageTotals},
         self_statistics::{SelfStatisticsLabel, SelfStatisticsWalletObservation},
-        v22::{RequestOutputRatesV22, RequestUsageTotalsV22, StatisticsTotalsV22},
-        v24::{RequestUsageAccumulatorV24, UsageTotalsV24},
+        totals::{RequestOutputRates, RequestUsageTotals, StatisticsTotals},
     },
     usage::{
-        v2::{UsageFactCompleteness, UsageFactFinality},
-        v24::OwnerUsageSummaryV24,
+        observation::{UsageFactCompleteness, UsageFactFinality},
+        owners::OwnerUsageSummary,
     },
 };
 use std::collections::BTreeMap;
 
 #[derive(Default)]
 struct Accumulator {
-    request_usage: RequestUsageAccumulatorV24,
-    owner_usage: UsageTotalsV24,
+    request_usage: RequestUsageAccumulator,
+    owner_usage: UsageTotals,
     money: FactMoneyDelta,
     owners: u64,
     primary: bool,
@@ -41,15 +41,15 @@ struct Accumulator {
 fn checked_count(target: &mut u64, value: u64) -> Result<(), PersistenceError> {
     *target = target
         .checked_add(value)
-        .ok_or_else(|| integrity("V24 count overflow"))?;
+        .ok_or_else(|| integrity("native count overflow"))?;
     Ok(())
 }
 fn saved_money(
     included: bool,
-    currency: Option<MoneyCurrencyV22>,
+    currency: Option<MoneyCurrency>,
     original: i64,
     usd: i64,
-    flags: PricingFlagsV24,
+    flags: PricingFlags,
     uncertain: bool,
 ) -> Result<OperationsMoneyTotals, PersistenceError> {
     if !included {
@@ -59,8 +59,8 @@ fn saved_money(
         });
     }
     let gaps = OperationsMoneyGaps {
-        unpriced: flags.contains(PricingFlagsV24::UNPRICED),
-        unknown_usage: flags.contains(PricingFlagsV24::UNKNOWN_USAGE),
+        unpriced: flags.contains(PricingFlags::UNPRICED),
+        unknown_usage: flags.contains(PricingFlags::UNKNOWN_USAGE),
         uncertain_settlement: uncertain,
         ..Default::default()
     };
@@ -80,8 +80,8 @@ fn saved_money(
     {
         total.source_picos.insert(
             CurrencyCode::parse(match currency {
-                MoneyCurrencyV22::Usd => "USD",
-                MoneyCurrencyV22::Cny => "CNY",
+                MoneyCurrency::Usd => "USD",
+                MoneyCurrency::Cny => "CNY",
             })
             .map_err(integrity)?,
             i128::from(original),
@@ -107,18 +107,18 @@ fn finish_gaps(total: &mut OperationsMoneyTotals) {
 impl Accumulator {
     fn observe(
         &mut self,
-        usage: OwnerUsageSummaryV24,
-        money: OwnerMoneyV24,
+        usage: OwnerUsageSummary,
+        money: OwnerMoney,
         pricing_flags: i32,
-        wallet_status: WalletSettlementStatusV22,
+        wallet_status: WalletSettlementStatus,
         primary: bool,
     ) -> Result<(), PersistenceError> {
         self.request_usage.observe(usage).map_err(integrity)?;
         self.owner_usage
-            .merge(UsageTotalsV24::observe_owner(usage).map_err(integrity)?)
+            .merge(UsageTotals::observe_owner(usage).map_err(integrity)?)
             .map_err(integrity)?;
         self.money.paired.observe(money).map_err(integrity)?;
-        let flags = PricingFlagsV24::try_new(u32::try_from(pricing_flags).map_err(integrity)?)
+        let flags = PricingFlags::try_new(u32::try_from(pricing_flags).map_err(integrity)?)
             .map_err(integrity)?;
         self.money
             .valuation
@@ -136,7 +136,7 @@ impl Accumulator {
             .merge(&saved_money(
                 money
                     .accounting_flags
-                    .contains(AccountingFlagsV24::COST_INCLUDED),
+                    .contains(AccountingFlags::COST_INCLUDED),
                 money.pricing_currency,
                 money.amount_picos.get(),
                 money.usd_amount_picos.get(),
@@ -154,8 +154,7 @@ impl Accumulator {
                 flags,
                 matches!(
                     wallet_status,
-                    WalletSettlementStatusV22::PartiallySettled
-                        | WalletSettlementStatusV22::Unsettled
+                    WalletSettlementStatus::PartiallySettled | WalletSettlementStatus::Unsettled
                 ),
             )?)
             .map_err(integrity)?;
@@ -210,7 +209,7 @@ impl Accumulator {
                     output: q[2],
                     cache_ratio: quantities.cache_ratio,
                 },
-                usage: RequestUsageTotalsV22 {
+                usage: RequestUsageTotals {
                     known_token_lower_bound: q[0],
                     input_tokens: q[1],
                     output_tokens: q[2],
@@ -226,8 +225,8 @@ impl Accumulator {
         }
     }
 }
-fn totals(cell: &FactCell) -> StatisticsTotalsV22 {
-    StatisticsTotalsV22 {
+fn totals(cell: &FactCell) -> StatisticsTotals {
+    StatisticsTotals {
         requests: cell.request.counts,
         owner_count: cell.usage.owner_count,
         usage: cell.usage.usage,
@@ -245,35 +244,35 @@ mod tests {
     use super::*;
     #[test]
     fn saved_amounts_ignore_usage_and_terminal_status_and_keep_wallet_owner_sets_paired() {
-        let n = |v| NonnegativeV22::try_new(v).unwrap();
+        let n = |v| Nonnegative::try_new(v).unwrap();
         for status in [RequestRecordStatus::Error, RequestRecordStatus::Cancelled] {
             let mut acc = Accumulator::default();
             for (index, (currency, p, w, u, flags)) in [
-                (Some(MoneyCurrencyV22::Usd), 1, 0, 1, 3),
-                (Some(MoneyCurrencyV22::Cny), 2, 1, 1, 6),
-                (Some(MoneyCurrencyV22::Cny), 1, 1, 0, 7),
+                (Some(MoneyCurrency::Usd), 1, 0, 1, 3),
+                (Some(MoneyCurrency::Cny), 2, 1, 1, 6),
+                (Some(MoneyCurrency::Cny), 1, 1, 0, 7),
                 (None, 0, 0, 0, 0),
             ]
             .into_iter()
             .enumerate()
             {
                 acc.observe(
-                    OwnerUsageSummaryV24::default(),
-                    OwnerMoneyV24 {
+                    OwnerUsageSummary::default(),
+                    OwnerMoney {
                         pricing_currency: currency,
-                        wallet_currency: Some(MoneyCurrencyV22::Usd),
+                        wallet_currency: Some(MoneyCurrency::Usd),
                         amount_picos: n(p),
                         wallet_amount_picos: n(w),
                         usd_amount_picos: n(u),
-                        accounting_flags: AccountingFlagsV24::try_new(flags).unwrap(),
+                        accounting_flags: AccountingFlags::try_new(flags).unwrap(),
                     },
                     if index == 3 { 0 } else { 3 },
                     if w > 0 {
-                        WalletSettlementStatusV22::PartiallySettled
+                        WalletSettlementStatus::PartiallySettled
                     } else if flags & 2 != 0 {
-                        WalletSettlementStatusV22::Unsettled
+                        WalletSettlementStatus::Unsettled
                     } else {
-                        WalletSettlementStatusV22::NotRequired
+                        WalletSettlementStatus::NotRequired
                     },
                     index == 0,
                 )
@@ -294,22 +293,22 @@ mod tests {
             let paired = &cell.money.paired;
             assert_eq!(
                 (
-                    paired.pricing[&MoneyCurrencyV22::Cny].original_picos,
-                    paired.pricing[&MoneyCurrencyV22::Cny].usd_picos
+                    paired.pricing[&MoneyCurrency::Cny].original_picos,
+                    paired.pricing[&MoneyCurrency::Cny].usd_picos
                 ),
                 (3, 1)
             );
             assert_eq!(
                 (
-                    paired.cost[&MoneyCurrencyV22::Cny].original_picos,
-                    paired.cost[&MoneyCurrencyV22::Cny].usd_picos
+                    paired.cost[&MoneyCurrency::Cny].original_picos,
+                    paired.cost[&MoneyCurrency::Cny].usd_picos
                 ),
                 (1, 0)
             );
             assert_eq!(
                 (
-                    paired.wallet[&MoneyCurrencyV22::Usd].original_picos,
-                    paired.wallet[&MoneyCurrencyV22::Usd].usd_picos
+                    paired.wallet[&MoneyCurrency::Usd].original_picos,
+                    paired.wallet[&MoneyCurrency::Usd].usd_picos
                 ),
                 (2, 1)
             );
@@ -323,7 +322,7 @@ mod tests {
 /// At most one request accumulator plus the explicitly selected page of groups.
 /// Tool rows are consumed and released inside their own 512-row keyset pages.
 pub(super) struct RequestAccumulator {
-    parent: ParentV24,
+    parent: ParentFacts,
     whole: Accumulator,
     selected: Accumulator,
     groups: BTreeMap<OperationsGroup, Accumulator>,
@@ -332,7 +331,7 @@ pub(super) struct RequestAccumulator {
     wallet_statuses: [bool; 4],
 }
 impl RequestAccumulator {
-    pub fn new(parent: ParentV24, plan: &FactReadPlan) -> Result<Self, PersistenceError> {
+    pub fn new(parent: ParentFacts, plan: &FactReadPlan) -> Result<Self, PersistenceError> {
         let mut value = Self {
             parent,
             whole: Default::default(),
@@ -438,10 +437,10 @@ impl RequestAccumulator {
     fn observe(
         &mut self,
         plan: &FactReadPlan,
-        usage: OwnerUsageSummaryV24,
-        money: OwnerMoneyV24,
+        usage: OwnerUsageSummary,
+        money: OwnerMoney,
         pricing_flags: i32,
-        status: WalletSettlementStatusV22,
+        status: WalletSettlementStatus,
         primary: bool,
         owner: Option<&FactOwnerIdentity>,
     ) -> Result<(), PersistenceError> {
@@ -453,12 +452,12 @@ impl RequestAccumulator {
             .ok_or_else(|| integrity("request wallet sum overflow"))?;
         self.wallet_required |= money
             .accounting_flags
-            .contains(AccountingFlagsV24::WALLET_REQUIRED);
+            .contains(AccountingFlags::WALLET_REQUIRED);
         self.wallet_statuses[match status {
-            WalletSettlementStatusV22::NotRequired => 0,
-            WalletSettlementStatusV22::Settled => 1,
-            WalletSettlementStatusV22::PartiallySettled => 2,
-            WalletSettlementStatusV22::Unsettled => 3,
+            WalletSettlementStatus::NotRequired => 0,
+            WalletSettlementStatus::Settled => 1,
+            WalletSettlementStatus::PartiallySettled => 2,
+            WalletSettlementStatus::Unsettled => 3,
         }] = true;
         if plan.selection.view == OperationsView::Request {
             return Ok(());
@@ -482,12 +481,12 @@ impl RequestAccumulator {
     pub fn tool(
         &mut self,
         plan: &FactReadPlan,
-        tool: crate::query_v2::v24::RequestToolSummaryV24,
+        tool: crate::query::RequestToolSummary,
     ) -> Result<(), PersistenceError> {
-        let kind: ToolKindV24 = closed(&tool.tool_kind)?;
-        closed::<PricingStatusV22>(&tool.pricing_status)?;
-        closed::<PricingStatusV22>(&tool.cost_status)?;
-        if kind != ToolKindV24::Search && tool.model_id.is_none()
+        let kind: ToolKind = closed(&tool.tool_kind)?;
+        closed::<PricingStatus>(&tool.pricing_status)?;
+        closed::<PricingStatus>(&tool.cost_status)?;
+        if kind != ToolKind::Search && tool.model_id.is_none()
             || tool.model_id.is_some() && tool.provider_id != self.parent.record.provider_id
         {
             return Err(integrity("tool saved model/provider association"));
@@ -619,14 +618,14 @@ impl RequestAccumulator {
         };
         let primary_usage = d.usage()?;
         let rates = if plan.quality {
-            RequestOutputRatesV22::observe(
+            RequestOutputRates::observe(
                 status,
                 mode,
                 primary_usage
                     .flags
-                    .contains(UsageFlagsV24::SPEED_OUTPUT_COMPLETE)
+                    .contains(UsageFlags::SPEED_OUTPUT_COMPLETE)
                     .then(|| {
-                        primary_usage.known(cyder_domain::usage::v24::UsageQuantityV24::Output)
+                        primary_usage.known(cyder_domain::usage::owners::OwnerQuantity::Output)
                     })
                     .flatten(),
                 timing.total_duration_ms.unwrap(),
@@ -634,7 +633,7 @@ impl RequestAccumulator {
                 timing.first_token_after_ms,
             )
         } else {
-            RequestOutputRatesV22::default()
+            RequestOutputRates::default()
         };
         quality.output_rate = rates.generation;
         quality.end_to_end_output_rate = rates.end_to_end;
@@ -728,14 +727,14 @@ impl RequestAccumulator {
             invalid_timing: false,
             personal_wallet,
             usage_completeness: usage_status.map(|s| {
-                if s == UsageStatusV22::FinalComplete {
+                if s == UsageStatus::FinalComplete {
                     UsageFactCompleteness::Complete
                 } else {
                     UsageFactCompleteness::Partial
                 }
             }),
             usage_finality: usage_status.map(|s| {
-                if s == UsageStatusV22::NonFinal {
+                if s == UsageStatus::NonFinal {
                     UsageFactFinality::NonFinal
                 } else {
                     UsageFactFinality::Final

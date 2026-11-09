@@ -1,15 +1,10 @@
 use std::sync::Arc;
 
-use cyder_database::catalog_v2::{
-    CatalogV2PersistenceError, CatalogV2Repository,
-    rate_card_json::v5::RateCardPricingRepositoryV5 as RateCards,
+use cyder_database::catalog::{
+    CatalogPersistenceError, CatalogRepository, rate_card::RateCardPricingRepository as RateCards,
 };
 use cyder_domain::{
-    cost::rate_card::{
-        CurrencyCode,
-        v2::{PricingAdjustmentV2, RateCardV2Error},
-        v5::*,
-    },
+    cost::{pricing_adjustment::PricingAdjustment, rate_card::*},
     model::BillingScene,
 };
 use serde::{Deserialize, Serialize};
@@ -26,15 +21,15 @@ pub enum RateCardAdminError {
     #[error("pricing management permission is required")]
     PermissionDenied,
     #[error(transparent)]
-    Contract(#[from] RateCardV2Error),
+    Contract(#[from] PriceDefinitionError),
     #[error(transparent)]
-    ContractV5(#[from] RateCardV5Error),
+    Price(#[from] RateCardError),
     #[error(transparent)]
-    Lifecycle(#[from] RateCardLifecycleErrorV5),
+    Lifecycle(#[from] RateCardLifecycleError),
     #[error(transparent)]
     ScheduleCatalog(#[from] crate::service::catalog::PricingScheduleCatalogError),
     #[error(transparent)]
-    Persistence(#[from] CatalogV2PersistenceError),
+    Persistence(#[from] CatalogPersistenceError),
     #[error("Rate Card input is invalid")]
     InvalidInput(Option<String>),
     #[error("Rate Card resource was not found")]
@@ -43,38 +38,30 @@ pub enum RateCardAdminError {
     Internal(String),
 }
 
-#[cfg(test)]
-#[path = "rate_card_source_fixture.rs"]
-mod source_fixture;
-#[cfg(test)]
-pub use source_fixture::CreateRateCardInput;
-
 #[derive(Debug, Clone)]
-pub struct CreateRateCardV5Input {
+pub struct CreateRateCardInput {
     pub name: String,
     pub description: Option<String>,
     pub scene: BillingScene,
     pub currency_code: String,
     pub effective_from: i64,
     pub schedule_id: Option<i64>,
-    pub pricing: PricingPayloadV5,
+    pub pricing: PricingPayload,
 }
 #[derive(Debug, Clone)]
-pub struct CreateRateCardVersionV5Input {
+pub struct CreateRateCardVersionInput {
     pub expected_revision: i64,
     pub effective_from: i64,
     pub schedule_id: Option<i64>,
-    pub pricing: PricingPayloadV5,
+    pub pricing: PricingPayload,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct RateCardVersionDetail {
     pub id: i64,
     pub effective_from: i64,
-    pub pricing_schema_version: u32,
     pub schedule_id: Option<i64>,
     #[serde(serialize_with = "crate::service::rating_context::wire::serialize")]
-    pub pricing: PricingPayloadV5,
-    pub payload_hash: String,
+    pub pricing: PricingPayload,
     pub cancelled_at: Option<i64>,
     pub cancellation_reason: Option<String>,
     pub created_at: i64,
@@ -88,7 +75,6 @@ pub struct RateCardDetail {
     pub scene: BillingScene,
     pub currency_code: String,
     pub revision: i64,
-    pub archived_at: Option<i64>,
     pub versions: Vec<RateCardVersionDetail>,
 }
 
@@ -97,7 +83,7 @@ pub struct CreatePricingAdjustmentInput {
     pub model_id: i64,
     pub name: String,
     pub description: Option<String>,
-    pub factor_ppm: i64,
+    pub factor_permille: i64,
     pub starts_at: i64,
     pub ends_at: i64,
 }
@@ -117,7 +103,7 @@ pub struct PricingAdjustmentDetail {
     pub model_id: i64,
     pub name: String,
     pub description: Option<String>,
-    pub factor_ppm: i64,
+    pub factor_permille: i64,
     pub starts_at: i64,
     pub ends_at: i64,
     pub stopped_at: Option<i64>,
@@ -176,6 +162,7 @@ impl RateCardAdminService {
         .await
         .map_err(|error| RateCardAdminError::Internal(error.to_string()))?
     }
+    #[cfg(test)]
     pub(crate) fn mutation_runner(&self) -> &Arc<AdminMutationRunner> {
         &self.mutation_runner
     }
@@ -195,11 +182,11 @@ impl RateCardAdminService {
     }
 
     #[cfg(test)]
-    pub async fn create_v5(
+    pub async fn create(
         &self,
-        input: CreateRateCardV5Input,
+        input: CreateRateCardInput,
     ) -> Result<RateCardDetail, RateCardAdminError> {
-        self.create_v5_owned(input).await
+        self.create_owned(input).await
     }
     #[cfg(test)]
     pub async fn create_adjustment(
@@ -209,10 +196,10 @@ impl RateCardAdminService {
         self.create_adjustment_owned(input).await
     }
 
-    pub(crate) async fn create_v5_audited(
+    pub(crate) async fn create_audited(
         &self,
         actor: &VerifiedOperationActor,
-        input: CreateRateCardV5Input,
+        input: CreateRateCardInput,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         if actor.permission() != UserOperation::PricingManagement {
             return Err(RateCardAdminError::PermissionDenied);
@@ -221,14 +208,14 @@ impl RateCardAdminService {
             actor,
             OperationKind::RateCardCreate,
             None,
-            move |service| async move { service.create_v5_owned(input).await },
+            move |service| async move { service.create_owned(input).await },
         )
         .await
     }
 
-    async fn create_v5_owned(
+    async fn create_owned(
         &self,
-        input: CreateRateCardV5Input,
+        input: CreateRateCardInput,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
         let catalog = self.mutation_runner.catalog();
@@ -237,33 +224,30 @@ impl RateCardAdminService {
         let currency_code = CurrencyCode::parse(&input.currency_code)
             .map_err(|error| RateCardAdminError::InvalidInput(Some(error.to_string())))?;
         let pricing =
-            ValidatedPricingPayloadV5::try_new(input.scene, input.schedule_id, input.pricing)?;
+            ValidatedPricingPayload::try_new(input.scene, input.schedule_id, input.pricing)?;
         let schedule_id = pricing.schedule_id();
         let effective_from = input.effective_from;
         let record = self.record.clone();
         self.write(async move {
             let now = chrono::Utc::now().timestamp_millis().max(0);
-            let aggregate = RateCardAggregateV5 {
-                root: RateCardRootV5 {
+            let aggregate = RateCardAggregate {
+                root: RateCardRoot {
                     id,
                     name_key: input.name.trim().to_lowercase(),
                     name: input.name,
                     description: input.description,
                     scene: input.scene,
                     currency_code,
-                    archived_at: None,
                     revision: 0,
                     created_at: now,
                     updated_at: now,
                 },
-                versions: vec![RateCardVersionV5 {
+                versions: vec![RateCardVersion {
                     id: version_id,
                     rate_card_id: id,
                     effective_from: input.effective_from,
-                    pricing_schema_version: PRICING_V5_SCHEMA_VERSION,
                     schedule_id,
                     pricing_payload: pricing.canonical().to_owned(),
-                    payload_hash: pricing.digest(),
                     cancelled_at: None,
                     cancellation_reason: None,
                     created_at: now,
@@ -318,11 +302,11 @@ impl RateCardAdminService {
         project_rate_card(RateCards::get(&self.mutation_runner.database(), id, now).await?)
     }
 
-    pub(crate) async fn create_version_v5_audited(
+    pub(crate) async fn create_version_audited(
         &self,
         actor: &VerifiedOperationActor,
         id: i64,
-        input: CreateRateCardVersionV5Input,
+        input: CreateRateCardVersionInput,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         if actor.permission() != UserOperation::PricingManagement {
             return Err(RateCardAdminError::PermissionDenied);
@@ -331,15 +315,15 @@ impl RateCardAdminService {
             actor,
             OperationKind::RateCardVersionCreate,
             Some(id),
-            move |service| async move { service.create_version_v5_owned(id, input).await },
+            move |service| async move { service.create_version_owned(id, input).await },
         )
         .await
     }
 
-    async fn create_version_v5_owned(
+    async fn create_version_owned(
         &self,
         id: i64,
-        input: CreateRateCardVersionV5Input,
+        input: CreateRateCardVersionInput,
     ) -> Result<RateCardDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
         let catalog = self.mutation_runner.catalog();
@@ -353,7 +337,7 @@ impl RateCardAdminService {
                 .filter(|version| version.cancelled_at.is_none())
                 .max_by_key(|version| (version.effective_from, version.id))
                 .map(|version| version.id);
-            let pricing = ValidatedPricingPayloadV5::try_new(
+            let pricing = ValidatedPricingPayload::try_new(
                 aggregate.root.scene,
                 input.schedule_id,
                 input.pricing,
@@ -374,7 +358,7 @@ impl RateCardAdminService {
                 pricing,
                 now,
             )?;
-            let RateCardVersionPlanV5::Create {
+            let RateCardVersionPlan::Create {
                 new_revision,
                 ref version,
                 ..
@@ -439,7 +423,7 @@ impl RateCardAdminService {
             let now = chrono::Utc::now().timestamp_millis().max(0);
             let mut aggregate = RateCards::get(&database, id, now).await?;
             let plan = aggregate.plan_cancel(expected_revision, version_id, now, reason)?;
-            let RateCardCancellationPlanV5::Cancel {
+            let RateCardCancellationPlan::Cancel {
                 new_revision,
                 ref reason,
                 ..
@@ -478,7 +462,7 @@ impl RateCardAdminService {
     ) -> Result<Vec<PricingAdjustmentDetail>, RateCardAdminError> {
         let now = chrono::Utc::now().timestamp_millis().max(0);
         Ok(
-            CatalogV2Repository::list_adjustments(&self.mutation_runner.database(), model_id)
+            CatalogRepository::list_adjustments(&self.mutation_runner.database(), model_id)
                 .await?
                 .into_iter()
                 .map(|value| project_adjustment(value, now))
@@ -508,16 +492,16 @@ impl RateCardAdminService {
         input: CreatePricingAdjustmentInput,
     ) -> Result<PricingAdjustmentDetail, RateCardAdminError> {
         let database = self.mutation_runner.database();
-        CatalogV2Repository::get_model(&database, input.model_id).await?;
+        CatalogRepository::get_model(&database, input.model_id).await?;
         let record = self.record.clone();
         self.write(async move {
             let now = chrono::Utc::now().timestamp_millis().max(0);
-            let value = PricingAdjustmentV2 {
+            let value = PricingAdjustment {
                 id: database.id_generator().generate_id(),
                 model_id: input.model_id,
                 name: input.name,
                 description: input.description,
-                factor_ppm: input.factor_ppm,
+                factor_permille: input.factor_permille,
                 starts_at: input.starts_at,
                 ends_at: input.ends_at,
                 stopped_at: None,
@@ -525,16 +509,16 @@ impl RateCardAdminService {
             };
             value.validate_current_create()?;
             let detail = project_adjustment(value.clone(), now);
-            CatalogV2Repository::insert_adjustment(&database, value).await?;
+            CatalogRepository::insert_adjustment(&database, value).await?;
             if let Some(record) = &record {
                 record.applied(Some(detail.id), || {
                     Ok(Changes {
                         owner: Some(RelatedOwner::PhysicalModel(EntityId::new(detail.model_id)?)),
                         fields: vec![
-                            FieldChange::AdjustmentFactorPpm(ValueChange {
+                            FieldChange::AdjustmentFactorPermille(ValueChange {
                                 before: None,
                                 after: Some(
-                                    u32::try_from(detail.factor_ppm)
+                                    u32::try_from(detail.factor_permille)
                                         .map_err(|_| RecordError::InvalidChange)?,
                                 ),
                             }),
@@ -582,14 +566,14 @@ impl RateCardAdminService {
         let record = self.record.clone();
         self.write(async move {
             let stopped_at = chrono::Utc::now().timestamp_millis().max(0);
-            let value = CatalogV2Repository::list_adjustments(&database, None)
+            let value = CatalogRepository::list_adjustments(&database, None)
                 .await?
                 .into_iter()
                 .find(|value| value.id == id)
                 .ok_or_else(|| RateCardAdminError::NotFound(None))?;
             let value = value.plan_stop_at(stopped_at)?;
             let detail = project_adjustment(value, stopped_at);
-            CatalogV2Repository::stop_adjustment(&database, id, stopped_at).await?;
+            CatalogRepository::stop_adjustment(&database, id, stopped_at).await?;
             if let Some(record) = &record {
                 record.applied(Some(id), || {
                     Ok(Changes {
@@ -626,12 +610,12 @@ impl RateCardAdminService {
         let record = self.record.clone();
         self.write(async move {
             let now = chrono::Utc::now().timestamp_millis().max(0);
-            let _value = CatalogV2Repository::list_adjustments(&database, None)
+            let _value = CatalogRepository::list_adjustments(&database, None)
                 .await?
                 .into_iter()
                 .find(|value| value.id == id)
                 .ok_or_else(|| RateCardAdminError::NotFound(None))?;
-            CatalogV2Repository::delete_adjustment(&database, id, now).await?;
+            CatalogRepository::delete_adjustment(&database, id, now).await?;
             if let Some(record) = &record {
                 record.applied(Some(id), || {
                     Ok(Changes {
@@ -649,15 +633,14 @@ impl RateCardAdminService {
 
 fn record_failure(error: &RateCardAdminError) -> ResultFailure {
     match error {
-        RateCardAdminError::Lifecycle(RateCardLifecycleErrorV5::RevisionConflict)
-        | RateCardAdminError::Contract(RateCardV2Error::RevisionConflict)
-        | RateCardAdminError::Persistence(CatalogV2PersistenceError::RevisionConflict) => {
+        RateCardAdminError::Lifecycle(RateCardLifecycleError::RevisionConflict)
+        | RateCardAdminError::Persistence(CatalogPersistenceError::RevisionConflict) => {
             ResultFailure::Failed(FailureReason::Conflict)
         }
-        RateCardAdminError::Persistence(CatalogV2PersistenceError::Persistence(error)) => {
+        RateCardAdminError::Persistence(CatalogPersistenceError::Persistence(error)) => {
             ResultFailure::persistence(error)
         }
-        RateCardAdminError::Persistence(CatalogV2PersistenceError::Inconsistent) => {
+        RateCardAdminError::Persistence(CatalogPersistenceError::Inconsistent) => {
             ResultFailure::Unknown(UnknownReason::ResultUnavailable)
         }
         RateCardAdminError::NotFound(_) => ResultFailure::Failed(FailureReason::NotFound),
@@ -666,7 +649,7 @@ fn record_failure(error: &RateCardAdminError) -> ResultFailure {
     }
 }
 
-fn project_rate_card(mut value: RateCardAggregateV5) -> Result<RateCardDetail, RateCardAdminError> {
+fn project_rate_card(mut value: RateCardAggregate) -> Result<RateCardDetail, RateCardAdminError> {
     value
         .versions
         .sort_by_key(|v| (v.effective_from, v.created_at, v.id));
@@ -678,10 +661,8 @@ fn project_rate_card(mut value: RateCardAggregateV5) -> Result<RateCardDetail, R
             Ok(RateCardVersionDetail {
                 id: version.id,
                 effective_from: version.effective_from,
-                pricing_schema_version: version.pricing_schema_version,
                 schedule_id: version.schedule_id,
                 pricing,
-                payload_hash: version.payload_hash.to_hex(),
                 cancelled_at: version.cancelled_at,
                 cancellation_reason: version.cancellation_reason.clone(),
                 created_at: version.created_at,
@@ -695,12 +676,11 @@ fn project_rate_card(mut value: RateCardAggregateV5) -> Result<RateCardDetail, R
         scene: value.root.scene,
         currency_code: value.root.currency_code.as_str().into(),
         revision: value.root.revision,
-        archived_at: value.root.archived_at,
         versions,
     })
 }
 
-fn project_adjustment(value: PricingAdjustmentV2, now: i64) -> PricingAdjustmentDetail {
+fn project_adjustment(value: PricingAdjustment, now: i64) -> PricingAdjustmentDetail {
     let phase = if value.stopped_at.is_some() {
         PricingAdjustmentPhase::Stopped
     } else if now < value.starts_at {
@@ -715,7 +695,7 @@ fn project_adjustment(value: PricingAdjustmentV2, now: i64) -> PricingAdjustment
         model_id: value.model_id,
         name: value.name,
         description: value.description,
-        factor_ppm: value.factor_ppm,
+        factor_permille: value.factor_permille,
         starts_at: value.starts_at,
         ends_at: value.ends_at,
         stopped_at: value.stopped_at,

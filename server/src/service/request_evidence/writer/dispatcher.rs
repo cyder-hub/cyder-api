@@ -7,6 +7,7 @@ pub(super) enum SubmissionPhase {
 }
 
 pub(super) struct BufferedSubmission {
+    pub(super) enqueued_at: Instant,
     pub(super) sequence: SubmissionSequence,
     pub(super) request_id: RequestRecordId,
     pub(super) input: Option<TerminalRequestInput>,
@@ -26,8 +27,9 @@ impl BufferedSubmission {
         shared: Arc<WriterShared>,
     ) -> Self {
         Self {
+            enqueued_at: Instant::now(),
             sequence,
-            request_id: input.request_id().clone(),
+            request_id: input.terminal().input().record.request_id.clone(),
             input: Some(input),
             resources,
             _reservation: reservation,
@@ -38,6 +40,10 @@ impl BufferedSubmission {
     }
 
     pub(super) fn mark_in_flight(&mut self) {
+        self.resources.timings.push(StageTiming::elapsed(
+            crate::service::performance_log::Stage::WriterQueue,
+            self.enqueued_at,
+        ));
         self.phase = SubmissionPhase::InFlight;
         self.shared.mark_in_flight();
     }
@@ -46,10 +52,6 @@ impl BufferedSubmission {
         self.input
             .take()
             .expect("buffered terminal Evidence input should be consumed once")
-    }
-
-    pub(super) fn take_credit_lease(&mut self) -> Option<CreditRuntimeLease> {
-        self.resources.credit_lease.take()
     }
 
     pub(super) fn complete(
@@ -77,38 +79,8 @@ impl BufferedSubmission {
             outcome,
             attempt_count,
             error_category,
-            false,
         );
         self.completed = true;
-    }
-
-    pub(super) fn complete_committed(
-        mut self,
-        attempt_count: u32,
-        already_persisted: bool,
-    ) -> (
-        SubmissionSequence,
-        Arc<WriterShared>,
-        Option<RequestCompletionNotifier>,
-    ) {
-        let sequence = self.sequence;
-        let shared = Arc::clone(&self.shared);
-        let completion = self.resources.take_completion();
-        self.shared.complete(
-            self.phase,
-            self.sequence,
-            &self.request_id,
-            if already_persisted {
-                EvidenceSubmissionOutcome::AlreadyPersisted
-            } else {
-                EvidenceSubmissionOutcome::Inserted
-            },
-            attempt_count,
-            None,
-            true,
-        );
-        self.completed = true;
-        (sequence, shared, completion)
     }
 }
 
@@ -127,7 +99,6 @@ impl Drop for BufferedSubmission {
                 EvidenceSubmissionOutcome::Gap(EvidenceGapReason::WorkerPanicked),
                 0,
                 Some(EvidenceErrorCategory::Invariant),
-                false,
             );
         }
     }
@@ -171,7 +142,6 @@ pub(super) async fn run_dispatcher(
     persister: Arc<dyn EvidencePersister>,
     sleeper: Arc<dyn RetrySleeper>,
     shared: Arc<WriterShared>,
-    notification_sender: mpsc::Sender<PostCommitNotification>,
     concurrency: usize,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
@@ -207,13 +177,18 @@ pub(super) async fn run_dispatcher(
                 submission.mark_in_flight();
                 let persister = Arc::clone(&persister);
                 let sleeper = Arc::clone(&sleeper);
-                let notification_sender = notification_sender.clone();
+                #[cfg(test)]
+                let gate = shared.persistence_gate.lock().expect("persistence test gate lock").clone();
                 tasks.spawn(async move {
+                    #[cfg(test)]
+                    let _test_permit = match gate {
+                        Some(gate) => Some(gate.acquire_owned().await.expect("persistence test gate")),
+                        None => None,
+                    };
                     process_submission(
                         persister.as_ref(),
                         sleeper.as_ref(),
                         submission,
-                        &notification_sender,
                     )
                     .await;
                 });

@@ -25,7 +25,7 @@ use crate::{
             },
         },
     },
-    utils::{HttpResult, auth::ManagerAuthContext},
+    utils::{HttpResult, auth::ManagementAuthContext},
 };
 
 use super::ManagerApiError;
@@ -132,14 +132,14 @@ fn consumer_identity_error(error: DiagnosticConsumerIdentityError) -> ManagerApi
 async fn plan_diagnostics(
     State(app_state): State<Arc<AppState>>,
     Path(provider_id): Path<i64>,
-    Extension(manager): Extension<ManagerAuthContext>,
+    Extension(manager): Extension<ManagementAuthContext>,
     payload: Result<Json<PlanDiagnosticRequest>, JsonRejection>,
 ) -> Result<HttpResult<DiagnosticPlan>, ManagerApiError> {
     let request = json(payload)?;
     let plan = build_plan(
         &app_state,
         DiagnosticPlanInput {
-            manager_id: manager.manager_id,
+            manager_id: manager.user_id,
             provider_id,
             intent: request.intent,
             entry_kind: request.entry_kind,
@@ -168,7 +168,7 @@ async fn execute_diagnostic(
     State(app_state): State<Arc<AppState>>,
     Extension(actor): Extension<crate::service::operation_audit::VerifiedOperationActor>,
     Path(provider_id): Path<i64>,
-    Extension(manager): Extension<ManagerAuthContext>,
+    Extension(manager): Extension<ManagementAuthContext>,
     payload: Result<Json<ExecuteDiagnosticRequest>, JsonRejection>,
 ) -> Result<HttpResult<ExecuteDiagnosticResponse>, ManagerApiError> {
     if actor.permission() != cyder_domain::user::UserOperation::DiagnosticsExecute {
@@ -180,7 +180,7 @@ async fn execute_diagnostic(
         .authority()
         .verify(
             &request.execution_credential,
-            manager.manager_id,
+            manager.user_id,
             Utc::now().timestamp(),
         )
         .map_err(credential_error)?;
@@ -339,7 +339,7 @@ mod tests {
     async fn execution_routes_reject_a_different_grant_before_credentials_or_storage() {
         use cyder_domain::user::{UserOperation, UserRole};
         let database =
-            TestDatabase::new_sqlite_default("phase3-diagnostic-execution-permission.sqlite").await;
+            TestDatabase::new_sqlite_default("diagnostic-execution-permission.sqlite").await;
         upgrade_to_user_schema(&database);
         let app_state = create_test_app_state(database.clone()).await;
         database.execute_batch("CREATE TRIGGER execution_log_fault BEFORE INSERT ON operation_audit BEGIN SELECT RAISE(ABORT, 'synthetic log failure'); END;").await.unwrap();
@@ -357,16 +357,10 @@ mod tests {
                 true,
             ),
         ] {
-            let manager = ManagerAuthContext {
-                manager_id: 7,
+            let manager = ManagementAuthContext {
+                user_id: 7,
                 role: UserRole::Manager,
-                manager_subject: "operator".into(),
-                login_instance_id: 1,
-                access_jti: String::new(),
-                historical_session_version: None,
-                issued_at: 100,
-                expires_at: 200,
-                credential_epoch: uuid::Uuid::new_v4(),
+
                 token: "synthetic-unprocessed-token".into(),
                 secret_governance_approved: false,
             };
@@ -739,7 +733,7 @@ mod tests {
 #[cfg(test)]
 pub(crate) fn router_for_current_compat_test(
     state: Arc<AppState>,
-    manager: ManagerAuthContext,
+    manager: ManagementAuthContext,
 ) -> axum::Router {
     create_model_diagnostics_router()
         .layer(Extension(manager))

@@ -3,7 +3,6 @@ use cyder_domain::operation_audit::records::*;
 
 pub(super) fn failure(error: &UserAdminError) -> ResultFailure {
     match error {
-        #[cfg(not(test))]
         UserAdminError::Credential(error) => {
             crate::service::auth::record::credential_failure(error)
         }
@@ -16,8 +15,11 @@ pub(super) fn failure(error: &UserAdminError) -> ResultFailure {
             ResultFailure::Failed(FailureReason::BusinessRejected)
         }
         UserAdminError::Persistence(error) => ResultFailure::persistence(error),
-        UserAdminError::CommittedButUnpublished { .. }
-        | UserAdminError::Policy(UserPolicyUpdateError::CommittedButUnpublished { .. }) => {
+        #[cfg(test)]
+        UserAdminError::CommittedButUnpublished { .. } => {
+            ResultFailure::PostCommit(PostCommitFailure::CacheSynchronizationFailed)
+        }
+        UserAdminError::Policy(UserPolicyUpdateError::CommittedButUnpublished { .. }) => {
             ResultFailure::PostCommit(PostCommitFailure::CacheSynchronizationFailed)
         }
         UserAdminError::SavedUser { failure, .. }
@@ -47,7 +49,6 @@ fn repository_failure(error: &UserRepositoryError) -> ResultFailure {
         E::NotFound(_) => ResultFailure::Failed(FailureReason::NotFound),
         E::InvalidUser(_)
         | E::InvalidAmount(_)
-        | E::InvalidLedger(_)
         | E::InvalidKey(_)
         | E::KeyLimitExceeded { .. }
         | E::InvalidSearch(_)
@@ -63,7 +64,7 @@ fn repository_failure(error: &UserRepositoryError) -> ResultFailure {
 }
 
 pub(super) fn user_update(
-    before: &cyder_database::user::v2::UserSnapshotV2,
+    before: &cyder_database::user::UserSnapshot,
     after: &cyder_database::user::UserUpdateResult,
 ) -> Result<Changes, RecordError> {
     use cyder_domain::operation_audit::records::*;
@@ -103,11 +104,11 @@ pub(super) fn user_update(
 }
 
 fn plan_failure(
-    error: &cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2,
+    error: &cyder_database::credit_replenishment::PlanRepositoryError,
 ) -> ResultFailure {
-    use cyder_database::credit_replenishment::v2::PlanRepositoryErrorV2 as E;
+    use cyder_database::credit_replenishment::PlanRepositoryError as E;
     match error {
-        E::Domain(cyder_domain::credit::v2::CreditErrorV2::Conflict) => {
+        E::Domain(cyder_domain::credit::wallet::CreditError::Conflict) => {
             ResultFailure::Failed(FailureReason::Conflict)
         }
         E::Domain(_) => ResultFailure::Failed(FailureReason::BusinessRejected),
@@ -117,7 +118,7 @@ fn plan_failure(
     }
 }
 pub(super) fn plan(
-    write: &cyder_database::credit_replenishment::v2::PlanMutationV2,
+    write: &cyder_database::credit_replenishment::PlanMutation,
 ) -> Result<Changes, RecordError> {
     let mut changes = Changes::default();
     let version = write.snapshot.version.id();
@@ -140,7 +141,7 @@ pub(super) fn plan(
     if let Some(cycle) = &write.cycle {
         changes.financial.push(FinancialReference::PlanGrant {
             cycle_id: EntityId::new(cycle.id())?,
-            transaction_id: write.transaction_id.map(EntityId::new).transpose()?,
+            transaction_id: EntityId::new(write.transaction_id.ok_or(RecordError::InvalidChange)?)?,
         });
     }
     Ok(changes)

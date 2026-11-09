@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use cyder_database::query_v2::v24::{RequestDetailV24, RequestQueryRepositoryV24};
+use cyder_database::query::{RequestDetailView, RequestQueryRepository};
 use serde::Serialize;
 
 use super::{mutation::AdminMutationRunner, request_record::RequestRecordReadError};
@@ -8,7 +8,7 @@ use super::{mutation::AdminMutationRunner, request_record::RequestRecordReadErro
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct CostFactView {
     #[serde(flatten)]
-    pub request: RequestDetailV24,
+    pub request: RequestDetailView,
 }
 
 pub struct CostFactAdminService {
@@ -27,8 +27,7 @@ impl CostFactAdminService {
 
     pub async fn get(&self, request_id: &str) -> Result<CostFactView, RequestRecordReadError> {
         let database = self.mutation_runner.database();
-        let request =
-            RequestQueryRepositoryV24::get_detail(&database, request_id.to_owned()).await?;
+        let request = RequestQueryRepository::get_detail(&database, request_id.to_owned()).await?;
         Ok(CostFactView { request })
     }
 }

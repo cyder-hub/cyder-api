@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     channel::{ChannelCredentialForm, FrozenChannelApiIdentity},
-    provider::FrozenProviderCredentialSource,
+    provider::ProviderCredentialMetadata,
 };
 
-use super::shared::{invalid, validate_non_empty, validate_positive};
+use super::shared::{invalid, validate_positive};
 use super::{
     DiagnosticApiSelectionProof, DiagnosticSelectionException, FrozenGenerationApiPolicy,
     FrozenGenerationSelection, FrozenRequestPatchSnapshot, GenerationSelectionReason,
@@ -19,9 +19,7 @@ use super::{
 pub enum ChannelApiSelectionReason {
     AdminDiagnostic,
     OnlyLegalApi,
-    LowestLoss,
     ProtocolMatch,
-    ChannelDefault,
     InstanceDefault,
     RemainingLowestLoss,
     RemainingPriority,
@@ -32,9 +30,7 @@ impl ChannelApiSelectionReason {
         match self {
             Self::AdminDiagnostic => "ADMIN_DIAGNOSTIC",
             Self::OnlyLegalApi => "ONLY_LEGAL_API",
-            Self::LowestLoss => "LOWEST_LOSS",
             Self::ProtocolMatch => "PROTOCOL_MATCH",
-            Self::ChannelDefault => "CHANNEL_DEFAULT",
             Self::InstanceDefault => "INSTANCE_DEFAULT",
             Self::RemainingLowestLoss => "REMAINING_LOWEST_LOSS",
             Self::RemainingPriority => "REMAINING_PRIORITY",
@@ -74,9 +70,6 @@ pub struct ProviderCredentialSnapshot {
     id: i64,
     credential_form: ChannelCredentialForm,
     key_mask: String,
-    #[cfg(any(test, feature = "test-support"))]
-    #[serde(skip)]
-    historical_redaction: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -96,38 +89,13 @@ impl SelectedChannelApiSnapshot {
     pub fn try_new(
         identity: FrozenChannelApiIdentity,
         selection_reason: ChannelApiSelectionReason,
-        credential: Option<&dyn FrozenProviderCredentialSource>,
+        credential: Option<&ProviderCredentialMetadata>,
         request_patch: Option<FrozenRequestPatchSnapshot>,
     ) -> Result<Self, RequestRecordValidationError> {
         if selection_reason == ChannelApiSelectionReason::AdminDiagnostic {
             return Err(invalid(
                 "target.selection_reason",
                 "ADMIN_DIAGNOSTIC requires the dedicated diagnostic constructor",
-            ));
-        }
-        let rules = identity
-            .rules_definition()
-            .map_err(|_| invalid("target.channel_api", "requires supported frozen rules"))?;
-        if identity.rules_version() == crate::channel::HISTORICAL_CHANNEL_RULES_V1
-            && !matches!(
-                selection_reason,
-                ChannelApiSelectionReason::OnlyLegalApi
-                    | ChannelApiSelectionReason::LowestLoss
-                    | ChannelApiSelectionReason::ProtocolMatch
-                    | ChannelApiSelectionReason::ChannelDefault
-            )
-        {
-            return Err(invalid(
-                "target.selection_reason",
-                "historical V1 requires its frozen selection reason set",
-            ));
-        }
-        if selection_reason == ChannelApiSelectionReason::ChannelDefault
-            && identity.api().api_id != rules.initial_default_api()
-        {
-            return Err(invalid(
-                "target.selection_reason",
-                "CHANNEL_DEFAULT must identify the code-owned default generation API",
             ));
         }
         let provider_credential = freeze_credential(identity, credential, false, None)?;
@@ -159,24 +127,12 @@ impl SelectedChannelApiSnapshot {
     /// construction above remains strict.
     pub fn try_new_diagnostic(
         identity: FrozenChannelApiIdentity,
-        credential: &dyn FrozenProviderCredentialSource,
+        credential: &ProviderCredentialMetadata,
         request_patch: Option<FrozenRequestPatchSnapshot>,
         proof: DiagnosticApiSelectionProof,
     ) -> Result<Self, RequestRecordValidationError> {
-        let (credential_id, credential_enabled) = if let Some(current) = credential.current() {
-            (current.id, current.is_enabled)
-        } else {
-            let historical = credential.historical_v13().ok_or_else(|| {
-                invalid(
-                    "target.provider_credential",
-                    "credential capture is unavailable",
-                )
-            })?;
-            (historical.id, historical.is_enabled)
-        };
-        let rules = identity
-            .rules_definition()
-            .map_err(|_| invalid("target.channel_api", "requires supported frozen rules"))?;
+        let (credential_id, credential_enabled) = (credential.id, credential.is_enabled);
+        let rules = identity.api().channel_type.definition();
         proof
             .validate_request(
                 identity,
@@ -232,11 +188,11 @@ impl SelectedChannelApiSnapshot {
 
     /// Current admission requires a policy for every API and a complete proof
     /// for generation. Legacy construction remains readable but cannot be
-    /// admitted to a sealed Evidence V17 payload.
+    /// admitted to a sealed Evidence payload.
     pub fn try_new_current(
         identity: FrozenChannelApiIdentity,
         selection_reason: ChannelApiSelectionReason,
-        credential: Option<&dyn FrozenProviderCredentialSource>,
+        credential: Option<&ProviderCredentialMetadata>,
         request_patch: Option<FrozenRequestPatchSnapshot>,
         policy: FrozenGenerationApiPolicy,
         selection: Option<FrozenGenerationSelection>,
@@ -260,7 +216,7 @@ impl SelectedChannelApiSnapshot {
         identity: FrozenChannelApiIdentity,
         operation: crate::enums::RequestOperation,
         selection_reason: ChannelApiSelectionReason,
-        credential: Option<&dyn FrozenProviderCredentialSource>,
+        credential: Option<&ProviderCredentialMetadata>,
         request_patch: Option<FrozenRequestPatchSnapshot>,
         policy: FrozenGenerationApiPolicy,
         selection: Option<FrozenGenerationSelection>,
@@ -336,7 +292,7 @@ impl SelectedChannelApiSnapshot {
     pub fn current_for_test(
         identity: FrozenChannelApiIdentity,
         downstream_protocol: crate::enums::DownstreamProtocol,
-        credential: Option<&dyn FrozenProviderCredentialSource>,
+        credential: Option<&ProviderCredentialMetadata>,
         request_patch: Option<FrozenRequestPatchSnapshot>,
     ) -> Result<Self, RequestRecordValidationError> {
         Self::current_with_policy_for_test(
@@ -352,7 +308,7 @@ impl SelectedChannelApiSnapshot {
     pub fn current_with_policy_for_test(
         identity: FrozenChannelApiIdentity,
         downstream_protocol: crate::enums::DownstreamProtocol,
-        credential: Option<&dyn FrozenProviderCredentialSource>,
+        credential: Option<&ProviderCredentialMetadata>,
         request_patch: Option<FrozenRequestPatchSnapshot>,
         policy: crate::channel::GenerationApiPolicy,
     ) -> Result<Self, RequestRecordValidationError> {
@@ -426,85 +382,32 @@ impl SelectedChannelApiSnapshot {
 
 fn freeze_credential(
     identity: FrozenChannelApiIdentity,
-    credential: Option<&dyn FrozenProviderCredentialSource>,
+    credential: Option<&ProviderCredentialMetadata>,
     allow_disabled: bool,
     expected_id: Option<i64>,
 ) -> Result<Option<ProviderCredentialSnapshot>, RequestRecordValidationError> {
-    let rules = identity
-        .rules_definition()
-        .map_err(|_| invalid("target.channel_api", "requires supported frozen rules"))?;
+    let rules = identity.api().channel_type.definition();
     credential
         .map(|credential| {
-            if let Some(current) = credential.current() {
-                validate_positive("target.provider_credential.id", current.id)?;
-                if current.provider_id != identity.provider_id()
-                    || (!current.is_enabled && !allow_disabled)
-                    || rules.credential_form() != current.credential_form
-                    || expected_id.is_some_and(|id| id != current.id)
-                    || current.key_mask.is_empty()
-                    || current.key_mask.len() > 128
-                    || current.key_mask.chars().any(char::is_control)
-                {
-                    return Err(invalid(
-                        "target.provider_credential",
-                        "must match frozen instance and selection proof",
-                    ));
-                }
-                return Ok(ProviderCredentialSnapshot {
-                    id: current.id,
-                    credential_form: current.credential_form,
-                    key_mask: current.key_mask.clone(),
-                    #[cfg(any(test, feature = "test-support"))]
-                    historical_redaction: None,
-                });
-            }
-            let credential = credential.historical_v13().ok_or_else(|| {
-                invalid(
-                    "target.provider_credential",
-                    "credential capture is unavailable",
-                )
-            })?;
-            validate_positive("target.provider_credential.id", credential.id)?;
-            if credential.provider_id != identity.provider_id()
-                || (!credential.is_enabled && !allow_disabled)
-                || rules.credential_form() != credential.credential_form
-                || expected_id.is_some_and(|id| id != credential.id)
+            let current = credential;
+            validate_positive("target.provider_credential.id", current.id)?;
+            if current.provider_id != identity.provider_id()
+                || (!current.is_enabled && !allow_disabled)
+                || rules.credential_form != current.credential_form
+                || expected_id.is_some_and(|id| id != current.id)
+                || current.key_mask.is_empty()
+                || current.key_mask.len() > 128
+                || current.key_mask.chars().any(char::is_control)
             {
                 return Err(invalid(
                     "target.provider_credential",
-                    "must be applicable to the frozen instance and allowed by its selection proof",
-                ));
-            }
-            validate_non_empty(
-                "target.provider_credential.key_prefix",
-                &credential.key_prefix,
-            )?;
-            validate_non_empty(
-                "target.provider_credential.key_last4",
-                &credential.key_last4,
-            )?;
-            if credential.key_prefix.chars().count() > 16
-                || credential.key_last4.chars().count() > 4
-                || credential
-                    .key_prefix
-                    .chars()
-                    .chain(credential.key_last4.chars())
-                    .any(char::is_control)
-            {
-                return Err(invalid(
-                    "target.provider_credential",
-                    "must contain bounded redacted credential metadata",
+                    "must match frozen instance and selection proof",
                 ));
             }
             Ok(ProviderCredentialSnapshot {
-                id: credential.id,
-                credential_form: credential.credential_form,
-                key_mask: format!("{}****{}", credential.key_prefix, credential.key_last4),
-                #[cfg(any(test, feature = "test-support"))]
-                historical_redaction: Some((
-                    credential.key_prefix.clone(),
-                    credential.key_last4.clone(),
-                )),
+                id: current.id,
+                credential_form: current.credential_form,
+                key_mask: current.key_mask.clone(),
             })
         })
         .transpose()
@@ -520,18 +423,12 @@ impl ProviderCredentialSnapshot {
     pub fn key_mask(&self) -> &str {
         &self.key_mask
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn historical_redaction(&self) -> Option<(&str, &str)> {
-        self.historical_redaction
-            .as_ref()
-            .map(|(prefix, last)| (prefix.as_str(), last.as_str()))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::HistoricalProviderCredentialSummary as ProviderCredentialSummary;
+    use crate::provider::ProviderCredentialSummary;
     use crate::{
         channel::*,
         enums::{DownstreamProtocol, RequestOperation},
@@ -540,8 +437,8 @@ mod tests {
     };
 
     #[test]
-    fn phase1_current_credential_cannot_fabricate_v13_display_fields() {
-        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+    fn current_credential_snapshot_keeps_the_saved_mask_and_identity() {
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
             provider_id: 1,
             provider_version_id: 11,
             model_id: 2,
@@ -551,7 +448,6 @@ mod tests {
                 api_id: ChannelApiId::ChatCompletions,
             },
             request_contract: ApiRequestContractId::ChatCompletions,
-            rules_version: CHANNEL_RULES_VERSION,
         })
         .unwrap();
         let credential = crate::provider::ProviderCredentialMetadata {
@@ -570,7 +466,6 @@ mod tests {
             .unwrap();
         assert_eq!(capture.id(), 7);
         assert_eq!(capture.key_mask(), "saved****mask");
-        assert!(capture.historical_redaction().is_none());
         let proof = DiagnosticApiSelectionProof::capture(
             crate::model_diagnostics::DiagnosticEntryKind::ModelAdvanced,
             crate::model_diagnostics::DiagnosticCaseId::ConversationTextNonStreaming,
@@ -613,7 +508,7 @@ mod tests {
 
     #[test]
     fn current_snapshot_rejects_a_different_policy_even_when_it_would_select_the_same_api() {
-        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
             provider_id: 1,
             provider_version_id: 11,
             model_id: 2,
@@ -623,7 +518,6 @@ mod tests {
                 api_id: ChannelApiId::ChatCompletions,
             },
             request_contract: ApiRequestContractId::ChatCompletions,
-            rules_version: CHANNEL_RULES_VERSION,
         })
         .unwrap();
         let policy = FrozenGenerationApiPolicy::capture(
@@ -701,7 +595,7 @@ mod tests {
 
     #[test]
     fn diagnostic_snapshot_is_explicit_version_bound_and_does_not_relax_normal_selection() {
-        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
             provider_id: 1,
             provider_version_id: 11,
             model_id: 2,
@@ -711,7 +605,6 @@ mod tests {
                 api_id: ChannelApiId::ChatCompletions,
             },
             request_contract: ApiRequestContractId::ChatCompletions,
-            rules_version: CHANNEL_RULES_VERSION,
         })
         .unwrap();
         let policy = FrozenGenerationApiPolicy::capture(
@@ -731,8 +624,8 @@ mod tests {
             provider_id: 1,
             credential_form: ChannelCredentialForm::ApiKey,
             description: None,
-            key_prefix: "sk-test".into(),
-            key_last4: "test".into(),
+            key_mask: "sk-test****test".into(),
+            revision: 1,
             is_enabled: false,
             created_at: 1,
             updated_at: 1,
@@ -790,8 +683,8 @@ mod tests {
             )
             .is_err()
         );
-        let detail = ChannelApiSelectedDetailV3::capture(&snapshot, DownstreamProtocol::Openai)
-            .expect("diagnostic explicit selection remains valid V17 diagnostic evidence");
+        let detail = ChannelApiSelectedDetail::capture(&snapshot, DownstreamProtocol::Openai)
+            .expect("diagnostic explicit selection remains valid diagnostic evidence");
         assert_eq!(detail.reason, ChannelApiSelectionReason::AdminDiagnostic);
         assert!(detail.generation_selection.is_none());
 

@@ -4,13 +4,7 @@ use crate::ingress::{
 };
 use crate::proxy::create_proxy_router_for_app_state;
 use crate::service::app_state::{AppState, StateRouter, create_state_router};
-#[cfg(test)]
-use crate::utils::auth::authorization_access_middleware;
-#[cfg(not(test))]
-use crate::utils::auth::authorization_user_admin_middleware as authorization_access_middleware;
 use account_balance::create_account_balance_router;
-#[cfg(test)]
-use auth::create_auth_router;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -40,13 +34,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use user::create_user_router;
 use user_group::create_user_group_router;
 use user_key_policy::create_user_key_policy_router;
-#[cfg(not(test))]
-use web_auth::create_web_auth_router as create_auth_router;
 
-#[cfg(test)]
-mod auth;
-#[cfg(not(test))]
-use web_auth as auth;
 mod error;
 pub mod management_permissions;
 mod me;
@@ -214,7 +202,7 @@ pub(crate) fn create_manager_router_with_public_dir(
         .nest_service("/ui", serve_dir.clone())
         .nest_service("/ui/assets", serve_vendor_dir);
 
-    let auth_router = create_auth_router(Arc::clone(&app_state));
+    let auth_router = web_auth::create_web_auth_router(Arc::clone(&app_state));
     #[cfg(not(test))]
     let auth_router = auth_router.merge(me::create_me_router(Arc::clone(&app_state)));
     let api_router = create_state_router().nest(
@@ -240,7 +228,7 @@ pub(crate) fn create_manager_router_with_public_dir(
             .merge(create_statistics_router())
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&app_state),
-                authorization_access_middleware,
+                crate::utils::auth::authorization_user_admin_middleware,
             ))
             .merge(auth_router),
     );

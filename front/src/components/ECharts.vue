@@ -7,8 +7,6 @@ import {
   TooltipComponent,
   LegendComponent,
   GridComponent,
-  ToolboxComponent,
-  DataZoomComponent,
 } from "echarts/components";
 import VChart from "vue-echarts";
 import type { EChartsOption } from "echarts";
@@ -22,8 +20,6 @@ use([
   TooltipComponent,
   LegendComponent,
   GridComponent,
-  ToolboxComponent,
-  DataZoomComponent,
 ]);
 
 // Define props

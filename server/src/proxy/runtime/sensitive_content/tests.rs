@@ -17,13 +17,18 @@ struct Fixture {
 impl Fixture {
     async fn new(name: &str) -> Self {
         let db = TestDatabase::new_sqlite_default(name).await;
-        drop(cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator_and_currency(
-            db.database_url(),Duration::from_secs(5),db.runtime().id_generator().as_ref(),AccountCurrency::Usd).unwrap());
+        drop(
+            cyder_database::startup::StartupDatabaseConnection::establish(
+                db.database_url(),
+                Duration::from_secs(5),
+            )
+            .unwrap(),
+        );
         let now = chrono::Utc::now();
         let user=cyder_database::user_auth::UserAuthRepository::create_user(&db.runtime(),cyder_database::user_auth::CreateAuthenticatedUserInput {
             username:"sensitive_runtime_user".into(),nickname:"Synthetic".into(),currency:AccountCurrency::Usd,
             opening_balance:ManagerAmountMicros::try_new(0).unwrap(),
-            password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+            password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ".into(),
             credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now.timestamp_millis(),
         }).await.unwrap().user_id;
         let config = serde_yaml::from_str(
@@ -237,7 +242,7 @@ async fn sensitive_content_request_failures_are_closed_and_release_secret_state(
             EvaluationStatus::Blocked | EvaluationStatus::Failed
         ));
         assert!(evaluation.failure_reason.is_some());
-        cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(evaluation.clone())
+        cyder_domain::sensitive_content::SensitiveContentSummary::try_new(evaluation.clone())
             .unwrap();
     }
     f.finish().await;
@@ -545,7 +550,7 @@ async fn sensitive_content_request_final_json_mode_and_invalid_tool_arguments() 
     );
     assert!(ctx.restoration().unwrap().is_none());
     assert!(ctx.state.lock().unwrap().snapshot.is_none());
-    cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(
+    cyder_domain::sensitive_content::SensitiveContentSummary::try_new(
         ctx.evaluation.snapshot().unwrap().clone(),
     )
     .unwrap();
@@ -752,7 +757,7 @@ async fn sensitive_content_response_busy_and_gateway_cancel_release_owned_state(
                 .await
                 .is_err()
         );
-        cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(
+        cyder_domain::sensitive_content::SensitiveContentSummary::try_new(
             ctx.evaluation.snapshot().unwrap().clone(),
         )
         .unwrap();
@@ -855,7 +860,7 @@ async fn sensitive_content_response_stream_cross_events_freezes_map_and_closed_s
             .await
             .is_err()
     );
-    cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(
+    cyder_domain::sensitive_content::SensitiveContentSummary::try_new(
         ctx.evaluation.snapshot().unwrap().clone(),
     )
     .unwrap();
@@ -924,7 +929,7 @@ async fn sensitive_content_response_failure_preserves_input_counts_and_cancellat
         evaluation.failure_reason,
         Some(FailureReason::LimitExceeded)
     );
-    cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(evaluation).unwrap();
+    cyder_domain::sensitive_content::SensitiveContentSummary::try_new(evaluation).unwrap();
     let ctx = f.context(17);
     let cancel = ProxyCancellationContext::new();
     ctx.freeze(&f.service, &cancel).await.unwrap();
@@ -1063,15 +1068,14 @@ async fn sensitive_content_final_request_shape_is_checked_before_serialization_a
     assert_eq!(facts.status, EvaluationStatus::Failed);
     assert_eq!(facts.failure_reason, Some(FailureReason::ProcessingFailed));
     assert_eq!(facts.replacements, 1);
-    cyder_domain::sensitive_content::SensitiveContentSummaryV1::try_new(facts.clone()).unwrap();
+    cyder_domain::sensitive_content::SensitiveContentSummary::try_new(facts.clone()).unwrap();
     f.finish().await;
 }
 
 #[tokio::test]
-async fn phase1_sensitive_hit_only_service_failure_preserves_actual_matches_without_inventing_hits()
-{
+async fn sensitive_hit_only_service_failure_preserves_actual_matches_without_inventing_hits() {
     use cyder_domain::enums::RequestRecordStatus;
-    let f = Fixture::new("phase1-sensitive-failure-observations.sqlite").await;
+    let f = Fixture::new("sensitive-failure-observations.sqlite").await;
     let cancel = ProxyCancellationContext::new();
     let no_hit = f.context(17);
     no_hit.freeze(&f.service, &cancel).await.unwrap();

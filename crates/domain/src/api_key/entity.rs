@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::enums::Action;
-
 /// Current root state and the single live credential used for authentication.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApiKey {
@@ -18,32 +15,6 @@ pub struct ApiKey {
     pub is_enabled: bool,
     pub expires_at: Option<i64>,
     pub revoked_at: Option<i64>,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-/// Source-schema identity for frozen historical fixtures only.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct HistoricalApiKey {
-    pub id: i64,
-    pub current_version_id: i64,
-    pub credential_id: i64,
-    pub revision: i64,
-    pub api_key_hash: String,
-    pub key_prefix: String,
-    pub key_last4: String,
-    pub name: String,
-    pub description: Option<String>,
-    pub default_action: Action,
-    pub is_enabled: bool,
-    pub expires_at: Option<i64>,
-    pub rate_limit_rpm: Option<i32>,
-    pub max_concurrent_requests: Option<i32>,
-    pub quota_daily_requests: Option<i64>,
-    pub quota_daily_tokens: Option<i64>,
-    pub quota_monthly_tokens: Option<i64>,
-    pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }

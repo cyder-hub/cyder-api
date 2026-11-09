@@ -5,8 +5,8 @@ use cyder_database::user_auth::{
     UserRecoveryRepository, UserSessionRepository, UserTotpRepository,
 };
 use cyder_domain::auth::{
-    generate_manager_totp_recovery_codes, generate_user_totp_provisioning, match_manager_totp_step,
-    normalize_manager_totp_recovery_code, normalize_password,
+    generate_totp_recovery_codes, generate_user_totp_provisioning, match_totp_step,
+    normalize_password, normalize_totp_recovery_code,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -24,10 +24,16 @@ const CHALLENGE_ATTEMPT_LIMIT: u8 = 5;
 const CHALLENGE_CAPACITY: usize = 1024;
 const DUMMY_RECOVERY_VERIFIER: &str = "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct UserTotpChallengeView {
     pub challenge: Uuid,
     pub expires_in: u64,
+}
+
+impl std::fmt::Debug for UserTotpChallengeView {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("UserTotpChallengeView(<redacted>)")
+    }
 }
 
 pub(crate) enum UserReauthCredential<'a> {
@@ -160,9 +166,6 @@ impl AuthService {
             .await
             .map_err(|_| UserSessionError::Unavailable)?
             .ok_or(UserSessionError::Invalid)?;
-        if record.binding_version != "USER_V1" {
-            return Err(UserSessionError::Unavailable);
-        }
         let (idle, absolute) = self.session_times(now_ms)?;
         let session_id = UserTotpRepository::disable(
             &self.database,
@@ -260,8 +263,7 @@ impl AuthService {
             .map_err(|_| UserSessionError::Unavailable)?;
         let expected_step = match record {
             None => None,
-            Some(record) if record.binding_version == "USER_V1" => Some(record.last_accepted_step),
-            Some(_) => return Err(UserSessionError::Unavailable),
+            Some(record) => Some(record.last_accepted_step),
         };
         self.insert_totp_setup_challenge(
             context.user_id,
@@ -308,13 +310,10 @@ impl AuthService {
             .await
             .map_err(|_| UserSessionError::Unavailable)?
             .ok_or(UserSessionError::Invalid)?;
-        if record.binding_version != "USER_V1" && record.binding_version != "LEGACY_MANAGER_V1" {
-            return Err(UserSessionError::Unavailable);
-        }
         let now_ms = self.database_time_ms()?;
         let now = super::time::millis_to_seconds(now_ms).ok_or(UserSessionError::Unavailable)?;
         self.totp_precheck(source, now)?;
-        let normalized = normalize_manager_totp_recovery_code(recovery_code).ok();
+        let normalized = normalize_totp_recovery_code(recovery_code).ok();
         let codes = UserTotpRepository::recovery_codes(&self.database, verified.user_id)
             .await
             .map_err(|_| UserSessionError::Unavailable)?;
@@ -461,7 +460,7 @@ impl AuthService {
                 .remove(&challenge_id);
             return Err(UserSessionError::Invalid);
         }
-        let accepted_step = match match_manager_totp_step(secret.expose(), code, now) {
+        let accepted_step = match match_totp_step(secret.expose(), code, now) {
             Ok(Some(step)) => step,
             _ => {
                 self.totp_failure(source, now);
@@ -472,7 +471,7 @@ impl AuthService {
             .secret_encryption
             .encrypt_current(SecretDomain::UserTotp(user_id), &secret)
             .map_err(|_| UserSessionError::Unavailable)?;
-        let generated = generate_manager_totp_recovery_codes();
+        let generated = generate_totp_recovery_codes();
         let mut recovery_codes = Vec::with_capacity(generated.len());
         let mut display_codes = Vec::with_capacity(generated.len());
         for code in generated {
@@ -501,7 +500,7 @@ impl AuthService {
                 new_epoch: Uuid::new_v4().to_string(),
                 secret_ciphertext: encrypted.ciphertext().to_vec(),
                 secret_nonce: encrypted.nonce().to_vec(),
-                secret_format_version: encrypted.format_version(),
+
                 secret_key_fingerprint: encrypted.key_fingerprint().as_str().to_owned(),
                 accepted_step,
                 recovery_codes,
@@ -561,8 +560,7 @@ impl AuthService {
             .map_err(|_| UserSessionError::Unavailable)?;
         match record {
             None => Ok(false),
-            Some(record) if record.binding_version == "USER_V1" => Ok(true),
-            Some(_) => Err(UserSessionError::Unavailable),
+            Some(_) => Ok(true),
         }
     }
 
@@ -657,13 +655,9 @@ impl AuthService {
             .await
             .map_err(|_| UserSessionError::Unavailable)?
             .ok_or(UserSessionError::Invalid)?;
-        if record.binding_version != "USER_V1" {
-            return Err(UserSessionError::Unavailable);
-        }
         let encrypted = EncryptedSecret::from_parts(
             record.secret_ciphertext,
             record.secret_nonce,
-            record.secret_format_version,
             record.secret_key_fingerprint,
         )
         .map_err(|_| UserSessionError::Unavailable)?;
@@ -671,7 +665,7 @@ impl AuthService {
             .secret_encryption
             .decrypt_current(SecretDomain::UserTotp(user_id), &encrypted)
             .map_err(|_| UserSessionError::Unavailable)?;
-        let step = match_manager_totp_step(secret.expose(), code, now)
+        let step = match_totp_step(secret.expose(), code, now)
             .map_err(|_| UserSessionError::Invalid)?
             .filter(|step| *step > record.last_accepted_step)
             .ok_or(UserSessionError::Invalid)?;
@@ -724,9 +718,7 @@ impl AuthService {
                     let current = UserAuthRepository::load(&self.database, context.user_id)
                         .await
                         .map_err(|_| UserSessionError::Unavailable)?;
-                    let verifier = current
-                        .password_verifier()
-                        .ok_or(UserSessionError::Invalid)?;
+                    let verifier = current.password_verifier();
                     match self
                         .password_engine
                         .verify(password, Zeroizing::new(verifier.to_owned()))
@@ -767,5 +759,166 @@ impl AuthService {
         }
         UserReauthEvidence::after_verified_secondary_factor(&current, scope, now)
             .ok_or(UserSessionError::Unavailable)
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    use crate::service::secret_encryption::SecretEncryptionService;
+    use cyder_database::TestDatabase;
+    use cyder_domain::{
+        credit::AccountCurrency,
+        user::{UserRole, Username},
+    };
+    use std::sync::atomic::{AtomicI64, Ordering};
+    const NOW: i64 = 1_800_000_000;
+    async fn auth() -> (TestDatabase, AuthService, Arc<AtomicI64>) {
+        let db = TestDatabase::new_sqlite_default("totp-containers.sqlite").await;
+        let clock = Arc::new(AtomicI64::new(NOW));
+        let now = clock.clone();
+        let config: crate::config::SecretEncryptionConfig = serde_yaml::from_str(
+            "encryption_key: '000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'",
+        )
+        .unwrap();
+        let auth = AuthService::with_clock(
+            db.runtime(),
+            AccountCurrency::Usd,
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+            b"native-totp-container-test-jwt-root-at-least-32-bytes",
+            Arc::new(SecretEncryptionService::from_config(&config)),
+            Arc::new(move || now.load(Ordering::SeqCst)),
+        );
+        (db, auth, clock)
+    }
+    #[tokio::test]
+    async fn login_and_setup_challenge_maps_prune_at_exact_expiry_and_enforce_capacity() {
+        let (db, auth, clock) = auth().await;
+        let source = "127.0.0.1".parse().unwrap();
+        let epoch = Uuid::new_v4().to_string();
+        let verified = |id| PasswordAuthenticatedUser {
+            user_id: id,
+            role: UserRole::User,
+            credential_epoch: epoch.clone(),
+            credential_revision: 1,
+        };
+        let username = Username::parse("bounded").unwrap();
+        for id in 1..=CHALLENGE_CAPACITY as i64 {
+            auth.begin_user_totp_challenge(source, verified(id))
+                .unwrap();
+            auth.insert_totp_setup_challenge(id, &username, epoch.clone(), None, None, source)
+                .unwrap();
+        }
+        assert_eq!(
+            auth.totp_challenges.lock().unwrap().len(),
+            CHALLENGE_CAPACITY
+        );
+        assert_eq!(
+            auth.totp_setup_challenges.lock().unwrap().len(),
+            CHALLENGE_CAPACITY
+        );
+        assert_eq!(
+            auth.begin_user_totp_challenge(source, verified(2000)).err(),
+            Some(UserSessionError::Busy)
+        );
+        assert_eq!(
+            auth.insert_totp_setup_challenge(2000, &username, epoch.clone(), None, None, source)
+                .err(),
+            Some(UserSessionError::Busy)
+        );
+        clock.store(NOW + CHALLENGE_TTL_SEC - 1, Ordering::SeqCst);
+        assert_eq!(
+            auth.begin_user_totp_challenge(source, verified(2000)).err(),
+            Some(UserSessionError::Busy)
+        );
+        clock.store(NOW + CHALLENGE_TTL_SEC, Ordering::SeqCst);
+        auth.begin_user_totp_challenge(source, verified(2000))
+            .unwrap();
+        auth.insert_totp_setup_challenge(2000, &username, epoch, None, None, source)
+            .unwrap();
+        assert_eq!(auth.totp_challenges.lock().unwrap().len(), 1);
+        assert_eq!(auth.totp_setup_challenges.lock().unwrap().len(), 1);
+        db.runtime().close_and_drain().await;
+    }
+    #[tokio::test]
+    async fn approval_capacity_rejects_new_tickets_until_old_evidence_expires() {
+        let (db, auth, clock) = auth().await;
+        let issued = auth
+            .create_user(crate::service::auth::CreateLoginUser {
+                username: "approval_capacity".into(),
+                nickname: "Capacity".into(),
+                currency: None,
+                opening_balance_micros: 0,
+            })
+            .await
+            .unwrap();
+        let source = "127.0.0.1".parse().unwrap();
+        let super::super::PasswordLoginResult::Authenticated(tokens) = auth
+            .login_user_password(source, "approval_capacity", issued.password.expose())
+            .await
+            .unwrap()
+        else {
+            panic!("unbound User")
+        };
+        let context = auth.validate_access(&tokens.access_token).await.unwrap();
+        let evidence = UserReauthEvidence::after_verified_secondary_factor(
+            &context,
+            UserReauthScope::TotpManage,
+            NOW,
+        )
+        .unwrap();
+        let expiry = evidence.verified_until;
+        for _ in 0..CHALLENGE_CAPACITY {
+            auth.reauth_approvals
+                .lock()
+                .unwrap()
+                .insert(Uuid::new_v4(), evidence.clone());
+        }
+        assert_eq!(
+            auth.reauthenticate_user_ticket(
+                source,
+                &tokens.access_token,
+                UserReauthScope::TotpManage,
+                UserReauthCredential::Password(issued.password.expose())
+            )
+            .await
+            .err(),
+            Some(UserSessionError::Busy)
+        );
+        clock.store(expiry, Ordering::SeqCst);
+        auth.reauthenticate_user_ticket(
+            source,
+            &tokens.access_token,
+            UserReauthScope::TotpManage,
+            UserReauthCredential::Password(issued.password.expose()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(auth.reauth_approvals.lock().unwrap().len(), 1);
+        db.runtime().close_and_drain().await;
+    }
+    #[test]
+    fn login_setup_and_recovery_debug_never_emit_bearer_material() {
+        let challenge = Uuid::new_v4();
+        let login = UserTotpChallengeView {
+            challenge,
+            expires_in: 300,
+        };
+        let setup = UserTotpSetupView {
+            challenge,
+            manual_secret: SensitiveSecret::new("SENTINEL-TOTP-SECRET".into()),
+            otpauth_uri: SensitiveSecret::new("otpauth://totp/Cyder:sentinel?secret=CANARY".into()),
+            expires_in: 300,
+        };
+        let recovery = SensitiveSecret::new("ABCD-SENTINELRECOVERY".into());
+        let debug = format!("{login:?} {setup:?} {recovery:?}");
+        for forbidden in [
+            challenge.to_string(),
+            "SENTINEL-TOTP-SECRET".into(),
+            "otpauth://totp/Cyder:sentinel?secret=CANARY".into(),
+            "ABCD-SENTINELRECOVERY".into(),
+        ] {
+            assert!(!debug.contains(&forbidden));
+        }
     }
 }

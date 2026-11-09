@@ -27,11 +27,9 @@ mod safe_error;
 pub(crate) use safe_error::SelfQueryError;
 mod sensitive_content;
 pub(crate) mod statistics;
-pub(crate) use catalog::{ModelBillingClass, SelfModelPage, SelfModelQuery};
-pub(crate) use home::SelfOverview;
-pub(crate) use keys::{CreateSelfKey, SelfKeyError, SelfKeyIssued, SelfKeyPage};
-pub(crate) use pricing::SelfModelPrices;
-pub(crate) use records::{SelfRecordDetail, SelfRecordFilters, SelfRecordOptions, SelfRecordPage};
+pub(crate) use catalog::{ModelBillingClass, SelfModelQuery};
+pub(crate) use keys::{CreateSelfKey, SelfKeyError};
+pub(crate) use records::SelfRecordFilters;
 pub(crate) use sensitive_content::SelfSensitiveContentError;
 
 #[derive(Clone, Debug)]
@@ -157,13 +155,8 @@ mod tests {
     async fn key_scope_hides_other_users_keys_as_missing() {
         let database = TestDatabase::new_sqlite_default("self-account-scope.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish_with_id_generator_and_currency(
-                database.database_url(),
-                Duration::from_secs(5),
-                database.runtime().id_generator().as_ref(),
-                AccountCurrency::Usd,
-            )
-            .unwrap(),
+            StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
+                .unwrap(),
         );
         let state = create_test_app_state(database.clone()).await;
         let admin = state
@@ -181,7 +174,7 @@ mod tests {
                 nickname: "Other Owner".into(),
                 currency: AccountCurrency::Usd,
                 opening_balance: ManagerAmountMicros::try_new(0).unwrap(),
-                password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),
+                password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ".into(),
                 credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
                 now_ms: now,
 

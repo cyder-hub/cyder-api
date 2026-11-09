@@ -1,9 +1,6 @@
 use super::*;
 use cyder_domain::{
-    channel::{
-        ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelConfig,
-        ChannelType, KnownApiRootConfig,
-    },
+    channel::{ApiRequestContractId, ChannelApiId, ChannelConfig, ChannelType, KnownApiRootConfig},
     enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
     request_patch::{CatalogRequestPatchRule, CatalogRequestPatchVariant},
     user_group::{
@@ -74,7 +71,6 @@ fn catalog(channel_type: ChannelType) -> CacheModelsCatalog {
             name: "Provider".to_string(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             channel_type,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config,
             is_enabled: true,
         }],

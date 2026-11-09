@@ -100,13 +100,11 @@ impl ResultRecord {
                         self.target_id.map(EntityId::new).transpose()?,
                         match failure {
                             Some(ResultFailure::Failed(reason)) => SingleOutcome::Failed(reason),
-                            Some(ResultFailure::Unknown(reason)) => SingleOutcome::Unknown {
-                                reason,
-                                known_changes: None,
-                            },
+                            Some(ResultFailure::Unknown(reason)) => {
+                                SingleOutcome::Unknown { reason }
+                            }
                             Some(ResultFailure::PostCommit(_)) => SingleOutcome::Unknown {
                                 reason: UnknownReason::ResultUnavailable,
-                                known_changes: None,
                             },
                             None => return Err(RecordError::InvalidDetail),
                         },
@@ -158,13 +156,9 @@ impl ResultRecord {
                 let outcome = match failure {
                     None => SingleOutcome::SecretReleased,
                     Some(ResultFailure::Failed(reason)) => SingleOutcome::Failed(reason),
-                    Some(ResultFailure::Unknown(reason)) => SingleOutcome::Unknown {
-                        reason,
-                        known_changes: None,
-                    },
+                    Some(ResultFailure::Unknown(reason)) => SingleOutcome::Unknown { reason },
                     Some(ResultFailure::PostCommit(_)) => SingleOutcome::Unknown {
                         reason: UnknownReason::ResultUnavailable,
-                        known_changes: None,
                     },
                 };
                 RecordContext {
@@ -182,3 +176,6 @@ impl ResultRecord {
             .await;
     }
 }
+
+#[cfg(test)]
+mod tests;

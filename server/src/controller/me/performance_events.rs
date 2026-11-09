@@ -110,11 +110,9 @@ mod tests {
     {
         let database = TestDatabase::new_sqlite_default("client-performance-http.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            StartupDatabaseConnection::establish(
                 database.database_url(),
                 std::time::Duration::from_secs(5),
-                database.runtime().id_generator(),
-                AccountCurrency::Usd,
             )
             .unwrap(),
         );

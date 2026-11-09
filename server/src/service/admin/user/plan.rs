@@ -1,16 +1,16 @@
 use super::*;
-use cyder_database::credit_replenishment::v2::{
-    PlanRepositoryErrorV2, PlanRepositoryV2, PlanSaveV2, PlanSnapshotV2, PlanToggleV2,
+use cyder_database::credit_replenishment::{
+    PlanRepository, PlanRepositoryError, PlanSave, PlanSnapshot, PlanToggle,
 };
-use cyder_domain::credit::v2::{CreditErrorV2, CreditPlanInputV2};
+use cyder_domain::credit::wallet::CreditPlanInput;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SaveUserPlanRequestV2 {
+pub struct SaveUserPlanRequest {
     #[serde(deserialize_with = "required_nullable_revision")]
     pub expected_revision: Option<i64>,
     pub initial_enabled: Option<bool>,
-    pub plan: CreditPlanInputV2,
+    pub plan: CreditPlanInput,
 }
 fn required_nullable_revision<'de, D: serde::Deserializer<'de>>(
     d: D,
@@ -19,7 +19,7 @@ fn required_nullable_revision<'de, D: serde::Deserializer<'de>>(
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct UserPlanViewV2 {
+pub struct UserPlanView {
     pub user_id: i64,
     pub current_version_id: i64,
     pub revision: i64,
@@ -35,8 +35,8 @@ pub struct UserPlanViewV2 {
     pub created_at: i64,
     pub updated_at: i64,
 }
-impl From<PlanSnapshotV2> for UserPlanViewV2 {
-    fn from(snapshot: PlanSnapshotV2) -> Self {
+impl From<PlanSnapshot> for UserPlanView {
+    fn from(snapshot: PlanSnapshot) -> Self {
         let plan = snapshot.plan;
         let version = snapshot.version;
         let rules = version.rules();
@@ -60,7 +60,7 @@ impl From<PlanSnapshotV2> for UserPlanViewV2 {
     }
 }
 enum PlanCommand {
-    Save(SaveUserPlanRequestV2),
+    Save(SaveUserPlanRequest),
     Toggle {
         expected_revision: i64,
         enabled: bool,
@@ -68,9 +68,9 @@ enum PlanCommand {
 }
 
 impl UserAdminService {
-    pub async fn get_plan(&self, user_id: i64) -> Result<Option<UserPlanViewV2>, UserAdminError> {
+    pub async fn get_plan(&self, user_id: i64) -> Result<Option<UserPlanView>, UserAdminError> {
         UserRepository::get_root(&self.database, user_id).await?;
-        Ok(PlanRepositoryV2::get(&self.database, user_id)
+        Ok(PlanRepository::get(&self.database, user_id)
             .await?
             .map(Into::into))
     }
@@ -78,8 +78,8 @@ impl UserAdminService {
         &self,
         actor: VerifiedOperationActor,
         user_id: i64,
-        request: SaveUserPlanRequestV2,
-    ) -> Result<UserPlanViewV2, UserAdminError> {
+        request: SaveUserPlanRequest,
+    ) -> Result<UserPlanView, UserAdminError> {
         self.plan_command(actor, user_id, PlanCommand::Save(request))
             .await
     }
@@ -89,7 +89,7 @@ impl UserAdminService {
         user_id: i64,
         expected_revision: i64,
         enabled: bool,
-    ) -> Result<UserPlanViewV2, UserAdminError> {
+    ) -> Result<UserPlanView, UserAdminError> {
         self.plan_command(
             actor,
             user_id,
@@ -105,7 +105,7 @@ impl UserAdminService {
         actor: VerifiedOperationActor,
         user_id: i64,
         command: PlanCommand,
-    ) -> Result<UserPlanViewV2, UserAdminError> {
+    ) -> Result<UserPlanView, UserAdminError> {
         if actor.permission() != cyder_domain::user::UserOperation::WalletManagement {
             return Err(UserAdminError::PermissionDenied);
         }
@@ -124,22 +124,22 @@ impl UserAdminService {
         &self,
         user_id: i64,
         command: PlanCommand,
-    ) -> Result<UserPlanViewV2, UserAdminError> {
+    ) -> Result<UserPlanView, UserAdminError> {
         let now = chrono::Utc::now().timestamp_millis();
         // Persist automatic timezone maintenance separately. A changed rule
         // version consumes plan config CAS, so an old editor must refresh;
         // rolling it back with that expected conflict would prevent recovery.
-        PlanRepositoryV2::sync_timezone(&self.database, user_id, self.timezone, now).await?;
+        PlanRepository::sync_timezone(&self.database, user_id, self.timezone, now).await?;
 
         let write = match command {
             PlanCommand::Save(request) => {
                 let rules = request
                     .plan
                     .validate(self.timezone)
-                    .map_err(PlanRepositoryErrorV2::from)?;
-                PlanRepositoryV2::save(
+                    .map_err(PlanRepositoryError::from)?;
+                PlanRepository::save(
                     &self.database,
-                    PlanSaveV2 {
+                    PlanSave {
                         user_id,
                         expected_revision: request.expected_revision,
                         initial_enabled: request.initial_enabled,
@@ -153,9 +153,9 @@ impl UserAdminService {
                 expected_revision,
                 enabled,
             } => {
-                PlanRepositoryV2::set_enabled(
+                PlanRepository::set_enabled(
                     &self.database,
-                    PlanToggleV2 {
+                    PlanToggle {
                         user_id,
                         expected_revision,
                         enabled,
@@ -173,16 +173,6 @@ impl UserAdminService {
                 record.noop();
             }
         }
-        let revision = write.snapshot.plan.revision();
-        let synchronized = self.credit_runtime.publish_wallet(&write.wallet).await;
-
-        synchronized.map_err(|_| UserAdminError::SavedCommand {
-            user_id,
-            resource: UserSavedResource::Plan,
-            id: None,
-            revision,
-            failure: UserSavedFailure::Publication,
-        })?;
         Ok(write.snapshot.into())
     }
 }

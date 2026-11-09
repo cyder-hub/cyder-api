@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::TransformSegmentV3;
+use cyder_domain::request_evidence::TransformSegment;
 use reqwest::StatusCode;
 
 use {
@@ -134,7 +134,7 @@ impl From<&RequestEvidenceContext> for TransformLogIdentity {
 }
 
 fn transform_summary_log_fields(
-    segment: TransformSegmentV3,
+    segment: TransformSegment,
     identity: TransformLogIdentity,
     summary: &TransformOutcomeSummary,
 ) -> TransformSummaryLogFields {
@@ -267,7 +267,7 @@ fn transform_failure_event_fields(
 }
 
 pub(in crate::proxy) fn log_transform_summary(
-    segment: TransformSegmentV3,
+    segment: TransformSegment,
     context: &RequestEvidenceContext,
     summary: &TransformOutcomeSummary,
 ) {
@@ -278,7 +278,7 @@ pub(in crate::proxy) fn log_transform_summary(
 }
 
 pub(in crate::proxy) fn log_transform_failure(
-    segment: TransformSegmentV3,
+    segment: TransformSegment,
     context: &RequestEvidenceContext,
     failure: &TransformFailure,
 ) {
@@ -304,7 +304,7 @@ mod tests {
     fn transform_summary_log_uses_authoritative_segment_and_protocol_fields() {
         let summary = TransformOutcomeSummary::default();
         let fields = transform_summary_log_fields(
-            TransformSegmentV3::NonStreamResponse,
+            TransformSegment::NonStreamResponse,
             TransformLogIdentity {
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Responses,
@@ -341,7 +341,7 @@ mod tests {
         }
         let summary = collector.into_summary();
         let fields = transform_summary_log_fields(
-            TransformSegmentV3::NonStreamResponse,
+            TransformSegment::NonStreamResponse,
             TransformLogIdentity {
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Openai,
@@ -474,7 +474,7 @@ mod tests {
             }))),
         );
         let fields = transform_summary_log_fields(
-            TransformSegmentV3::NonStreamResponse,
+            TransformSegment::NonStreamResponse,
             TransformLogIdentity {
                 downstream_protocol: DownstreamProtocol::Openai,
                 upstream_protocol: UpstreamProtocol::Anthropic,

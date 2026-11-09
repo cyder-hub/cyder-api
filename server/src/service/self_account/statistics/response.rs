@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn wide_money_and_tokens_stay_strings_and_unknown_never_claims_complete_zero() {
-        let mut total = cyder_domain::statistics::v22::PersonalTotalsV22 {
+        let mut total = cyder_domain::statistics::totals::PersonalTotals {
             wallet: SelfStatisticsWalletTotals {
                 currency: Some(AccountCurrency::Usd),
                 ..Default::default()

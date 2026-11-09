@@ -1,12 +1,6 @@
 # Single-instance Docker deployment
 
-Current startup reaches migration **28**, 73 business tables/667 columns. This step
-clears the approved old request/financial history, zeros wallet balances and
-disables retained plans. Before replacement, read the [phase-one upgrade and
-recovery procedure](database-refactor-phase1-upgrade.md), including a complete
-DB/configuration/Secret/Artifact backup made before the new reconciler starts.
-The step-27 notes below describe that historical boundary and do not override
-the separate step-28 reset. No production cutover is implied by development tests.
+Install into a fresh SQLite database or empty PostgreSQL public schema and independent empty Artifact, Redis and performance-log locations. The current base has 43 business tables/386 columns and one technical registration, `20261106000000`. Startup seeds four settings; the first admin is initialized through the browser. Existing schema chains are rejected without upgrade, conversion, migration import/export or data deletion.
 
 Cyder ships two Docker Compose layouts for one administrator and one gateway
 instance:
@@ -35,8 +29,7 @@ Compose files pass only the existing Manager Origin override. Database, Redis,
 S3, JWT, and encryption settings come from YAML.
 `CYDER_DATA_DIR` and `CYDER_CONFIG_PATH` select paths, while
 `CYDER_LOG_THIRD_PARTY_DEBUG` affects process logging; none is a config field
-override. Remove any `base_path` YAML field and unset `CYDER_BASE_PATH` before
-validation. Their presence now fails startup; the routes are fixed.
+override. Only the five allowlisted field overrides are read. Unknown YAML keys are warnings; recognized invalid values fail. Routes are fixed at `/app`, `/api`, `/ai`, plus the independent optional `/metrics`.
 
 The image defaults to numeric uid/gid `1000:1000`, but `CYDER_USER` can override
 it in Compose. The image has no named application account, does not recursively
@@ -51,14 +44,10 @@ The checked Compose defaults are:
 | Cyder | `cyderhub/cyder-api:latest` |
 | PostgreSQL | `postgres:17.11-alpine3.23@sha256:9ae4e8f8d0284836a505f0b2e825144e32e20499856e7dc5f7b99e19d10eedd6` |
 | Redis | `redis:7.4.11-alpine@sha256:ff02b58f971e7d7d156a1267e283fcbbeee91773b6aa36c49dac28ecfe28eadf` |
-| MinIO | `quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e` |
-| MinIO client | `quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727` |
+| MinIO | `ghcr.1ms.run/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e` |
+| MinIO client | `ghcr.1ms.run/netvark/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727` |
 
-The pinned MinIO OSS image has applicable High/Critical scanner findings that
-were explicitly accepted for the R9.7 delivery; they are not suppressed or
-claimed fixed. Review the current risk record and local verification procedure
-in [Security hardening and acceptance](security-hardening.md) before exposing
-the full layout or changing its storage image.
+Deployment and CI use the same MinIO RELEASE.2025-09-07T16-13-09Z image and digest. The [netvark community mirror](https://github.com/netvark/minio-docker-build/blob/main/mirror-tags.txt) preserves the upstream manifest; [毫秒镜像](https://1ms.run/guide/temp) proxies its public GHCR images. The client image uses the same public proxy. MinIO is an external dependency: Cyder checks its availability and S3 compatibility, and does not provide a MinIO security guarantee or use its scan findings as an acceptance gate. Verify registry access for the exact images selected; see [security verification](security-hardening.md). This guide does not deploy or replace an image automatically.
 
 ## Prepare a deployment directory
 
@@ -122,8 +111,7 @@ openssl rand -hex 32
 ```
 
 The first value replaces `jwt_secret`; the second replaces
-`secret_encryption.encryption_key`. Changing `jwt_secret` cuts over all Manager
-sessions. Encryption rotation uses the new current key plus
+`secret_encryption.encryption_key`. Changing `jwt_secret` invalidates all browser sessions. Encryption rotation uses the new current key plus
 `previous_encryption_key` for one successful startup as documented by the
 tracked [configuration reference](../config.example.yaml).
 `wallet.default_currency` defaults to USD for new wallets; set it to CNY in
@@ -217,7 +205,7 @@ change the corresponding value here. Do not persist `mc` configuration.
 
 ```bash
 COMPOSE_NETWORK=cyder-api-full_default
-MC_IMAGE_REF=quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
+MC_IMAGE_REF=ghcr.1ms.run/netvark/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727
 MINIO_ROOT_USER_VALUE=cyder-api
 MINIO_ROOT_PASSWORD_VALUE='copy the replacement value from .env'
 MINIO_BUCKET_VALUE=cyder-api
@@ -271,18 +259,7 @@ origin, `Sec-Fetch-Site: same-origin`, `Content-Type: application/json`, and
 `X-Cyder-Auth: 1`. Store the returned Mediator Cookie and Access token
 as authentication material; do not print or persist them in ordinary logs.
 The Cookie has `Path=/api/auth` and does not authorize `/api/me` or
-`/api/admin/*` by itself. The administrator creates ordinary Users in
-`/app/admin/user`; each creation returns a random password once. Copy it before
-closing the result. Historical Users with no password need an individual
-administrator reset. Neither creation nor reset should be retried automatically
-after an uncertain response: query the current User and credential revision,
-then explicitly reset to obtain a fresh password. Existing downstream API
-Keys remain valid and do not need to be reissued.
-After step 19, assign an enabled User Group with the intended model rules to
-each existing User before reopening downstream calls. Ordinary Users can then
-sign in at `/app/account` to view Home, records, authorized models and their
-own Keys; only the administrator can change Groups, wallets and the global Key
-limit. The personal Home copies aggregate and protocol-specific `/ai` base
+`/api/admin/*` by itself. Admin creates Users at `/app/admin/user`; creation returns a random password once. Copy it before closing. After an uncertain creation/reset response, inspect the current User/revision before explicitly resetting; do not replay the mutation automatically. Admin and fixed managers manage Groups and memberships, while wallets, plans, shared admission limits, Keys and the global Key limit remain admin-owned. All identities use their own six personal pages plus Profile under `/app/account`. The personal Home copies aggregate and protocol-specific `/ai` base
 URLs from `manager_auth.browser_origin` when set, otherwise from the browser's
 current origin. The fallback is for display and does not change the
 same-origin authentication contract.
@@ -354,8 +331,7 @@ docker compose --env-file .env up -d --force-recreate --timeout 330 cyder-api
 
 If `shutdown.total_timeout_seconds` is increased, also increase
 `CYDER_STOP_GRACE_PERIOD` and the explicit CLI timeout. Do not let Docker's
-short default kill the process during persistence drain. Ordinary stop,
-upgrade, and rollback never use `down -v`, volume deletion, or database reset.
+short default kill the process during persistence drain. Ordinary stop, restart and replacement never use `down -v`, volume deletion, or database reset.
 
 ## Direct Docker run for the minimal layout
 
@@ -398,7 +374,7 @@ Common failure boundaries:
 - `permission denied`: data/config directories must be 0700 and YAML 0600,
   owned by the effective `CYDER_USER`.
 - configuration invalid: rerun the isolated `check config`; an unknown field is
-  a warning, while a recognized invalid or retired field prevents startup.
+  a warning, while a recognized invalid value prevents startup.
 - PostgreSQL or Redis unavailable: verify dependency health and that `.env`
   credentials exactly match the YAML URLs. Runtime State must not silently fall
   back because the full YAML sets `fallback_to_memory: false`.
@@ -410,210 +386,38 @@ Common failure boundaries:
 
 Public access requires an administrator-managed HTTPS reverse proxy and public
 domain. Preserve the browser's real Origin, keep Manager UI/API same-origin,
-and do not infer authorization from Host or forwarding headers. This repository
-does not provide or validate an Nginx/Caddy configuration.
+and do not infer authorization from Host or forwarding headers. Compose does not provision or validate an external reverse proxy.
 
-## Current User console and Group-access upgrade
+## Initial inputs and independent data locations
 
-The paired SQLite/PostgreSQL chain has **22 ordered steps**. Current startup accepts
-the supported contiguous 16- through 22-step registration, plus empty
-databases; it migrates a supported source through all pending steps in one
-transaction. Rehearse the exact binary and selected YAML on a disposable
-restored copy before live startup. Stop new proxy/browser traffic and all old
-writers, take a native database backup with the selected YAML, JWT/encryption
-Secrets, Artifact and cache namespaces and matching old binary/image, and
-verify an isolated restore. Run `cyder-api check config` against the proposed
-configuration. The new Key limit is a dedicated database policy, **not** a
-YAML or environment override; do not add one to the three configuration
-layers.
+Use an unused data directory owned by the service identity. Merely selecting another YAML with `CYDER_CONFIG_PATH` does not move the data root. Set `CYDER_DATA_DIR` when changing that root and verify every explicit database/Artifact locator. Never initialize by overwriting, clearing or relabelling an existing installation.
 
-Step 20 adds encrypted User sensitive-content policies and immutable request
-summaries, with no rules enabled by default. Include saved policies in native
-database backups and preserve the matching Secret key. Startup key rotation
-validates every saved policy, including disabled ones; an invalid policy stops
-startup rather than disabling protection. Check the personal page, offline
-preview, current-request restoration and historical null summary in rehearsal.
-Policy encryption does not encrypt existing Local/S3 Artifact bodies. See
-[Sensitive content](sensitive-content.md).
-
-Step 21 adds fixed admin/manager/user roles and all-identity TOTP without
-changing User/Key/wallet/Group identities, existing bindings or immutable facts;
-its migration itself does not revoke browser sessions. Only admin performs
-manager ↔ user conversion or clears another manager/user's TOTP with a separate
-one-use scope and both expected revisions. Each command revokes the target's
-browser sessions/challenges/tickets; role conversion preserves its binding,
-while TOTP clear destroys its recovery codes. The unique admin stays enabled
-and cannot be converted/deleted. Password reset preserves TOTP.
-
-Historical step 22 reset rebuildable personal statistics; step 27 removes the approved statistics/cost derived layers. Current reads use retained facts directly with explicit missing-money and quality coverage. There is no statistics rebuild, projection worker or USD backfill command. See [accounting](home-usage-accounting.md), [personal console](user-console.md) and [permissions](user-foundation.md).
-
-After migration, compare User/Key counts, ownership, wallets, Group/default
-rows, policy value/revision and immutable request, usage, cost and settlement
-facts against the rehearsal. Existing Users have no Group membership; retained
-per-Key model ACL rows are inactive for current authorization. Configure and
-assign enabled Groups before allowing downstream model calls. Verify one
-direct and one Logical request per intended access pattern, all four public
-protocol families as applicable, User-scoped model directory, historical
-record reads and Key-authenticated wallet balance. Select an enabled default
-Group only if future new Users should join it; changing or clearing the
-default never backfills existing Users. Disabling or deleting the selected
-default clears its reference, but retained memberships remain. That change can
-remove or expand access because the Group's rules no longer contribute, so
-inspect affected Users and set the replacement before restoring traffic.
-
-The global Key limit starts at **5** non-revoked Key roots per User. Migration
-and later limit reductions do not revoke or disable existing Keys. If a User
-has more than the limit, issue and rotation/secret replacement are blocked
-until the administrator raises the limit or a Key is revoked. At the limit,
-issue is blocked but rotation remains available. Revocation releases capacity.
-An uncertain one-time secret response must be resolved by listing the current
-Key state before a manual retry; a lost secret cannot be recovered through
-self API and requires rotation or revocation after inspection. The Manager's
-separate reveal/set-secret functions remain administrator-only.
-
-There is no in-place down migration. Before new traffic, rollback restores the
-complete backed-up database/configuration/binary/Artifact/cache set. After
-new traffic, preserve the new database and all new request and ledger facts;
-repair forward instead of restoring an old snapshot over them. See
-[User console](user-console.md), [User foundation](user-foundation.md) and
-the [self account OpenAPI](openapi/self-account.openapi.yaml).
-
-## Historical User login and fixed-route upgrade (step 18)
-
-The paired SQLite/PostgreSQL chain had **18 ordered steps** at this stage. Step 18
-accepts the supported 16-step source, the 17-step User-foundation source, or
-an already upgraded 18-step database; it does not accept arbitrary intermediate
-schema versions. Stop new proxy and browser traffic and all old writers. Back
-up the native database, selected YAML and encryption/JWT Secrets, Artifact
-namespace, cache namespace, and matching old image as one recovery set.
-Verify the backup can be restored in isolation, then run the new binary and
-configuration against a disposable copy before switching the live service.
-
-Remove `base_path` and `CYDER_BASE_PATH` from the selected configuration and
-environment. If the old public origin changes, set
-`manager_auth.browser_origin` or its existing allowlisted environment override
-to the exact new browser origin. Confirm `wallet.default_currency` (USD by
-default; CNY may be selected) before the first new wallet is created. Run
-`check config` against the proposed YAML, update the Compose probe to
-`/api/ready`, and validate `/api/health`, `/api/ready`, `/app/login`, the
-administrator `/app/admin` route, and `/ai/*` proxy behavior on the isolated
-copy. `/metrics` stays at the listener root with its dedicated optional Bearer
-credential.
-
-Step 18 creates a fixed `admin` User with a zero wallet and retains the old
-administrator password verifier, TOTP state, and recovery codes. Old Manager
-browser sessions are intentionally invalid: sign in again as username `admin`
-with the existing password and TOTP/recovery proof. Existing ordinary Users
-have no password until the administrator explicitly initializes each one from
-Users. New Users receive a generated password only in the successful create
-response. Compare User/Key counts, wallet balances and currency, User/Key
-ownership, immutable usage/cost/settlement facts, and a complete downstream
-request before reopening traffic. Existing API Keys do not need reissue.
-
-There is no in-place down migration. **Before new traffic**, a rollback restores
-the complete backed-up database/configuration/binary/Artifact/cache set.
-**After new traffic**, stop admission and preserve the new database and all
-new facts; restoring the old snapshot over them would lose requests and ledger
-history. Recovery then requires a separately validated forward repair.
-
-## Historical User foundation upgrade
-
-The earlier paired SQLite/PostgreSQL chain had 17 ordered steps. User
-foundation is step 17 after the accounting, USD and statistics steps. Stop
-all proxy writers, take a native database backup and verify restoration to a
-separate instance before starting the new binary. Keep the selected YAML,
-Secret encryption keys, Artifact namespace, cache namespace and matching old
-binary/image with that backup. After migration, verify migrated Users and
-subordinate Keys, User wallet balances, Key-authenticated balance reads,
-User admission/settlement, Request Record attribution and User statistics
-before restoring traffic. An old 16-step binary rejects the upgraded
-migration marker. Before new traffic, rollback restores the full pre-upgrade
-set; after new traffic, stop admission and use a validated repair that
-preserves every new request and ledger fact. See [User foundation](user-foundation.md) for the current
-operator sequence and its SQLite/PostgreSQL rehearsal evidence.
-
-## Historical R10.2 retained-data upgrade and rollback
-
-R10.1 is the base migration, followed by the R10.3 and R10.2 increments. A new
-database runs the complete chain; an existing R10.1 or R10.3 database runs its
-pending increments, and a current R10.2 database has no pending work. Startup
-accepts only an empty registration or a contiguous prefix of this chain and
-applies all pending migrations in one outer database transaction.
-
-The transition retains Manager credentials, sessions, TOTP recovery codes,
-every API key and its lifecycle, ACL, and quota state, Provider configuration
-and credentials, Models, Logical Models, Request Patches, pricing adjustments,
-FX state, and credit-account balances and non-request transactions. Models and
-Logical Models are converted to the R10.2 capability and target contracts.
-
-R10.3 request, Evidence, Usage, Cost, settlement, Artifact metadata, metric, and
-analysis data are removed and their R10.2 structures are rebuilt. R10.3 Pricing
-V1 Rate Cards are also removed because they cannot be interpreted as R10.2
-Pricing V2 cards. A retained `METERED` model remains `METERED`, with no Rate Card
-binding; create and bind its R10.2 Rate Card before reopening traffic.
-
-Before upgrading, stop every old writer and back up the complete environment:
-database, selected YAML, Artifact tree or S3 prefix, cache namespace, and the
-matching binary or image. Run `cyder-api check config` against the proposed
-R10.2 YAML, then start the new binary against the same database. Use fresh
-Artifact and cache namespaces for the rebuilt request-derived domains.
-
-After startup, verify Manager password and TOTP or recovery access, exercise an
-existing downstream key through a complete proxy request, and inspect the new
-V17 Evidence, Usage V2, CostFact V4, Settlement V2, debit, and applicable
-Artifacts before reopening traffic.
-
-The migration cannot be downgraded in place. Rollback restores the old binary,
-YAML, complete pre-upgrade database backup, Artifact namespace, and cache
-namespace as one environment. Do not merge facts created after the upgrade
-into the old environment. The complete sequence is in
-[`docs/r10.2-operator-cutover.md`](r10.2-operator-cutover.md).
-
-## Data and backup responsibility
-
-| Data | Owner and backup boundary |
+| Resource | New-install requirement |
 | --- | --- |
-| SQLite/PostgreSQL | Administrator; use filesystem-safe SQLite or PostgreSQL-native backups |
-| Local Artifacts | Administrator; back up the Local object tree with filesystem tooling |
-| S3 Artifacts | Object-storage administrator; provide persistence and backup outside Cyder |
-| Redis | The full layout enables AOF, but this is not a zero-loss or cross-media consistency guarantee |
-| `.env`, YAML, `.cyderpc`, passphrases | Sensitive operator material; restrict access and keep Portable package/passphrase separately |
+| SQLite/PostgreSQL | Empty selected database/public schema; startup owns DDL, registration and four settings atomically |
+| Local Artifact | Independent empty private root; no adoption or cleanup of other objects |
+| S3 Artifact | Dedicated private bucket with an independent empty nonoverlapping prefix, satisfying the authoritative preflight |
+| Redis | Unused prefixes for both configured Catalog/cache and Runtime State consumers; do not scan/delete another namespace or run FLUSHDB |
+| Performance files | Empty `<data-dir>/logs/performance` under the new private data root |
+| YAML/Secrets | Explicit current configuration and fresh intended keys; no package/migration import or generated Secret fallback |
 
-Cyder does not guarantee a point-in-time-consistent backup across database,
-Redis, and Artifact media. It adds no retention policy, cleanup command,
-automatic object migration, or application-level restore utility.
+Schema initialization does not create Providers, credentials, models, prices, FX, Groups or downstream Keys. After admin bootstrap:
 
-For the consolidated Manager, Secret, outbound, Artifact, scan, and real
-browser acceptance checklist, see
-[Security hardening and acceptance](security-hardening.md).
+1. Set manager browser origin and trusted proxies for the real deployment; verify same-origin login and role boundaries.
+2. Create Providers with current Source/API configuration and encrypted credentials, then saved physical/Logical Models with explicit capabilities.
+3. Initialize the committed effective USD/CNY fact. It is required by every model dispatch, including modes without a wallet debit.
+4. Bind price cards/calendars and choose wallet/cost participation deliberately. New scenes start `COST_ONLY` with no card; missing prices are Unknown.
+5. Configure Groups/default membership and model access, create Users, set User admission/wallet/plan policy and issue subordinate Keys.
+6. Admin selects the consumer Key for formal diagnostics. Run bounded checks under that real User's Group/governance/wallet rules and verify request/Artifact/ledger facts.
 
-## Current database upgrade
+Upstream model discovery is a normal bounded administrator read with explicit import selection. Business record/Artifact/performance downloads remain available; none is an installation migration/export package. See [identity](user-foundation.md), [models](model-management.md), [pricing](periodic-pricing.md), [FX/money](request-cost-usd.md) and [diagnostics](model-diagnostics.md).
 
-Current31 has43 business tables/401 columns/max30, native V24 writes/reads and
-ten supervised owners. Core request/data/tool/Artifact columns are30/28/26/14.
-Before any replacement, follow the
-[matched upgrade/recovery guide](database-refactor-phase3-upgrade.md).
-Step31 requires an empty Source30 tool table and compatible saved per-request
-USD; it converts V22/V23 explanation JSON to V24 while retaining entity/version,
-wallet/ledger/plan/session/Secret/Artifact-body ownership. It does not rerate,
-post a debit or repeat historical28/29 resets. Do not delete tools to bypass
-the guard. Rehearse the actual source in a private clone.
+## Backup, restore and acceptance
 
-For prefixes crossing30, old in-flight notification acceptance may remain
-unknown; stop/join before switching. Preserve the complete matching program/UI/
-YAML/Secrets/DB/object set. Exact PostgreSQL catalog recovery requires verified
-physical backup/WAL. Isolated tests imply no deployment or business migration.
+Operate one Cyder process against a database/Artifact namespace. Stop new traffic and quiesce owned writers before a consistent backup. Preserve the matching program/image and UI, database with registration/constraints/functions/triggers, selected YAML, JWT/encryption material and complete Artifact objects. Follow the database's native backup procedure and prove an isolated restore before relying on it. Dependency accounts, access policies, private file ownership and monitoring/log retention have their own operator responsibility.
 
-## Historical facts-only upgrade (step 27)
+Restoring a snapshot cannot merge later requests, debits, adjustments, plans or account changes. There is no automatic downgrade, cross-install merge, upgrade/conversion path or object migration. Keep unrelated existing data locations untouched. An already installed current base restarts idempotently without reseeding business data.
 
-At the frozen step-27 boundary, the paired chain had 27 ordered steps. Empty databases and supported contiguous 16–27-step sources use ordinary startup migration. Step 27 drops only the approved 29 derived tables, each backend's nine summary triggers and nine PostgreSQL functions; it adds three nonunique wallet/FX indexes. The 85 retained business tables (maximum 28 columns), all source/financial/identity facts, current wallet state and the two Transform diagnostic projections remain intact. New terminal transactions save applicable USD atomically; no historical USD scan is available.
+Acceptance checks liveness/readiness, actual database and both configured Redis consumer states, saved Artifact readability, one governed local test call and exact single debit, current login/role isolation, and ordered SIGTERM shutdown. Readiness observes database/Evidence ownership and is not a proof of every external service or credential. Offline configuration checks and isolated mock/MinIO tests do not establish production reachability, paid upstream behavior or image vulnerability clearance.
 
-Before replacing the container, remove retired fields from the selected YAML: `metrics.enabled`, `rollup_bucket_seconds`, `ingest_batch_size`, `reconciliation_batch_size`, `request_record_query_fallback_enabled`, `reconciliation_worker_interval_seconds`, `reconciliation_worker_recent_window_seconds`, `reconciliation_worker_safety_lag_seconds` (all under `metrics`), and the entire `cost_analysis` reconciliation block. These fields now fail validation, even if false/empty/null. `metrics.provider_runtime_default_window_seconds` remains supported. Set `query_read.timeout_seconds` only if overriding its 300-second program default; an explicit value remains authoritative.
-
-Stop admission and the old container, preserve a tested complete database/configuration/Secrets/Artifact recovery set with the matching old image, then use the normal Compose image replacement and startup. Run the supported read-only `check config` against the proposed configuration before serving; it does not test database/Provider reachability or migrate anything. No manual SQL, down migration or special upgrade CLI is required. Confirm readiness, session/roles, retained facts and wallet, statistics/records, the fixed 12-task catalog and admin performance export before reopening traffic.
-
-The old 26-step image cannot open the new 27-step database. Before new traffic rollback restores the complete pre-upgrade set; after new traffic preserve the new database and repair forward so new request/ledger evidence is not lost. Portable Config remains unavailable and cannot supply a backup or rollback.
-
-Performance files default to `/data/cyder/logs/performance`, already inside both layouts' whole-data-directory bind mount. Keep ownership/0700 directories/0600 files with the selected service account. Default collection, retention/rotation, loss semantics and the admin UTC-range download procedure are in [performance logs](performance-logs.md). Container replacement must keep this mount to preserve previous boot sources. Local build and upgrade/export/restart exercises are development evidence; no production deployment has been performed.
-
-Local HTTP browser origins require the actual TCP peer to be loopback. A Linux Docker bridge presents its bridge peer, so publishing only to 127.0.0.1 does not satisfy that authentication rule. Use operator-owned HTTPS termination with the exact configured HTTPS origin, or a local Linux host-network rehearsal bound to `CYDER_HOST=127.0.0.1` and the chosen `CYDER_PORT`. The local upgrade evidence used the latter; it did not relax origin or peer validation. Do not expose that rehearsal listener publicly.
+Million-scale datasets are `SKIPPED_NOT_REQUIRED`. Use [current correctness gates](backend-architecture.md#verification) and the [fixed benchmark contract](../scripts/benchmark/contract.md); raw baseline observations are not production capacity certification.

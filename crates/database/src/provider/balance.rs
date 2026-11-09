@@ -34,7 +34,6 @@ impl ProviderBalanceQueryRepository {
                             i64,
                             i64,
                             DbChannelType,
-                            i32,
                             String,
                         )>(
                             provider_credential::table
@@ -60,7 +59,6 @@ impl ProviderBalanceQueryRepository {
                                     provider::dsl::revision,
                                     provider_version::dsl::id,
                                     provider_version::dsl::channel_type,
-                                    provider_version::dsl::config_structure_version,
                                     provider_version::dsl::config_json,
                                 )),
                             &mut **conn,
@@ -72,26 +70,13 @@ impl ProviderBalanceQueryRepository {
                             )))
                         })?;
                         row.map(
-                            |(
-                                stored,
-                                provider_revision,
-                                provider_version_id,
-                                channel,
-                                version,
-                                json,
-                            )| {
-                                let version = u32::try_from(version).map_err(|_| {
-                                    PersistenceError::DatabaseFatal(Some(
-                                        "Invalid current balance channel version".into(),
-                                    ))
-                                })?;
-                                let config =
-                                    ChannelConfig::from_json(channel.into(), version, &json)
-                                        .map_err(|_| {
-                                            PersistenceError::DatabaseFatal(Some(
-                                                "Invalid current balance channel config".into(),
-                                            ))
-                                        })?;
+                            |(stored, provider_revision, provider_version_id, channel, json)| {
+                                let config = ChannelConfig::from_json(channel.into(), &json)
+                                    .map_err(|_| {
+                                        PersistenceError::DatabaseFatal(Some(
+                                            "Invalid current balance channel config".into(),
+                                        ))
+                                    })?;
                                 if cyder_domain::provider::balance::AllowanceStrategy::for_channel(
                                     config.channel_type(),
                                 )

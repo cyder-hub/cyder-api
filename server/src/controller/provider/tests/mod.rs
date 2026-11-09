@@ -3,8 +3,8 @@ use cyder_domain::channel::{CompatibleApiRootConfig, KnownApiRootConfig};
 
 mod balance;
 mod detail;
-mod r104_r107;
-mod r105_r109;
+mod xai_newapi_sources;
+mod zen_sources;
 
 #[tokio::test]
 async fn delete_provider_handler_removes_provider_from_manager_list() {
@@ -15,14 +15,12 @@ async fn delete_provider_handler_removes_provider_from_manager_list() {
 
     let database = TestDatabase::new_sqlite_default("provider-delete-handler.sqlite").await;
     drop(
-        cyder_database::startup::StartupDatabaseConnection::establish_with_id_generator(
+        cyder_database::startup::StartupDatabaseConnection::establish(
             database.database_url(),
             std::time::Duration::from_secs(5),
-            database.runtime().id_generator(),
         )
         .unwrap(),
     );
-    database.refresh_statistics_schema_boundary();
     let state = create_test_app_state(database).await;
     let provider = state
         .admin()
@@ -93,9 +91,25 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
                 Some("CLINEPASS" | "COMMAND_CODE")
             )
         );
+        let fields = definition
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(
-            definition["config_structure_version"],
-            CHANNEL_CONFIG_STRUCTURE_VERSION
+            fields,
+            std::collections::BTreeSet::from([
+                "channel_type",
+                "credential_form",
+                "config_shape",
+                "options_shape",
+                "default_base_url",
+                "allows_base_url_override",
+                "model_discovery",
+                "apis",
+                "generation_api_priority",
+            ])
         );
         let defaults = definition["apis"]
             .as_array()
@@ -392,7 +406,7 @@ fn provider_openapi_requires_instance_policy_and_documents_switch_outcome() {
 }
 
 #[test]
-fn phase1_provider_update_rejects_retired_root_balance_config() {
+fn provider_update_rejects_retired_root_balance_config() {
     let mut value = serde_json::json!({"expected_revision":0,"name":"Renamed","is_enabled":true,"credential_selection_mode":"QUEUE","channel_type":"OPENAI",
         "channel_config":{"channel_type":"OPENAI","config":{"base_url_override":null,"use_proxy":false,"generation_api_policy":{"default_api":"responses","disabled_apis":[]}}}});
     serde_json::from_value::<UpdateProviderPayload>(value.clone()).unwrap();
@@ -414,7 +428,7 @@ fn phase1_provider_update_rejects_retired_root_balance_config() {
 }
 
 #[test]
-fn phase1_provider_credential_write_contract_requires_revision_and_rejects_secret_updates() {
+fn provider_credential_write_contract_requires_revision_and_rejects_secret_updates() {
     use super::{DeleteProviderCredentialPayload, UpdateProviderCredentialPayload};
     let update: UpdateProviderCredentialPayload = serde_json::from_value(
         serde_json::json!({"expected_revision": 7, "description": "label", "is_enabled": false}),
@@ -466,7 +480,7 @@ fn phase1_provider_credential_write_contract_requires_revision_and_rejects_secre
 }
 
 #[test]
-fn phase1_provider_openapi_internal_references_resolve() {
+fn provider_openapi_internal_references_resolve() {
     let root: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../../docs/openapi/manager-provider.openapi.yaml"
     ))

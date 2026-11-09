@@ -71,24 +71,16 @@ export interface PriceBand {
   items: PriceItem[];
 }
 
-export interface PriceProfile {
-  tier_basis: UsageQuantityKey | null;
-  base: PriceBand;
-  tiers: PriceBand[];
-}
-
-export interface PriceProfileV5 { tier_mode: "NONE" | "INPUT_TOTAL_TOKENS"; base: PriceBand; tiers: PriceBand[]; }
-export interface PricingPayloadV5 {
-  standard: PriceProfileV5 | null;
-  scheduled: { default_profile: PriceProfileV5; alternate_profile: PriceProfileV5 } | null;
+export interface PriceProfile { tier_mode: "NONE" | "INPUT_TOTAL_TOKENS"; base: PriceBand; tiers: PriceBand[]; }
+export interface PricingPayload {
+  standard: PriceProfile | null;
+  scheduled: { default_profile: PriceProfile; alternate_profile: PriceProfile } | null;
 }
 export interface RateCardVersionDetail {
   id: number;
   effective_from: number;
-  pricing_schema_version: 5;
   schedule_id: number | null;
-  pricing: PricingPayloadV5;
-  payload_hash: string;
+  pricing: PricingPayload;
   cancelled_at: number | null;
   cancellation_reason: string | null;
   created_at: number;
@@ -101,7 +93,6 @@ export interface RateCardDetail {
   scene: BillingScene;
   currency_code: string;
   revision: number;
-  archived_at: number | null;
   versions: RateCardVersionDetail[];
 }
 
@@ -115,22 +106,20 @@ export interface RateCardListQuery {
 }
 
 export interface CreateRateCardPayload {
-  pricing_schema_version: 5;
   name: string;
   description: string | null;
   scene: BillingScene;
   currency_code: string;
   effective_from: number;
   schedule_id: number | null;
-  pricing: PricingPayloadV5;
+  pricing: PricingPayload;
 }
 
 export interface CreateRateCardVersionPayload {
-  pricing_schema_version: 5;
   expected_revision: number;
   effective_from: number;
   schedule_id: number | null;
-  pricing: PricingPayloadV5;
+  pricing: PricingPayload;
 }
 
 export interface CancelRateCardVersionPayload {

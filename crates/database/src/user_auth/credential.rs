@@ -3,7 +3,7 @@ use std::str::FromStr;
 use cyder_domain::{
     auth::{
         UserCredentialRecord, UserCredentialState, UserCredentialStateError,
-        validate_manager_credential_epoch,
+        validate_credential_epoch,
     },
     credit::{AccountCurrency, CreditAmountError, ManagerAmountMicros},
     user::{UserError, UserIdentity, UserRole, UserRoot},
@@ -11,7 +11,7 @@ use cyder_domain::{
 use diesel::{
     QueryableByName,
     result::{DatabaseErrorKind, Error as DieselError},
-    sql_types::{BigInt, Bool, Nullable, Text},
+    sql_types::{BigInt, Bool, Text},
 };
 use thiserror::Error;
 
@@ -69,7 +69,6 @@ pub struct BootstrappedAdmin {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PasswordResetCommit {
     pub credential_revision: i64,
-    pub previously_had_password: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +81,6 @@ pub struct ChangedPasswordSession {
 pub struct UserCredentialSummary {
     pub user_id: i64,
     pub role: UserRole,
-    pub has_password: bool,
     pub credential_revision: i64,
 }
 
@@ -91,7 +89,6 @@ impl From<&UserCredentialState> for UserCredentialSummary {
         Self {
             user_id: state.user_id(),
             role: state.role(),
-            has_password: state.has_password(),
             credential_revision: state.credential_revision(),
         }
     }
@@ -103,7 +100,6 @@ pub enum CreateFailurePoint {
     AfterUser,
     AfterWallet,
     AfterLedger,
-    AfterProjection,
     AfterDefaultMembership,
 }
 
@@ -151,8 +147,8 @@ struct CredentialRow {
     role: String,
     #[diesel(sql_type = Bool)]
     is_enabled: bool,
-    #[diesel(sql_type = Nullable<Text>)]
-    password_verifier: Option<String>,
+    #[diesel(sql_type = Text)]
+    password_verifier: String,
     #[diesel(sql_type = Text)]
     credential_epoch: String,
     #[diesel(sql_type = BigInt)]
@@ -263,13 +259,10 @@ impl UserAuthRepository {
             return Err(UserAuthRepositoryError::InvalidSession);
         }
         let state = user.state();
-        let verifier = credential
-            .password_verifier()
-            .ok_or(UserAuthRepositoryError::Inconsistent)?
-            .to_owned();
+        let verifier = credential.password_verifier().to_owned();
         let epoch = credential.credential_epoch().to_owned();
         let currency = input.currency;
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
                 let default_group_id=creation_default_group!(conn);
                 let admin_count = diesel_async::RunQueryDsl::get_result::<CountRow>(
@@ -290,7 +283,7 @@ impl UserAuthRepository {
                 ).await.map_err(map_insert_error)?;
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_admission_policy(user_id,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES($1,NULL,NULL,1,$2,$2)").bind::<BigInt,_>(user_id).bind::<BigInt,_>(state.created_at),&mut *conn).await?;
                 diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("INSERT INTO credit_account(user_id,currency_code,available_amount_picos,consumed_amount_picos,unknown_exposure_count,revision,updated_at) VALUES($1,$2,0,0,0,0,$3)")
+                    diesel::sql_query("INSERT INTO credit_account(user_id,currency_code,available_amount_picos,consumed_amount_picos,revision,updated_at) VALUES($1,$2,0,0,0,$3)")
                         .bind::<BigInt,_>(state.id).bind::<Text,_>(currency.as_str()).bind::<BigInt,_>(state.created_at),&mut *conn,
                 ).await?;
                 diesel_async::RunQueryDsl::execute(
@@ -357,14 +350,11 @@ impl UserAuthRepository {
         let opening_picos = input.opening_balance.to_picos()?;
         let ledger_id = (opening_picos > 0).then(|| database.id_generator().generate_id());
         let state = user.state();
-        let verifier = credential
-            .password_verifier()
-            .ok_or(UserAuthRepositoryError::Inconsistent)?
-            .to_owned();
+        let verifier = credential.password_verifier().to_owned();
         let epoch = credential.credential_epoch().to_owned();
         let currency = input.currency;
         database
-            .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
+            .run_write_domain_error(DatabaseWorkload::Foreground, move |connection| {
                 Box::pin(async move {
                     async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
                         let default_group_id=creation_default_group!(conn);
@@ -381,7 +371,7 @@ impl UserAuthRepository {
                         diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_admission_policy(user_id,rate_limit_rpm,max_concurrent_requests,revision,created_at,updated_at) VALUES($1,NULL,NULL,1,$2,$2)").bind::<BigInt,_>(state.id).bind::<BigInt,_>(state.created_at),&mut *conn).await?;
                         if failure == CreateFailurePoint::AfterUser { return Err(UserAuthRepositoryError::InjectedFailure("User")); }
                         diesel_async::RunQueryDsl::execute(
-                            diesel::sql_query("INSERT INTO credit_account(user_id,currency_code,available_amount_picos,consumed_amount_picos,unknown_exposure_count,revision,updated_at) VALUES($1,$2,$3,0,0,$4,$5)")
+                            diesel::sql_query("INSERT INTO credit_account(user_id,currency_code,available_amount_picos,consumed_amount_picos,revision,updated_at) VALUES($1,$2,$3,0,$4,$5)")
                                 .bind::<BigInt,_>(state.id).bind::<Text,_>(currency.as_str()).bind::<BigInt,_>(opening_picos).bind::<BigInt,_>(i64::from(ledger_id.is_some())).bind::<BigInt,_>(state.created_at),&mut *conn,
                         ).await?;
                         if failure == CreateFailurePoint::AfterWallet { return Err(UserAuthRepositoryError::InjectedFailure("wallet")); }
@@ -396,9 +386,6 @@ impl UserAuthRepository {
                             ).await?;
                         }
                         if failure == CreateFailurePoint::AfterLedger { return Err(UserAuthRepositoryError::InjectedFailure("ledger")); }
-                        // Historical fault label retained for existing tests;
-                        // Current29 has no separate projection to initialize.
-                        if failure == CreateFailurePoint::AfterProjection { return Err(UserAuthRepositoryError::InjectedFailure("projection")); }
                         if let Some(group_id) = default_group_id {
                             diesel_async::RunQueryDsl::execute(
                                 diesel::sql_query("INSERT INTO user_group_member(user_id,group_id) VALUES($1,$2)")
@@ -521,7 +508,7 @@ impl UserAuthRepository {
             return Err(UserAuthRepositoryError::InvalidUser(UserError::InvalidId));
         }
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
                 let query = if backend == crate::runtime::DatabaseBackendKind::Postgres {
                     "SELECT id,role,is_enabled,password_verifier,credential_epoch,credential_revision,updated_at FROM users WHERE id=$1 FOR UPDATE"
@@ -540,7 +527,7 @@ impl UserAuthRepository {
                     } else { UserAuthRepositoryError::InvalidCredential(error) })?;
                 let changed = diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE users SET password_verifier=$1,credential_epoch=$2,credential_revision=$3,updated_at=$4 WHERE id=$5 AND role IN ('user','manager') AND credential_revision=$6")
-                        .bind::<Text,_>(next.password_verifier().ok_or(UserAuthRepositoryError::Inconsistent)?)
+                        .bind::<Text,_>(next.password_verifier())
                         .bind::<Text,_>(next.credential_epoch())
                         .bind::<BigInt,_>(next.credential_revision())
 
@@ -556,7 +543,7 @@ impl UserAuthRepository {
 
 
 
-                Ok(PasswordResetCommit {credential_revision:next.credential_revision(),previously_had_password:current.password_verifier().is_some()})
+                Ok(PasswordResetCommit {credential_revision:next.credential_revision()})
             })
         })).await
     }
@@ -586,7 +573,7 @@ impl UserAuthRepository {
         }
         let new_session_id = database.id_generator().generate_id();
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
                 let query = if backend == crate::runtime::DatabaseBackendKind::Postgres {
                     "SELECT id,role,is_enabled,password_verifier,credential_epoch,credential_revision,updated_at FROM users WHERE id=$1 FOR UPDATE"
@@ -613,7 +600,7 @@ impl UserAuthRepository {
                     } else { UserAuthRepositoryError::InvalidCredential(error) })?;
                 let changed = diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE users SET password_verifier=$1,credential_epoch=$2,credential_revision=$3,updated_at=$4 WHERE id=$5 AND credential_revision=$6 AND is_enabled=TRUE")
-                        .bind::<Text,_>(next.password_verifier().ok_or(UserAuthRepositoryError::Inconsistent)?)
+                        .bind::<Text,_>(next.password_verifier())
                         .bind::<Text,_>(next.credential_epoch())
                         .bind::<BigInt,_>(next.credential_revision())
 
@@ -652,14 +639,14 @@ impl UserAuthRepository {
         if user_id <= 0 {
             return Err(UserAuthRepositoryError::InvalidUser(UserError::InvalidId));
         }
-        validate_manager_credential_epoch(&new_epoch).map_err(|_| {
+        validate_credential_epoch(&new_epoch).map_err(|_| {
             UserAuthRepositoryError::InvalidCredential(UserCredentialStateError::InvalidEpoch)
         })?;
         if now_ms < 0 {
             return Err(UserAuthRepositoryError::Inconsistent);
         }
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserAuthRepositoryError), async move |conn| {
                 let query = if backend == crate::runtime::DatabaseBackendKind::Postgres {
                     "SELECT role,is_enabled,revision,updated_at,credential_epoch FROM users WHERE id=$1 FOR UPDATE"

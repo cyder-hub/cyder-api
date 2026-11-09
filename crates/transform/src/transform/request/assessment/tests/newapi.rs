@@ -21,7 +21,7 @@ const SOURCES: [DownstreamProtocol; 4] = [
 ];
 
 #[test]
-fn r105_r109_newapi_four_by_four_plain_text_matrix_is_request_aware() {
+fn newapi_four_by_four_plain_text_matrix_is_request_aware() {
     let mut cells = 0;
     for source in SOURCES {
         for api in APIS {
@@ -42,7 +42,7 @@ fn r105_r109_newapi_four_by_four_plain_text_matrix_is_request_aware() {
 }
 
 #[test]
-fn r105_r109_newapi_rejects_hosted_and_async_controls_before_and_after_patch() {
+fn newapi_rejects_hosted_and_async_controls_before_and_after_patch() {
     for (source, api) in [
         (DownstreamProtocol::Openai, ChannelApiId::ChatCompletions),
         (DownstreamProtocol::Responses, ChannelApiId::Responses),
@@ -91,7 +91,7 @@ fn r105_r109_newapi_rejects_hosted_and_async_controls_before_and_after_patch() {
 }
 
 #[test]
-fn r105_r109_newapi_native_unknown_and_business_json_stay_opaque_cross_wire_unknown_refuses() {
+fn newapi_native_unknown_and_business_json_stay_opaque_cross_wire_unknown_refuses() {
     let mut payload = text_request(DownstreamProtocol::Openai);
     payload["future_native_control"] = json!({"transparent":true});
     payload["tools"] = json!([{"type":"function","function":{"name":"inspect","parameters":{"type":"object","properties":{"background":{"type":"boolean"},"file_id":{"type":"string"}}},"strict":true}}]);

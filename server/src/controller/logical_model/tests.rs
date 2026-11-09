@@ -6,7 +6,7 @@ fn capability_logical_model_routes_build() {
 }
 
 #[test]
-fn r102_logical_model_openapi_matches_current_routes_and_capability_dto() {
+fn logical_model_openapi_matches_current_routes_and_capability_dto() {
     let document: serde_yaml::Value = serde_yaml::from_str(include_str!(
         "../../../../docs/openapi/manager-logical-model.openapi.yaml"
     ))

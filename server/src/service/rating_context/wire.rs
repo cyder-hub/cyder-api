@@ -1,6 +1,6 @@
-//! Exact V5 API amounts and quantities. Domain canonical JSON remains numeric;
+//! Exact pricing API amounts and quantities. Domain canonical JSON remains numeric;
 //! HTTP never sends an i64 price through a JavaScript Number.
-use cyder_domain::cost::rate_card::v5::PricingPayloadV5;
+use cyder_domain::cost::rate_card::PricingPayload;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
@@ -51,13 +51,13 @@ fn convert(value: &mut Value, from_wire: bool, depth: usize) -> Result<(), &'sta
 }
 pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<PricingPayloadV5, D::Error> {
+) -> Result<PricingPayload, D::Error> {
     let mut value = Value::deserialize(deserializer)?;
     convert(&mut value, true, 0).map_err(serde::de::Error::custom)?;
     serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 pub(crate) fn serialize<S: Serializer>(
-    pricing: &PricingPayloadV5,
+    pricing: &PricingPayload,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     let mut value = serde_json::to_value(pricing).map_err(serde::ser::Error::custom)?;
@@ -74,7 +74,7 @@ mod tests {
             serialize_with = "super::serialize",
             deserialize_with = "super::deserialize"
         )]
-        pricing: PricingPayloadV5,
+        pricing: PricingPayload,
     }
     fn value() -> Value {
         json!({"pricing":{"standard":{"tier_mode":"NONE","base":{"min_basis_quantity":"0","items":[{"selector":{"kind":"REQUEST_COUNT"},"unit_price":{"mode":"FLAT","amount_picos":i64::MAX.to_string()},"charge_trigger":"UPSTREAM_DISPATCHED"}]},"tiers":[]},"scheduled":null}})

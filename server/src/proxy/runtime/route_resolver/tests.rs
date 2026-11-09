@@ -1,9 +1,6 @@
 use super::*;
 use cyder_domain::{
-    channel::{
-        CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelApiId, ChannelApiIdentity, ChannelConfig,
-        ChannelType, KnownApiRootConfig,
-    },
+    channel::{ChannelApiId, ChannelApiIdentity, ChannelConfig, ChannelType, KnownApiRootConfig},
     enums::{ProviderApiKeyMode, RequestOperation},
     logical_model::LogicalPublicNameEntry,
 };
@@ -51,7 +48,6 @@ fn catalog() -> CacheModelsCatalog {
             name: "OpenAI".into(),
             provider_api_key_mode: ProviderApiKeyMode::Queue,
             channel_type: ChannelType::Openai,
-            config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
             channel_config: ChannelConfig::Openai(KnownApiRootConfig::default()),
             is_enabled: true,
         }],
@@ -187,7 +183,7 @@ fn omitted_gemini_modalities_reserve_image_resources_for_image_capable_models() 
 }
 
 #[test]
-fn r104_r107_chat_image_intent_needs_the_capability_and_a_lossless_downstream() {
+fn chat_image_intent_needs_the_capability_and_a_lossless_downstream() {
     let mut snapshot = catalog();
     snapshot.models[0]
         .capabilities

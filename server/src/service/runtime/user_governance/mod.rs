@@ -1,5 +1,4 @@
-//! Candidate User runtime owner. The existing Key governance path remains
-//! active until the coordinated cutover replaces its call sites.
+//! User-owned shared RPM and concurrency admission.
 
 mod lease_guard;
 mod memory_store;
@@ -11,6 +10,8 @@ pub use lease_guard::UserRequestLeaseGuard;
 pub use memory_store::MemoryUserRuntimeStore;
 pub use redis_store::RedisUserRuntimeStore;
 pub use service::{UserGovernanceService, UserPolicyUpdateError};
+#[cfg(any(test, feature = "test-support"))]
+pub use types::UserRuntimeStore;
 pub use types::{UserRuntimePolicy, UserRuntimeSnapshot};
 
 #[cfg(test)]

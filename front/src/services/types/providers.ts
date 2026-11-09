@@ -130,9 +130,8 @@ export interface ChannelApiDefinition {
 }
 
 export interface ChannelDefinition {
-  config_structure_version: number;
+  generation_api_priority: ChannelApiId[];
   channel_type: ChannelType;
-  rules_version: number;
   credential_form: ChannelCredentialForm;
   config_shape: ChannelConfigShape;
   options_shape: ChannelOptionsShape;
@@ -219,7 +218,6 @@ export interface ProviderBase {
   updated_at: number;
   credential_selection_mode: "QUEUE" | "RANDOM";
   channel_type: ChannelType;
-  config_structure_version: number;
   channel_config: ChannelConfig;
 }
 

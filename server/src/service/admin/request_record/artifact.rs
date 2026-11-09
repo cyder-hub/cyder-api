@@ -11,7 +11,7 @@ impl super::RequestRecordReadService {
     pub(crate) async fn open_artifact_for_access(
         &self,
         request_id: cyder_domain::request_evidence::RequestRecordId,
-        artifact: PersistedRequestArtifactV24,
+        artifact: PersistedRequestArtifact,
         encoding: ArtifactReadEncoding,
         reader: &ArtifactReader,
     ) -> Result<ArtifactReadStream, ArtifactReadOpenError> {
@@ -23,40 +23,37 @@ impl super::RequestRecordReadService {
 }
 
 use {
-    cyder_database::request_artifact::v24::{
-        PersistedRequestArtifactV24, RequestArtifactRecordContextV24,
-    },
+    cyder_database::request_artifact::{PersistedRequestArtifact, RequestArtifactRecordContext},
     cyder_domain::enums::ActualResponseMode,
     cyder_domain::request_evidence::{
-        ArtifactBodyRepresentationV1, ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4,
-        ArtifactContentTypeV4, ArtifactFailureCodeV4, ArtifactKindV4, ArtifactObjectStateV4,
-        ArtifactPartialReasonV4, ArtifactStorageBackendV4, ArtifactStorageFormatV1,
+        ArtifactBodyRepresentation, ArtifactCaptureOutcome, ArtifactContentEncoding,
+        ArtifactContentType, ArtifactFailureCode, ArtifactKind, ArtifactObjectState,
+        ArtifactPartialReason, ArtifactStorageBackend, ArtifactStorageFormat,
     },
 };
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 struct RequestArtifactMetadataView {
-    artifact_kind: ArtifactKindV4,
-    capture_outcome: ArtifactCaptureOutcomeV4,
-    partial_reason: Option<ArtifactPartialReasonV4>,
-    failure_code: Option<ArtifactFailureCodeV4>,
-    body_representation: ArtifactBodyRepresentationV1,
-    storage_format: Option<ArtifactStorageFormatV1>,
-    content_type: ArtifactContentTypeV4,
-    content_encoding: ArtifactContentEncodingV4,
+    artifact_kind: ArtifactKind,
+    capture_outcome: ArtifactCaptureOutcome,
+    partial_reason: Option<ArtifactPartialReason>,
+    failure_code: Option<ArtifactFailureCode>,
+    body_representation: ArtifactBodyRepresentation,
+    storage_format: Option<ArtifactStorageFormat>,
+    content_type: ArtifactContentType,
+    content_encoding: ArtifactContentEncoding,
     original_size_bytes: Option<i64>,
     stored_size_bytes: Option<i64>,
     content_sha256: Option<String>,
     object_sha256: Option<String>,
-    storage_backend: Option<ArtifactStorageBackendV4>,
-    object_state: ArtifactObjectStateV4,
+    storage_backend: Option<ArtifactStorageBackend>,
+    object_state: ArtifactObjectState,
     captured_at: i64,
     object_state_updated_at: i64,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct RequestArtifactListView {
-    record_format_version: u32,
     request_id: String,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<i32>,
@@ -64,9 +61,8 @@ pub(crate) struct RequestArtifactListView {
 }
 
 impl RequestArtifactListView {
-    pub(super) fn from_context(request_id: &str, context: RequestArtifactRecordContextV24) -> Self {
+    pub(super) fn from_context(request_id: &str, context: RequestArtifactRecordContext) -> Self {
         Self {
-            record_format_version: context.record_format_version,
             request_id: request_id.to_string(),
             actual_response_mode: context.actual_response_mode,
             downstream_http_status: context.downstream_http_status,
@@ -75,18 +71,18 @@ impl RequestArtifactListView {
     }
 }
 
-impl From<PersistedRequestArtifactV24> for RequestArtifactMetadataView {
-    fn from(artifact: PersistedRequestArtifactV24) -> Self {
+impl From<PersistedRequestArtifact> for RequestArtifactMetadataView {
+    fn from(artifact: PersistedRequestArtifact) -> Self {
         let metadata = artifact.metadata;
         Self {
             artifact_kind: metadata.artifact_kind,
             capture_outcome: metadata.capture_outcome(),
             partial_reason: metadata.partial_reason,
             failure_code: metadata.failure_code,
-            body_representation: ArtifactBodyRepresentationV1::ExactApplicationBodyV1,
+            body_representation: ArtifactBodyRepresentation::ExactApplicationBody,
             storage_format: metadata
                 .storage_backend
-                .map(|_| ArtifactStorageFormatV1::GzipV1),
+                .map(|_| ArtifactStorageFormat::Gzip),
             content_type: metadata.content_type,
             content_encoding: metadata.content_encoding,
             original_size_bytes: metadata.original_size_bytes.map(|v| v.get()),

@@ -1,7 +1,8 @@
 use super::*;
+use crate::usage::observation::UsageProducerProfile;
 use crate::{
     credit::PICOS_PER_UNIT,
-    usage::v2::{
+    usage::observation::{
         IMAGE_OUTPUT_FINAL, TOKEN_INPUT_STANDARD, TOKEN_INPUT_TOTAL, TOKEN_OUTPUT_STANDARD,
         UsageQuantitySource, UsageUnknownReason,
     },
@@ -394,10 +395,9 @@ fn absent_not_applicable_and_unknown_token_leaves_have_distinct_coverage() {
 fn current_frozen_usage_fact_adapter_preserves_known_and_missing_leaf_semantics() {
     use crate::{
         model::BillingScene,
-        usage::v2::{
+        usage::observation::{
             RequestUsageObservation, UsageComponentIdentity, UsageComponentObservation,
             UsageComponentRole, UsageFactFinality, UsageObservationSemantics,
-            UsageProducerProfileV2,
         },
     };
     let identity = UsageComponentIdentity::new(
@@ -412,7 +412,7 @@ fn current_frozen_usage_fact_adapter_preserves_known_and_missing_leaf_semantics(
     )
     .unwrap();
     let mut component =
-        UsageComponentObservation::new(identity, UsageProducerProfileV2::ResponsesConversation)
+        UsageComponentObservation::new(identity, UsageProducerProfile::ResponsesConversation)
             .unwrap();
     component
         .observe_quantity(

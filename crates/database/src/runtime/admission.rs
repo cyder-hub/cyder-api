@@ -42,12 +42,16 @@ impl Drop for WaiterGuard {
 
 pub(super) struct AdmissionPermit {
     inner: Arc<DatabaseRuntimeInner>,
-    _capacity: OwnedSemaphorePermit,
+    _capacity: Option<OwnedSemaphorePermit>,
     _background: Option<OwnedSemaphorePermit>,
+    _write: Option<OwnedSemaphorePermit>,
 }
 
 impl Drop for AdmissionPermit {
     fn drop(&mut self) {
+        drop(self._write.take());
+        drop(self._capacity.take());
+        drop(self._background.take());
         self.inner.admission_notify.notify_waiters();
     }
 }
@@ -98,6 +102,7 @@ impl DatabaseRuntime {
     pub(super) async fn admit(
         &self,
         workload: DatabaseWorkload,
+        write: bool,
     ) -> Result<AdmissionPermit, PersistenceError> {
         let read_scope = super::query_read::QueryReadScope::current(self, workload);
         if let Some(scope) = &read_scope {
@@ -106,7 +111,7 @@ impl DatabaseRuntime {
         if self.inner.state.load(Ordering::Acquire) != RUNTIME_OPEN {
             return Err(PersistenceError::ShuttingDown);
         }
-        if let Some(permit) = self.try_start(workload) {
+        if let Some(permit) = self.try_start(workload, write) {
             return Ok(permit);
         }
 
@@ -136,7 +141,7 @@ impl DatabaseRuntime {
                 if self.inner.state.load(Ordering::Acquire) != RUNTIME_OPEN {
                     return Err(PersistenceError::ShuttingDown);
                 }
-                if let Some(permit) = self.try_start(workload) {
+                if let Some(permit) = self.try_start(workload, write) {
                     return Ok(permit);
                 }
                 notified.await;
@@ -163,7 +168,7 @@ impl DatabaseRuntime {
         }
     }
 
-    fn try_start(&self, workload: DatabaseWorkload) -> Option<AdmissionPermit> {
+    fn try_start(&self, workload: DatabaseWorkload, write: bool) -> Option<AdmissionPermit> {
         if self.inner.state.load(Ordering::Acquire) != RUNTIME_OPEN {
             return None;
         }
@@ -182,6 +187,15 @@ impl DatabaseRuntime {
         } else {
             None
         };
+        let write = if write && self.backend() == super::DatabaseBackendKind::Sqlite {
+            Some(
+                Arc::clone(&self.inner.sqlite_write)
+                    .try_acquire_owned()
+                    .ok()?,
+            )
+        } else {
+            None
+        };
         let capacity = match Arc::clone(&self.inner.capacity).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -194,12 +208,15 @@ impl DatabaseRuntime {
         {
             drop(capacity);
             drop(background);
+            drop(write);
+            self.inner.admission_notify.notify_waiters();
             return None;
         }
         Some(AdmissionPermit {
             inner: Arc::clone(&self.inner),
-            _capacity: capacity,
+            _capacity: Some(capacity),
             _background: background,
+            _write: write,
         })
     }
 }

@@ -31,12 +31,12 @@ pub(super) async fn finalize_streaming_error_and_release(
     evidence_context: &Arc<TokioMutex<RequestEvidenceContext>>,
     url: &str,
     status_code: StatusCode,
-    api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
+    user_request_lease: &mut UserRequestLeaseFinalizer,
     proxy_error: &ProxyError,
 ) {
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
         finalize_streaming_error(app_state, evidence_context, url, status_code, proxy_error).await;
-        api_key_request_lease.release().await;
+        user_request_lease.release().await;
     })
     .await;
 }
@@ -88,7 +88,7 @@ pub(super) async fn finalize_guarded_stream_failure(
     url: &str,
     status_code: StatusCode,
     response_visibility: &ResponseVisibilityTracker,
-    api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
+    user_request_lease: &mut UserRequestLeaseFinalizer,
     proxy_error: &ProxyError,
 ) {
     finalize_guarded_stream_failure_delivery(
@@ -101,7 +101,7 @@ pub(super) async fn finalize_guarded_stream_failure(
         url,
         status_code,
         response_visibility,
-        api_key_request_lease,
+        user_request_lease,
         proxy_error,
         None,
     )
@@ -119,7 +119,7 @@ pub(super) async fn finalize_guarded_transform_failure(
     url: &str,
     status_code: StatusCode,
     response_visibility: &ResponseVisibilityTracker,
-    api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
+    user_request_lease: &mut UserRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     request_id: &RequestId,
     proxy_error: &ProxyError,
@@ -150,7 +150,7 @@ pub(super) async fn finalize_guarded_transform_failure(
         url,
         status_code,
         response_visibility,
-        api_key_request_lease,
+        user_request_lease,
         proxy_error,
         terminal_bytes,
     )
@@ -168,7 +168,7 @@ pub(super) async fn finalize_guarded_stream_failure_delivery(
     url: &str,
     status_code: StatusCode,
     response_visibility: &ResponseVisibilityTracker,
-    api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
+    user_request_lease: &mut UserRequestLeaseFinalizer,
     proxy_error: &ProxyError,
     terminal_bytes: Option<Bytes>,
 ) {
@@ -214,7 +214,7 @@ pub(super) async fn finalize_guarded_stream_failure_delivery(
                 evidence_context,
                 url,
                 status_code,
-                api_key_request_lease,
+                user_request_lease,
                 proxy_error,
             )
             .await;
@@ -242,7 +242,7 @@ pub(super) async fn finalize_guarded_stream_failure_delivery(
                 evidence_context,
                 url,
                 status_code,
-                api_key_request_lease,
+                user_request_lease,
                 &terminal_error,
             )
             .await;
@@ -256,24 +256,16 @@ pub(super) fn record_stream_transform_diagnostics(
     failure: Option<&TransformFailure>,
 ) -> bool {
     match context.evidence.record_transform_diagnostics(
-        TransformSegmentV3::StreamResponse,
-        protocols_share_wire_format(context.downstream_protocol, context.upstream_protocol),
+        TransformSegment::StreamResponse,
         summary,
         failure,
     ) {
-        Ok(true) => true,
-        Ok(false) => {
+        true => true,
+        false => {
             crate::warn_event!(
                 "persistence.stream_response_transform_diagnostic_not_recorded",
                 segment = "STREAM_RESPONSE",
                 reason = "duplicate_or_terminal",
-            );
-            false
-        }
-        Err(_error) => {
-            crate::error_event!(
-                "persistence.stream_response_transform_diagnostic_invalid",
-                segment = "STREAM_RESPONSE",
             );
             false
         }
@@ -287,7 +279,7 @@ pub(super) async fn snapshot_and_record_stream_transform_summary_once(
     let summary = transformer.diagnostics_snapshot();
     let context = evidence_context.lock().await;
     record_stream_transform_diagnostics(&context, &summary, None);
-    log_transform_summary(TransformSegmentV3::StreamResponse, &context, &summary);
+    log_transform_summary(TransformSegment::StreamResponse, &context, &summary);
 }
 
 pub(super) fn aggregate_stream_transform_failure(
@@ -337,7 +329,7 @@ pub(super) async fn snapshot_and_record_stream_transform_failure_once(
         Some(&aggregate_failure),
     );
     log_transform_failure(
-        TransformSegmentV3::StreamResponse,
+        TransformSegment::StreamResponse,
         &context,
         &aggregate_failure,
     );
@@ -351,12 +343,14 @@ pub(super) async fn finalize_guarded_stream_success(
     mut transformer: StreamTransformer,
     url: &str,
     status_code: StatusCode,
-    api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
+    user_request_lease: &mut UserRequestLeaseFinalizer,
+    sender: &mpsc::Sender<BodyFrame>,
+    deferred_terminal_frames: Vec<(Bytes, bool)>,
 ) {
     await_cleanup_with_total_watchdog(cancellation, coordinator, async {
         let completed_at = Utc::now().timestamp_millis();
         sync_stream_usage_to_evidence_context(evidence_context, &mut transformer, true).await;
-        transformer.complete_v23();
+        transformer.record_completion();
         let transform_summary = transformer.diagnostics_snapshot();
         let context_snapshot = {
             let mut context = evidence_context.lock().await;
@@ -373,14 +367,44 @@ pub(super) async fn finalize_guarded_stream_success(
             );
             record_stream_transform_diagnostics(&context, &transform_summary, None);
             log_transform_summary(
-                TransformSegmentV3::StreamResponse,
+                TransformSegment::StreamResponse,
                 &context,
                 &transform_summary,
             );
             context.clone()
         };
-        record_streaming_completion(app_state, &context_snapshot).await;
-        api_key_request_lease.release().await;
+        let persisted = record_streaming_completion(app_state, &context_snapshot).await;
+        user_request_lease.release().await;
+        if !persisted {
+            let error = ProxyError::gateway(
+                ProxyErrorCode::BillingServiceUnavailable,
+                ExecutionStage::DownstreamSend,
+                ResponseVisibility::BodyStarted,
+                None,
+                "terminal persistence did not confirm the completed stream",
+            );
+            let _ = send_body_frame(
+                sender,
+                Err(stream_io_error(&error)),
+                cancellation,
+                coordinator,
+            )
+            .await;
+            coordinator.try_terminate_error(&error);
+            return;
+        }
+        for (bytes, terminal) in deferred_terminal_frames {
+            let result = if terminal {
+                send_terminal_body_event(sender, bytes, cancellation, coordinator).await
+            } else {
+                send_body_frame(sender, Ok(bytes), cancellation, coordinator).await
+            };
+            if result.is_err() {
+                cancellation
+                    .cancel_now("downstream stopped consuming the committed stream terminal");
+                return;
+            }
+        }
     })
     .await;
     coordinator.try_terminate(ProxyTerminationCause::Success);

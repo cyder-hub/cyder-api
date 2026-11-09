@@ -1,4 +1,4 @@
-//! R10.4 OpenRouter conversation rules and the administrator parameter-support
+//! OpenRouter conversation rules and the administrator parameter-support
 //! policy fence.
 //!
 //! Every case is a pure assessment: no network, no database, no second dispatch.

@@ -44,7 +44,7 @@ pub enum FieldChange {
     DiagnosticConsumerKey(ValueChange<Option<EntityId>>),
     FxAutomaticEnabled(ValueChange<Option<bool>>),
     GroupDefaultAction(ValueChange<Option<GroupAction>>),
-    AdjustmentFactorPpm(ValueChange<Option<u32>>),
+    AdjustmentFactorPermille(ValueChange<Option<u32>>),
     StartsAt(ValueChange<Option<i64>>),
     EndsAt(ValueChange<Option<i64>>),
     /// The description changed; free-form description text is not copied.
@@ -146,10 +146,9 @@ impl FieldChange {
                 c.validate()?;
                 target == T::UserGroup
             }
-            Self::AdjustmentFactorPpm(c) => {
+            Self::AdjustmentFactorPermille(c) => {
                 c.validate()?;
-                if c.before.is_some_and(|v| v > 10_000_000)
-                    || c.after.is_some_and(|v| v > 10_000_000)
+                if c.before.is_some_and(|v| v > 1_000_000) || c.after.is_some_and(|v| v > 1_000_000)
                 {
                     return Err(RecordError::InvalidChange);
                 }
@@ -333,7 +332,7 @@ pub enum FinancialReference {
     },
     PlanGrant {
         cycle_id: EntityId,
-        transaction_id: Option<EntityId>,
+        transaction_id: EntityId,
     },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,7 +472,8 @@ impl Changes {
                 LifecycleChange::Revoked => {
                     matches!(target, TargetKind::UserKey | TargetKind::ProviderCredential)
                 }
-                LifecycleChange::Archived | LifecycleChange::VersionCancelled => {
+                LifecycleChange::Archived => target == TargetKind::PricingSchedule,
+                LifecycleChange::VersionCancelled => {
                     matches!(target, TargetKind::RateCard | TargetKind::PricingSchedule)
                 }
                 LifecycleChange::Stopped => target == TargetKind::PricingAdjustment,

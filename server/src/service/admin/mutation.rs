@@ -15,92 +15,26 @@ use thiserror::Error;
 use super::event::{AdminMutationEvent, AdminMutationEventLogger};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AdminModelCacheName {
-    pub provider_key: String,
-    pub model_name: String,
-}
-
-impl AdminModelCacheName {
-    pub fn new(provider_key: impl Into<String>, model_name: impl Into<String>) -> Self {
-        Self {
-            provider_key: provider_key.into(),
-            model_name: model_name.into(),
-        }
-    }
-
-    fn as_catalog_name(&self) -> String {
-        format!("{}/{}", self.provider_key, self.model_name)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdminCatalogInvalidation {
     ModelsCatalog,
-    Provider {
-        id: i64,
-        key: Option<String>,
-    },
-    ProviderApiKeys {
-        provider_id: i64,
-    },
-    RequestPatchProvider {
-        provider_id: i64,
-    },
-    Model {
-        id: i64,
-        name: Option<AdminModelCacheName>,
-        previous_name: Option<AdminModelCacheName>,
-    },
-    ApiKeyId {
-        id: i64,
-    },
-    ApiKeyHash {
-        api_key_hash: String,
-    },
-    RequestPatchModel {
-        model_id: i64,
-    },
-    PricingAdjustmentTimeline {
-        model_id: i64,
-    },
-    RateCardTimeline {
-        rate_card_id: i64,
-    },
-    PublishedRateCardVersion {
-        version_id: i64,
-    },
+    ProviderApiKeys { provider_id: i64 },
+    ApiKeyId { id: i64 },
+    ApiKeyHash { api_key_hash: String },
+    PricingAdjustmentTimeline { model_id: i64 },
+    RateCardTimeline { rate_card_id: i64 },
+    PublishedRateCardVersion { version_id: i64 },
 }
 
 impl AdminCatalogInvalidation {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::ModelsCatalog => "models_catalog",
-            Self::Provider { .. } => "provider",
             Self::ProviderApiKeys { .. } => "provider_api_keys",
-            Self::RequestPatchProvider { .. } => "request_patch_provider",
-            Self::Model { .. } => "model",
             Self::ApiKeyId { .. } => "api_key_id",
             Self::ApiKeyHash { .. } => "api_key_hash",
-            Self::RequestPatchModel { .. } => "request_patch_model",
             Self::PricingAdjustmentTimeline { .. } => "pricing_adjustment_timeline",
             Self::RateCardTimeline { .. } => "rate_card_timeline",
             Self::PublishedRateCardVersion { .. } => "published_rate_card_version",
-        }
-    }
-
-    pub const fn affects_models_catalog(&self) -> bool {
-        match self {
-            Self::ModelsCatalog
-            | Self::Provider { .. }
-            | Self::RequestPatchProvider { .. }
-            | Self::Model { .. }
-            | Self::RequestPatchModel { .. } => true,
-            Self::ProviderApiKeys { .. }
-            | Self::ApiKeyId { .. }
-            | Self::ApiKeyHash { .. }
-            | Self::PricingAdjustmentTimeline { .. }
-            | Self::RateCardTimeline { .. }
-            | Self::PublishedRateCardVersion { .. } => false,
         }
     }
 }
@@ -126,33 +60,6 @@ impl AdminModelsCatalogWriter {
             Self::RequestPatchModel { .. } => "request_patch_model",
             Self::ModelRateCardGovernance { .. } => "model_rate_card_governance",
             Self::LogicalModelCreate | Self::LogicalModel { .. } => "logical_model",
-        }
-    }
-
-    pub fn invalidation(self) -> AdminCatalogInvalidation {
-        match self {
-            Self::Provider { provider_id } | Self::ModelCreate { provider_id } => {
-                AdminCatalogInvalidation::Provider {
-                    id: provider_id,
-                    key: None,
-                }
-            }
-            Self::RequestPatchProvider { provider_id } => {
-                AdminCatalogInvalidation::RequestPatchProvider { provider_id }
-            }
-            Self::Model { model_id } | Self::ModelRateCardGovernance { model_id } => {
-                AdminCatalogInvalidation::Model {
-                    id: model_id,
-                    name: None,
-                    previous_name: None,
-                }
-            }
-            Self::RequestPatchModel { model_id } => {
-                AdminCatalogInvalidation::RequestPatchModel { model_id }
-            }
-            Self::LogicalModelCreate | Self::LogicalModel { .. } => {
-                AdminCatalogInvalidation::ModelsCatalog
-            }
         }
     }
 }
@@ -240,6 +147,7 @@ impl AdminMutationTestGate {
 }
 
 impl AdminMutationRunner {
+    #[cfg(test)]
     pub(crate) fn new(catalog: Arc<CatalogService>) -> Self {
         let records = Arc::new(crate::service::operation_audit::OperationAuditService::new(
             catalog.database(),
@@ -292,8 +200,6 @@ impl AdminMutationRunner {
         C: FnOnce(&T) -> bool + Send + 'static,
         R: FnOnce(&T) -> ModelsCatalogCommittedResource + Send + 'static,
     {
-        let scope = writer.invalidation();
-        debug_assert!(scope.affects_models_catalog());
         let catalog = Arc::clone(&self.catalog);
         #[cfg(test)]
         let runner = Arc::clone(self);
@@ -347,17 +253,6 @@ impl AdminMutationRunner {
         })
         .await
         .map_err(|error| AdminCatalogWriteError::Internal(error.to_string()))?
-    }
-
-    pub(crate) async fn begin_models_catalog_mutation(
-        &self,
-        writer: AdminModelsCatalogWriter,
-    ) -> crate::service::catalog::ModelsCatalogMutationFence {
-        debug_assert!(writer.invalidation().affects_models_catalog());
-        let fence = self.catalog.begin_models_catalog_mutation().await;
-        #[cfg(test)]
-        self.wait_after_models_fence_for_test().await;
-        fence
     }
 
     pub(crate) async fn execute(&self, effects: &[AdminMutationEffect]) -> AdminMutationReport {
@@ -476,33 +371,9 @@ impl AdminMutationRunner {
             AdminCatalogInvalidation::ModelsCatalog => {
                 self.catalog.invalidate_models_catalog().await
             }
-            AdminCatalogInvalidation::Provider { id, key } => {
-                self.catalog.invalidate_provider(*id, key.as_deref()).await
-            }
             AdminCatalogInvalidation::ProviderApiKeys { provider_id } => {
                 self.catalog
                     .invalidate_provider_api_keys(*provider_id)
-                    .await
-            }
-            AdminCatalogInvalidation::RequestPatchProvider { provider_id } => {
-                self.catalog.invalidate_provider(*provider_id, None).await
-            }
-            AdminCatalogInvalidation::Model {
-                id,
-                name,
-                previous_name,
-            } => {
-                if let Some(previous_name) = previous_name.as_ref() {
-                    self.catalog
-                        .invalidate_model_by_name(
-                            &previous_name.provider_key,
-                            &previous_name.model_name,
-                        )
-                        .await?;
-                }
-                let composed_name = name.as_ref().map(AdminModelCacheName::as_catalog_name);
-                self.catalog
-                    .invalidate_model(*id, composed_name.as_deref())
                     .await
             }
             AdminCatalogInvalidation::ApiKeyId { id } => {
@@ -510,9 +381,6 @@ impl AdminMutationRunner {
             }
             AdminCatalogInvalidation::ApiKeyHash { api_key_hash } => {
                 self.catalog.invalidate_api_key_hash(api_key_hash).await
-            }
-            AdminCatalogInvalidation::RequestPatchModel { model_id } => {
-                self.catalog.invalidate_request_patch_model(*model_id).await
             }
             AdminCatalogInvalidation::PricingAdjustmentTimeline { model_id } => {
                 self.catalog
@@ -558,8 +426,6 @@ impl AdminMutationRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::cache::repository::SwitchableCacheRepository;
-    use crate::service::cache::types::CacheModelsCatalog;
     use cyder_database::TestDatabase;
     use tokio::time::{Duration, timeout};
 
@@ -577,11 +443,6 @@ mod tests {
                 logical_model_id: 1,
             },
         ];
-        assert!(
-            writers
-                .iter()
-                .all(|writer| writer.invalidation().affects_models_catalog())
-        );
         assert_eq!(
             writers.map(AdminModelsCatalogWriter::kind),
             [
@@ -595,47 +456,15 @@ mod tests {
                 "logical_model",
             ]
         );
-
-        let affected = [
-            AdminCatalogInvalidation::ModelsCatalog,
-            AdminCatalogInvalidation::Provider { id: 1, key: None },
-            AdminCatalogInvalidation::RequestPatchProvider { provider_id: 1 },
-            AdminCatalogInvalidation::Model {
-                id: 1,
-                name: None,
-                previous_name: None,
-            },
-            AdminCatalogInvalidation::RequestPatchModel { model_id: 1 },
-        ];
-        assert!(affected.iter().all(|value| value.affects_models_catalog()));
-
-        let independent = [
-            AdminCatalogInvalidation::ProviderApiKeys { provider_id: 1 },
-            AdminCatalogInvalidation::ApiKeyId { id: 1 },
-            AdminCatalogInvalidation::ApiKeyHash {
-                api_key_hash: "hash".to_string(),
-            },
-            AdminCatalogInvalidation::PricingAdjustmentTimeline { model_id: 1 },
-            AdminCatalogInvalidation::RateCardTimeline { rate_card_id: 1 },
-            AdminCatalogInvalidation::PublishedRateCardVersion { version_id: 1 },
-        ];
-        assert!(
-            independent
-                .iter()
-                .all(|value| !value.affects_models_catalog())
-        );
     }
 
     #[tokio::test]
-    async fn catalog_writer_fences_before_work_publishes_once_and_exact_effects_do_not_republish() {
-        let database = TestDatabase::new_sqlite_default("r52-admin-writer-fence.sqlite").await;
-        database.upgrade_to_current_boundary_for_test().unwrap();
-        let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
-        let mut catalog = CatalogService::new(database.runtime(), true).await;
-        catalog.set_models_catalog_cache_for_test(cache.clone());
+    async fn catalog_writer_fences_before_work_and_publishes_a_stable_current_snapshot() {
+        let database = TestDatabase::new_sqlite_default("admin-writer-fence.sqlite").await;
+        let catalog = CatalogService::new(database.runtime(), true).await;
         let catalog = Arc::new(catalog);
         catalog.get_models_catalog().await.unwrap();
-        let writes_before = cache.positive_write_count();
+        let before = catalog.get_models_catalog().await.unwrap();
         let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
         let started = Arc::new(Notify::new());
         let resume = Arc::new(Notify::new());
@@ -669,14 +498,13 @@ mod tests {
         assert!(catalog.get_model_by_id(91).await.is_err());
         resume.notify_one();
         assert_eq!(task.await.unwrap().unwrap(), 91);
-        assert_eq!(cache.positive_write_count(), writes_before + 1);
+        let published = catalog.get_models_catalog().await.unwrap();
+        assert!(!Arc::ptr_eq(&before, &published));
 
-        runner
-            .execute(&[AdminMutationEffect::catalog_invalidation(
-                AdminCatalogInvalidation::Provider { id: 91, key: None },
-            )])
-            .await;
-        assert_eq!(cache.positive_write_count(), writes_before + 1);
+        assert!(Arc::ptr_eq(
+            &published,
+            &catalog.get_models_catalog().await.unwrap()
+        ));
         assert_eq!(
             catalog.models_catalog_trust_state_for_test().await,
             "trusted"
@@ -685,16 +513,13 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_writer_noop_rollback_and_caller_cancellation_recover_deterministically() {
-        let database = TestDatabase::new_sqlite_default("r52-admin-writer-recovery.sqlite").await;
-        database.upgrade_to_current_boundary_for_test().unwrap();
-        let cache = Arc::new(SwitchableCacheRepository::<CacheModelsCatalog>::new());
-        let mut catalog = CatalogService::new(database.runtime(), true).await;
-        catalog.set_models_catalog_cache_for_test(cache.clone());
+        let database = TestDatabase::new_sqlite_default("admin-writer-recovery.sqlite").await;
+        let catalog = CatalogService::new(database.runtime(), true).await;
         let catalog = Arc::new(catalog);
         catalog.get_models_catalog().await.unwrap();
         let runner = Arc::new(AdminMutationRunner::new(Arc::clone(&catalog)));
 
-        let writes_before_noop = cache.positive_write_count();
+        let before_noop = catalog.get_models_catalog().await.unwrap();
         let noop = runner
             .run_models_catalog_write(
                 AdminModelsCatalogWriter::Model { model_id: 92 },
@@ -705,9 +530,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(noop, 92);
-        assert_eq!(cache.positive_write_count(), writes_before_noop);
+        assert!(Arc::ptr_eq(
+            &before_noop,
+            &catalog.get_models_catalog().await.unwrap()
+        ));
 
-        let writes_before_rollback = cache.positive_write_count();
+        let before_rollback = catalog.get_models_catalog().await.unwrap();
         let rollback = runner
             .run_models_catalog_write(
                 AdminModelsCatalogWriter::RequestPatchModel { model_id: 92 },
@@ -720,7 +548,10 @@ mod tests {
             rollback,
             Err(AdminCatalogWriteError::Operation("rolled_back"))
         ));
-        assert_eq!(cache.positive_write_count(), writes_before_rollback + 1);
+        assert!(!Arc::ptr_eq(
+            &before_rollback,
+            &catalog.get_models_catalog().await.unwrap()
+        ));
         assert_eq!(
             catalog.models_catalog_trust_state_for_test().await,
             "trusted"

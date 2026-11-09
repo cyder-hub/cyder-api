@@ -32,17 +32,15 @@ fn previous(plan: &OperationsComparisonPlan, start: &str, end: &str) {
         })
     );
 }
-fn complete() -> ComparisonCoverageInput {
-    ComparisonCoverageInput {
-        retained_from_ms: Some(0),
-        projected_from_ms: Some(0),
-        projected_through_ms: Some(i64::MAX),
-        state: ComparisonProjectionState::Ready,
-        definition: Some(ComparisonDefinition {
-            statistics_epoch: 3,
-            quality_version: 1,
-            histogram_version: 1,
-        }),
+fn coverage(plan: &OperationsComparisonPlan) -> ComparisonCoverageAssessment {
+    ComparisonCoverageAssessment {
+        comparable: plan.previous.is_some(),
+        reasons: if plan.previous.is_some() {
+            Default::default()
+        } else {
+            std::collections::BTreeSet::from([ComparisonCoverageReason::PreviousUnavailable])
+        },
+        length_differs: plan.adjustments.length_differs,
     }
 }
 
@@ -358,7 +356,7 @@ fn no_pre_epoch_baseline_is_reported_without_constructing_negative_query_bounds(
         Some(ComparisonPreviousUnavailable::BeforeEpoch)
     );
     assert!(p.previous_buckets.is_empty());
-    let coverage = assess_comparison_coverage(&p, complete(), complete());
+    let coverage = coverage(&p);
     assert!(!coverage.comparable);
     assert!(
         coverage
@@ -395,60 +393,9 @@ fn filters_and_money_view_are_single_shared_selection_in_both_periods() {
 }
 
 #[test]
-fn retention_projection_and_definition_gaps_prevent_business_decline_claims() {
-    let p = plan(StatisticsPreset::Today, "UTC", "2026-10-03T12:00:00Z");
-    for mode in 0..8 {
-        let mut prior = complete();
-        let expected = match mode {
-            0 => {
-                prior.retained_from_ms = Some(p.previous.unwrap().start_ms + 1);
-                ComparisonCoverageReason::RetainedHistoryMissing
-            }
-            1 => {
-                prior.projected_from_ms = None;
-                ComparisonCoverageReason::ProjectionMissing
-            }
-            2 => {
-                prior.projected_through_ms = Some(p.previous.unwrap().end_ms - 1);
-                ComparisonCoverageReason::ProjectionMissing
-            }
-            3 => {
-                prior.state = ComparisonProjectionState::Building;
-                ComparisonCoverageReason::Building
-            }
-            4 => {
-                prior.state = ComparisonProjectionState::Lagging;
-                ComparisonCoverageReason::Lagging
-            }
-            5 => {
-                prior.definition = None;
-                ComparisonCoverageReason::DefinitionUnknown
-            }
-            6 => {
-                prior.definition.as_mut().unwrap().histogram_version += 1;
-                ComparisonCoverageReason::DefinitionMismatch
-            }
-            _ => {
-                prior.definition.as_mut().unwrap().statistics_epoch += 1;
-                ComparisonCoverageReason::DefinitionMismatch
-            }
-        };
-        let coverage = assess_comparison_coverage(&p, complete(), prior);
-        assert!(!coverage.comparable);
-        assert!(coverage.reasons.contains(&expected));
-        let change = comparison_change(Some(0), Some(100), &coverage);
-        assert_eq!(change.absolute, None);
-        assert_eq!(
-            change.unavailable,
-            Some(ComparisonChangeUnavailable::IncompleteCoverage)
-        );
-    }
-}
-
-#[test]
 fn zero_baselines_missing_samples_and_wide_ratios_are_finite_and_exact() {
     let p = plan(StatisticsPreset::Today, "UTC", "2026-10-03T12:00:00Z");
-    let coverage = assess_comparison_coverage(&p, complete(), complete());
+    let coverage = coverage(&p);
     assert!(coverage.comparable);
     for current in [0, 100, u128::MAX] {
         let change = comparison_change(Some(current), Some(0), &coverage);
@@ -537,23 +484,5 @@ fn partial_hour_gap_accepts_valid_range_start_and_keeps_buckets_contiguous() {
         p.current_buckets
             .windows(2)
             .all(|v| v[0].end_ms == v[1].start_ms)
-    );
-}
-
-#[test]
-fn mutually_matching_future_quality_definitions_are_still_unrecognized() {
-    let p = plan(StatisticsPreset::Today, "UTC", "2026-10-03T12:00:00Z");
-    let mut future = complete();
-    future.definition.as_mut().unwrap().quality_version = 99;
-    let assessment = assess_comparison_coverage(&p, future, future);
-    assert!(!assessment.comparable);
-    assert!(
-        assessment
-            .reasons
-            .contains(&ComparisonCoverageReason::DefinitionUnknown)
-    );
-    assert_eq!(
-        comparison_change(Some(0), Some(100), &assessment).absolute,
-        None
     );
 }

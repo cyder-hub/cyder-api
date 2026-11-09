@@ -1,44 +1,38 @@
-# Shared calendars and Pricing V5
+# Shared calendars and pricing
 
-Admin and fixed managers maintain prices and shared calendars. A Pricing Schedule owns time matching; a Rate Card version binds its `schedule_id` separately from its price JSON. Multiple cards can bind one schedule. Publishing a new calendar changes matching at its effective instant without republishing those cards.
+Admin and fixed managers maintain prices and shared calendars. A Pricing Schedule owns time matching; a Rate Card version binds `schedule_id` independently of price JSON. Multiple cards can use one calendar, whose new effective version changes later matching without republishing those cards.
 
 ## Configure and publish
 
-1. Open **Pricing → Pricing Schedules** (`/app/admin/pricing-schedule`). Choose a trimmed name, IANA timezone, base rules, date overrides and effective time. Names are case-sensitive and unique including archived roots. Calendar versions store the validated JSON payload as schema 1.
-2. Use fixed day kinds and intervals such as `MONDAY_TO_FRIDAY`, `09:00–12:00` and `14:00–18:00`. Intervals are `[start,end)`; `24:00` is permitted only as an end. A single crossing-midnight or empty interval is invalid. Include dates select one saved rule's intervals; exclude dates win over inclusion. Dates carry their explicit year; there is no holiday import or automatic year rollover.
-3. Preview an absolute instant near each boundary. The schedule timezone determines local matching, including DST. Preview does not publish or send a request.
-4. In a V5 Rate Card, choose either standard pricing with `schedule_id=null`, or scheduled pricing with a positive saved schedule ID and `default_profile`/`alternate_profile`. A match selects alternate; a non-match selects default. Both profiles must have the required compatible item shape.
-5. Save with a future `effective_from`. Publishing uses root revision CAS. Effective selection is the latest uncancelled version at the requested instant, rather than a root current-version pointer or publication sequence. At most one uncancelled future version is allowed. Cancel only a future version, subject to existing referencing-card validity checks.
+1. Open **Pricing → Pricing Schedules** at `/app/admin/pricing-schedule`. Set a trimmed unique name, IANA timezone, rules, date overrides and effective time. Names are case-sensitive and unique including archived calendars.
+2. Day kinds are `EVERY_DAY`, `MONDAY_TO_FRIDAY`, `SATURDAY_AND_SUNDAY`. Intervals use `[start,end)`; `24:00` is an end only, and a single interval cannot cross midnight or be empty. Exclude dates win; include dates use one selected rule's intervals and ignore its day kind. Dates include their explicit year. There is no holiday import or automatic year rollover.
+3. Preview absolute instants around boundaries. The calendar timezone controls matching, including DST. Preview neither publishes nor dispatches a request.
+4. Choose standard pricing with `schedule_id=null`, or scheduled pricing with a positive calendar root ID and `default_profile`/`alternate_profile`. A match chooses alternate; otherwise default. Both profiles keep compatible tier/selector/specification shapes and change only allowed prices.
+5. Publish with the real root revision and effective time. Selection is the latest uncancelled effective version, with no root current-version pointer or publication sequence. At most one uncancelled future version exists. Only an unreferenced permitted future version can be cancelled; saved primary/tool references, including zero amounts, protect their versions.
 
-Names and archive state remain on roots. Versions have stable IDs, `effective_from`, payload/hash and cancellation metadata; there is no `version_no`. A root rename/archive does not rewrite past request evidence. See the [Schedule API](openapi/manager-pricing-schedule.openapi.yaml) and [Rate Card API](openapi/manager-rate-card.openapi.yaml).
+Calendar roots retain name/archive state and real CAS revisions. Rate Card roots retain their current identity/name; there is no Rate Card archive feature. Versions have immutable business IDs, effective time, payload and cancellation facts, without payload digests or internal schema numbers. Rename/archive does not rewrite request evidence. See [calendar](openapi/manager-pricing-schedule.openapi.yaml) and [Rate Card](openapi/manager-rate-card.openapi.yaml) APIs.
 
-## Closed V5 tiers
+## Price profiles and units
 
-`pricing_schema_version=5` is the only current price write/read format. Exactly one of `standard` and `scheduled` is non-null. Each profile has `tier_mode`, `base` and `tiers`:
+Exactly one of `standard` and `scheduled` is non-null. A profile has `tier_mode`, `base`, `tiers`:
 
-- `NONE`: base only, no tiers.
-- `INPUT_TOTAL_TOKENS`: base begins at zero; positive, strictly increasing tier thresholds use total input tokens, including all cache partitions. Output, cache/modality subdimensions and arbitrary tier selectors are not accepted as the tier basis.
+- `NONE` uses only base, with no tiers.
+- `INPUT_TOTAL_TOKENS` uses total input including cache partitions to select the greatest applicable positive threshold. Base begins at zero; thresholds strictly increase. Output or arbitrary modality/cache subdimensions cannot define the tier basis. The chosen tier prices all applicable lines, without progressive marginal charging.
 
-The selected tier prices all applicable lines; this is not progressive marginal pricing. Existing selector, integer price, rounding and image-spec rules still apply. A draft simulator uses the same V5 calculation without publishing, dispatching, converting currency or posting a debit. Changing inputs or bindings invalidates its previous result.
+Price lines use the closed Usage selector or primary Request Count contract. Token units are one million; Image/Request units are one. Image spec tables apply only to supported final output image selectors and exact configured dimensions. A fallback is for a known unmatched specification, never an unknown specification. Missing card, quantity or price remains Unknown, including adjustment factor zero. Known zero usage keeps its own coverage semantics.
 
-The canonical price digest covers the independent `schedule_id` together with the price payload. Calendar schema-1 JSON has its own digest. Native V24 request/financial facts freeze these identities. Token prices use fixed million-Token units and Image/Request Count uses one; no editable pricing basis is accepted. A missing card or usage remains Unknown, including when an adjustment factor is zero.
+One currency unit is `10^12` picos. Stored canonical JSON uses exact integers; HTTP money/threshold values are canonical decimal strings, with no floating arithmetic or silent precision loss. The draft simulator uses the production price algorithm for original-currency results only; it does not publish, dispatch, convert FX or post a debit. Changed inputs/bindings invalidate prior results.
 
-## Dispatch and history
+## Frozen dispatch and saved facts
 
-One `pricing_at` selects both effective versions. Pre-send validation checks changes before dispatch; an already-dispatched stream retains its captured versions. A calendar publication can change a later request's input fingerprint while the bound Rate Card version digest remains stable.
+One `pricing_at` selects both effective price/calendar versions. Pre-send validation rechecks relevant changes; an already-dispatched stream retains its frozen selection. Calendar publication affects later requests without changing an immutable Rate Card version.
 
-Request Record components show the saved Rate Card ID/version, actual `effective_from`, schema, selected profile and actual schedule ID/version/digest/match. Settlement and ledger use the same frozen graph. Current names may be displayed beside those stable IDs; current prices do not rerate historical requests. See [valuation and wallet facts](request-cost-usd.md).
+Request components retain exact Rate Card/calendar version references, actual effective time/profile/match, adjustment and independent saved money. Details assemble complete billing objects from the ordinary reference columns and saved billing body. Settlement and ledger use the same frozen graph. Current labels never rerate history. See [saved valuation/wallet/USD](request-cost-usd.md).
 
 ## Model adjustments
 
-Adjustments belong to a model and use integer `factor_ppm` from 0 to 10,000,000. Creation requires `server_now <= starts_at < ends_at` and no overlapping effective interval. The effective interval ends at the earlier of `ends_at` and `stopped_at`, with a half-open end.
+An adjustment belongs to one model. Integer `factor_permille` ranges from 0 to 1000000; 1000 means one. Multiplier input has at most three decimal places and excess precision fails validation. Creation requires `server_now <= starts_at < ends_at` and no overlapping effective interval. The effective half-open interval ends at the earlier of `ends_at` and `stopped_at`.
 
-Only an active, unstopped adjustment can be stopped. Send `{}` to `POST /api/admin/pricing-adjustment/{id}/stop`; the server samples its clock after acquiring the pricing lock. Clients cannot supply a stop time. Only future, unstopped, unreferenced adjustments can be deleted. Active, expired, stopped or referenced rows remain historical configuration. See the [Adjustment API](openapi/manager-pricing-adjustment.openapi.yaml).
+Only an active unstopped adjustment can be stopped. Send `{}` to `POST /api/admin/pricing-adjustment/{id}/stop`; the server samples time after acquiring the pricing lock. Clients cannot provide a stop time. Only future, unstopped, unreferenced adjustments can be deleted; active/expired/stopped/referenced rows remain retained configuration. Primary and every actual tool reference protect deletion, including zero-valued owners. See [adjustment API](openapi/manager-pricing-adjustment.openapi.yaml).
 
-## Upgrade boundary
-
-Historical step 28 converts supported V3 versions to V4, discards V2 and unsupported special-tier versions, and resets the approved old request/financial history. Step 29 establishes current V5 fixed units. There is no current V2 execution path, legacy schedule-check route or editor. A retained root may have a time gap or no effective price; only model scenes crossing historical 28 are reset to `VALUATION_ONLY` with no card and require deliberate rebinding. Newly created models default to `COST_ONLY` with no card.
-
-The earlier inline-periodic transition is historical. Calendar matching, price publication and request facts now use the JSON contracts above. Read the [current upgrade/recovery procedure](database-refactor-phase3-upgrade.md) before a cutover. Step 30 preserves Source 29 wallet/plan/request facts; only upgrades crossing historical 28/29 apply those phases' separately approved resets.
-
-Domain owns calendar/price invariants; database owns JSON persistence and atomic business writes; Catalog owns mutation fences/publication; proxy owns pre-send validation; the one native V24 Writer owns atomic request/financial persistence. Publication cancellation or response loss cannot undo a committed version. A committed-but-unsynchronized receipt must be inspected by ID before another edit; creation is not automatically replayed. Selected mutations attempt one independent best-effort result with actual typed changes and exact version references; no Secret, full rules or arbitrary errors. Step 30 clears old staged audit records rather than converting them.
+Domain owns invariants/calculation, database owns canonical JSON and atomic writes, Catalog owns mutation/publication, proxy owns pre-send checks, and the sole terminal Writer owns atomic request/financial persistence. A committed version remains committed after response loss. Inspect an uncertain receipt by ID before another edit; creation is not automatically replayed. Selected mutations attempt one independent best-effort audit result, without blocking the real business result.

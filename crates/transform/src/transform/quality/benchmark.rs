@@ -16,7 +16,6 @@ pub struct BenchmarkScenarioMetrics {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BenchmarkSummary {
-    pub format_version: u32,
     pub quick: bool,
     pub warmup_rounds: usize,
     pub sample_rounds: usize,

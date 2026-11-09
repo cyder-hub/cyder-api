@@ -9,11 +9,6 @@ use crate::config::{CacheBackendType, FinalConfig, RuntimeStateBackendType};
 use crate::service::redis::{RedisPool, get_pool};
 use cyder_database::runtime::DatabaseRuntime;
 
-#[cfg(test)]
-use super::api_key_governance::{
-    ApiKeyGovernanceService, MemoryApiKeyRuntimeStore, RedisApiKeyRuntimeStore,
-};
-use super::credit::{CreditRuntimeService, MemoryCreditRuntimeStore, RedisCreditRuntimeStore};
 use super::provider_key_selection::{
     MemoryProviderKeyCursorStore, ProviderKeyCursorStore, RedisProviderKeyCursorStore,
 };
@@ -57,14 +52,6 @@ pub struct RuntimeStateBackendHealth {
 }
 
 impl RuntimeStateBackendHealth {
-    #[cfg(test)]
-    pub(crate) fn redis_without_pool() -> Self {
-        Self {
-            effective_backend: RuntimeStateBackendType::Redis,
-            redis_pool: None,
-        }
-    }
-
     pub(crate) async fn check(&self) -> Option<String> {
         if self.effective_backend != RuntimeStateBackendType::Redis {
             return None;
@@ -116,10 +103,7 @@ impl RuntimeStateBackendStatus {
 }
 
 pub struct RuntimeStateBackendBundle {
-    #[cfg(test)]
-    pub api_key_governance: Arc<ApiKeyGovernanceService>,
     pub user_governance: Arc<UserGovernanceService>,
-    pub credit_runtime: Arc<CreditRuntimeService>,
     pub provider_key_cursor_store: Arc<dyn ProviderKeyCursorStore>,
     pub health: RuntimeStateBackendHealth,
     pub status: RuntimeStateBackendStatus,
@@ -253,11 +237,6 @@ impl RuntimeStateBackendBundle {
         log_backend_selected(&status);
 
         Self {
-            #[cfg(test)]
-            api_key_governance: Arc::new(ApiKeyGovernanceService::new(
-                Arc::clone(&database),
-                Arc::new(MemoryApiKeyRuntimeStore::default()),
-            )),
             user_governance: Arc::new(
                 UserGovernanceService::new_memory(Arc::clone(&database)).with_timezone(
                     crate::service::cost_analysis::CostAnalysisTimezone::from_server_config(
@@ -267,10 +246,6 @@ impl RuntimeStateBackendBundle {
                     .timezone(),
                 ),
             ),
-            credit_runtime: Arc::new(CreditRuntimeService::new(
-                database,
-                Arc::new(MemoryCreditRuntimeStore::default()),
-            )),
             provider_key_cursor_store: Arc::new(MemoryProviderKeyCursorStore::default()),
             health: RuntimeStateBackendHealth {
                 effective_backend: RuntimeStateBackendType::Memory,
@@ -285,6 +260,20 @@ impl RuntimeStateBackendBundle {
         pool: RedisPool,
         database: Arc<DatabaseRuntime>,
     ) -> Result<Self, RuntimeStateBackendError> {
+        let mut connection = pool.get().await.map_err(|error| {
+            RuntimeStateBackendError::RedisUnavailable(format!(
+                "failed to get redis connection: {error}"
+            ))
+        })?;
+        redis_client::cmd("PING")
+            .query_async::<()>(&mut *connection)
+            .await
+            .map_err(|error| {
+                RuntimeStateBackendError::RedisUnavailable(format!(
+                    "runtime Redis PING failed: {error}"
+                ))
+            })?;
+        drop(connection);
         let redis_config = config
             .redis
             .as_ref()
@@ -303,26 +292,9 @@ impl RuntimeStateBackendBundle {
             last_checked_at: Utc::now().timestamp_millis(),
         };
 
-        #[cfg(test)]
-        let api_key_runtime_store = RedisApiKeyRuntimeStore::new(
-            pool.clone(),
-            key_prefix.clone(),
-            config.runtime_state.api_key_concurrency_lease_ttl(),
-            state_ttl,
-        );
-        #[cfg(test)]
-        api_key_runtime_store
-            .cutover_retired_v4_namespace()
-            .await
-            .map_err(|error| RuntimeStateBackendError::RedisUnavailable(error.to_string()))?;
         log_backend_selected(&status);
 
         Ok(Self {
-            #[cfg(test)]
-            api_key_governance: Arc::new(ApiKeyGovernanceService::new(
-                Arc::clone(&database),
-                Arc::new(api_key_runtime_store),
-            )),
             user_governance: Arc::new(
                 UserGovernanceService::new_redis(
                     Arc::clone(&database),
@@ -339,13 +311,6 @@ impl RuntimeStateBackendBundle {
                     .timezone(),
                 ),
             ),
-            credit_runtime: Arc::new(CreditRuntimeService::new(
-                database,
-                Arc::new(RedisCreditRuntimeStore::new(
-                    pool.clone(),
-                    key_prefix.clone(),
-                )),
-            )),
             provider_key_cursor_store: Arc::new(RedisProviderKeyCursorStore::new(
                 pool.clone(),
                 key_prefix.clone(),
@@ -506,5 +471,16 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| error.contains("failed to get redis connection"))
         );
+        config.runtime_state.fallback_to_memory = false;
+        assert!(matches!(
+            RuntimeStateBackendBundle::from_config_with_pool(
+                &config,
+                false,
+                Some(unavailable_redis_pool()),
+                database.runtime()
+            )
+            .await,
+            Err(RuntimeStateBackendError::RedisUnavailable(_))
+        ));
     }
 }

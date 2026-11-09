@@ -193,23 +193,6 @@ mod tests {
 
 tokio::task_local! { pub(super) static TEST_MEASUREMENT: Option<DatabaseMeasurement>; }
 
-pub(crate) fn measure_collection(rows: usize, binds: usize, payload: usize, dictionary: bool) {
-    TEST_MEASUREMENT
-        .try_with(|measurement| {
-            if let Some(measurement) = measurement {
-                let mut value = measurement.0.lock().unwrap();
-                value.collection_statements += 1;
-                value.dictionary_statements += u64::from(dictionary);
-                value.collection_rows += rows as u64;
-                value.collection_max_rows = value.collection_max_rows.max(rows);
-                value.collection_max_binds = value.collection_max_binds.max(binds);
-                value.collection_max_payload = value.collection_max_payload.max(payload);
-                value.collection_oversize_singles += u64::from(payload > 256 * 1024 && rows == 1);
-            }
-        })
-        .ok();
-}
-
 pub(crate) fn measure_statistics_batch(rows: usize, billing_bytes: usize) {
     TEST_MEASUREMENT
         .try_with(|measurement| {
@@ -259,9 +242,6 @@ fn phase(expansion: bool) -> PhaseMeasurement {
 }
 pub(crate) fn measure_source_assembly() -> PhaseMeasurement {
     phase(false)
-}
-pub(crate) fn measure_prepared_expansion() -> PhaseMeasurement {
-    phase(true)
 }
 
 impl DatabaseRuntime {

@@ -34,6 +34,10 @@ pub struct FixedMinioFixture {
 impl FixedMinioFixture {
     pub async fn create(runtime: Handle, key_prefix: String) -> Self {
         let endpoint_url = required_env(ENDPOINT_ENV);
+        assert!(
+            loopback_endpoint(&endpoint_url),
+            "fixed MinIO tests require a loopback endpoint"
+        );
         let access_key_id = required_env(ACCESS_KEY_ENV);
         let secret_access_key = required_env(SECRET_KEY_ENV);
         let bucket = unique_bucket_name();
@@ -80,6 +84,11 @@ impl FixedMinioFixture {
         Arc::clone(&self.store)
     }
 
+    /// Identifies the fixture-owned bucket when exercising application configuration.
+    pub fn bucket_name(&self) -> &str {
+        &self.bucket
+    }
+
     /// Seeds a non-contract object for namespace/startup observations only.
     pub async fn put_raw_logical(&self, logical_key: &str, bytes: Bytes) {
         let physical_key = match self.store.as_ref() {
@@ -96,7 +105,8 @@ impl FixedMinioFixture {
             .expect("fixed MinIO raw fixture write must succeed");
     }
 
-    pub async fn cleanup(&self) {
+    /// Resets only this fixture's isolated bucket between committed rounds.
+    pub async fn clear(&self) {
         let mut key_marker = None;
         let mut upload_id_marker = None;
         loop {
@@ -154,6 +164,10 @@ impl FixedMinioFixture {
             }
             continuation = page.next_continuation_token().map(str::to_string);
         }
+    }
+
+    pub async fn cleanup(&self) {
+        self.clear().await;
         self.client
             .delete_bucket()
             .bucket(&self.bucket)
@@ -180,9 +194,40 @@ fn unique_bucket_name() -> String {
         .as_nanos();
     let sequence = FIXTURE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     format!(
-        "cyder-stage2-{:x}-{:x}-{:x}",
+        "cyder-test-{:x}-{:x}-{:x}",
         std::process::id(),
         timestamp,
         sequence
     )
+}
+
+fn loopback_endpoint(endpoint: &str) -> bool {
+    url::Url::parse(endpoint).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    })
+}
+
+#[test]
+fn controlled_minio_fixture_rejects_external_targets_and_unique_buckets() {
+    for endpoint in [
+        "http://127.0.0.1:19000",
+        "http://localhost:9000",
+        "http://[::1]:9000",
+    ] {
+        assert!(loopback_endpoint(endpoint));
+    }
+    for endpoint in [
+        "https://s3.amazonaws.com",
+        "http://remote:9000",
+        "http://user:secret@localhost:9000",
+        "http://127.0.0.1:9000?target=remote",
+    ] {
+        assert!(!loopback_endpoint(endpoint));
+    }
+    assert_ne!(unique_bucket_name(), unique_bucket_name());
 }

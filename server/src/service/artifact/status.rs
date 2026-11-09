@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{ArtifactFailureCodeV4, ArtifactPartialReasonV4, ArtifactRuntimeErrorClass};
+use super::{ArtifactFailureCode, ArtifactPartialReason, ArtifactRuntimeErrorClass};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ArtifactRuntimeLifecycle {
@@ -50,7 +50,7 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) buffered_stream_batch_bytes_high_water: usize,
     pub(crate) success_total: u64,
     pub(crate) failure_total: u64,
-    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCodeV4, u64>,
+    pub(crate) failures_by_reason: BTreeMap<ArtifactFailureCode, u64>,
     pub(crate) backend_errors_by_class: BTreeMap<ArtifactRuntimeErrorClass, u64>,
     pub(crate) last_backend_error_class: Option<ArtifactRuntimeErrorClass>,
     pub(crate) disk_reserved_bytes: u64,
@@ -60,7 +60,7 @@ pub(crate) struct ArtifactRuntimeSnapshot {
     pub(crate) stream_complete_total: u64,
     pub(crate) stream_partial_total: u64,
     pub(crate) stream_failed_total: u64,
-    pub(crate) stream_partial_by_reason: BTreeMap<ArtifactPartialReasonV4, u64>,
+    pub(crate) stream_partial_by_reason: BTreeMap<ArtifactPartialReason, u64>,
     pub(crate) disk_free_bytes: Option<u64>,
     pub(crate) disk_free_threshold_bytes: u64,
     pub(crate) last_success_at: Option<i64>,
@@ -100,7 +100,7 @@ mod tests {
         };
         snapshot
             .failures_by_reason
-            .insert(ArtifactFailureCodeV4::DiskReserveExhausted, 2);
+            .insert(ArtifactFailureCode::DiskReserveExhausted, 2);
         snapshot
             .backend_errors_by_class
             .insert(ArtifactRuntimeErrorClass::Transport, 3);

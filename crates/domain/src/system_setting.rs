@@ -72,8 +72,6 @@ pub struct SystemSetting {
 pub enum SystemSettingError {
     #[error("business setting value is invalid")]
     InvalidValue,
-    #[error("business setting schema version is unsupported")]
-    InvalidSchemaVersion,
     #[error("business setting revision or time is invalid")]
     InvalidState,
     #[error("business setting revision conflict")]
@@ -90,19 +88,15 @@ impl SystemSetting {
         value: SystemSettingValue,
         updated_at: i64,
     ) -> Result<Self, SystemSettingError> {
-        Self::decode(value.key(), &value.canonical_json(), 1, 0, updated_at)
+        Self::decode(value.key(), &value.canonical_json(), 0, updated_at)
     }
 
     pub fn decode(
         key: SystemSettingKey,
         value_json: &str,
-        schema_version: i32,
         revision: i64,
         updated_at: i64,
     ) -> Result<Self, SystemSettingError> {
-        if schema_version != 1 {
-            return Err(SystemSettingError::InvalidSchemaVersion);
-        }
         let value = match key {
             SystemSettingKey::UserMaxKeysPerUser => {
                 let number: i64 = serde_json::from_str(value_json)
@@ -251,7 +245,7 @@ mod tests {
             "9223372036854775808",
         ] {
             assert!(
-                SystemSetting::decode(SystemSettingKey::DiagnosticConsumerKeyId, raw, 1, 0, 100)
+                SystemSetting::decode(SystemSettingKey::DiagnosticConsumerKeyId, raw, 0, 100)
                     .is_err(),
                 "{raw}"
             );
@@ -264,10 +258,6 @@ mod tests {
             SystemSetting::initialize(SystemSettingValue::DiagnosticConsumerKeyId(Some(-1)), 100)
                 .is_err()
         );
-        assert!(
-            SystemSetting::decode(SystemSettingKey::DiagnosticConsumerKeyId, "null", 2, 0, 100)
-                .is_err()
-        );
     }
     #[test]
     fn fx_setting_is_a_strict_boolean_in_the_shared_closed_registry() {
@@ -278,7 +268,7 @@ mod tests {
             assert_eq!(s.revision(), 0);
             assert_eq!(s.value().canonical_json(), enabled.to_string());
             assert_eq!(
-                SystemSetting::decode(s.key(), &format!(" {enabled} "), 1, 0, 100).unwrap(),
+                SystemSetting::decode(s.key(), &format!(" {enabled} "), 0, 100).unwrap(),
                 s
             );
             assert_eq!(
@@ -288,16 +278,12 @@ mod tests {
         }
         for raw in ["1", "0", "null", "\"true\"", "{}", "[]", "true false"] {
             assert_eq!(
-                SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, raw, 1, 0, 100),
+                SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, raw, 0, 100),
                 Err(SystemSettingError::InvalidValue)
             );
         }
         assert!(
-            SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, "true", 2, 0, 100).is_err()
-        );
-        assert!(
-            SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, "true", 1, -1, 100)
-                .is_err()
+            SystemSetting::decode(SystemSettingKey::FxAutomaticEnabled, "true", -1, 100).is_err()
         );
         assert!(
             SystemSetting::initialize(SystemSettingValue::FxAutomaticEnabled(true), -1).is_err()
@@ -328,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_setting_keys_reject_bad_json_types_versions_and_values() {
+    fn fixed_setting_keys_reject_bad_json_types_and_values() {
         for value in [
             "0",
             "-1",
@@ -340,30 +326,25 @@ mod tests {
             "{}",
         ] {
             assert!(
-                SystemSetting::decode(SystemSettingKey::UserMaxKeysPerUser, value, 1, 0, 100)
-                    .is_err()
+                SystemSetting::decode(SystemSettingKey::UserMaxKeysPerUser, value, 0, 100).is_err()
             );
         }
         for value in ["0", "-1", "1.0", "\"1\"", "false", "{}"] {
             assert!(
-                SystemSetting::decode(SystemSettingKey::UserDefaultGroupId, value, 1, 0, 100)
-                    .is_err()
+                SystemSetting::decode(SystemSettingKey::UserDefaultGroupId, value, 0, 100).is_err()
             );
         }
         assert_eq!(
-            SystemSetting::decode(SystemSettingKey::UserDefaultGroupId, "null", 1, 3, 100)
+            SystemSetting::decode(SystemSettingKey::UserDefaultGroupId, "null", 3, 100)
                 .unwrap()
                 .value(),
             SystemSettingValue::UserDefaultGroupId(None)
-        );
-        assert!(
-            SystemSetting::decode(SystemSettingKey::UserMaxKeysPerUser, "5", 2, 0, 100).is_err()
         );
     }
     #[test]
     fn setting_cas_noop_clock_and_overflow_are_independent() {
         let initial =
-            SystemSetting::decode(SystemSettingKey::UserMaxKeysPerUser, " 5 ", 1, 3, 100).unwrap();
+            SystemSetting::decode(SystemSettingKey::UserMaxKeysPerUser, " 5 ", 3, 100).unwrap();
         assert_eq!(initial.value().canonical_json(), "5");
         assert_eq!(initial.change(3, 101, initial.value()).unwrap(), initial);
         assert_eq!(
@@ -382,14 +363,9 @@ mod tests {
             initial.change(3, 101, SystemSettingValue::UserDefaultGroupId(None)),
             Err(SystemSettingError::WrongKind)
         );
-        let exhausted = SystemSetting::decode(
-            SystemSettingKey::UserDefaultGroupId,
-            "null",
-            1,
-            i64::MAX,
-            100,
-        )
-        .unwrap();
+        let exhausted =
+            SystemSetting::decode(SystemSettingKey::UserDefaultGroupId, "null", i64::MAX, 100)
+                .unwrap();
         assert_eq!(
             exhausted.change(i64::MAX, 101, exhausted.value()).unwrap(),
             exhausted

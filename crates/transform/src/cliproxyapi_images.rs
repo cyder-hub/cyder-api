@@ -2,6 +2,7 @@
 //!
 //! The generic Images parser only retains bounded extension candidates. This
 //! module is the sole consumer that authorizes CLIProxyAPI image extensions.
+use cyder_domain::usage::observation::UsageProducerProfile;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -241,12 +242,13 @@ impl CliproxyapiImagesResponse {
 
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError>
+    {
         let mut observation = observe_native_images_usage(
             identity,
-            cyder_domain::usage::v2::UsageProducerProfileV2::OpenAiImages,
+            cyder_domain::usage::observation::UsageProducerProfile::OpenAiImages,
             &self.native,
             image_spec,
         )?;
@@ -340,19 +342,20 @@ impl CliproxyapiImagesStreamReducer {
 
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
-        use cyder_domain::usage::v2::{
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError>
+    {
+        use cyder_domain::usage::observation::{
             IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
             UsageAccountingRole, UsageComponentObservation, UsageObservationSemantics,
-            UsageProducerProfileV2, UsageQuantitySource,
+            UsageQuantitySource,
         };
         if !self.terminal_seen {
             return Err(ImagesResponseError::InvalidStreamEvent);
         }
         let mut observation =
-            UsageComponentObservation::new(identity, UsageProducerProfileV2::OpenAiImages)
+            UsageComponentObservation::new(identity, UsageProducerProfile::OpenAiImages)
                 .map_err(|_| ImagesResponseError::InvalidUsage)?;
         observation
             .observe_quantity(
@@ -510,10 +513,10 @@ fn final_identity(
 }
 
 fn observe_output_image_tokens(
-    observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+    observation: &mut cyder_domain::usage::observation::UsageComponentObservation,
     quantity: u64,
 ) -> Result<(), ImagesResponseError> {
-    use cyder_domain::usage::v2::{
+    use cyder_domain::usage::observation::{
         UsageAccountingRole, UsageCache, UsageDirection, UsageMeasure, UsageModality,
         UsageObservationScope, UsageObservationSemantics, UsagePurpose, UsageQuantityKey,
         UsageQuantitySource,
@@ -541,10 +544,10 @@ mod tests {
     use super::*;
     use crate::images::{ImagesOperation, MultipartImagesRequest};
 
-    fn identity() -> cyder_domain::usage::v2::UsageComponentIdentity {
-        cyder_domain::usage::v2::UsageComponentIdentity::new(
+    fn identity() -> cyder_domain::usage::observation::UsageComponentIdentity {
+        cyder_domain::usage::observation::UsageComponentIdentity::new(
             1,
-            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::usage::observation::UsageComponentRole::Primary,
             cyder_domain::model::BillingScene::ImageGeneration,
             10,
             20,
@@ -626,12 +629,13 @@ mod tests {
 
     #[test]
     fn multipart_extension_is_preserved_but_unknown_file_is_rejected() {
-        let fixture =
-            include_str!("transform/testdata/r106_r108/cliproxyapi-images-multipart.http");
+        let fixture = include_str!(
+            "transform/testdata/cliproxy_siliconflow_sources/cliproxyapi-images-multipart.http"
+        );
         let (_, body) = fixture.split_once("\n\n").unwrap();
         let raw = Bytes::from(body.replace('\n', "\r\n"));
         let parsed = MultipartImagesRequest::parse_edit(
-            "multipart/form-data; boundary=cyder-r10608-synthetic",
+            "multipart/form-data; boundary=cyder-synthetic",
             raw,
         )
         .unwrap();
@@ -656,7 +660,7 @@ mod tests {
     #[test]
     fn response_and_stream_keep_carriers_and_count_only_unique_finals() {
         let response = CliproxyapiImagesResponse::parse(include_bytes!(
-            "transform/testdata/r106_r108/cliproxyapi-images-response.json"
+            "transform/testdata/cliproxy_siliconflow_sources/cliproxyapi-images-response.json"
         ))
         .unwrap();
         assert_eq!(response.output_count(), 3);

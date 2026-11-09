@@ -1,32 +1,30 @@
-//! Native V22 admission. Governance precedes this resolver in transport;
+//! Native admission. Governance precedes this resolver in transport;
 //! only the component policy decides whether it may touch the wallet.
 
-use super::{BillingPreflightFailure, BillingPreflightFailureKind, map_credit_failure};
-use crate::service::rating_context::accounting::ComponentPriceV22;
+use super::{BillingPreflightFailure, BillingPreflightFailureKind};
+use crate::service::rating_context::accounting::ComponentPrice;
 use crate::service::{
     app_state::AppState,
     catalog::CatalogService,
     rating_context::accounting::{
         AccountingRatingDispatchTarget, resolve_dispatch_accounting_rating_context,
     },
-    runtime::credit::CreditRuntimeLease,
 };
 use cyder_database::{
-    credit_account::v2::{WalletRepositoryErrorV2, WalletRepositoryV2},
-    credit_replenishment::v2::PlanRepositoryV2,
-    fx_rate::v2::FxRateRepositoryV2,
+    credit_account::{WalletRepository, WalletRepositoryError},
+    credit_replenishment::PlanRepository,
     user::{UserKeyRepository, UserRepositoryError},
 };
 use cyder_domain::{
     cost::{
-        preflight::KnownDispatchPriceFactV3,
         rate_card::CurrencyCode,
-        rating::v6::{FrozenAccountingProfileV1, PricingUnavailableReason},
+        rating::KnownDispatchPriceFact,
+        rating::{FrozenAccountingProfile, PricingUnavailableReason},
     },
-    fx::v2::FxRateFactV2,
+    fx::FxRateFact,
 };
 mod pricing;
-pub(crate) use pricing::{FrozenDispatchPricingV22, FrozenUserCreditAdmissionV22};
+pub(crate) use pricing::{FrozenDispatchPricing, FrozenUserCreditAdmission};
 use serde::Serialize;
 use tokio::time::Instant;
 
@@ -39,7 +37,7 @@ pub(crate) enum ModelAccountingReadiness {
 }
 
 pub(crate) fn project_model_accounting_readiness(
-    profile: Option<&FrozenAccountingProfileV1>,
+    profile: Option<&FrozenAccountingProfile>,
 ) -> ModelAccountingReadiness {
     match profile {
         Some(profile) if !profile.accounting_mode.requires_wallet() => {
@@ -55,12 +53,11 @@ pub(crate) struct AccountingDispatchTarget {
     pub(crate) request_id: String,
     pub(crate) api_key_id: i64,
     pub(crate) components: Vec<AccountingRatingDispatchTarget>,
-    pub(crate) known_price_facts: Vec<KnownDispatchPriceFactV3>,
+    pub(crate) known_price_facts: Vec<KnownDispatchPriceFact>,
 }
 
 pub(crate) struct AccountingContextResolution {
-    pricing: FrozenDispatchPricingV22,
-    credit_lease: Option<CreditRuntimeLease>,
+    pricing: FrozenDispatchPricing,
     pricing_generation: u64,
     accounting_generation: u64,
     lookup_deadline: Instant,
@@ -68,27 +65,19 @@ pub(crate) struct AccountingContextResolution {
 
 pub(crate) struct AccountingDispatchResolution {
     pub(crate) pricing_at: i64,
-    pub(crate) snapshot: Option<FrozenDispatchPricingV22>,
+    pub(crate) snapshot: Option<FrozenDispatchPricing>,
     _publication_guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     _accounting_guard: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
 impl AccountingContextResolution {
-    pub(crate) fn frozen_fx(&self) -> FxRateFactV2 {
+    pub(crate) fn frozen_fx(&self) -> FxRateFact {
         self.pricing.fx_fact.clone()
     }
-    pub(crate) fn snapshot(&self) -> &FrozenDispatchPricingV22 {
+    #[cfg(test)]
+    pub(crate) fn snapshot(&self) -> &FrozenDispatchPricing {
         &self.pricing
     }
-    pub(crate) fn take_credit_lease(&mut self) -> Option<CreditRuntimeLease> {
-        self.credit_lease.take()
-    }
-    pub(crate) async fn release_credit_lease(&mut self) {
-        if let Some(lease) = self.credit_lease.take() {
-            lease.release().await;
-        }
-    }
-
     fn expired(&self, pricing_at: i64) -> AccountingDispatchResolution {
         AccountingDispatchResolution {
             pricing_at,
@@ -118,7 +107,7 @@ impl AccountingContextResolution {
             .cloned()
             .map(|mut component| {
                 component.pricing =
-                    ComponentPriceV22::Unavailable(if component.profile.rate_card_id.is_none() {
+                    ComponentPrice::Unavailable(if component.profile.rate_card_id.is_none() {
                         PricingUnavailableReason::MissingBinding
                     } else {
                         PricingUnavailableReason::LookupTimeout
@@ -126,7 +115,7 @@ impl AccountingContextResolution {
                 component
             })
             .collect();
-        let snapshot = FrozenDispatchPricingV22::try_new(
+        let snapshot = FrozenDispatchPricing::try_new(
             self.pricing.rating.request_id().to_owned(),
             pricing_at,
             components,
@@ -149,7 +138,7 @@ impl AccountingContextResolution {
         pricing_at: i64,
     ) -> Result<AccountingDispatchResolution, BillingPreflightFailure> {
         self.at_dispatch_boundary_with_clock(catalog, pricing_at, || {
-            chrono::Utc::now().timestamp_millis().max(0)
+            chrono::Utc::now().timestamp_millis()
         })
         .await
     }
@@ -201,15 +190,26 @@ impl AccountingContextResolution {
         let mut components = self.pricing.rating.components().to_vec();
         for component in &mut components {
             let selection = match &component.pricing {
-                ComponentPriceV22::Ready(price) => price.schedule().cloned(),
-                ComponentPriceV22::Unavailable(_) => None,
+                ComponentPrice::Ready(price) => match (
+                    price.rate_card.pricing().schedule_id(),
+                    price.schedule().cloned(),
+                ) {
+                    (Some(id), Some(reference)) => Some((id, reference)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(failure(
+                            BillingPreflightFailureKind::InvalidRateCardSnapshot,
+                        ));
+                    }
+                },
+                ComponentPrice::Unavailable(_) => None,
             };
-            let Some(selection) = selection else {
+            let Some((schedule_id, selection)) = selection else {
                 continue;
             };
             let timeline = tokio::time::timeout_at(
                 self.lookup_deadline,
-                catalog.get_pricing_schedule_timeline(selection.schedule_id, pricing_at),
+                catalog.get_pricing_schedule_timeline(schedule_id, pricing_at),
             )
             .await;
             let timeline = match timeline {
@@ -225,16 +225,14 @@ impl AccountingContextResolution {
                             crate::service::rating_context::accounting::admission_failure(reason),
                         ));
                     }
-                    component.pricing = ComponentPriceV22::Unavailable(reason);
+                    component.pricing = ComponentPrice::Unavailable(reason);
                     continue;
                 }
             };
             let Ok(version) = timeline.effective_version(pricing_at) else {
                 return Ok(self.expired(clock()));
             };
-            if version.id != selection.version_id
-                || version.payload_digest.to_hex() != selection.digest
-            {
+            if version.id != selection.schedule_version_id.get() {
                 return Ok(self.expired(clock()));
             }
             let preview = match version.preview_at(pricing_at) {
@@ -243,24 +241,34 @@ impl AccountingContextResolution {
                     if component.accounting_mode().requires_wallet() {
                         return Err(failure(BillingPreflightFailureKind::ScheduleUnavailable));
                     }
-                    component.pricing = ComponentPriceV22::Unavailable(
-                        PricingUnavailableReason::ScheduleUnavailable,
-                    );
+                    component.pricing =
+                        ComponentPrice::Unavailable(PricingUnavailableReason::ScheduleUnavailable);
                     continue;
                 }
             };
-            if preview.matched != selection.matched || preview.reason != selection.reason {
+            if preview.matched != selection.matched {
                 return Ok(self.expired(clock()));
             }
         }
         let pricing_at = clock();
         // No await after this clock check and before the caller freezes dispatch.
+        if pricing_at < self.pricing.fx_fact.effective_at() {
+            return Err(failure(BillingPreflightFailureKind::FxIntegrity));
+        }
         if self.pricing.requires_refresh(pricing_at) {
             return Ok(self.expired(pricing_at));
         }
-        let snapshot = FrozenDispatchPricingV22::try_new(
+        for component in &mut components {
+            if let ComponentPrice::Ready(price) = &mut component.pricing {
+                price.rate_card = price
+                    .rate_card
+                    .at(pricing_at)
+                    .map_err(|_| failure(BillingPreflightFailureKind::InvalidRateCardSnapshot))?;
+            }
+        }
+        let snapshot = FrozenDispatchPricing::try_new(
             self.pricing.rating.request_id().to_owned(),
-            self.pricing.rating.pricing_at(),
+            pricing_at,
             components,
             self.pricing.credit.clone(),
             self.pricing.valid_until,
@@ -281,26 +289,23 @@ impl AccountingContextResolution {
 /// never turn a newly enabled wallet policy into a non-wallet dispatch.
 pub(crate) async fn resolve_current_accounting_context(
     app_state: &AppState,
-    mut target: AccountingDispatchTarget,
-    pricing_at: i64,
+    target: AccountingDispatchTarget,
     lookup_deadline: Instant,
 ) -> Result<AccountingContextResolution, BillingPreflightFailure> {
-    resolve_current_accounting_context_with_fx(app_state, target, pricing_at, lookup_deadline, None)
-        .await
+    resolve_current_accounting_context_with_fx(app_state, target, lookup_deadline, None).await
 }
 pub(crate) async fn resolve_current_accounting_context_with_fx(
     app_state: &AppState,
     mut target: AccountingDispatchTarget,
-    pricing_at: i64,
     lookup_deadline: Instant,
-    frozen_fx: Option<FxRateFactV2>,
+    frozen_fx: Option<FxRateFact>,
 ) -> Result<AccountingContextResolution, BillingPreflightFailure> {
     let generation = app_state.catalog().pricing_generation();
     let accounting_generation = app_state.catalog().accounting_generation();
     for component in &mut target.components {
         let profiles = tokio::time::timeout_at(
             lookup_deadline,
-            cyder_database::catalog_v2::CatalogV2Repository::list_accounting_profiles(
+            cyder_database::catalog::CatalogRepository::list_accounting_profiles(
                 &app_state.database(),
                 Some(component.identity.model_id),
             ),
@@ -312,7 +317,7 @@ pub(crate) async fn resolve_current_accounting_context_with_fx(
             .into_iter()
             .find(|profile| profile.root.scene == component.identity.scene)
             .ok_or_else(|| failure(BillingPreflightFailureKind::InvalidRateCardBinding))?;
-        component.profile = FrozenAccountingProfileV1 {
+        component.profile = FrozenAccountingProfile {
             profile_id: profile.root.id,
             profile_version_id: profile.current.id,
             model_id: profile.root.model_id,
@@ -321,41 +326,28 @@ pub(crate) async fn resolve_current_accounting_context_with_fx(
             rate_card_id: profile.current.rate_card_id,
         };
     }
-    let mut resolution = resolve_dispatch_accounting_context_with_fx(
-        app_state,
-        target,
-        pricing_at,
-        lookup_deadline,
-        frozen_fx,
-    )
-    .await?;
+    let mut resolution =
+        resolve_dispatch_accounting_context_with_fx(app_state, target, lookup_deadline, frozen_fx)
+            .await?;
     // Include policy reads in the generation interval checked at dispatch.
     resolution.pricing_generation = generation;
     resolution.accounting_generation = accounting_generation;
     Ok(resolution)
 }
 
+#[cfg(test)]
 pub(crate) async fn resolve_dispatch_accounting_context(
     app_state: &AppState,
     target: AccountingDispatchTarget,
-    pricing_at: i64,
     lookup_deadline: Instant,
 ) -> Result<AccountingContextResolution, BillingPreflightFailure> {
-    resolve_dispatch_accounting_context_with_fx(
-        app_state,
-        target,
-        pricing_at,
-        lookup_deadline,
-        None,
-    )
-    .await
+    resolve_dispatch_accounting_context_with_fx(app_state, target, lookup_deadline, None).await
 }
 async fn resolve_dispatch_accounting_context_with_fx(
     app_state: &AppState,
     target: AccountingDispatchTarget,
-    pricing_at: i64,
     lookup_deadline: Instant,
-    frozen_fx: Option<FxRateFactV2>,
+    frozen_fx: Option<FxRateFact>,
 ) -> Result<AccountingContextResolution, BillingPreflightFailure> {
     let generation = app_state.catalog().pricing_generation();
     let accounting_generation = app_state.catalog().accounting_generation();
@@ -380,36 +372,39 @@ async fn resolve_dispatch_accounting_context_with_fx(
     if needs_wallet && Instant::now() >= lookup_deadline {
         return Err(failure(BillingPreflightFailureKind::LookupTimeout));
     }
-    let mut lease = None;
-    let mut pricing_at = pricing_at;
     let credit = if needs_wallet {
-        let (frozen, wallet_lease) = tokio::time::timeout_at(
+        let frozen = tokio::time::timeout_at(
             lookup_deadline,
             resolve_wallet_admission(app_state, target.api_key_id),
         )
         .await
         .map_err(|_| failure(BillingPreflightFailureKind::LookupTimeout))??;
-        pricing_at = pricing_at.max(frozen.verified_at);
-        lease = Some(wallet_lease);
         Some(frozen)
     } else {
         None
     };
     let result = async {
-        // Exactly one committed eligible selection for this request. A price
-        // boundary reload receives this same fact; refresh health never expires it.
-        let fx_fact = match frozen_fx {
-            Some(fact) => fact,
-            None => tokio::time::timeout_at(
-                lookup_deadline,
-                FxRateRepositoryV2::effective_at(app_state.database(), pricing_at),
-            )
-            .await
-            .map_err(|_| failure(BillingPreflightFailureKind::LookupTimeout))?
-            .map_err(|_| failure(BillingPreflightFailureKind::FxUnavailable))?
-            .ok_or_else(|| failure(BillingPreflightFailureKind::GlobalFxMissing))?,
+        // Wallet admission precedes the one FX/clock capture. Boundary reloads keep that fact.
+        let (pricing_at, fx_fact) = match frozen_fx {
+            Some(fact) => (app_state.fx_rate().now_ms(), fact),
+            None => tokio::time::timeout_at(lookup_deadline, app_state.fx_rate().freeze())
+                .await
+                .map_err(|_| failure(BillingPreflightFailureKind::LookupTimeout))?
+                .map_err(|error| {
+                    failure(match error {
+                        crate::service::fx_rate::FxSnapshotError::Missing => {
+                            BillingPreflightFailureKind::GlobalFxMissing
+                        }
+                        crate::service::fx_rate::FxSnapshotError::Unavailable => {
+                            BillingPreflightFailureKind::FxUnavailable
+                        }
+                        crate::service::fx_rate::FxSnapshotError::ClockRollback => {
+                            BillingPreflightFailureKind::FxIntegrity
+                        }
+                    })
+                })?,
         };
-        cyder_domain::cost::rating::v22::FrozenRequestFxV22::from_fact(&fx_fact, pricing_at)
+        cyder_domain::cost::rating::FrozenRequestFx::from_fact(&fx_fact, pricing_at)
             .map_err(|_| failure(BillingPreflightFailureKind::FxIntegrity))?;
         let mut components = Vec::with_capacity(target.components.len());
         let mut valid_until = None;
@@ -434,7 +429,7 @@ async fn resolve_dispatch_accounting_context_with_fx(
             valid_until = valid_until.into_iter().chain(resolved.valid_until).min();
             components.push(resolved.component);
         }
-        FrozenDispatchPricingV22::try_new(
+        FrozenDispatchPricing::try_new(
             target.request_id,
             pricing_at,
             components,
@@ -448,24 +443,18 @@ async fn resolve_dispatch_accounting_context_with_fx(
     match result {
         Ok(pricing) => Ok(AccountingContextResolution {
             pricing,
-            credit_lease: lease,
             pricing_generation: generation,
             accounting_generation,
             lookup_deadline,
         }),
-        Err(error) => {
-            if let Some(lease) = lease {
-                lease.release().await;
-            }
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 
 async fn resolve_wallet_admission(
     app_state: &AppState,
     api_key_id: i64,
-) -> Result<(FrozenUserCreditAdmissionV22, CreditRuntimeLease), BillingPreflightFailure> {
+) -> Result<FrozenUserCreditAdmission, BillingPreflightFailure> {
     let key = UserKeyRepository::get_by_id(app_state.database(), api_key_id)
         .await
         .map_err(|error| match error {
@@ -474,14 +463,14 @@ async fn resolve_wallet_admission(
             }
             _ => failure(BillingPreflightFailureKind::CreditUnavailable),
         })?;
-    let wallet = WalletRepositoryV2::get(app_state.database(), key.user_id)
+    let wallet = WalletRepository::get(app_state.database(), key.user_id)
         .await
         .map_err(|error| {
             failure(match error {
-                WalletRepositoryErrorV2::NotFound(_) => {
+                WalletRepositoryError::NotFound(_) => {
                     BillingPreflightFailureKind::CreditAccountMissing
                 }
-                WalletRepositoryErrorV2::Domain(_) => BillingPreflightFailureKind::CreditIntegrity,
+                WalletRepositoryError::Domain(_) => BillingPreflightFailureKind::CreditIntegrity,
                 _ => BillingPreflightFailureKind::CreditUnavailable,
             })
         })?;
@@ -490,40 +479,28 @@ async fn resolve_wallet_admission(
     }
     let currency = CurrencyCode::parse(wallet.currency().as_str())
         .map_err(|_| failure(BillingPreflightFailureKind::CreditCurrencyMismatch))?;
-    let lease = match app_state.credit_runtime().admit(key.user_id).await {
-        Ok(lease) => lease,
-        Err(error) => {
-            let mut failure = map_credit_failure(error);
-            if failure.kind == BillingPreflightFailureKind::CreditBalanceExhausted {
-                failure.next_replenishment_at =
-                    PlanRepositoryV2::get(app_state.database(), key.user_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|p| {
-                            p.plan
-                                .enabled()
-                                .then_some(p.plan.next_scheduled_at())
-                                .flatten()
-                        });
-            }
-            return Err(failure);
-        }
-    };
-    let snapshot = lease.snapshot();
-    if snapshot.facts.user_id != key.user_id || snapshot.facts.currency != wallet.currency() {
-        lease.release().await;
-        return Err(failure(BillingPreflightFailureKind::CreditIntegrity));
+    if wallet.amounts().available() <= 0 {
+        let next = PlanRepository::get(app_state.database(), key.user_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|p| {
+                p.plan
+                    .enabled()
+                    .then_some(p.plan.next_scheduled_at())
+                    .flatten()
+            });
+        return Err(BillingPreflightFailure::with_credit(
+            BillingPreflightFailureKind::CreditBalanceExhausted,
+            wallet,
+        )
+        .with_next_replenishment_at(next));
     }
-    let frozen = FrozenUserCreditAdmissionV22 {
-        user_id: snapshot.facts.user_id,
+    Ok(FrozenUserCreditAdmission {
+        user_id: key.user_id,
         api_key_id,
         currency,
-        revision: snapshot.facts.revision,
-        available_amount_picos: snapshot.facts.available_amount_picos,
-        verified_at: snapshot.verified_at,
-    };
-    Ok((frozen, lease))
+    })
 }
 
 fn failure(kind: BillingPreflightFailureKind) -> BillingPreflightFailure {

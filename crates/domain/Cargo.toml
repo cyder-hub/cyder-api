@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = []
-test-support = ["dep:rhai"]
+test-support = []
 
 [dependencies]
 aho-corasick = "1.1.4"
@@ -17,7 +17,6 @@ http = "1.3.1"
 mime = { workspace = true }
 rand = { workspace = true }
 regex = "1.12.3"
-rhai = { workspace = true, optional = true }
 rust_decimal = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -37,4 +36,3 @@ name = "sensitive_content"
 harness = false
 
 [dev-dependencies]
-rhai = { workspace = true }

@@ -9,7 +9,6 @@ use super::persistence::{CYDER_CONFIG_PATH_ENV, CYDER_DATA_DIR_ENV};
 
 pub const CYDER_HOST_ENV: &str = "CYDER_HOST";
 pub const CYDER_PORT_ENV: &str = "CYDER_PORT";
-pub const CYDER_BASE_PATH_ENV: &str = "CYDER_BASE_PATH";
 pub const CYDER_LOG_LEVEL_ENV: &str = "CYDER_LOG_LEVEL";
 pub const CYDER_TIMEZONE_ENV: &str = "CYDER_TIMEZONE";
 pub const CYDER_MANAGER_AUTH_BROWSER_ORIGIN_ENV: &str = "CYDER_MANAGER_AUTH_BROWSER_ORIGIN";
@@ -54,11 +53,6 @@ impl EnvironmentConfigSource {
     }
 
     fn from_environment(environment: SystemEnvironment) -> Result<Self, EnvironmentConfigError> {
-        if environment.value(CYDER_BASE_PATH_ENV).is_some() {
-            return Err(EnvironmentConfigError::Retired {
-                name: CYDER_BASE_PATH_ENV,
-            });
-        }
         let mut source = Self {
             overrides: Vec::new(),
             ignored: ignored_environment_variables(&environment),
@@ -85,9 +79,6 @@ impl EnvironmentConfigSource {
 
 #[derive(Debug, Clone)]
 pub enum EnvironmentConfigError {
-    Retired {
-        name: &'static str,
-    },
     NonUnicode {
         name: &'static str,
     },
@@ -100,10 +91,6 @@ pub enum EnvironmentConfigError {
 impl fmt::Display for EnvironmentConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Retired { name } => write!(
-                formatter,
-                "environment variable {name} is retired; remove it and use fixed /app, /api, and /ai routes"
-            ),
             Self::NonUnicode { name } => {
                 write!(
                     formatter,
@@ -170,31 +157,14 @@ fn ignored_environment_variable(name: &str) -> Option<IgnoredEnvironmentVariable
             name,
             CYDER_DATA_DIR_ENV | CYDER_CONFIG_PATH_ENV | THIRD_PARTY_DEBUG_ENV
         )
-        || name.starts_with("CYDER_TEST_")
     {
         return None;
     }
 
-    let reason = if name.starts_with("CYDER_") {
-        "not in the configuration environment allowlist; configure this value in YAML"
-    } else if matches!(
-        name,
-        "HOST" | "PORT" | "BASE_PATH" | "LOG_LEVEL" | "TIMEZONE"
-    ) {
-        "unprefixed configuration variables are ignored; use the CYDER_* allowlist"
-    } else if matches!(
-        name,
-        "DB_URL"
-            | "SECRET_KEY"
-            | "PASSWORD_SALT"
-            | "JWT_SECRET"
-            | "API_KEY_JWT_SECRET"
-            | "REDIS_URL"
-    ) {
-        "this configuration field must come from YAML and cannot be overridden by environment"
-    } else {
+    if !name.starts_with("CYDER_") {
         return None;
-    };
+    }
+    let reason = "not in the configuration environment allowlist; configure this value in YAML";
     Some(IgnoredEnvironmentVariable {
         name: name.to_string(),
         kind: IgnoredEnvironmentKind::Unknown,
@@ -363,11 +333,13 @@ mod tests {
     }
 
     #[test]
-    fn retired_base_path_variable_fails_even_when_empty() {
+    fn base_path_variable_is_unknown_even_when_empty() {
         for value in ["", "/ai", "/gateway"] {
-            let error = source_from_pairs(&[(CYDER_BASE_PATH_ENV, value)]).unwrap_err();
-            assert!(matches!(error, EnvironmentConfigError::Retired { .. }));
-            assert!(error.to_string().contains("/app, /api, and /ai"));
+            let source = source_from_pairs(&[("CYDER_BASE_PATH", value)]).unwrap();
+            assert!(source.overrides.is_empty());
+            assert_eq!(source.ignored.len(), 1);
+            assert_eq!(source.ignored[0].name, "CYDER_BASE_PATH");
+            assert_eq!(source.ignored[0].kind, IgnoredEnvironmentKind::Unknown);
         }
     }
 
@@ -385,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_legacy_and_empty_variables_are_value_free_facts() {
+    fn unknown_and_empty_variables_are_facts_and_unprefixed_variables_are_silent() {
         let source = source_from_pairs(&[
             ("LOG_LEVEL", "secret-debug-value"),
             ("DB_URL", "postgres://secret@ignored"),
@@ -403,8 +375,6 @@ mod tests {
             vec![
                 ("CYDER_DB_URL", IgnoredEnvironmentKind::Unknown),
                 (CYDER_HOST_ENV, IgnoredEnvironmentKind::Empty),
-                ("DB_URL", IgnoredEnvironmentKind::Unknown),
-                ("LOG_LEVEL", IgnoredEnvironmentKind::Unknown),
             ]
         );
         let debug = format!("{source:?}");

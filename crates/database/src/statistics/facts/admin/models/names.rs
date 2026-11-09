@@ -24,8 +24,8 @@ pub(super) struct Name {
 pub(super) async fn load<C>(
     conn: &mut C,
     database: &DatabaseRuntime,
-    groups: &[StatisticsGroupV24],
-) -> Result<BTreeMap<StatisticsGroupV24, Name>, PersistenceError>
+    groups: &[StatisticsGroup],
+) -> Result<BTreeMap<StatisticsGroup, Name>, PersistenceError>
 where
     C: AsyncConnection + Send,
     C::Backend: 'static + DieselReserveSpecialization + HasSqlType<BigInt> + HasSqlType<Text>,
@@ -69,9 +69,9 @@ where
         let ids = groups
             .iter()
             .filter_map(|group| match (kind, *group) {
-                ("PROVIDER", StatisticsGroupV24::Provider(id))
-                | ("PHYSICAL", StatisticsGroupV24::Physical(id))
-                | ("LOGICAL", StatisticsGroupV24::Logical(id)) => Some(id),
+                ("PROVIDER", StatisticsGroup::Provider(id))
+                | ("PHYSICAL", StatisticsGroup::Physical(id))
+                | ("LOGICAL", StatisticsGroup::Logical(id)) => Some(id),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -93,7 +93,7 @@ where
     let rows = diesel_async::RunQueryDsl::load::<Name>(diesel::sql_query(sql), conn).await?;
     let mut names = BTreeMap::new();
     for row in rows {
-        let group = ranking::group_v24(&row.kind, row.id)?;
+        let group = ranking::group_for_admin(&row.kind, row.id)?;
         if names.insert(group, row).is_some() {
             return Err(integrity("duplicate model metadata"));
         }
@@ -103,7 +103,7 @@ where
         .filter(|g| {
             !matches!(
                 g,
-                StatisticsGroupV24::Unknown | StatisticsGroupV24::PhysicalDirect
+                StatisticsGroup::Unknown | StatisticsGroup::PhysicalDirect
             )
         })
         .count();

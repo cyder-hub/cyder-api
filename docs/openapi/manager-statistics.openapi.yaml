@@ -2,7 +2,7 @@ openapi: "3.1.0"
 info:
   title: "Cyder Management Statistics Blocks"
   version: "1.0.0-native24"
-  description: "Read-only native V24 ordinary facts. Each block owns one independent transaction on the shared two-active/128-accepted read executor with the startup query budget (default 300 seconds). No cross-block MVCC promise, result cache or JSON payload reads. Counts and money are exact decimal strings; picos are 10^-12. Each original currency amount retains its separately saved USD share. Wallet includes only W>0, including W>0/U=0. Current FX never revalues historical facts."
+  description: "Read-only native ordinary facts. Each block owns one independent transaction on the shared two-active/128-accepted read executor with the startup query budget (default 300 seconds). No cross-block MVCC promise, result cache or JSON payload reads. Counts and money are exact decimal strings; picos are 10^-12. Each original currency amount retains its separately saved USD share. Wallet includes only W>0, including W>0/U=0. Current FX never revalues historical facts."
 servers:
   -
     url: "/"
@@ -17,7 +17,7 @@ paths:
   "/api/admin/statistics/context":
     get:
       operationId: "adminStatisticsContext"
-      description: "Pure metadata. Current definition, configured timezone, eleven presets and one server anchor. No historical selectors."
+      description: "Pure metadata. Configured timezone, eleven presets and one server anchor. No historical selectors."
       responses:
         "200":
           description: "Independent completed block"
@@ -42,12 +42,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -86,12 +80,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -124,12 +112,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -168,12 +150,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -212,12 +188,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -256,12 +226,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -300,12 +264,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -344,12 +302,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -388,12 +340,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -432,12 +378,6 @@ paths:
           description: "Absent or invalid session"
         "403":
           description: "Ordinary User or disallowed method"
-        "409":
-          description: "Definition conflict; refresh context"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/DefinitionConflict"
         "500":
           description: "Query budget expired or fact-integrity/database failure"
         "503":
@@ -467,40 +407,6 @@ components:
           maximum: 9223372036854776000
         -
           type: "null"
-    Definition:
-      type: "object"
-      additionalProperties: false
-      required:
-        - "statistics_epoch"
-        - "quality_version"
-        - "histogram_version"
-      properties:
-        statistics_epoch:
-          const: 4
-        quality_version:
-          const: 2
-        histogram_version:
-          const: 1
-    ExpectedDefinition:
-      type: "object"
-      additionalProperties: false
-      required:
-        - "statistics_epoch"
-        - "quality_version"
-        - "histogram_version"
-      properties:
-        statistics_epoch:
-          type: "integer"
-          minimum: 0
-          maximum: 65535
-        quality_version:
-          type: "integer"
-          minimum: 0
-          maximum: 65535
-        histogram_version:
-          type: "integer"
-          minimum: 0
-          maximum: 65535
     Preset:
       type: "string"
       enum:
@@ -872,8 +778,6 @@ components:
           "$ref": "#/components/schemas/View"
         filters:
           "$ref": "#/components/schemas/Filters"
-        expected_definition:
-          "$ref": "#/components/schemas/ExpectedDefinition"
     HomeInput:
       type: "object"
       additionalProperties: false
@@ -883,8 +787,6 @@ components:
           type: "integer"
           minimum: 0
           multipleOf: 1000
-        expected_definition:
-          "$ref": "#/components/schemas/ExpectedDefinition"
     ModelPage:
       type: "object"
       additionalProperties: false
@@ -930,8 +832,6 @@ components:
           "$ref": "#/components/schemas/View"
         filters:
           "$ref": "#/components/schemas/Filters"
-        expected_definition:
-          "$ref": "#/components/schemas/ExpectedDefinition"
         grouping:
           type: "string"
           enum:
@@ -972,8 +872,6 @@ components:
           "$ref": "#/components/schemas/View"
         filters:
           "$ref": "#/components/schemas/Filters"
-        expected_definition:
-          "$ref": "#/components/schemas/ExpectedDefinition"
         kind:
           type: "string"
           enum:
@@ -1287,7 +1185,6 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "view"
         - "query_complete"
         - "time"
@@ -1295,8 +1192,6 @@ components:
         - "performance"
         - "trend"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         view:
           "$ref": "#/components/schemas/View"
         query_complete:
@@ -1329,14 +1224,11 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "view"
         - "query_complete"
         - "time"
         - "summary"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         view:
           "$ref": "#/components/schemas/View"
         query_complete:
@@ -1349,14 +1241,11 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "view"
         - "query_complete"
         - "time"
         - "quality"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         view:
           const: "REQUEST"
         query_complete:
@@ -1446,7 +1335,6 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "view"
         - "query_complete"
         - "time"
@@ -1455,8 +1343,6 @@ components:
         - "page"
         - "items"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         view:
           "$ref": "#/components/schemas/View"
         query_complete:
@@ -1478,7 +1364,6 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "view"
         - "query_complete"
         - "time"
@@ -1487,8 +1372,6 @@ components:
         - "page"
         - "items"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         view:
           "$ref": "#/components/schemas/View"
         query_complete:
@@ -1530,12 +1413,9 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "query_complete"
         - "resources"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         query_complete:
           const: true
         resources:
@@ -1568,7 +1448,6 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "view"
         - "as_of_ms"
         - "range"
@@ -1576,8 +1455,6 @@ components:
         - "query_complete"
         - "summary"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         view:
           const: "REQUEST"
         as_of_ms:
@@ -1603,7 +1480,6 @@ components:
       type: "object"
       additionalProperties: false
       required:
-        - "definition"
         - "timezone"
         - "server_time_ms"
         - "max_range_days"
@@ -1612,8 +1488,6 @@ components:
         - "granularities"
         - "model_page_sizes"
       properties:
-        definition:
-          "$ref": "#/components/schemas/Definition"
         timezone:
           type: "string"
         server_time_ms:
@@ -1682,23 +1556,6 @@ components:
       properties:
         code: { const: 1001 }
         msg: { type: string }
-    DefinitionConflict:
-      type: "object"
-      additionalProperties: false
-      required:
-        - "code"
-        - "symbol"
-        - "msg"
-        - "definition"
-      properties:
-        code:
-          const: 1260
-        symbol:
-          const: "STATISTICS_DEFINITION_CONFLICT"
-        msg:
-          type: "string"
-        definition:
-          "$ref": "#/components/schemas/Definition"
     ContextEnvelope:
       type: "object"
       additionalProperties: false

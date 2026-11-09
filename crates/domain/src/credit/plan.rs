@@ -9,8 +9,6 @@ use super::{
     next_cycle,
 };
 
-pub const CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION: u16 = 1;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreditReplenishmentPlanPayload {
@@ -23,7 +21,6 @@ pub struct CreditReplenishmentPlanPayload {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatedCreditReplenishmentPlan {
-    pub schema_version: u16,
     pub mode: CreditReplenishmentMode,
     pub interval: CreditReplenishmentInterval,
     pub timezone: String,
@@ -89,7 +86,6 @@ impl CreditReplenishmentPlanPayload {
         )?;
         let next = next_cycle(&cycle_containing(self.interval, timezone, instant)?)?;
         Ok(ValidatedCreditReplenishmentPlan {
-            schema_version: CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION,
             mode: self.mode,
             interval: self.interval,
             timezone: timezone.name().to_string(),
@@ -152,10 +148,6 @@ mod tests {
         }
         .validate_at(1_777_000_000_000, chrono_tz::Asia::Shanghai)
         .unwrap();
-        assert_eq!(
-            fixed.schema_version,
-            CREDIT_REPLENISHMENT_PLAN_SCHEMA_VERSION
-        );
         assert_eq!(fixed.amount_picos, 7_000_000);
         assert_eq!(fixed.cap_amount_picos, Some(19_000_000));
         assert_eq!(fixed.timezone, "Asia/Shanghai");

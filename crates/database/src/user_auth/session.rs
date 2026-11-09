@@ -1,7 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use cyder_domain::{
-    auth::validate_manager_credential_epoch,
+    auth::validate_credential_epoch,
     user::{UserRole, Username},
 };
 use diesel::{
@@ -164,8 +164,6 @@ struct UserStateRow {
     role: String,
     #[diesel(sql_type = Bool)]
     is_enabled: bool,
-    #[diesel(sql_type = Bool)]
-    has_password: bool,
     #[diesel(sql_type = Text)]
     credential_epoch: String,
 }
@@ -186,7 +184,7 @@ impl UserSessionRepository {
     ) -> Result<Option<UserAuthSession>, UserSessionRepositoryError> {
         if user_id <= 0
             || now_ms < 0
-            || validate_manager_credential_epoch(&expected_epoch).is_err()
+            || validate_credential_epoch(&expected_epoch).is_err()
             || session.refresh_jti.is_empty()
             || session.refresh_jti.len() > 128
             || session.signing_key_id.is_empty()
@@ -198,17 +196,17 @@ impl UserSessionRepository {
         }
         let id = database.id_generator().generate_id();
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserSessionRepositoryError), async move |conn| {
                 let query = if backend == DatabaseBackendKind::Postgres {
-                    "SELECT role,is_enabled,password_verifier IS NOT NULL AS has_password,credential_epoch FROM users WHERE id=$1 FOR UPDATE"
-                } else { "SELECT role,is_enabled,password_verifier IS NOT NULL AS has_password,credential_epoch FROM users WHERE id=$1" };
+                    "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1 FOR UPDATE"
+                } else { "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1" };
                 let owner = diesel_async::RunQueryDsl::get_result::<UserStateRow>(
                     diesel::sql_query(query).bind::<BigInt,_>(user_id), &mut *conn,
                 ).await.optional()?;
                 let Some(owner) = owner else { return Ok(None); };
                 if UserRole::from_str(&owner.role).is_err() { return Err(UserSessionRepositoryError::Inconsistent); }
-                if !owner.is_enabled || !owner.has_password || owner.credential_epoch != expected_epoch { return Ok(None); }
+                if !owner.is_enabled || owner.credential_epoch != expected_epoch { return Ok(None); }
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("INSERT INTO user_auth_session(id,user_id,current_refresh_jti,refresh_generation,signing_key_id,credential_epoch,created_at,last_rotated_at,idle_expires_at,absolute_expires_at) VALUES($1,$2,$3,1,$4,$5,$6,$6,$7,$8)")
                         .bind::<BigInt,_>(id).bind::<BigInt,_>(user_id)
@@ -265,7 +263,7 @@ impl UserSessionRepository {
         if user_id <= 0
             || session_id <= 0
             || now_ms < 0
-            || validate_manager_credential_epoch(expected_epoch).is_err()
+            || validate_credential_epoch(expected_epoch).is_err()
             || signing_key_id.is_empty()
         {
             return Err(UserSessionRepositoryError::InvalidInput);
@@ -275,7 +273,7 @@ impl UserSessionRepository {
         database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             let row = async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::get_result::<ContextRow>(
-                    diesel::sql_query("SELECT u.id AS user_id,u.username,u.nickname,u.role,s.id AS session_id,s.credential_epoch FROM users u JOIN user_auth_session s ON s.user_id=u.id WHERE u.id=$1 AND s.id=$2 AND u.is_enabled=TRUE AND u.password_verifier IS NOT NULL AND u.credential_epoch=$3 AND s.credential_epoch=$3 AND s.signing_key_id=$4 AND s.revoked_at IS NULL AND s.idle_expires_at>$5 AND s.absolute_expires_at>$5")
+                    diesel::sql_query("SELECT u.id AS user_id,u.username,u.nickname,u.role,s.id AS session_id,s.credential_epoch FROM users u JOIN user_auth_session s ON s.user_id=u.id WHERE u.id=$1 AND s.id=$2 AND u.is_enabled=TRUE AND u.credential_epoch=$3 AND s.credential_epoch=$3 AND s.signing_key_id=$4 AND s.revoked_at IS NULL AND s.idle_expires_at>$5 AND s.absolute_expires_at>$5")
                         .bind::<BigInt,_>(user_id).bind::<BigInt,_>(session_id)
                         .bind::<Text,_>(&epoch).bind::<Text,_>(&signing_key_id)
                         .bind::<BigInt,_>(now_ms), &mut **conn,
@@ -308,7 +306,7 @@ impl UserSessionRepository {
             || session_id <= 0
             || expected_jti.is_empty()
             || expected_generation <= 0
-            || validate_manager_credential_epoch(expected_epoch).is_err()
+            || validate_credential_epoch(expected_epoch).is_err()
             || signing_key_id.is_empty()
             || new_jti.is_empty()
             || new_jti.len() > 128
@@ -321,7 +319,7 @@ impl UserSessionRepository {
         let expected_epoch = expected_epoch.to_owned();
         let signing_key_id = signing_key_id.to_owned();
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserSessionRepositoryError), async move |conn| {
                 let query = if backend==DatabaseBackendKind::Postgres {
                     format!("{SESSION_SELECT} WHERE user_id=$1 AND id=$2 FOR UPDATE")
@@ -332,12 +330,12 @@ impl UserSessionRepository {
                 let Some(row)=row else { return Ok(RefreshRotation::Invalid); };
                 let mut session=UserAuthSession::from(row);
                 let owner=diesel_async::RunQueryDsl::get_result::<UserStateRow>(
-                    diesel::sql_query("SELECT role,is_enabled,password_verifier IS NOT NULL AS has_password,credential_epoch FROM users WHERE id=$1")
+                    diesel::sql_query("SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1")
                         .bind::<BigInt,_>(user_id), &mut *conn,
                 ).await.optional()?;
                 let Some(owner)=owner else { return Err(UserSessionRepositoryError::Inconsistent); };
                 if UserRole::from_str(&owner.role).is_err() { return Err(UserSessionRepositoryError::Inconsistent); }
-                if !owner.is_enabled || !owner.has_password || owner.credential_epoch!=expected_epoch
+                if !owner.is_enabled || owner.credential_epoch!=expected_epoch
                     || session.credential_epoch!=expected_epoch || session.signing_key_id!=signing_key_id
                     || session.revoked_at.is_some() || now_ms<session.last_rotated_at
                     || session.idle_expires_at<=now_ms
@@ -381,14 +379,14 @@ impl UserSessionRepository {
         if user_id <= 0
             || session_id <= 0
             || now_ms < 0
-            || validate_manager_credential_epoch(expected_epoch).is_err()
+            || validate_credential_epoch(expected_epoch).is_err()
             || !valid_reason(reason)
         {
             return Err(UserSessionRepositoryError::InvalidInput);
         }
         let expected_epoch = expected_epoch.to_owned();
         let reason = reason.to_owned();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             let changed=async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason=$2 WHERE user_id=$3 AND id=$4 AND credential_epoch=$5 AND revoked_at IS NULL AND idle_expires_at>$1 AND absolute_expires_at>$1")
@@ -412,7 +410,7 @@ impl UserSessionRepository {
             return Err(UserSessionRepositoryError::InvalidInput);
         }
         let reason = reason.to_owned();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("UPDATE user_auth_session SET revoked_at=CASE WHEN created_at>$1 THEN created_at ELSE $1 END,revoked_reason=$2 WHERE user_id=$3 AND revoked_at IS NULL AND idle_expires_at>$1 AND absolute_expires_at>$1")
@@ -432,12 +430,12 @@ impl UserSessionRepository {
         if user_id <= 0
             || current_session_id <= 0
             || now_ms < 0
-            || validate_manager_credential_epoch(&expected_epoch).is_err()
+            || validate_credential_epoch(&expected_epoch).is_err()
         {
             return Err(UserSessionRepositoryError::InvalidInput);
         }
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, write_transaction(UserSessionRepositoryError), async move |conn| {
                 let sql = if backend == DatabaseBackendKind::Postgres { "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1 FOR UPDATE" } else { "SELECT role,is_enabled,credential_epoch FROM users WHERE id=$1" };
                 let owner = diesel_async::RunQueryDsl::get_result::<LogoutOwnerRow>(diesel::sql_query(sql).bind::<BigInt,_>(user_id), &mut *conn).await.optional()?.ok_or(UserSessionRepositoryError::InvalidInput)?;
@@ -461,7 +459,7 @@ impl UserSessionRepository {
         if now_ms < 0 {
             return Err(UserSessionRepositoryError::InvalidInput);
         }
-        database.run_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground, move |connection| Box::pin(async move {
             async_db_execute!(connection as conn, no_models, {
                 diesel_async::RunQueryDsl::execute(
                     diesel::sql_query("DELETE FROM user_auth_session WHERE idle_expires_at<=$1 OR absolute_expires_at<=$1")

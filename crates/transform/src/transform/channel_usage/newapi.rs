@@ -93,9 +93,9 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_four_profiles_observe_only_selected_public_wire() {
+    fn newapi_four_profiles_observe_only_selected_public_wire() {
         let value: Value = serde_json::from_slice(include_bytes!(
-            "../testdata/r105_r109/newapi-conversation-responses.json"
+            "../testdata/xai_newapi_sources/newapi-conversation-responses.json"
         ))
         .unwrap();
         for (api_id, key, profile, input, output) in [
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_missing_and_conflicting_usage_stays_unknown() {
+    fn newapi_missing_and_conflicting_usage_stays_unknown() {
         let identity = ChannelApiIdentity {
             channel_type: ChannelType::NewApi,
             api_id: ChannelApiId::Responses,
@@ -174,7 +174,7 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_four_stream_usage_profiles_keep_the_selected_wire() {
+    fn newapi_four_stream_usage_profiles_keep_the_selected_wire() {
         for (api_id, profile, frames) in [
             (
                 ChannelApiId::ChatCompletions,
@@ -224,10 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn r105_r109_newapi_text_utility_usage_never_treats_search_units_as_tokens() {
-        let fixture: Value =
-            serde_json::from_slice(include_bytes!("../testdata/r105_r109/newapi-utility.json"))
-                .unwrap();
+    fn newapi_text_utility_usage_never_treats_search_units_as_tokens() {
+        let fixture: Value = serde_json::from_slice(include_bytes!(
+            "../testdata/xai_newapi_sources/newapi-utility.json"
+        ))
+        .unwrap();
         let embedding = observe_utility_bytes(
             WireUsageProfile::NewApiEmbedding,
             &serde_json::to_vec(&fixture["embedding_response"]).unwrap(),

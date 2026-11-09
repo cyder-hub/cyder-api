@@ -33,6 +33,24 @@ impl CatalogService {
         }
     }
 
+    async fn prepare_pricing_caches(&self) -> Result<bool, AppStoreError> {
+        use std::sync::atomic::Ordering;
+        let generation = self.pricing_generation();
+        if self.pricing_cache_generation.load(Ordering::Acquire) == generation {
+            return Ok(true);
+        }
+        // An uncertain write also expires cached prices; failed eviction uses DB reads.
+        self.pricing_adjustment_timeline_cache.clear().await?;
+        self.rate_card_timeline_cache.clear().await?;
+        self.published_rate_card_version_cache.clear().await?;
+        if self.pricing_generation() != generation {
+            return Ok(false);
+        }
+        self.pricing_cache_generation
+            .store(generation, Ordering::Release);
+        Ok(true)
+    }
+
     async fn get_or_load_catalog_timeline<T, F, Fut>(
         &self,
         cache: &CacheRepo<T>,
@@ -45,6 +63,17 @@ impl CatalogService {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Option<T>, AppStoreError>>,
     {
+        let _pricing_guard = self.lock_pricing_dispatch().await;
+        let ready = match self.prepare_pricing_caches().await {
+            Ok(ready) => ready,
+            Err(_error) => {
+                crate::warn_event!("cache.catalog.timeline_read_failed", cache = cache_name);
+                false
+            }
+        };
+        if !ready {
+            return loader().await.map(|value| value.map(Arc::new));
+        }
         match cache.get_entry(key).await {
             Ok(Some(entry)) => {
                 return match &*entry {
@@ -89,7 +118,7 @@ impl CatalogService {
             "timeline",
             || async {
                 let aggregate =
-                    match cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get(
+                    match cyder_database::catalog::rate_card::RateCardPricingRepository::get(
                         &self.database,
                         rate_card_id,
                         chrono::Utc::now().timestamp_millis(),
@@ -97,11 +126,9 @@ impl CatalogService {
                     .await
                     {
                         Ok(aggregate) => aggregate,
-                        Err(
-                            cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(
-                                PersistenceError::NotFound(_),
-                            ),
-                        ) => return Ok(None),
+                        Err(cyder_database::catalog::CatalogPersistenceError::Persistence(
+                            PersistenceError::NotFound(_),
+                        )) => return Ok(None),
                         Err(error) => {
                             return Err(AppStoreError::DatabaseError(format!(
                                 "failed to load Rate Card {rate_card_id} timeline: {error:?}"
@@ -121,12 +148,6 @@ impl CatalogService {
                 versions.sort_by_key(|version| (version.effective_from, version.version_id));
                 Ok(Some(CacheRateCardTimeline {
                     rate_card_id,
-                    state: if aggregate.root.archived_at.is_some() {
-                        "ARCHIVED"
-                    } else {
-                        "ACTIVE"
-                    }
-                    .to_string(),
                     billing_scene: crate::service::cache::types::billing_scene_name(
                         aggregate.root.scene,
                     )
@@ -149,7 +170,7 @@ impl CatalogService {
             &cache_key,
             "pricing_adjustment_timeline",
             || async {
-                let rows = CatalogV2Repository::list_adjustments(&self.database, Some(model_id))
+                let rows = CatalogRepository::list_adjustments(&self.database, Some(model_id))
                     .await
                     .map_err(|error| {
                         AppStoreError::DatabaseError(format!(
@@ -168,7 +189,7 @@ impl CatalogService {
                             model_id: row.model_id,
                             name: row.name,
                             description: row.description,
-                            factor_ppm: row.factor_ppm,
+                            factor_permille: row.factor_permille,
                             starts_at: row.starts_at,
                             ends_at: row.ends_at,
                             stopped_at: row.stopped_at,
@@ -179,27 +200,6 @@ impl CatalogService {
             },
         )
         .await
-    }
-
-    pub async fn resolve_effective_pricing_adjustment(
-        &self,
-        model_id: i64,
-        pricing_at: i64,
-    ) -> Result<CatalogPricingAdjustmentResolution, AppStoreError> {
-        let timeline = self.get_pricing_adjustment_timeline(model_id).await?;
-        let winner = timeline
-            .as_ref()
-            .and_then(|timeline| timeline.resolve(pricing_at))
-            .map(|entry| entry.try_into_snapshot(pricing_at))
-            .transpose()
-            .map_err(AppStoreError::DatabaseError)?;
-        let next_change_at = timeline
-            .as_ref()
-            .and_then(|timeline| timeline.next_change_after(pricing_at));
-        Ok(CatalogPricingAdjustmentResolution {
-            winner,
-            next_change_at,
-        })
     }
 
     pub async fn invalidate_pricing_adjustment_timeline(
@@ -222,7 +222,7 @@ impl CatalogService {
             &cache_key,
             "published_version",
             || async {
-                match cyder_database::catalog_v2::rate_card_json::v5::RateCardPricingRepositoryV5::get_version(
+                match cyder_database::catalog::rate_card::RateCardPricingRepository::get_version(
                     &self.database,
                     version_id,
                     chrono::Utc::now().timestamp_millis(),
@@ -233,7 +233,7 @@ impl CatalogService {
                         CachePublishedVersionSnapshot::from_persisted(&root, &version),
                     )),
                     Ok(_) => Ok(None),
-                    Err(cyder_database::catalog_v2::CatalogV2PersistenceError::Persistence(
+                    Err(cyder_database::catalog::CatalogPersistenceError::Persistence(
                         PersistenceError::NotFound(_),
                     )) => Ok(None),
                     Err(error) => Err(AppStoreError::DatabaseError(format!(

@@ -1,18 +1,10 @@
 # Security Hardening and Acceptance
 
-This is the living security operations contract for the single-administrator
-Cyder gateway with fixed admin/manager/user browser identities. It records
-the active 1.0-pre-release boundaries, including the PRE1-02 identity contract;
-the detailed execution evidence and risk adjudication remain in
-historical `task/r9.7-security-hardening.md` (not included in this checkout).
+This document defines the security boundaries of the single-administrator
+Cyder gateway with fixed admin, manager and user browser identities.
 
 ## Supported security baseline
 
-- Ordinary Portable Config is currently unavailable during channel development.
-  Its five fixed management paths require admin and return authenticated 503
-  before input extraction. No package reader/writer/apply graph remains in the
-  product. R9.7's prior Container V1/Resource V2 behavior below is historical
-  acceptance evidence, not a current import/export capability.
 - Cyder has one immutable admin, fixed manager delegates and ordinary users.
   Browser sessions and downstream API Keys are separate trust domains; the
   closed per-operation permission matrix is not editable RBAC. Personal
@@ -24,7 +16,7 @@ historical `task/r9.7-security-hardening.md` (not included in this checkout).
   upstream call. Security hardening does not introduce retry, fallback,
   circuit, replay, WAF, or a generic outbound-policy subsystem.
 - Request/Usage/Cost Evidence and Artifact metadata remain immutable business
-  facts. R9.7 adds no retention, deletion, or application-level backup system.
+  facts. Backup and retention remain operator responsibilities.
 
 ## Manager browser and authorization boundary
 
@@ -47,13 +39,13 @@ Authorization is intentionally operation-specific:
 
 | Operation | Required authorization |
 | --- | --- |
-| Global operational reads, saved Artifact metadata/body/download | Current admin or manager session |
+| Operational records/statistics and saved Artifact metadata/body/download | Current admin or manager according to the fixed matrix |
+| Performance-log collection settings and export | Current admin session |
 | Provider/Model/Logical/Request Patch/pricing/Group and membership operations | Current admin or manager session and normal owner/revision guards |
 | Upstream credential plaintext reveal | Current admin or manager plus own one-use secret_governance approval |
 | Account/role/other-User TOTP, wallet/plan/limits/Key and Key-count governance | Current admin; protected commands additionally require their independent approval scope |
 | Formal diagnostics / changing consumer selection | Admin or manager execution / admin-only selection |
 | Own console/Keys/password/TOTP/recovery | Current enabled User and self ownership; protected actions use self reauthentication scopes |
-| Portable fixed unavailable paths | Current admin, then 503 without processing input |
 
 Artifact content deliberately does **not** require the secret-governance
 grant. Adding that prompt would couple evidence access to an unrelated Secret
@@ -76,11 +68,9 @@ referrer, and permissions headers documented in
   Cross-owner IDs, stale revisions, stale caches, disabled credentials, and
   revoked sessions fail closed before a business side effect.
 - Secret encryption uses its domain-specific AAD and random nonce. Startup
-  current/previous rotation is all-or-nothing; remove the previous key only
-  after one successful startup. Logs, Debug values, normal DTOs, configuration
+  current/previous rotation follows each domain's validation and persistence
+  contract; remove the previous key only after one successful startup. Logs, Debug values, normal DTOs, configuration
   reports, and errors expose only bounded classifications or masked metadata.
-- The historical R9.7 Portable acceptance checked stateless Preview and atomic
-  Apply. Current Portable endpoints do not extract input or execute that flow.
 - All enabled identities may maintain and recover their own TOTP. Role
   conversion preserves the binding and User ownership, but revokes the target's
   browser sessions/challenges/tickets. Admin TOTP clear removes another
@@ -135,73 +125,29 @@ The full deployment procedure is in [Docker deployment](deployment.md).
 
 ## Local security verification
 
-These repository scripts are local release evidence tools; R9.7 does not add
-them to CI. The commands below use their native tools. Reports may contain
-component names, counts, versions, paths, and hashes, but never finding source
-lines, Secret matches, credentials, Cookie values, package contents, or
-Artifact bodies.
+Use `scripts/security-scan.py` to scan the current dependency locks, source,
+reachable Git history and deployment images. Its reports retain component
+identities, counts and hashes while excluding Secret matches and source lines.
+A completed scan with findings and a failed scan tool have distinct exit codes.
+MinIO is an external dependency. Its optional scan results are informational;
+they are not a Cyder acceptance gate or a security guarantee. MinIO verification
+covers availability and the gateway's S3 transport and Artifact contracts.
 
 ```bash
-CYDER_R97_IMAGE_REF='set this to the locally built immutable validation image'
-
-python3 scripts/r97-security-scan.py \
-  --image "$CYDER_R97_IMAGE_REF" \
-  --output-dir /tmp/cyder-r97-scan
-
-python3 scripts/r97-security-runtime.py \
-  --layout both \
-  --image "$CYDER_R97_IMAGE_REF" \
-  --output-dir /tmp/cyder-r97-runtime \
-  --keep-for-browser
-
-node front/tests/browser/r9-7-security-smoke.mjs \
-  --environment /tmp/cyder-r97-runtime/browser-environment.json
-
-python3 scripts/r97-security-runtime.py \
-  --cleanup \
-  --output-dir /tmp/cyder-r97-runtime
+python3 scripts/security-scan.py \
+  --image 'locally-built-immutable-image-reference' \
+  --output-dir /tmp/cyder-security-scan
+node front/tests/browser/console.mjs
 ```
 
-The scanner returns a findings exit code when a scan completed with findings;
-that is distinct from a tool failure. Review the structured result and the
-risk register instead of hiding the exit status. The runtime cleanup validates
-its manifest schema, run/output identity, Compose project prefix, and fixture
-PID start identity before it removes owned resources. It is safe to repeat.
-
-The browser environment file is mode 0600 and intentionally contains temporary
-test credentials. It must stay outside the repository, must not be attached to
-an issue, and is removed by cleanup. Only the low-sensitivity runtime/browser
-reports and deliberately body-free screenshots may be retained.
-
-## Accepted and deferred risk
-
-- The user explicitly accepted the applicable High/Critical findings in the
-  pinned MinIO OSS image for this R9.7 delivery. The findings remain visible;
-  no scanner suppression, allowlist, false fixed-version claim, or product
-  downgrade was added. Revisit when MinIO OSS publishes an applicable fixed
-  image or the deployment storage decision is reopened.
-- On 2026-09-14 the user accepted the documented retained findings for this
-  delivery: three Rust maintenance/unsoundness notices (`bincode`, `paste`,
-  and an `lru` path whose affected operation is not called), 42 PostgreSQL
-  Medium/Low/Unknown image findings, and 76 `mc` Medium/Low/Unknown image
-  findings. They remain maintenance inputs rather than hidden passes; revisit
-  them when compatible dependency/image updates ship or the deployment/call
-  boundary changes.
-- R9.8 still owns stepped concurrency, SQLite burst contention, long streams,
-  slow clients, dependency faults, resource-pressure behavior, and soak. The
-  short real-deployment acceptance here is not capacity evidence.
-- R9.10 still owns the final public-contract and Schema freeze. R9.11 still
-  owns the actual final pre-1.0 rebase, unique formal baselines, release
-  metadata/signing workflow, and source-to-release-image consistency.
-- Manager authentication hardening remains bounded to the current single-admin
-  model. Do not infer editable RBAC, additional admin identities, teams, workspaces, a security-audit
-  product, generic SSRF policy, or a WAF from this work.
+The browser suite creates private synthetic configuration and independent
+fixture processes, then closes those processes and removes their profiles.
 
 ## Reporting a suspected regression
 
 Record only the affected surface, stable error/status, build identity, database
 and Artifact backend class, and a bounded reproduction. Do not attach expanded
-Compose output, YAML, `.env`, Portable packages/passphrases, raw scan matches,
+Compose output, YAML, `.env`, private backups, raw scan matches,
 authorization/query credentials, Cookie values, request bodies, Artifact
 content, or full SDK errors. Preserve the original environment privately until
 the owner-specific transaction, cache, network, or object-store boundary is

@@ -53,7 +53,7 @@
       <div class="flex gap-2">
         <HelpHint v-if="timeError" class="self-center text-destructive" :label="t('selfRecords.invalidTime')" :content="t('selfRecords.invalidTime')" />
         <Button size="sm" :disabled="timeError" @click="$emit('apply')">{{ t("recordPage.filter.applyButton") }}</Button>
-        <Button variant="outline" size="sm" :disabled="!activeFilterCount && !resetRequired" @click="$emit('reset')">
+        <Button variant="outline" size="sm" :disabled="!activeFilterCount" @click="$emit('reset')">
           {{ t("recordPage.filter.resetButton") }}
         </Button>
         <Button variant="outline" size="sm" @click="$emit('toggleAdvanced')">
@@ -92,7 +92,7 @@
           </FieldGroup>
         </div>
         <SheetFooter class="border-t border-border px-4 py-4 sm:flex-row sm:justify-between sm:px-6">
-          <Button variant="outline" :disabled="!activeFilterCount && !resetRequired" @click="$emit('reset')">{{ t("recordPage.filter.resetButton") }}</Button>
+          <Button variant="outline" :disabled="!activeFilterCount" @click="$emit('reset')">{{ t("recordPage.filter.resetButton") }}</Button>
           <Button :disabled="timeError" @click="$emit('apply')">{{ t("recordPage.filter.applyButton") }}</Button>
         </SheetFooter>
       </SheetContent>
@@ -127,7 +127,6 @@ const props = defineProps<{
   filters: RecordFilters;
   appliedFilters: RecordFilters;
   advancedOpen: boolean;
-  resetRequired?: boolean;
   providerOptions: FilterOption[];
   modelOptions: FilterOption[];
   logicalModelOptions: FilterOption[];
@@ -164,9 +163,9 @@ const activeFilterCount = computed(() =>
 const advancedActiveFilterCount = computed(() =>
   RECORD_ADVANCED_FILTER_KEYS.filter((key) => props.filters[key] !== DEFAULT_RECORD_FILTERS[key]).length,
 );
-const moneyOptions = computed(() => ["VALUATION", "COST", "WALLET_DEBIT"].map(value => ({ value, label: t(`recordV22.metrics.${value}`) })));
+const moneyOptions = computed(() => ["VALUATION", "COST", "WALLET_DEBIT"].map(value => ({ value, label: t(`recordMoneyLabels.metrics.${value}`) })));
 const adjustmentOptions = computed(() => [all(), { value: "true", label: t("common.yes") }, { value: "false", label: t("common.no") }]);
-const transformStatusOptions = computed(() => [all(), ...REQUEST_TRANSFORM_STATUSES.map(value => ({ value, label: t(`recordV23.statuses.${value}`) }))]);
+const transformStatusOptions = computed(() => [all(), ...REQUEST_TRANSFORM_STATUSES.map(value => ({ value, label: t(`recordDiagnosticLabels.statuses.${value}`) }))]);
 const statusOptions = computed(() => rawOptions(["SUCCESS", "ERROR", "CANCELLED"]));
 const requestSourceOptions = computed<FilterOption[]>(() => [
   all(),

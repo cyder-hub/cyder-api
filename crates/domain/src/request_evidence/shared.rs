@@ -312,10 +312,6 @@ pub struct ErrorFacts {
 }
 
 impl ErrorFacts {
-    pub(crate) fn normalized_summary(&self) -> &NormalizedText {
-        &self.summary
-    }
-
     pub fn summary(&self) -> &str {
         self.summary.value()
     }
@@ -536,13 +532,4 @@ pub(crate) fn validate_optional_non_empty(
         return Err(invalid(field, "must be null rather than empty"));
     }
     Ok(())
-}
-
-pub(crate) fn has_upstream_timing(timing: &RequestTiming) -> bool {
-    timing.upstream_request_sent_after_ms.is_some()
-        || timing.upstream_response_headers_after_ms.is_some()
-        || timing.upstream_first_body_chunk_after_ms.is_some()
-        || timing.first_response_body_after_ms.is_some()
-        || timing.first_token_after_ms.is_some()
-        || timing.max_upstream_response_idle_ms.is_some()
 }

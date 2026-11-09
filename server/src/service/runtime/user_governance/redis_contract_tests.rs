@@ -19,7 +19,7 @@ fn rev(value: i64) -> cyder_domain::user::UserGovernanceRevision {
 #[tokio::test]
 #[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
 async fn redis_separate_owner_revisions_preserve_counts_leases_and_large_revisions() {
-    let prefix = format!("phase1-admission:test:{}:", Uuid::new_v4());
+    let prefix = format!("native-admission:test:{}:", Uuid::new_v4());
     super::contract_tests::separate_revisions_preserve_counts_and_leases(store(
         dedicated_pool().await,
         &prefix,
@@ -30,20 +30,18 @@ async fn redis_separate_owner_revisions_preserve_counts_leases_and_large_revisio
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
-async fn redis_adds_real_admission_revision_to_old_state_without_resetting_counters() {
+async fn redis_existing_state_missing_either_revision_is_rejected_without_counter_or_lease_reset() {
     use cyder_domain::user::UserGovernanceRevision;
     let pool = dedicated_pool().await;
-    let prefix = format!("phase1-legacy:test:{}:", Uuid::new_v4());
-    let state_key = format!("{prefix}user_governance:v1:89:state");
-    let leases_key = format!("{prefix}user_governance:v1:89:leases");
-    let now = 1_744_000_000_000;
-    let retained_id = Uuid::new_v4().to_string();
-    {
+    for missing in ["revision", "policy_revision", "both"] {
+        let prefix = format!("user-admission:test:{}:", Uuid::new_v4());
+        let state_key = format!("{prefix}user_governance:89:state");
+        let leases_key = format!("{prefix}user_governance:89:leases");
+        let now = 1_744_000_000_000;
+        let retained_id = Uuid::new_v4().to_string();
         let mut conn = pool.get().await.unwrap();
         let _: i64 = cmd("HSET")
             .arg(&state_key)
-            .arg("revision")
-            .arg(12)
             .arg("enabled")
             .arg("1")
             .arg("rpm")
@@ -57,6 +55,17 @@ async fn redis_adds_real_admission_revision_to_old_state_without_resetting_count
             .query_async(&mut *conn)
             .await
             .unwrap();
+        for field in ["revision", "policy_revision"] {
+            if missing != field && missing != "both" {
+                let _: i64 = cmd("HSET")
+                    .arg(&state_key)
+                    .arg(field)
+                    .arg(12)
+                    .query_async(&mut *conn)
+                    .await
+                    .unwrap();
+            }
+        }
         let _: i64 = cmd("ZADD")
             .arg(&leases_key)
             .arg(chrono::Utc::now().timestamp_millis() + 30_000)
@@ -64,50 +73,52 @@ async fn redis_adds_real_admission_revision_to_old_state_without_resetting_count
             .query_async(&mut *conn)
             .await
             .unwrap();
+        let before: std::collections::HashMap<String, String> = cmd("HGETALL")
+            .arg(&state_key)
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+        let runtime = store(pool.clone(), &prefix, Duration::from_secs(30));
+        let revision = UserGovernanceRevision::try_new(12, 12).unwrap();
+        assert!(
+            runtime
+                .publish_policy(UserRuntimePolicy {
+                    user_id: 89,
+                    revision,
+                    is_enabled: true,
+                    governance: UserGovernancePolicy::try_new(89, Some(4), Some(2)).unwrap(),
+                })
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            runtime.try_begin(89, revision, now).await,
+            Err(UserGovernanceAdmissionError::PolicyStale {
+                cached_revision: None,
+                ..
+            })
+        ));
+        let after: std::collections::HashMap<String, String> = cmd("HGETALL")
+            .arg(&state_key)
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(after, before, "missing {missing}");
+        let members: Vec<String> = cmd("ZRANGE")
+            .arg(&leases_key)
+            .arg(0)
+            .arg(-1)
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(members, vec![retained_id]);
     }
-    let runtime = store(pool, &prefix, Duration::from_secs(30));
-    let revision = UserGovernanceRevision::try_new(12, 1).unwrap();
-    assert!(matches!(
-        runtime.try_begin(89, revision, now).await,
-        Err(UserGovernanceAdmissionError::PolicyStale {
-            cached_revision: None,
-            ..
-        })
-    ));
-    runtime
-        .publish_policy(UserRuntimePolicy {
-            user_id: 89,
-            revision,
-            is_enabled: true,
-            governance: UserGovernancePolicy::try_new(89, Some(4), Some(2)).unwrap(),
-        })
-        .await
-        .unwrap();
-    let snapshot = runtime.snapshot(89).await.unwrap();
-    assert_eq!(snapshot.revision(), Some(revision));
-    assert_eq!(snapshot.minute_request_count, 3);
-    assert_eq!(snapshot.current_concurrency, 1);
-    let fresh = runtime.try_begin(89, revision, now).await.unwrap();
-    assert!(matches!(
-        runtime.try_begin(89, revision, now).await,
-        Err(UserGovernanceAdmissionError::RateLimited {
-            current: 4,
-            limit: 4,
-            ..
-        })
-    ));
-    runtime.release(&fresh).await.unwrap();
-    runtime
-        .release(&cyder_domain::user::UserRequestLease::try_new(89, retained_id).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(runtime.snapshot(89).await.unwrap().current_concurrency, 0);
 }
 
 #[tokio::test]
 #[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
 async fn redis_service_publication_and_database_load_failures_preserve_state() {
-    let prefix = format!("phase1-service:test:{}:", Uuid::new_v4());
+    let prefix = format!("native-service:test:{}:", Uuid::new_v4());
     super::service_contract_tests::publication_and_load_failures_preserve_state(store(
         dedicated_pool().await,
         &prefix,
@@ -154,7 +165,7 @@ fn store(pool: RedisPool, prefix: &str, lease_ttl: Duration) -> Arc<dyn UserRunt
 #[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
 async fn redis_atomic_multi_key_contention_and_namespace_isolation() {
     let pool = dedicated_pool().await;
-    let prefix = format!("user-foundation:test:{}:", Uuid::new_v4());
+    let prefix = format!("user-admission:test:{}:", Uuid::new_v4());
     let runtime = store(pool.clone(), &prefix, Duration::from_secs(30));
     let now = 1_744_000_000_000;
     {
@@ -218,7 +229,7 @@ async fn redis_atomic_multi_key_contention_and_namespace_isolation() {
 #[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
 async fn redis_revision_fence_disabled_state_and_unlimited_lease_tracking() {
     let pool = dedicated_pool().await;
-    let prefix = format!("user-foundation:test:{}:", Uuid::new_v4());
+    let prefix = format!("user-admission:test:{}:", Uuid::new_v4());
     let runtime = store(pool, &prefix, Duration::from_secs(30));
     let now = 1_744_000_000_000;
     runtime
@@ -279,7 +290,7 @@ async fn redis_revision_fence_disabled_state_and_unlimited_lease_tracking() {
 #[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
 async fn redis_expired_lease_frees_slot_without_refunding_rpm() {
     let pool = dedicated_pool().await;
-    let prefix = format!("user-foundation:test:{}:", Uuid::new_v4());
+    let prefix = format!("user-admission:test:{}:", Uuid::new_v4());
     let runtime = store(pool, &prefix, Duration::from_millis(30));
     let now = 1_744_000_000_000;
     runtime
@@ -306,7 +317,7 @@ async fn redis_expired_lease_frees_slot_without_refunding_rpm() {
 #[ignore = "requires dedicated loopback Redis DB 15 CYDER_TEST_REDIS_URL"]
 async fn redis_renewal_keeps_stream_slot_past_original_ttl() {
     let pool = dedicated_pool().await;
-    let prefix = format!("user-foundation:test:{}:", Uuid::new_v4());
+    let prefix = format!("user-admission:test:{}:", Uuid::new_v4());
     let runtime = store(pool, &prefix, Duration::from_millis(300));
     let now = 1_744_000_000_000;
     runtime

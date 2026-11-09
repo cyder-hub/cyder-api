@@ -14,7 +14,7 @@ use super::{
 use crate::{
     credit::{AccountCurrency, CreditSettlementStatus},
     enums::{RequestOperation, RequestRecordStatus},
-    usage::v2::{
+    usage::observation::{
         RequestUsageFact, UsageAccountingRole, UsageCache, UsageDirection, UsageMeasure,
         UsageModality, UsageObservationScope, UsagePurpose, UsageQuantityKey, UsageQuantityValue,
     },
@@ -144,7 +144,7 @@ pub struct SelfStatisticsDimensions {
 
 impl SelfStatisticsDimensions {
     pub fn validate(&self) -> Result<(), SelfStatisticsError> {
-        // A positive persisted User ID is sufficient, including V17–V19 rows
+        // A positive persisted User ID is sufficient, including retained rows
         // without username_snapshot. Never resolve ownership from today's Key.
         if self.user_id <= 0 {
             return Err(SelfStatisticsError::UntrustedOwner);
@@ -219,7 +219,7 @@ impl SelfStatisticsLabel {
 }
 
 /// Includes the retained SQL vocabulary; all containers and detail observations
-/// are excluded before summing. Current Usage V2 Chargeable maps to Chargeable.
+/// are excluded before summing. Current Usage Chargeable maps to Chargeable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelfStatisticsUsageRole {
     Chargeable,
@@ -339,12 +339,12 @@ pub enum SelfStatisticsWalletObservation {
 
 impl SelfStatisticsWalletObservation {
     pub fn from_posted_request(
-        status: crate::request_evidence::v22::WalletSettlementStatusV22,
+        status: crate::request_evidence::facts::WalletSettlementStatus,
         currency: AccountCurrency,
         amount_picos: i64,
         ledger_delta_picos: Option<i64>,
     ) -> Result<Self, SelfStatisticsError> {
-        use crate::request_evidence::v22::WalletSettlementStatusV22::*;
+        use crate::request_evidence::facts::WalletSettlementStatus::*;
         if amount_picos < 0
             || ledger_delta_picos
                 != if amount_picos > 0 {

@@ -50,8 +50,8 @@ import type {
 import { confirm, toastController } from "@/services/uiFeedback";
 import { formatTimestamp } from "@/utils/datetime";
 import {
-  formatFactorPpm,
-  parseFactorPpm,
+  formatFactorPermille,
+  parseFactorPermille,
 } from "@/pages/rate-card/composables/rateCardNumbers";
 import { useI18n } from "vue-i18n";
 
@@ -213,13 +213,13 @@ async function submit(): Promise<void> {
       throw new Error(t("pricingAdjustmentPage.validation.startsAt"));
     if (!Number.isSafeInteger(endsAt) || endsAt <= startsAt)
       throw new Error(t("pricingAdjustmentPage.validation.endsAt"));
-    const factor = parseFactorPpm(form.factor);
+    const factor = parseFactorPermille(form.factor);
     formSaving.value = true;
     await createPricingAdjustment({
       model_id: modelId,
       name: form.name.trim(),
       description: form.description.trim() || null,
-      factor_ppm: factor,
+      factor_permille: factor,
       starts_at: startsAt,
       ends_at: endsAt,
     });
@@ -400,7 +400,7 @@ onBeforeUnmount(() => controller.value?.abort());
                 {{ $t("pricingAdjustmentPage.table.factor") }}
               </dt>
               <dd class="mt-1 font-mono">
-                {{ formatFactorPpm(item.factor_ppm) }}
+                {{ formatFactorPermille(item.factor_permille) }}
               </dd>
             </div>
             <div>
@@ -468,7 +468,7 @@ onBeforeUnmount(() => controller.value?.abort());
               ><TableCell class="font-medium">{{ item.name }}</TableCell
               ><TableCell>{{ modelName(item.model_id) }}</TableCell
               ><TableCell class="font-mono">{{
-                formatFactorPpm(item.factor_ppm)
+                formatFactorPermille(item.factor_permille)
               }}</TableCell
               ><TableCell class="text-xs"
                 >{{ formatTimestamp(item.starts_at) }}<br />{{

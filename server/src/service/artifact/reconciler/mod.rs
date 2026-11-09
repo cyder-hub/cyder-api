@@ -11,15 +11,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ArtifactObjectBackend, ArtifactObjectFileError, ArtifactObjectKeyV1,
-    ArtifactObjectReadOpenError, ArtifactObjectScanCursor, ArtifactObjectScanError,
-    ArtifactObjectScannedEntry, ArtifactObjectStateV4, ArtifactReconcileTick,
-    ArtifactStorageBackendV4, ArtifactWriter,
+    ArtifactObjectBackend, ArtifactObjectFileError, ArtifactObjectKey, ArtifactObjectReadOpenError,
+    ArtifactObjectScanCursor, ArtifactObjectScanError, ArtifactObjectScannedEntry,
+    ArtifactObjectState, ArtifactReconcileTick, ArtifactStorageBackend, ArtifactWriter,
 };
 use crate::config::RequestArtifactConfig;
 use crate::service::lifecycle::{TaskFailureCategory, TaskReporter, TaskTerminalGuard};
 use cyder_database::{
-    request_artifact::{ArtifactLifecycleCursor, v24::RequestArtifactRepositoryV24},
+    request_artifact::{ArtifactLifecycleCursor, RequestArtifactRepository},
     runtime::DatabaseRuntime,
 };
 
@@ -83,12 +82,12 @@ impl ArtifactReconciler {
         let orphan_grace_millis = i64::try_from(config.orphan_grace().as_millis())
             .map_err(|_| ArtifactReconcilerError::DurationOverflow)?;
         let (staging_cursor, probe_cursor, multipart_cursor) = match backend.storage_backend() {
-            ArtifactStorageBackendV4::Local => (
+            ArtifactStorageBackend::Local => (
                 Some(Arc::new(Mutex::new(backend.staging_scan_cursor()?))),
                 None,
                 None,
             ),
-            ArtifactStorageBackendV4::S3 => (
+            ArtifactStorageBackend::S3 => (
                 None,
                 Some(Arc::new(Mutex::new(backend.probe_scan_cursor()?))),
                 Some(Arc::new(Mutex::new(backend.multipart_scan_cursor()?))),
@@ -156,30 +155,6 @@ impl ArtifactReconciler {
         self.cancellation.cancel();
     }
 
-    #[cfg(test)]
-    pub(crate) async fn shutdown(&self) -> ArtifactReconcilerDrainReport {
-        self.shutdown_until(tokio::time::Instant::now() + self.interval)
-            .await
-    }
-
-    #[cfg(test)]
-    async fn abort_worker_for_test(&self) {
-        let worker = self
-            .worker
-            .lock()
-            .expect("Artifact Reconciler worker mutex poisoned")
-            .take();
-        if let Some(worker) = worker {
-            worker.abort();
-            let result = worker.await;
-            assert!(result.is_err(), "aborted reconciler should fail its Join");
-            self.writer.mark_observation_degraded();
-            if let Some(terminal_guard) = self.terminal_guard.as_ref() {
-                terminal_guard.report_terminal(TaskFailureCategory::JoinFailed);
-            }
-        }
-    }
-
     pub(crate) async fn shutdown_until(
         &self,
         deadline: tokio::time::Instant,
@@ -241,7 +216,7 @@ impl ArtifactReconciler {
             ..ArtifactReconcileTick::default()
         };
         self.writer.probe_and_recover().await;
-        if self.backend.storage_backend() == ArtifactStorageBackendV4::S3 {
+        if self.backend.storage_backend() == ArtifactStorageBackend::S3 {
             self.reconcile_probes(ran_at, &mut tick).await;
             self.reconcile_multipart(ran_at, &mut tick).await;
         } else {
@@ -274,13 +249,6 @@ impl ArtifactReconciler {
         #[cfg(test)]
         self.tick_notify.notify_one();
         tick
-    }
-
-    #[cfg(test)]
-    async fn wait_for_passes(&self, expected: u64) {
-        while self.writer.runtime_snapshot().reconcile_passes < expected {
-            self.tick_notify.notified().await;
-        }
     }
 
     async fn reconcile_staging(&self, ran_at: i64, tick: &mut ArtifactReconcileTick) {
@@ -395,7 +363,7 @@ impl ArtifactReconciler {
             {
                 continue;
             }
-            let exists = RequestArtifactRepositoryV24::final_reference_exists(
+            let exists = RequestArtifactRepository::final_reference_exists(
                 &self.database,
                 key.request_id(),
                 key.artifact_kind(),
@@ -534,19 +502,16 @@ impl ArtifactReconciler {
             .expect("Artifact database cursor mutex poisoned")
             .cursor
             .clone();
-        let rows = match RequestArtifactRepositoryV24::list_present(
-            &self.database,
-            cursor,
-            self.batch_size,
-        )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(_) => {
-                tick.errors = tick.errors.saturating_add(1);
-                return;
-            }
-        };
+        let rows =
+            match RequestArtifactRepository::list_present(&self.database, cursor, self.batch_size)
+                .await
+            {
+                Ok(rows) => rows,
+                Err(_) => {
+                    tick.errors = tick.errors.saturating_add(1);
+                    return;
+                }
+            };
         tick.examined = tick.examined.saturating_add(rows.len() as u64);
         {
             let mut cursor = self
@@ -578,7 +543,7 @@ impl ArtifactReconciler {
                 continue;
             };
             let artifact_kind = metadata.artifact_kind;
-            let object_key = ArtifactObjectKeyV1::for_request(&row.request_id, artifact_kind);
+            let object_key = ArtifactObjectKey::for_request(&row.request_id, artifact_kind);
             let Some(permit) = self.writer.acquire_blocking_permit().await else {
                 tick.errors = tick.errors.saturating_add(1);
                 continue;
@@ -594,13 +559,13 @@ impl ArtifactReconciler {
             let transition = match presence {
                 Ok(Ok(())) => continue,
                 Ok(Err(ArtifactObjectReadOpenError::NotFound)) => {
-                    Some((ArtifactObjectStateV4::Missing, ReconcileTransition::Missing))
+                    Some((ArtifactObjectState::Missing, ReconcileTransition::Missing))
                 }
                 Ok(Err(
                     ArtifactObjectReadOpenError::SizeMismatch
                     | ArtifactObjectReadOpenError::SizeInvalid
                     | ArtifactObjectReadOpenError::KeyInvalid,
-                )) => Some((ArtifactObjectStateV4::Corrupt, ReconcileTransition::Corrupt)),
+                )) => Some((ArtifactObjectState::Corrupt, ReconcileTransition::Corrupt)),
                 Ok(Err(ArtifactObjectReadOpenError::Storage(error))) => {
                     tick.errors = tick.errors.saturating_add(1);
                     self.writer.record_backend_error(error);
@@ -615,11 +580,11 @@ impl ArtifactReconciler {
             let Some((next_state, transition)) = transition else {
                 continue;
             };
-            match RequestArtifactRepositoryV24::transition_state(
+            match RequestArtifactRepository::transition_state(
                 &self.database,
                 &row.request_id,
                 metadata.artifact_kind,
-                ArtifactObjectStateV4::Present,
+                ArtifactObjectState::Present,
                 next_state,
                 tick.ran_at,
             )

@@ -1,21 +1,13 @@
 pub(crate) use std::{future::Future, sync::Arc};
 
-#[cfg(not(test))]
 use crate::service::auth::AuthService;
 use crate::service::catalog::CatalogService;
 use crate::service::cost_analysis::CostAnalysisTimezone;
 use crate::service::fx_rate::FxRateService;
-use crate::service::runtime::credit::{CreditRuntimeService, MemoryCreditRuntimeStore};
 use crate::service::runtime::user_governance::UserGovernanceService;
 use crate::service::secret_encryption::SecretEncryptionService;
 
-#[cfg(test)]
-use self::api_key::ApiKeyAdminService;
-#[cfg(test)]
-use self::auth::ManagerAuthService;
 use self::cost_fact::CostFactAdminService;
-#[cfg(test)]
-use self::credit_account::CreditAccountAdminService;
 use self::fx_rate::FxRateAdminService;
 use self::logical_model::LogicalModelAdminService;
 use self::model::ModelAdminService;
@@ -28,13 +20,7 @@ use self::request_patch::RequestPatchAdminService;
 use self::request_record::RequestRecordReadService;
 use self::user::UserAdminService;
 
-#[cfg(test)]
-pub mod api_key;
-#[cfg(test)]
-pub mod auth;
 pub mod cost_fact;
-#[cfg(test)]
-pub mod credit_account;
 pub mod event;
 pub mod fx_rate;
 pub mod logical_model;
@@ -69,21 +55,11 @@ where
 // must stay inside service/admin to avoid owner drift back into handlers.
 pub struct AdminServices {
     pub(crate) operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
-    #[cfg(test)]
-    pub auth: Arc<ManagerAuthService>,
-    // The retired Manager auth service is only compiled for frozen historical
-    // tests. Its Source database must never be added to the Current schema.
-    #[cfg(test)]
-    _historical_auth_database: cyder_database::TestDatabase,
     pub provider: Arc<ProviderAdminService>,
     pub cost_fact: Arc<CostFactAdminService>,
     pub fx_rate: Arc<FxRateAdminService>,
-    #[cfg(test)]
-    pub credit_account: Arc<CreditAccountAdminService>,
-    #[cfg(test)]
-    pub api_key: Arc<ApiKeyAdminService>,
-    pub user: Arc<UserAdminService>,
-    pub logical_model: Arc<LogicalModelAdminService>,
+    pub(crate) user: Arc<UserAdminService>,
+    pub(crate) logical_model: Arc<LogicalModelAdminService>,
     pub model: Arc<ModelAdminService>,
     pub model_diagnostics: Arc<ModelDiagnosticsAdminService>,
     pub rate_card: Arc<RateCardAdminService>,
@@ -95,94 +71,54 @@ pub struct AdminServices {
 
 impl AdminServices {
     #[cfg(test)]
-    pub(crate) fn replace_historical_auth_for_test(
-        &mut self,
-        database: cyder_database::TestDatabase,
-        auth: Arc<ManagerAuthService>,
-    ) {
-        self.auth = auth;
-        self._historical_auth_database = database;
-    }
-
-    #[cfg(test)]
     pub async fn new(
         catalog: Arc<CatalogService>,
         secret_encryption: Arc<SecretEncryptionService>,
         fx_rate: Arc<FxRateService>,
         timezone: CostAnalysisTimezone,
     ) -> Self {
-        let credit_runtime = Arc::new(CreditRuntimeService::new(
-            catalog.database(),
-            Arc::new(MemoryCreditRuntimeStore::default()),
-        ));
-        Self::new_with_credit_runtime(
-            catalog,
-            secret_encryption,
-            fx_rate,
-            timezone,
-            credit_runtime,
-        )
-        .await
-    }
-
-    #[cfg(test)]
-    pub async fn new_with_credit_runtime(
-        catalog: Arc<CatalogService>,
-        secret_encryption: Arc<SecretEncryptionService>,
-        fx_rate: Arc<FxRateService>,
-        timezone: CostAnalysisTimezone,
-        credit_runtime: Arc<CreditRuntimeService>,
-    ) -> Self {
         let database = catalog.database();
         let user_governance = Arc::new(
             UserGovernanceService::new_memory(Arc::clone(&database))
                 .with_timezone(timezone.timezone()),
         );
+        let auth = Arc::new(AuthService::new(
+            Arc::clone(&database),
+            cyder_domain::credit::AccountCurrency::Usd,
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+            b"native-admin-test-jwt-root-secret-at-least-32-bytes",
+            Arc::clone(&secret_encryption),
+        ));
         Self::new_with_runtimes(
             catalog,
             secret_encryption,
             fx_rate,
             timezone,
-            credit_runtime,
             user_governance,
             Arc::new(crate::service::operation_audit::OperationAuditService::new(
                 database,
             )),
+            auth,
         )
         .await
     }
 
-    pub async fn new_with_runtimes(
+    pub(crate) async fn new_with_runtimes(
         catalog: Arc<CatalogService>,
         secret_encryption: Arc<SecretEncryptionService>,
         fx_rate: Arc<FxRateService>,
         timezone: CostAnalysisTimezone,
-        credit_runtime: Arc<CreditRuntimeService>,
         user_governance: Arc<UserGovernanceService>,
         operation_audit: Arc<crate::service::operation_audit::OperationAuditService>,
-        #[cfg(not(test))] auth: Arc<AuthService>,
+        auth: Arc<AuthService>,
     ) -> Self {
         let database = catalog.database();
         let mutation_runner = Arc::new(AdminMutationRunner::new_with_operation_records(
             Arc::clone(&catalog),
             Arc::clone(&operation_audit),
         ));
-        #[cfg(test)]
-        let historical_auth_database =
-            cyder_database::TestDatabase::new_sqlite_default("historical-manager-auth.sqlite")
-                .await;
         Self {
             operation_audit: Arc::clone(&operation_audit),
-            #[cfg(test)]
-            auth: Arc::new(
-                ManagerAuthService::new(
-                    historical_auth_database.runtime(),
-                    Arc::clone(&secret_encryption),
-                )
-                .await,
-            ),
-            #[cfg(test)]
-            _historical_auth_database: historical_auth_database,
             provider: Arc::new(ProviderAdminService::new(
                 Arc::clone(&mutation_runner),
                 Arc::clone(&secret_encryption),
@@ -192,28 +128,13 @@ impl AdminServices {
                 Arc::clone(&mutation_runner),
                 fx_rate,
             )),
-            #[cfg(test)]
-            credit_account: Arc::new(CreditAccountAdminService::new(
-                Arc::clone(&mutation_runner),
-                timezone.timezone(),
-                Arc::clone(&credit_runtime),
-            )),
-            #[cfg(test)]
-            api_key: Arc::new(ApiKeyAdminService::new(
-                Arc::clone(&mutation_runner),
-                Arc::clone(&secret_encryption),
-                timezone.timezone(),
-                Arc::clone(&credit_runtime),
-            )),
             user: Arc::new(
                 UserAdminService::new(
                     Arc::clone(&database),
                     catalog,
                     user_governance,
-                    credit_runtime,
                     Arc::clone(&secret_encryption),
                     timezone.timezone(),
-                    #[cfg(not(test))]
                     auth,
                 )
                 .with_operation_records(Arc::clone(&operation_audit)),
@@ -280,14 +201,6 @@ mod tests {
         ));
         assert!(Arc::ptr_eq(
             services.provider.mutation_runner(),
-            services.credit_account.mutation_runner(),
-        ));
-        assert!(Arc::ptr_eq(
-            services.provider.mutation_runner(),
-            services.api_key.mutation_runner(),
-        ));
-        assert!(Arc::ptr_eq(
-            services.provider.mutation_runner(),
             services.model.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(
@@ -307,14 +220,6 @@ mod tests {
             services.rate_card.mutation_runner(),
         ));
         assert!(Arc::ptr_eq(&services.secret_encryption, &secret_encryption,));
-        assert!(Arc::ptr_eq(
-            services.api_key.secret_encryption(),
-            &secret_encryption,
-        ));
-        assert!(Arc::ptr_eq(
-            services.auth.secret_encryption(),
-            &secret_encryption,
-        ));
         assert_eq!(Arc::strong_count(&catalog), 3);
     }
 }

@@ -18,6 +18,7 @@ use diesel_async::AsyncConnection;
 /// Independent fixed parent and tool row bounds; no saved bodies are selected.
 /// No result survives the callback or this transaction for reuse.
 pub const FACT_REQUEST_PAGE_SIZE: usize = 512;
+#[cfg(any(test, feature = "test-support"))]
 pub(super) const MAX_FACT_REQUEST_PAGE_SIZE: usize = FACT_REQUEST_PAGE_SIZE;
 
 #[derive(Clone, Debug)]
@@ -484,9 +485,9 @@ where
     i64: diesel::serialize::ToSql<BigInt, C::Backend>,
     String: diesel::serialize::ToSql<Text, C::Backend>,
     Id: diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    super::native24::ParentV24:
+    super::native::ParentFacts:
         diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
-    crate::query_v2::v24::RequestToolSummaryV24:
+    crate::query::RequestToolSummary:
         diesel::deserialize::FromSqlRow<diesel::sql_types::Untyped, C::Backend>,
     A: Send,
     F: FnMut(&mut A, FactSnapshot) -> Result<(), PersistenceError> + Send,

@@ -50,7 +50,7 @@ exporter. The exact request Header names `traceparent`, `tracestate`, and
   silently removed during upstream materialization and again immediately before
   the one real upstream dispatch;
 - Request Patch `SET` and `REMOVE` rules reject those targets after
-  case-insensitive normalization, including persisted legacy input revalidated
+  case-insensitive normalization, including saved input revalidated
   at runtime;
 - similarly named Headers such as `x-traceparent` and `baggage-item` are not
   part of this rule;
@@ -88,9 +88,8 @@ registry contains exactly these 11 keys:
 | `proxy.stream_failure_observed` | same required fields as `proxy.error_response` | same optional fields as `proxy.error_response` |
 | `proxy.request_completed` | `request_id`, `request_status`, `stage`, `duration_ms`, `downstream_protocol` | `api_key_id`, `logical_model_id`, `provider_id`, `model_id`, `channel_type`, `channel_api_id`, `provider_api_key_id`, `operation`, `requested_response_mode`, `actual_response_mode`, `downstream_http_status`, `response_visibility`, `upstream_protocol`, `error_code` |
 
-The registry is a current hard-cut contract: old event keys and fields are not
-dual-written or adapted. Changes must update the code registry, lint rules,
-tests, and this document together.
+Changes must update the code registry, lint rules, tests and this document
+together.
 
 ## Request terminal semantics
 
@@ -142,7 +141,7 @@ Structured logs must not contain:
   `stage`, `failure_kind`, status, counter, or the two dedicated
   `operator_message` events;
 - Request Attempt, Candidate, Model Route, Retry, execution Fallback, Replay,
-  or Request Bundle identities/events. Those execution contracts are retired.
+  or unsupported execution identities/events.
 
 `request_id` is the one allowed high-cardinality request anchor for logs. It is
 not a metrics label and is not a W3C Trace ID.
@@ -180,35 +179,22 @@ facts and Request Evidence retain their existing owners. Selected management act
 
 ## Verification
 
-The main regression entry points are:
+Regression checks cover typed log validation, four public protocols, success,
+upstream error, streaming cancellation, early identity absence, Provider credential
+failure, direct/Logical identity, response-body drop and concurrent isolation.
 
 ```bash
-cargo test --locked -p cyder-api logging:: --lib
-cargo test --locked -p cyder-api direct_execution_regression::observability --lib
-cargo test --locked -p cyder-api observability_boundary --lib
-cargo test --locked -p cyder-api direct_execution_regression::streaming::cancellation --lib
-cargo test --locked -p cyder-api direct_execution_regression::logical_model --lib
+cargo test --locked -p cyder-api --lib logging::
+cargo test --locked -p cyder-api --features test-support --test proxy_http
+cargo test --locked -p cyder-api --features test-support --test management_http observability::
 cargo run --locked -p cyder-api --bin log_lint
 ```
 
-The observability integration module covers OpenAI, Responses, Anthropic, and
-Gemini across Success, upstream Error, and Streaming cancellation, plus early
-identity absence, Provider credential failure, Direct/Logical identity,
-response Body Drop, concurrent isolation, and a representative Manager
-mutation.
-
-R8.2 supplies the optional current-process Prometheus endpoint, and R8.3 owns
-the unsupported tracing-Header boundary plus System liveness/readiness. R8.4
-owns the remaining Transform diagnostics operations work. None turns these logs
-into a persistent event bus, a Trace/OTLP implementation, or a route back to
-retired execution identities.
-
 ## Operation results and external monitoring
 
-The current product has ten supervised tasks. Both M13 evaluation/delivery
-owners, notification state and dedicated series are removed, while shared
-statistics, runtime observations and Evidence post-commit internal notifications
-remain. See [retirement](operations-notifications.md).
+The current product has eight supervised tasks, with database-owned wallet
+balances and no statistics replay worker. [Backend architecture](backend-architecture.md)
+describes each owner's startup, shutdown and failure responsibility.
 
 The management operation page shows one actual selected-action result with typed
 changes and exact permitted associations. Its independent best-effort insert is

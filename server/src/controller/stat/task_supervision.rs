@@ -75,13 +75,6 @@ impl TaskSupervisionProjectionError {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn with_private_detail_for_test(private_detail: impl Into<String>) -> Self {
-        Self {
-            private_detail: Some(private_detail.into()),
-        }
-    }
-
     pub(super) fn into_manager_error(self) -> crate::controller::error::ManagerApiError {
         crate::error_event!("task_supervision.manager_projection_invariant");
         crate::controller::error::ManagerApiError::InternalServerError(None)

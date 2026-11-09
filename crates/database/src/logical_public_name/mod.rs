@@ -1,13 +1,8 @@
-use crate::schema::db_enum::DbChannelType;
 use cyder_domain::channel::ApiRequestContractId;
 use cyder_domain::logical_model::{
-    LOGICAL_PUBLIC_NAME_IMPACT_CONTRACT_VERSION, LogicalPublicNameDiagnostic,
-    LogicalPublicNameImpactError, LogicalPublicNameImpactFingerprint,
-    LogicalPublicNameImpactFingerprintError, LogicalPublicNameImpactInput,
-    LogicalPublicNameImpactOperation, LogicalPublicNameImpactPrecondition,
-    LogicalPublicNameImpactRoot, LogicalPublicNameImpactV2, LogicalPublicNameLogicalState,
-    LogicalPublicNamePatchVariantState, LogicalPublicNameProviderState, LogicalPublicNameRegistry,
-    LogicalPublicNameState, LogicalPublicNameTargetState,
+    LogicalPublicNameDiagnostic, LogicalPublicNameLogicalState, LogicalPublicNamePatchVariantState,
+    LogicalPublicNameProviderState, LogicalPublicNameRegistry, LogicalPublicNameState,
+    LogicalPublicNameTargetState, RegistryMutationScope, RegistryTransitionError,
 };
 use thiserror::Error;
 
@@ -16,77 +11,29 @@ use crate::{
     runtime::{DatabaseRuntime, DatabaseWorkload},
 };
 
-pub(crate) type ProviderProjectionRow = (i64, i64, DbChannelType, i64, i64, Option<i64>);
-pub(crate) type LogicalProjectionRow = (i64, String, i64, i64, Option<i64>, i64);
-pub(crate) type TargetProjectionRow = (i64, i64, i64, i64, Option<i64>, i64);
+pub(crate) type ProviderProjectionRow = (i64, Option<i64>);
+pub(crate) type LogicalProjectionRow = (i64, String, i64, Option<i64>);
+pub(crate) type TargetProjectionRow = (i64, i64, Option<i64>);
 pub(crate) type PatchVariantProjectionRow = (
     i64,
     i64,
-    i64,
     String,
-    i64,
     Option<i64>,
     Option<String>,
     bool,
     Option<i64>,
-    i64,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogicalPublicNameDatabaseSnapshot {
     pub state: LogicalPublicNameState,
     pub registry: LogicalPublicNameRegistry,
-    pub preconditions: Vec<LogicalPublicNameImpactPrecondition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LogicalPublicNameConflictOwner {
     pub logical_model_id: i64,
     pub base_name: String,
-}
-
-impl LogicalPublicNameDatabaseSnapshot {
-    pub fn build_impact(
-        &self,
-        operation: LogicalPublicNameImpactOperation,
-        root: LogicalPublicNameImpactRoot,
-        after: &Self,
-    ) -> Result<LogicalPublicNameImpactV2, LogicalPublicNameRepositoryError> {
-        LogicalPublicNameImpactV2::try_new(LogicalPublicNameImpactInput {
-            operation,
-            root,
-            preconditions: self.preconditions.clone(),
-            before: self.registry.clone(),
-            after: after.registry.clone(),
-        })
-        .map_err(LogicalPublicNameRepositoryError::Impact)
-    }
-}
-
-pub fn upsert_impact_precondition(
-    snapshot: &mut LogicalPublicNameDatabaseSnapshot,
-    candidate: LogicalPublicNameImpactPrecondition,
-) {
-    snapshot
-        .preconditions
-        .retain(|existing| !same_precondition_identity(existing, &candidate));
-    snapshot.preconditions.push(candidate);
-}
-
-fn same_precondition_identity(
-    left: &LogicalPublicNameImpactPrecondition,
-    right: &LogicalPublicNameImpactPrecondition,
-) -> bool {
-    use LogicalPublicNameImpactPrecondition as State;
-    match (left, right) {
-        (State::LogicalModel { id: left, .. }, State::LogicalModel { id: right, .. })
-        | (State::TargetModel { id: left, .. }, State::TargetModel { id: right, .. })
-        | (State::Provider { id: left, .. }, State::Provider { id: right, .. })
-        | (State::PatchVariant { id: left, .. }, State::PatchVariant { id: right, .. }) => {
-            left == right
-        }
-        _ => false,
-    }
 }
 
 #[derive(Debug, Error)]
@@ -100,32 +47,18 @@ pub enum LogicalPublicNameRepositoryError {
     #[error("logical public-name Registry transition was rejected: {source}")]
     RegistryTransition {
         #[source]
-        source: LogicalPublicNameImpactError,
+        source: RegistryTransitionError,
         diagnostics_before: Vec<LogicalPublicNameDiagnostic>,
         diagnostics_after: Vec<LogicalPublicNameDiagnostic>,
         families_after: Vec<cyder_domain::logical_model::LogicalPublicNameFamily>,
     },
-    #[error("logical public-name impact projection failed: {0}")]
-    Impact(#[source] LogicalPublicNameImpactError),
-    #[error(transparent)]
-    Fingerprint(#[from] LogicalPublicNameImpactFingerprintError),
-    #[error("logical public-name state changed after Preview")]
-    StateConflict {
-        expected: LogicalPublicNameImpactFingerprint,
-        actual: LogicalPublicNameImpactFingerprint,
-        root: LogicalPublicNameImpactRoot,
-    },
-    #[error("logical public-name projected final state changed after Preview")]
-    ProjectedStateConflict { root: LogicalPublicNameImpactRoot },
+    #[error("logical public-name projected Registry differs from committed state")]
+    ProjectedStateMismatch,
     #[error("logical public name '{public_name}' is already reserved")]
     NameConflict {
         public_name: String,
         owners: Vec<LogicalPublicNameConflictOwner>,
     },
-    #[error("unsupported logical public-name impact contract version {actual}")]
-    UnsupportedContractVersion { actual: u16 },
-    #[error("logical public-name mutation root Logical Model {logical_model_id} was not found")]
-    MutationRootNotFound { logical_model_id: i64 },
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
 }
@@ -144,16 +77,14 @@ fn db_error(
 }
 
 pub fn validate_final_state(
-    root: &LogicalPublicNameImpactRoot,
+    scope: &RegistryMutationScope,
     before: &LogicalPublicNameDatabaseSnapshot,
     after: &LogicalPublicNameDatabaseSnapshot,
 ) -> Result<(), LogicalPublicNameRepositoryError> {
     cyder_domain::logical_model::validate_registry_transition(
-        root,
-        &before.registry.families,
-        &after.registry.families,
-        &before.registry.diagnostics,
-        &after.registry.diagnostics,
+        scope,
+        &before.registry,
+        &after.registry,
     )
     .map_err(
         |source| LogicalPublicNameRepositoryError::RegistryTransition {
@@ -165,28 +96,17 @@ pub fn validate_final_state(
     )
 }
 
-pub fn verify_impact_fingerprint(
-    expected: LogicalPublicNameImpactFingerprint,
-    impact: &LogicalPublicNameImpactV2,
+pub fn validate_projected_final_state(
+    scope: &RegistryMutationScope,
+    before: &LogicalPublicNameDatabaseSnapshot,
+    projected: &LogicalPublicNameRegistry,
+    after: &LogicalPublicNameDatabaseSnapshot,
 ) -> Result<(), LogicalPublicNameRepositoryError> {
-    let actual = impact.fingerprint()?;
-    if expected == actual {
-        Ok(())
-    } else {
-        Err(LogicalPublicNameRepositoryError::StateConflict {
-            expected,
-            actual,
-            root: impact.root().clone(),
-        })
+    validate_final_state(scope, before, after)?;
+    if projected != &after.registry {
+        return Err(LogicalPublicNameRepositoryError::ProjectedStateMismatch);
     }
-}
-
-pub fn verify_impact_contract_version(actual: u16) -> Result<(), LogicalPublicNameRepositoryError> {
-    if actual == LOGICAL_PUBLIC_NAME_IMPACT_CONTRACT_VERSION {
-        Ok(())
-    } else {
-        Err(LogicalPublicNameRepositoryError::UnsupportedContractVersion { actual })
-    }
+    Ok(())
 }
 
 pub fn ensure_public_name_available(
@@ -223,87 +143,6 @@ pub fn ensure_public_name_available(
     }
 }
 
-pub fn build_logical_rename_impact(
-    before: &LogicalPublicNameDatabaseSnapshot,
-    logical_model_id: i64,
-    name: String,
-) -> Result<LogicalPublicNameImpactV2, LogicalPublicNameRepositoryError> {
-    ensure_public_name_available(before, &name, Some(logical_model_id))?;
-    let mut after = before.clone();
-    let logical = after
-        .state
-        .logical_models
-        .iter_mut()
-        .find(|logical| logical.logical_model_id == logical_model_id && !logical.deleted)
-        .ok_or(LogicalPublicNameRepositoryError::MutationRootNotFound { logical_model_id })?;
-    logical.base_name = name;
-    after.registry = LogicalPublicNameRegistry::build(&after.state);
-    let root = logical_model_impact_root(before, &after, logical_model_id);
-    before.build_impact(
-        LogicalPublicNameImpactOperation::LogicalRename,
-        root,
-        &after,
-    )
-}
-
-pub fn validate_projected_final_state(
-    impact: &LogicalPublicNameImpactV2,
-    after: &LogicalPublicNameDatabaseSnapshot,
-) -> Result<(), LogicalPublicNameRepositoryError> {
-    cyder_domain::logical_model::validate_registry_transition(
-        impact.root(),
-        impact.before_families(),
-        &after.registry.families,
-        impact.diagnostics_before(),
-        &after.registry.diagnostics,
-    )
-    .map_err(
-        |source| LogicalPublicNameRepositoryError::RegistryTransition {
-            source,
-            diagnostics_before: impact.diagnostics_before().to_vec(),
-            diagnostics_after: after.registry.diagnostics.clone(),
-            families_after: after.registry.families.clone(),
-        },
-    )?;
-    if impact.after_families() != after.registry.families
-        || impact.diagnostics_after() != after.registry.diagnostics
-    {
-        return Err(LogicalPublicNameRepositoryError::ProjectedStateConflict {
-            root: impact.root().clone(),
-        });
-    }
-    Ok(())
-}
-
-fn logical_model_impact_root(
-    before: &LogicalPublicNameDatabaseSnapshot,
-    after: &LogicalPublicNameDatabaseSnapshot,
-    logical_model_id: i64,
-) -> LogicalPublicNameImpactRoot {
-    let mut provider_ids = std::collections::BTreeSet::new();
-    let mut variant_ids = std::collections::BTreeSet::new();
-    for family in before
-        .registry
-        .families
-        .iter()
-        .chain(after.registry.families.iter())
-        .filter(|family| family.logical_model_id == logical_model_id)
-    {
-        provider_ids.extend(family.provider_id);
-        for provenance in family.entries.iter().flat_map(|entry| &entry.provenance) {
-            provider_ids.insert(provenance.provider_id);
-            variant_ids.insert(provenance.variant_id);
-        }
-    }
-    LogicalPublicNameImpactRoot {
-        kind: cyder_domain::logical_model::LogicalPublicNameImpactRootKind::LogicalModel,
-        id: logical_model_id,
-        affected_logical_model_ids: vec![logical_model_id],
-        affected_provider_ids: provider_ids.into_iter().collect(),
-        affected_variant_ids: variant_ids.into_iter().collect(),
-    }
-}
-
 fn decode_contract(value: &str) -> Result<ApiRequestContractId, LogicalPublicNameRepositoryError> {
     match value {
         "CHAT_COMPLETIONS" => Ok(ApiRequestContractId::ChatCompletions),
@@ -313,6 +152,7 @@ fn decode_contract(value: &str) -> Result<ApiRequestContractId, LogicalPublicNam
         "ANTHROPIC_MESSAGES" => Ok(ApiRequestContractId::AnthropicMessages),
         "GEMINI_GENERATE_CONTENT" => Ok(ApiRequestContractId::GeminiGenerateContent),
         "SILICONFLOW_IMAGES" => Ok(ApiRequestContractId::SiliconflowImages),
+        "OPENROUTER_IMAGES" => Ok(ApiRequestContractId::OpenrouterImages),
         _ => Err(PersistenceError::DatabaseFatal(Some(
             "invalid persisted Patch request contract".into(),
         ))
@@ -328,151 +168,63 @@ pub(crate) fn build_snapshot(
 ) -> Result<LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError> {
     let state = LogicalPublicNameState {
         logical_models: logical_models
-            .iter()
+            .into_iter()
             .map(
-                |(id, name, target, _, deleted, _)| LogicalPublicNameLogicalState {
-                    logical_model_id: *id,
-                    base_name: name.clone(),
-                    target_model_id: *target,
+                |(id, name, target, deleted)| LogicalPublicNameLogicalState {
+                    logical_model_id: id,
+                    base_name: name,
+                    target_model_id: target,
                     deleted: deleted.is_some(),
                 },
             )
             .collect(),
         target_models: target_models
-            .iter()
-            .filter(|(_, _, _, _, deleted, _)| deleted.is_none())
-            .map(
-                |(id, provider_id, _, _, _, _)| LogicalPublicNameTargetState {
-                    model_id: *id,
-                    provider_id: *provider_id,
-                },
-            )
+            .into_iter()
+            .filter(|(_, _, deleted)| deleted.is_none())
+            .map(|(id, provider_id, _)| LogicalPublicNameTargetState {
+                model_id: id,
+                provider_id,
+            })
             .collect(),
         providers: providers
-            .iter()
-            .map(|(id, _, _, _, _, deleted)| LogicalPublicNameProviderState {
-                provider_id: *id,
+            .into_iter()
+            .map(|(id, deleted)| LogicalPublicNameProviderState {
+                provider_id: id,
                 deleted: deleted.is_some(),
             })
             .collect(),
         patch_variants: patch_variants
-            .iter()
-            .filter(|(_, _, _, _, _, _, _, _, deleted, _)| deleted.is_none())
+            .into_iter()
+            .filter(|(_, _, _, _, _, _, deleted)| deleted.is_none())
             .map(
-                |(id, _, provider_id, contract, _, model_id, suffix, enabled, _, _)| {
+                |(id, provider_id, contract, model_id, suffix, enabled, _)| {
                     Ok(LogicalPublicNamePatchVariantState {
-                        variant_id: *id,
-                        provider_id: *provider_id,
-                        request_contract: decode_contract(contract)?,
-                        model_id: *model_id,
-                        suffix: suffix.clone(),
-                        enabled: *enabled,
+                        variant_id: id,
+                        provider_id,
+                        request_contract: decode_contract(&contract)?,
+                        model_id,
+                        suffix,
+                        enabled,
                     })
                 },
             )
             .collect::<Result<Vec<_>, LogicalPublicNameRepositoryError>>()?,
     };
-    // Single-admin conservative configuration fence: retain every owned root,
-    // including deleted roots and Providers without current Logical families.
-    // A type switch or newly relevant scope must invalidate an old Preview.
-    let mut preconditions = Vec::new();
-    preconditions.extend(logical_models.iter().map(
-        |(id, name, target, revision, deleted, updated)| {
-            LogicalPublicNameImpactPrecondition::LogicalModel {
-                id: *id,
-                name: name.clone(),
-                target_model_id: *target,
-                revision: *revision,
-                updated_at: *updated,
-                deleted: deleted.is_some(),
-            }
-        },
-    ));
-    preconditions.extend(target_models.iter().map(
-        |(id, provider_id, version, revision, deleted, updated)| {
-            LogicalPublicNameImpactPrecondition::TargetModel {
-                id: *id,
-                provider_id: *provider_id,
-                current_version_id: *version,
-                revision: *revision,
-                updated_at: *updated,
-                deleted: deleted.is_some(),
-            }
-        },
-    ));
-    preconditions.extend(providers.iter().map(
-        |(id, version, channel, revision, updated, deleted)| {
-            LogicalPublicNameImpactPrecondition::Provider {
-                id: *id,
-                current_version_id: *version,
-                channel_type: channel.clone().into(),
-                revision: *revision,
-                updated_at: *updated,
-                deleted: deleted.is_some(),
-            }
-        },
-    ));
-    preconditions.extend(
-        patch_variants
-            .iter()
-            .map(
-                |(
-                    id,
-                    version,
-                    provider_id,
-                    contract,
-                    revision,
-                    model_id,
-                    suffix,
-                    enabled,
-                    deleted,
-                    updated,
-                )| {
-                    Ok(LogicalPublicNameImpactPrecondition::PatchVariant {
-                        id: *id,
-                        current_version_id: *version,
-                        provider_id: *provider_id,
-                        request_contract: decode_contract(contract)?,
-                        revision: *revision,
-                        model_id: *model_id,
-                        suffix: suffix.clone(),
-                        enabled: *enabled,
-                        updated_at: *updated,
-                        deleted: deleted.is_some(),
-                    })
-                },
-            )
-            .collect::<Result<Vec<_>, LogicalPublicNameRepositoryError>>()?,
-    );
     let registry = LogicalPublicNameRegistry::build(&state);
-    Ok(LogicalPublicNameDatabaseSnapshot {
-        state,
-        registry,
-        preconditions,
-    })
+    Ok(LogicalPublicNameDatabaseSnapshot { state, registry })
 }
 
 #[allow(unused_macros)]
 macro_rules! load_logical_public_name_snapshot_async {
-    ($conn:expr, $load_rows:ident) => {{
+    ($conn:expr, $load_rows:ident $(, $after_providers:expr)?) => {{
         let providers = $load_rows!(
             provider::table
-                .inner_join(
-                    provider_version::table
-                        .on(provider_version::dsl::id.eq(provider::dsl::current_version_id))
-                )
                 .order(provider::dsl::id.asc())
-                .select((
-                    provider::dsl::id,
-                    provider::dsl::current_version_id,
-                    provider_version::dsl::channel_type,
-                    provider::dsl::revision,
-                    provider::dsl::updated_at,
-                    provider::dsl::deleted_at,
-                )),
+                .select((provider::dsl::id, provider::dsl::deleted_at,)),
             $crate::logical_public_name::ProviderProjectionRow,
             "load public-name Providers"
         );
+        $( $after_providers.await; )?
         let logical_models =
             $load_rows!(
                 logical_model::table
@@ -484,9 +236,7 @@ macro_rules! load_logical_public_name_snapshot_async {
                         logical_model::dsl::id,
                         logical_model::dsl::current_public_name,
                         logical_model_version::dsl::target_model_id,
-                        logical_model::dsl::revision,
                         logical_model::dsl::deleted_at,
-                        logical_model::dsl::updated_at,
                     )),
                 $crate::logical_public_name::LogicalProjectionRow,
                 "load public-name Logical Models"
@@ -495,10 +245,7 @@ macro_rules! load_logical_public_name_snapshot_async {
             model::table.order(model::dsl::id.asc()).select((
                 model::dsl::id,
                 model::dsl::provider_id,
-                model::dsl::current_version_id,
-                model::dsl::revision,
                 model::dsl::deleted_at,
-                model::dsl::updated_at,
             )),
             $crate::logical_public_name::TargetProjectionRow,
             "load public-name target Models"
@@ -512,15 +259,12 @@ macro_rules! load_logical_public_name_snapshot_async {
                 .order(request_patch_variant::dsl::id.asc())
                 .select((
                     request_patch_variant::dsl::id,
-                    request_patch_variant::dsl::current_version_id,
                     request_patch_variant::dsl::provider_id,
                     request_patch_variant::dsl::request_contract,
-                    request_patch_variant::dsl::revision,
                     request_patch_variant::dsl::model_id,
                     request_patch_variant::dsl::current_suffix,
                     request_patch_variant_version::dsl::is_enabled,
                     request_patch_variant::dsl::deleted_at,
-                    request_patch_variant::dsl::updated_at,
                 )),
             $crate::logical_public_name::PatchVariantProjectionRow,
             "load public-name Patch Variants"
@@ -564,17 +308,11 @@ macro_rules! logical_public_name_snapshot_transaction {
 macro_rules! logical_public_name_transaction {
     (
         $connection:ident as $conn:ident,
-        $load_snapshot:ident
-        $(, $with_caller_models:ident)?,
+        $load_snapshot:ident,
         $block:block
     ) => {{
         match $connection {
             crate::runtime::RuntimeConnection::Postgres($conn) => {
-                $(
-                    #[allow(unused_imports)]
-                    use self::_postgres_model::*;
-                    let _ = stringify!($with_caller_models);
-                )?
                 use crate::_postgres_schema::*;
                 use diesel::prelude::*;
                 use diesel_async::AsyncConnection;
@@ -626,28 +364,10 @@ macro_rules! logical_public_name_transaction {
                     .await
             }
             crate::runtime::RuntimeConnection::Sqlite($conn) => {
-                $(
-                    #[allow(unused_imports)]
-                    use self::_sqlite_model::*;
-                    let _ = stringify!($with_caller_models);
-                )?
                 use crate::_sqlite_schema::*;
                 use diesel::prelude::*;
-                use diesel_async::AsyncConnection;
-                $conn
-                    .transaction(async move |$conn| {
-                        if let Err(source) = diesel_async::RunQueryDsl::execute(
-                            diesel::update(provider::table.filter(provider::dsl::id.eq(i64::MIN)))
-                                .set(provider::dsl::id.eq(i64::MIN)),
-                            &mut *$conn,
-                        )
-                        .await
-                        {
-                            return Err(db_error(
-                                "serialize SQLite public-name mutation",
-                                source,
-                            ));
-                        }
+                        $conn
+                    .immediate_transaction(async move |$conn| {
                         macro_rules! logical_public_name_load_rows {
                             ($query:expr, $row:ty, $operation:expr) => {{
                                 match diesel_async::RunQueryDsl::load::<$row>(
@@ -682,9 +402,58 @@ pub(crate) use logical_public_name_transaction;
 
 pub struct LogicalPublicNameRepository;
 
+#[derive(Default)]
+struct ReadHook {
+    #[cfg(any(test, feature = "test-support"))]
+    barrier: Option<RegistryReadBarrier>,
+}
+impl ReadHook {
+    async fn after_first_read(&self) {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(barrier) = &self.barrier {
+            barrier.entered.notify_one();
+            barrier.release.notified().await;
+        }
+    }
+}
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Default)]
+pub struct RegistryReadBarrier {
+    entered: std::sync::Arc<tokio::sync::Notify>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+}
+#[cfg(any(test, feature = "test-support"))]
+impl RegistryReadBarrier {
+    pub async fn entered(&self) {
+        self.entered.notified().await;
+    }
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
+}
+
 impl LogicalPublicNameRepository {
     pub async fn snapshot(
         database: &DatabaseRuntime,
+    ) -> Result<LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError> {
+        Self::snapshot_inner(database, ReadHook::default()).await
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn snapshot_with_barrier_for_test(
+        database: &DatabaseRuntime,
+        barrier: RegistryReadBarrier,
+    ) -> Result<LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError> {
+        Self::snapshot_inner(
+            database,
+            ReadHook {
+                barrier: Some(barrier),
+            },
+        )
+        .await
+    }
+    async fn snapshot_inner(
+        database: &DatabaseRuntime,
+        hook: ReadHook,
     ) -> Result<LogicalPublicNameDatabaseSnapshot, LogicalPublicNameRepositoryError> {
         database
             .run_domain_error(DatabaseWorkload::Foreground, move |connection| {
@@ -699,7 +468,8 @@ impl LogicalPublicNameRepository {
                         }
                         Ok(load_logical_public_name_snapshot_async!(
                             &mut *conn,
-                            logical_public_name_load_rows
+                            logical_public_name_load_rows,
+                            hook.after_first_read()
                         ))
                     })
                 })

@@ -20,8 +20,8 @@ use cyder_database::{
 };
 use cyder_domain::{
     channel::{
-        CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelCredentialForm, ChannelType,
-        KnownApiRootConfig, OpenrouterChannelConfig,
+        ChannelConfig, ChannelCredentialForm, ChannelType, KnownApiRootConfig,
+        OpenrouterChannelConfig,
     },
     enums::ProviderApiKeyMode,
     provider::balance::AllowanceData,
@@ -191,13 +191,13 @@ impl Fixture {
                 options:cyder_domain::channel::OpencodeGoOptions { fixed_session_id:Some("generation-only-fixed-session".into()) },
                 ..cyder_domain::channel::OpencodeGoChannelConfig::for_channel()
             }),
-            ChannelType::NewApi => ChannelConfig::from_json(channel, CHANNEL_CONFIG_STRUCTURE_VERSION, &serde_json::json!({"base_url":"https://deployment.invalid/prefix/","use_proxy":proxy,"generation_api_policy":config.generation_api_policy}).to_string()).unwrap(),
+            ChannelType::NewApi => ChannelConfig::from_json(channel, &serde_json::json!({"base_url":"https://deployment.invalid/prefix/","use_proxy":proxy,"generation_api_policy":config.generation_api_policy}).to_string()).unwrap(),
             ChannelType::Openrouter => ChannelConfig::Openrouter(OpenrouterChannelConfig {
                 base_url_override: config.base_url_override,
                 use_proxy: proxy,
                 ..OpenrouterChannelConfig::for_channel()
             }),
-            ChannelType::OpenaiCompatible | ChannelType::ResponsesCompatible | ChannelType::AnthropicCompatible | ChannelType::GeminiCompatible => ChannelConfig::from_json(channel, CHANNEL_CONFIG_STRUCTURE_VERSION, &serde_json::json!({"base_url":"https://unsupported.invalid/v1","use_proxy":false,"generation_api_policy":config.generation_api_policy}).to_string()).unwrap(),
+            ChannelType::OpenaiCompatible | ChannelType::ResponsesCompatible | ChannelType::AnthropicCompatible | ChannelType::GeminiCompatible => ChannelConfig::from_json(channel, &serde_json::json!({"base_url":"https://unsupported.invalid/v1","use_proxy":false,"generation_api_policy":config.generation_api_policy}).to_string()).unwrap(),
             _ => panic!("fixed test strategy"),
         };
         ProviderRepository::create(
@@ -211,7 +211,6 @@ impl Fixture {
                 updated_at: NOW,
                 credential_selection_mode: ProviderApiKeyMode::Queue,
                 channel_type: channel,
-                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config,
             },
         )
@@ -295,7 +294,7 @@ fn provider_balance_limits_are_bounded() {
 }
 
 #[tokio::test]
-async fn phase1_balance_strategy_partial_fixed_endpoints_and_safe_http_failures() {
+async fn balance_strategy_partial_fixed_endpoints_and_safe_http_failures() {
     let fixture = Fixture::new(
         replies(&[
             ("good", deepseek("1.234567890123456789")),
@@ -483,7 +482,7 @@ async fn provider_balance_siliconflow_is_unavailable_and_never_sends_http() {
 }
 
 #[tokio::test]
-async fn phase1_balance_strategy_response_limits_encoding_and_redirect_are_bounded() {
+async fn balance_strategy_response_limits_encoding_and_redirect_are_bounded() {
     use std::io::Write;
     let large = "x".repeat(PROVIDER_BALANCE_BODY_LIMIT_BYTES + 1);
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -599,7 +598,7 @@ async fn provider_balance_unknown_owners_keep_separate_exact_amounts() {
 }
 
 #[tokio::test]
-async fn phase1_balance_strategy_deleted_queued_credential_never_reaches_transport() {
+async fn balance_strategy_deleted_queued_credential_never_reaches_transport() {
     let gate = Arc::new(Notify::new());
     let fixture = Fixture::new(
         replies(&[("first", deepseek("1")), ("deleted", deepseek("2"))]),
@@ -639,7 +638,7 @@ async fn phase1_balance_strategy_deleted_queued_credential_never_reaches_transpo
 }
 
 #[tokio::test]
-async fn phase1_balance_strategy_global_concurrency_and_shutdown_cancel_active_and_queued() {
+async fn balance_strategy_global_concurrency_and_shutdown_cancel_active_and_queued() {
     let gate = Arc::new(Notify::new());
     let fixture = Fixture::new(
         (0..24)
@@ -699,7 +698,7 @@ async fn phase1_balance_strategy_global_concurrency_and_shutdown_cancel_active_a
 }
 
 #[tokio::test]
-async fn phase1_balance_strategy_deadline_starts_after_permit_and_includes_transport() {
+async fn balance_strategy_deadline_starts_after_permit_and_includes_transport() {
     let fixture = Fixture::new(
         replies(&[("blocked", deepseek("1")), ("queued", deepseek("1"))]),
         Some(Arc::new(Notify::new())),
@@ -732,7 +731,7 @@ async fn phase1_balance_strategy_deadline_starts_after_permit_and_includes_trans
 }
 
 #[tokio::test]
-async fn phase1_balance_strategy_current_network_proxy_is_required_before_http() {
+async fn balance_strategy_current_network_proxy_is_required_before_http() {
     let fixture = Fixture::new(
         replies(&[("proxy", deepseek("1"))]),
         None,
@@ -765,7 +764,7 @@ async fn phase1_balance_strategy_current_network_proxy_is_required_before_http()
 }
 
 #[tokio::test]
-async fn phase1_balance_strategy_compatible_providers_never_send_http() {
+async fn balance_strategy_compatible_providers_never_send_http() {
     let fixture = Fixture::new(HashMap::new(), None, 16, Duration::from_secs(5)).await;
     for channel in [
         ChannelType::OpenaiCompatible,

@@ -121,7 +121,8 @@ fn check(
 }
 
 fn invalid_value(fallback_field: Option<&str>, message: String) -> ConfigDiagnostic {
-    let field = ConfigSpec::canonical_fields()
+    let field = ConfigSpec::fields()
+        .iter()
         .filter(|spec| message.contains(spec.path))
         .max_by_key(|spec| spec.path.len())
         .map(|spec| spec.path.to_string())

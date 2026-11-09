@@ -1,15 +1,15 @@
 use super::*;
 use crate::service::{
-    app_state::create_test_app_state,
+    bootstrap::TestAppStateBuilder,
     rating_context::accounting::tests::{card, target},
 };
 use cyder_database::TestDatabase;
 use cyder_domain::{
     cost::accounting::AccountingMode,
     model::BillingScene,
-    usage::v2::{UsageComponentIdentity, UsageComponentRole},
+    usage::observation::{UsageComponentIdentity, UsageComponentRole},
 };
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 mod boundary;
 
@@ -23,46 +23,18 @@ pub(super) fn dispatch(mode: AccountingMode, binding: Option<i64>) -> Accounting
 }
 
 pub(super) async fn account(db: &TestDatabase, status: &str, balance: i64) -> i64 {
-    use cyder_database::{
-        api_key::ApiKeyIssuance,
-        user::{CreateUserInput, CreateUserKeyInput, UserKeyRepository, UserRepository},
-    };
-    use cyder_domain::credit::{AccountCurrency, ManagerAmountMicros};
-    let owner = UserRepository::create_with_account(
-        db,
-        CreateUserInput {
-            username: "accounting_owner".into(),
-            nickname: "Accounting owner".into(),
-            currency: AccountCurrency::Usd,
-            opening_balance: ManagerAmountMicros::try_new(balance).unwrap(),
-            created_at: 1,
-        },
-    )
-    .await
-    .unwrap();
-    UserKeyRepository::issue(
-        db,
-        CreateUserKeyInput {
-            user_id: owner.user.id(),
-            name: "accounting".into(),
-            description: None,
-            is_enabled: true,
-            expires_at: None,
-            created_at: 1,
-        },
-        &ApiKeyIssuance::new(2, "cyder-accounting-test", None),
-    )
-    .await
-    .unwrap();
+    let amount = balance.checked_mul(1_000_000).unwrap();
+    db.execute_transactional_fixture_batch(format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch,credential_revision) VALUES(7,'accounting_owner','Accounting owner',TRUE,0,1,1,'user','$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture','00000000-0000-4000-8000-000000000001',1);
+INSERT INTO api_key(id,user_id,name,is_enabled,revision,created_at,updated_at) VALUES(2,7,'accounting',TRUE,0,1,1);
+INSERT INTO api_key_credential(id,api_key_id,api_key_hash,key_mask,created_at) VALUES(3,2,'{}','synthetic-key',1);
+INSERT INTO credit_account VALUES(7,'USD',{amount},0,0,1);
+INSERT INTO credit_transaction(id,user_id,kind,amount_picos,created_at) SELECT 4,7,'OPENING_GRANT',{amount},1 WHERE {amount}>0;", "a".repeat(64))).await.unwrap();
     if status == "CLOSED" {
-        db.execute_batch(format!(
-            "DELETE FROM credit_account WHERE user_id={}",
-            owner.wallet.user_id()
-        ))
-        .await
-        .unwrap();
+        db.execute_batch("DELETE FROM credit_account WHERE user_id=7")
+            .await
+            .unwrap();
     }
-    owner.wallet.user_id()
+    7
 }
 
 #[tokio::test]
@@ -85,15 +57,17 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
             account(&db, "OPEN", 0).await;
         }
         seed_fx(&db, chrono::Utc::now().timestamp_millis()).await;
-        let state = create_test_app_state(db.clone()).await;
+        let state = TestAppStateBuilder::new(db.clone())
+            .fx_clock(Arc::new(|| 1_900_000_000_000))
+            .build()
+            .await;
         if case == 3 {
             db.execute_batch("DROP TABLE credit_account").await.unwrap();
         }
         for mode in [AccountingMode::ValuationOnly, AccountingMode::CostOnly] {
-            let mut resolved = resolve_dispatch_accounting_context(
+            let resolved = resolve_dispatch_accounting_context(
                 &state,
                 dispatch(mode, Some(100)),
-                1_900_000_000_000,
                 Instant::now() + Duration::from_secs(1),
             )
             .await
@@ -101,12 +75,11 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
             assert!(resolved.snapshot().rating.components()[0].valuation_ready());
             assert_eq!(resolved.snapshot().credit, None);
             assert_eq!(resolved.snapshot().rating.account_currency(), None);
-            assert!(resolved.take_credit_lease().is_none());
+            assert!(resolved.snapshot().credit.is_none());
         }
         let rejected = resolve_dispatch_accounting_context(
             &state,
             dispatch(AccountingMode::WalletOnly, Some(100)),
-            1_900_000_000_000,
             Instant::now() + Duration::from_secs(1),
         )
         .await;
@@ -116,12 +89,16 @@ async fn non_wallet_modes_never_depend_on_missing_empty_closed_or_unavailable_wa
 }
 
 #[tokio::test]
-async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_price_failure() {
+async fn mixed_wallet_and_unpriced_tool_retains_owner_identity_without_reserving_balance() {
     let db = TestDatabase::new_sqlite_default("accounting-mixed-admission.sqlite").await;
     card(&db, "USD", 20).await;
     let account_id = account(&db, "OPEN", 100).await;
+    let wallet_before = WalletRepository::get(&db, account_id).await.unwrap();
     seed_fx(&db, chrono::Utc::now().timestamp_millis()).await;
-    let state = create_test_app_state(db.clone()).await;
+    let state = TestAppStateBuilder::new(db.clone())
+        .fx_clock(Arc::new(|| 1_900_000_000_000))
+        .build()
+        .await;
     let mut request = dispatch(AccountingMode::WalletOnly, Some(100));
     let mut tool = target(AccountingMode::CostOnly, None);
     tool.identity = UsageComponentIdentity::new(
@@ -140,10 +117,9 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
     tool.profile.profile_id = 40;
     tool.profile.profile_version_id = 41;
     request.components.push(tool);
-    let mut resolved = resolve_dispatch_accounting_context(
+    let resolved = resolve_dispatch_accounting_context(
         &state,
         request,
-        1_900_000_000_000,
         Instant::now() + Duration::from_secs(1),
     )
     .await
@@ -151,29 +127,15 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
     assert_eq!(resolved.snapshot().rating.components().len(), 2);
     assert_eq!(
         resolved.snapshot().rating.components()[1].pricing,
-        ComponentPriceV22::Unavailable(PricingUnavailableReason::MissingBinding)
+        ComponentPrice::Unavailable(PricingUnavailableReason::MissingBinding)
     );
     assert_eq!(
-        state
-            .credit_runtime()
-            .in_flight_count(account_id)
-            .await
-            .unwrap(),
-        1
-    );
-    resolved.release_credit_lease().await;
-    assert_eq!(
-        state
-            .credit_runtime()
-            .in_flight_count(account_id)
-            .await
-            .unwrap(),
-        0
+        WalletRepository::get(&db, account_id).await.unwrap(),
+        wallet_before
     );
     let rejected = resolve_dispatch_accounting_context(
         &state,
         dispatch(AccountingMode::WalletAndCost, Some(999)),
-        1_900_000_000_000,
         Instant::now() + Duration::from_secs(1),
     )
     .await;
@@ -182,12 +144,8 @@ async fn mixed_wallet_and_unpriced_tool_keeps_the_wallet_lease_and_releases_on_p
         BillingPreflightFailureKind::RateCardUnavailable
     );
     assert_eq!(
-        state
-            .credit_runtime()
-            .in_flight_count(account_id)
-            .await
-            .unwrap(),
-        0
+        WalletRepository::get(&db, account_id).await.unwrap(),
+        wallet_before
     );
     assert!(state.evidence_writer().close_and_drain().await.completed);
 }
@@ -197,11 +155,13 @@ async fn exhausted_price_budget_downgrades_non_wallet_valuation_but_never_wallet
     let db = TestDatabase::new_sqlite_default("accounting-budget.sqlite").await;
     card(&db, "USD", 20).await;
     let fx = seed_fx(&db, chrono::Utc::now().timestamp_millis()).await;
-    let state = create_test_app_state(db).await;
+    let state = TestAppStateBuilder::new(db)
+        .fx_clock(Arc::new(|| 1_900_000_000_000))
+        .build()
+        .await;
     let resolved = resolve_dispatch_accounting_context_with_fx(
         &state,
         dispatch(AccountingMode::CostOnly, Some(100)),
-        1_900_000_000_000,
         Instant::now(),
         Some(fx),
     )
@@ -209,13 +169,12 @@ async fn exhausted_price_budget_downgrades_non_wallet_valuation_but_never_wallet
     .unwrap();
     assert_eq!(
         resolved.snapshot().rating.components()[0].pricing,
-        ComponentPriceV22::Unavailable(PricingUnavailableReason::LookupTimeout)
+        ComponentPrice::Unavailable(PricingUnavailableReason::LookupTimeout)
     );
     let deadline = Instant::now();
     let rejected = resolve_dispatch_accounting_context(
         &state,
         dispatch(AccountingMode::WalletOnly, Some(100)),
-        1_900_000_000_000,
         deadline,
     )
     .await;
@@ -254,17 +213,17 @@ fn readiness_only_requires_binding_when_wallet_policy_is_enabled() {
     );
 }
 
-pub(super) fn boundary_fx() -> FxRateFactV2 {
-    use cyder_domain::fx::{FxRatio, v2::FxFactCandidateV2};
-    FxRateFactV2::try_new(
+pub(super) fn boundary_fx() -> FxRateFact {
+    use cyder_domain::fx::{FxFactCandidate, FxRatio};
+    FxRateFact::try_new(
         900,
-        FxFactCandidateV2::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
+        FxFactCandidate::manual(FxRatio::try_new(7, 1).unwrap(), None).unwrap(),
         1,
     )
     .unwrap()
 }
-pub(super) async fn seed_fx(db: &TestDatabase, at: i64) -> FxRateFactV2 {
-    use cyder_database::fx_rate::v2::FxRateRepositoryV2 as Fx;
+pub(super) async fn seed_fx(db: &TestDatabase, at: i64) -> FxRateFact {
+    use cyder_database::fx_rate::FxRateRepository as Fx;
     let state = Fx::control(db).await.unwrap();
     Fx::manual(db, state.pair(), boundary_fx().candidate().clone(), at)
         .await

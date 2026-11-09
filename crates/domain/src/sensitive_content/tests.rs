@@ -30,7 +30,6 @@ fn defaults_are_closed_disabled_presets_and_enabled_exact_hash() {
     assert!(policy.exact_rules().is_empty());
     assert!(policy.excluded_provider_ids().is_empty());
     assert_eq!(preset_catalog().len(), 7);
-    assert_eq!(CATALOG_VERSION, 1);
     for (index, rule) in policy.presets().iter().enumerate() {
         assert_eq!(rule.rule_id, PresetId::ALL[index]);
         assert!(!rule.enabled);
@@ -159,7 +158,8 @@ fn low_complexity_and_contained_original_warn_without_rejection() {
     ] {
         let (policy, warnings) = policy_with(vec![exact(text, custom(text))]).unwrap();
         assert_eq!(policy.validation_warnings(), warnings);
-        let decoded = SensitivePolicy::decode(&serde_json::to_vec(&policy).unwrap()).unwrap();
+        let decoded =
+            SensitivePolicy::decode(&serde_json::to_vec(&policy.stored_body()).unwrap()).unwrap();
         assert_eq!(decoded.validation_warnings(), warnings);
         assert!(
             warnings
@@ -271,23 +271,23 @@ fn provider_exclusions_use_positive_unique_stable_ids() {
 }
 
 #[test]
-fn stored_hash_targets_are_verified_and_rule_ids_survive_round_trip() {
+fn stored_policy_derives_targets_and_rule_ids_survive_round_trip() {
     let (policy, _) = policy_with(vec![
         exact("stored synthetic secret", Replacement::default()),
         exact("other synthetic secret", custom("stored target")),
     ])
     .unwrap();
-    let bytes = serde_json::to_vec(&policy).unwrap();
+    let bytes = serde_json::to_vec(&policy.stored_body()).unwrap();
     assert_eq!(SensitivePolicy::decode(&bytes).unwrap(), policy);
     assert_eq!(
         SensitivePolicy::from_draft(policy.draft()).unwrap().0,
         policy
     );
-    let mut forged = serde_json::to_value(&policy).unwrap();
+    let mut forged = serde_json::to_value(&policy.stored_body()).unwrap();
     forged["exact_rules"][0]["final_target"] = json!("forged target");
     assert_eq!(
         SensitivePolicy::decode(&serde_json::to_vec(&forged).unwrap()).unwrap_err(),
-        PolicyError::TargetMismatch
+        PolicyError::InvalidPayload
     );
 }
 
@@ -432,9 +432,8 @@ fn private_keys_require_paired_labels_and_never_swallow_neighbor_blocks() {
     }
 }
 
-fn summary_input() -> SensitiveContentSummaryInputV1 {
-    SensitiveContentSummaryInputV1 {
-        schema_version: 1,
+fn summary_input() -> SensitiveContentSummaryInput {
+    SensitiveContentSummaryInput {
         request_id: crate::request_evidence::RequestRecordId::parse(
             "a562311e-3a74-43f3-b687-563c937e0f05",
         )
@@ -442,7 +441,6 @@ fn summary_input() -> SensitiveContentSummaryInputV1 {
         user_id: 1,
         provider_id: Some(2),
         policy_revision: Some(0),
-        catalog_version: 1,
         status: EvaluationStatus::Evaluated,
         candidates: 0,
         replacements: 0,
@@ -454,15 +452,12 @@ fn summary_input() -> SensitiveContentSummaryInputV1 {
 }
 
 #[test]
-fn safe_summary_round_trip_digest_and_closed_fields() {
-    let summary = SensitiveContentSummaryV1::try_new(summary_input()).unwrap();
+fn safe_summary_round_trip_and_closed_fields() {
+    let summary = SensitiveContentSummary::try_new(summary_input()).unwrap();
     let canonical = summary.canonical_payload().unwrap();
-    let decoded = SensitiveContentSummaryV1::decode(&canonical).unwrap();
+    let decoded = SensitiveContentSummary::decode(&canonical).unwrap();
     assert_eq!(summary, decoded);
-    assert_eq!(
-        summary.content_digest().unwrap(),
-        decoded.content_digest().unwrap()
-    );
+    assert_eq!(canonical, decoded.canonical_payload().unwrap());
     for field in [
         "original",
         "target",
@@ -473,14 +468,12 @@ fn safe_summary_round_trip_digest_and_closed_fields() {
     ] {
         let mut value = serde_json::to_value(&summary).unwrap();
         value[field] = json!("synthetic secret");
-        assert!(
-            SensitiveContentSummaryV1::decode(&serde_json::to_string(&value).unwrap()).is_err()
-        );
+        assert!(SensitiveContentSummary::decode(&serde_json::to_string(&value).unwrap()).is_err());
     }
     let mut input = summary_input();
     input.status = EvaluationStatus::Blocked;
     input.failure_reason = Some(FailureReason::Blocked);
-    assert!(SensitiveContentSummaryV1::try_new(input).is_err());
+    assert!(SensitiveContentSummary::try_new(input).is_err());
     let mut input = summary_input();
     input.candidates = 1;
     input.rules = vec![RuleSummary {
@@ -491,7 +484,7 @@ fn safe_summary_round_trip_digest_and_closed_fields() {
     }];
     input.status = EvaluationStatus::Blocked;
     input.failure_reason = Some(FailureReason::Blocked);
-    assert!(SensitiveContentSummaryV1::try_new(input).is_ok());
+    assert!(SensitiveContentSummary::try_new(input).is_ok());
     assert!(serde_json::from_value::<RuleId>(json!({"kind":"EXACT", "id":"secret-text"})).is_err());
 }
 
@@ -515,11 +508,11 @@ fn sensitive_content_summary_exact_rule_and_payload_boundaries_are_closed() {
         }))
         .collect();
     assert_eq!(input.rules.len(), MAX_SUMMARY_RULES);
-    let summary = SensitiveContentSummaryV1::try_new(input.clone()).unwrap();
+    let summary = SensitiveContentSummary::try_new(input.clone()).unwrap();
     let canonical = summary.canonical_payload().unwrap();
     assert!(canonical.len() < MAX_SUMMARY_BYTES);
     assert_eq!(
-        SensitiveContentSummaryV1::decode(&canonical).unwrap(),
+        SensitiveContentSummary::decode(&canonical).unwrap(),
         summary
     );
     input.rules.push(RuleSummary {
@@ -529,7 +522,7 @@ fn sensitive_content_summary_exact_rule_and_payload_boundaries_are_closed() {
         replacements: 0,
     });
     assert!(matches!(
-        SensitiveContentSummaryV1::try_new(input),
+        SensitiveContentSummary::try_new(input),
         Err(SummaryError::TooLarge)
     ));
     // Closed 107-rule summaries cannot fill 64 KiB. At the byte ceiling valid
@@ -540,18 +533,18 @@ fn sensitive_content_summary_exact_rule_and_payload_boundaries_are_closed() {
     );
     assert_eq!(padded.len(), MAX_SUMMARY_BYTES);
     assert!(matches!(
-        SensitiveContentSummaryV1::decode(&padded),
+        SensitiveContentSummary::decode(&padded),
         Err(SummaryError::NonCanonical)
     ));
     assert!(matches!(
-        SensitiveContentSummaryV1::decode(&(padded + " ")),
+        SensitiveContentSummary::decode(&(padded + " ")),
         Err(SummaryError::TooLarge)
     ));
 }
 
 #[test]
-fn phase1_sensitive_hit_only_retention_requires_observed_rules_and_policy() {
-    let no_hit = SensitiveContentSummaryV1::try_new(summary_input()).unwrap();
+fn sensitive_hit_only_retention_requires_observed_rules_and_policy() {
+    let no_hit = SensitiveContentSummary::try_new(summary_input()).unwrap();
     assert!(!no_hit.has_rule_hits());
     let mut input = summary_input();
     input.candidates = 1;
@@ -562,23 +555,116 @@ fn phase1_sensitive_hit_only_retention_requires_observed_rules_and_policy() {
         replacements: 0,
     }];
     assert!(
-        SensitiveContentSummaryV1::try_new(input.clone())
+        SensitiveContentSummary::try_new(input.clone())
             .unwrap()
             .has_rule_hits()
     );
     input.policy_revision = None;
     assert!(
-        !SensitiveContentSummaryV1::try_new(input.clone())
+        !SensitiveContentSummary::try_new(input.clone())
             .unwrap()
             .has_rule_hits()
     );
     input.policy_revision = Some(1);
     input.status = EvaluationStatus::Disabled;
-    assert!(SensitiveContentSummaryV1::try_new(input).is_err());
+    assert!(SensitiveContentSummary::try_new(input).is_err());
     let mut wrong = serde_json::to_value(no_hit).unwrap();
-    wrong["schema_version"] = json!(2);
-    assert!(matches!(
-        SensitiveContentSummaryV1::decode(&serde_json::to_string(&wrong).unwrap()),
-        Err(SummaryError::UnsupportedVersion)
-    ));
+    wrong["unexpected_schema_field"] = json!(2);
+    assert!(SensitiveContentSummary::decode(&serde_json::to_string(&wrong).unwrap()).is_err());
+}
+
+#[test]
+fn stored_policy_has_three_roots_required_exact_ids_and_no_derived_targets() {
+    let (policy, _) = policy_with(vec![exact(
+        "synthetic secret input",
+        Replacement::default(),
+    )])
+    .unwrap();
+    let value = serde_json::to_value(policy.stored_body()).unwrap();
+    let fields: std::collections::BTreeSet<_> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        ["presets", "exact_rules", "excluded_provider_ids"]
+            .into_iter()
+            .collect()
+    );
+    let fields: std::collections::BTreeSet<_> = value["exact_rules"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        fields,
+        ["id", "enabled", "action", "original", "replacement"]
+            .into_iter()
+            .collect()
+    );
+    let api = serde_json::to_value(&policy).unwrap();
+    assert_eq!(
+        api["exact_rules"][0]["final_target"],
+        policy.exact_rules()[0].final_target.expose()
+    );
+    for field in ["presets", "exact_rules", "excluded_provider_ids"] {
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(SensitivePolicy::decode(&serde_json::to_vec(&missing).unwrap()).is_err());
+    }
+    for mutation in [
+        |v: &mut serde_json::Value| {
+            v["exact_rules"][0].as_object_mut().unwrap().remove("id");
+        },
+        |v: &mut serde_json::Value| v["exact_rules"][0]["id"] = serde_json::Value::Null,
+        |v: &mut serde_json::Value| v["exact_rules"][0]["final_target"] = json!("forged"),
+        |v: &mut serde_json::Value| v["unexpected_format_field"] = serde_json::Value::Null,
+        |v: &mut serde_json::Value| v["presets"][0] = json!(["private_key", false, "REPLACE", {}]),
+    ] {
+        let mut invalid = value.clone();
+        mutation(&mut invalid);
+        assert!(SensitivePolicy::decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+    }
+    let json = serde_json::to_string(&value).unwrap();
+    let duplicate = json.replacen(
+        "\"excluded_provider_ids\":[]",
+        "\"excluded_provider_ids\":[],\"excluded_provider_ids\":[]",
+        1,
+    );
+    assert_ne!(duplicate, json);
+    assert!(SensitivePolicy::decode(duplicate.as_bytes()).is_err());
+}
+
+#[test]
+fn sensitive_summary_has_eleven_explicit_fields_and_real_policy_revision() {
+    let mut input = summary_input();
+    input.policy_revision = Some(42);
+    let summary = SensitiveContentSummary::try_new(input).unwrap();
+    let value = serde_json::to_value(&summary).unwrap();
+    let keys: std::collections::BTreeSet<_> = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, "request_id user_id provider_id policy_revision status candidates replacements mappings restorations failure_reason rules".split_whitespace().collect());
+    assert_eq!(value["policy_revision"], 42);
+    assert!(value["failure_reason"].is_null());
+    assert_eq!(value["rules"], json!([]));
+    for field in ["unexpected_schema_field", "unexpected_catalog_field"] {
+        let mut invalid = value.clone();
+        invalid[field] = serde_json::Value::Null;
+        let payload = crate::canonical::CanonicalJsonCodec::try_new(65536, 32)
+            .unwrap()
+            .encode(&invalid)
+            .unwrap();
+        assert!(
+            SensitiveContentSummary::decode(std::str::from_utf8(payload.as_slice()).unwrap())
+                .is_err()
+        );
+    }
+    assert!(SensitiveContentSummary::decode("[]").is_err());
 }

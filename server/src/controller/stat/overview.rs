@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
 use chrono::{TimeZone, Utc};
-use cyder_database::query_v2::RequestStatV2;
+use cyder_database::query::RequestStat;
 use serde::Serialize;
 
 use crate::{
@@ -43,7 +43,7 @@ pub(super) async fn system_overview_stats(
 
 pub(super) async fn today_request_record_stats(
     State(app_state): State<Arc<AppState>>,
-) -> Result<HttpResult<RequestStatV2>, ManagerApiError> {
+) -> Result<HttpResult<RequestStat>, ManagerApiError> {
     let now = Utc::now();
     let timezone = app_state.cost_analysis_timezone().timezone();
     let local_midnight = now

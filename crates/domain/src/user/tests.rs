@@ -125,7 +125,7 @@ fn credential_for(user: &UserRoot, revision: i64) -> crate::auth::UserCredential
         user_id: user.id(),
         role: user.role(),
         is_enabled: user.is_enabled(),
-        password_verifier: Some("$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into()),
+        password_verifier: "$argon2id$v=19$m=65536,t=3,p=4$fixture$fixture".into(),
         credential_epoch: "018fa7d8-6a00-7c9a-8f7e-111111111111".into(),
         credential_revision: revision,
     })
@@ -226,21 +226,6 @@ fn role_change_rejects_admin_foreign_credentials_bad_time_and_revision_overflow(
         user.plan_role_change(&credential, expected, UserRole::Manager, 99),
         Err(UserError::InvalidState)
     );
-    let historical =
-        crate::auth::UserCredentialState::historical_user(7, credential.credential_epoch().into())
-            .unwrap();
-    assert_eq!(
-        user.plan_role_change(
-            &historical,
-            ExpectedUserRevisions {
-                credential_revision: 0,
-                ..expected
-            },
-            UserRole::Manager,
-            101
-        ),
-        Err(UserError::InvalidState)
-    );
     assert_eq!(
         user.plan_role_change(
             &credential_for(&user, i64::MAX),
@@ -289,12 +274,6 @@ fn administrator_cannot_be_disabled_or_changed_to_another_role() {
     assert_eq!(
         UserRoot::from_state(invalid),
         Err(UserError::AdminCannotBeDisabled)
-    );
-    let mut invalid_migration = admin.state();
-    invalid_migration.username = "other".into();
-    assert_eq!(
-        UserRoot::from_migrated_admin_state(invalid_migration),
-        Err(UserError::InvalidRole)
     );
     let plan = admin
         .plan_update(

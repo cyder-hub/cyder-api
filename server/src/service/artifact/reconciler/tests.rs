@@ -7,17 +7,18 @@ fn reconciler_drain_report_defaults_to_incomplete_without_work() {
     assert_eq!(report.completed_count, 0);
 }
 
-async fn phase1_orphan_cleanup_contract(s3: bool) {
+async fn native_orphan_cleanup_contract(s3: bool) {
     use crate::service::artifact::{
-        ArtifactCaptureRequestV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
+        ArtifactCaptureRequest, ArtifactContentEncoding, ArtifactContentType, ArtifactKind,
         local::test_object_store,
     };
     use bytes::Bytes;
     use cyder_domain::request_evidence::{
-        RequestRecordId, v22::RequestArtifactV22, v24::TerminalRecordV24,
+        RequestRecordId,
+        facts::{RequestArtifactFact, TerminalRecord},
     };
     let database =
-        cyder_database::TestDatabase::new_sqlite_default("phase1-artifact-cleanup.sqlite").await;
+        cyder_database::TestDatabase::new_sqlite_default("native-artifact-cleanup.sqlite").await;
     let root = tempfile::tempdir().unwrap();
     let backend = Arc::new(if s3 {
         ArtifactObjectBackend::in_memory_s3(
@@ -46,11 +47,11 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
         captures.push(
             writer
                 .capture(
-                    ArtifactCaptureRequestV4::try_new(
+                    ArtifactCaptureRequest::try_new(
                         id,
-                        ArtifactKindV4::DownstreamRequest,
-                        ArtifactContentTypeV4::Json,
-                        ArtifactContentEncodingV4::Identity,
+                        ArtifactKind::DownstreamRequest,
+                        ArtifactContentType::Json,
+                        ArtifactContentEncoding::Identity,
                         Bytes::from_static(b"{\"synthetic\":true}"),
                         105,
                     )
@@ -64,26 +65,26 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
     // Native request facts use a controlled 100..110 clock. Object mtime and
     // the orphan-grace checks below use the actual storage clock independently.
     use cyder_database::{
-        terminal_v24::{TerminalRequestInputV24, TerminalStoreV24},
-        test_support::v24_terminal,
+        terminal::{TerminalRequestInput, TerminalStore},
+        test_support::terminal,
     };
     use cyder_domain::cost::accounting::AccountingMode;
-    v24_terminal::seed(&database, AccountingMode::CostOnly, false).await;
+    terminal::seed(&database, AccountingMode::CostOnly, false).await;
     let (referenced, reference_ownership) = captures.remove(1);
-    let value = v24_terminal::input(1001, AccountingMode::CostOnly, None);
+    let value = terminal::input(1001, AccountingMode::CostOnly, None);
     let mut graph = value.terminal().input().clone();
     graph.artifacts = vec![
-        RequestArtifactV22::from_capture(
+        RequestArtifactFact::from_capture(
             graph.record.record_id,
             &graph.record.request_id,
             &referenced,
         )
         .unwrap(),
     ];
-    TerminalStoreV24::persist(
+    TerminalStore::persist(
         &database,
-        TerminalRequestInputV24::new(
-            TerminalRecordV24::try_new(graph).unwrap(),
+        TerminalRequestInput::new(
+            TerminalRecord::try_new(graph).unwrap(),
             value.rated().clone(),
             value.pricing().cloned().map(Box::new),
             None,
@@ -95,7 +96,7 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
     let (owned, ownership) = captures.remove(0);
     let (orphan, orphan_ownership) = captures.remove(0);
     drop(orphan_ownership);
-    let present = |manifest: &cyder_domain::request_evidence::ArtifactInitialManifestV4| {
+    let present = |manifest: &cyder_domain::request_evidence::ArtifactInitialManifest| {
         backend
             .head(
                 manifest.request_id().clone(),
@@ -129,7 +130,7 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
     drop(ownership);
     assert!(!writer.owns_artifact(
         &RequestRecordId::parse(&ids[0]).unwrap(),
-        ArtifactKindV4::DownstreamRequest
+        ArtifactKind::DownstreamRequest
     ));
     database
         .execute_batch("ALTER TABLE request_artifact RENAME TO request_artifact_unavailable")
@@ -160,43 +161,20 @@ async fn phase1_orphan_cleanup_contract(s3: bool) {
 }
 
 #[tokio::test]
-async fn phase1_artifact_local_cleanup_respects_grace_writer_references_and_database_errors() {
-    phase1_orphan_cleanup_contract(false).await;
+async fn native_artifact_local_cleanup_respects_grace_writer_references_and_database_errors() {
+    native_orphan_cleanup_contract(false).await;
 }
 
 #[tokio::test]
-async fn phase1_artifact_mock_s3_cleanup_respects_grace_writer_references_and_database_errors() {
-    phase1_orphan_cleanup_contract(true).await;
+async fn native_artifact_mock_s3_cleanup_respects_grace_writer_references_and_database_errors() {
+    native_orphan_cleanup_contract(true).await;
 }
 
 #[tokio::test]
-async fn source28_upgrade_preserves_objects_before_native_orphan_grace_and_writer_ownership() {
-    use crate::service::artifact::{ArtifactCaptureRequestV4, local::test_object_store};
-    use cyder_database::test_support::SqliteFixtureConnection;
-    use cyder_database::test_support::{phase2_preparation, source28};
-    let db = source28::nonempty_sqlite("artifact-source28-current29.sqlite").await;
-    // As in the migration acceptance fixture, replace only the synthetic v1
-    // Provider placeholder in this owned DB. Restore the exact immutable trigger
-    // before invoking the real upgrade; frozen Source28 assets stay unchanged.
-    let trigger = source28::rows(
-        &db,
-        "SELECT sql AS value FROM sqlite_master WHERE name='trg_immutable_provider_version_update'",
-    )
-    .remove(0);
-    let mut connection = SqliteFixtureConnection::connect(db.database_url()).unwrap();
-    connection.immediate_batch(&format!(
-        r#"DROP TRIGGER trg_immutable_provider_version_update;
-        UPDATE provider_version SET config_json='{{"base_url_override":null,"use_proxy":false}}' WHERE id=2;
-        {trigger};"#
-    )).unwrap();
-    source28::assert_boundary(&db);
-    assert_ne!(
-        source28::rows(
-            &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record"
-        )[0],
-        "0"
-    );
+async fn native_restart_preserves_objects_before_orphan_grace_and_writer_ownership() {
+    use crate::service::artifact::{ArtifactCaptureRequest, local::test_object_store};
+    let db =
+        cyder_database::TestDatabase::new_sqlite_default("native-artifact-restart.sqlite").await;
     let root = tempfile::tempdir().unwrap();
     let backend = Arc::new(ArtifactObjectBackend::local(
         test_object_store(&root, root.path().join("artifacts")),
@@ -211,11 +189,11 @@ async fn source28_upgrade_preserves_objects_before_native_orphan_grace_and_write
         captures.push(
             writer
                 .capture(
-                    ArtifactCaptureRequestV4::try_new(
+                    ArtifactCaptureRequest::try_new(
                         &uuid::Uuid::new_v4().to_string(),
-                        super::super::ArtifactKindV4::DownstreamRequest,
-                        super::super::ArtifactContentTypeV4::Json,
-                        super::super::ArtifactContentEncodingV4::Identity,
+                        super::super::ArtifactKind::DownstreamRequest,
+                        super::super::ArtifactContentType::Json,
+                        super::super::ArtifactContentEncoding::Identity,
                         bytes::Bytes::from_static(b"{}"),
                         105,
                     )
@@ -229,7 +207,7 @@ async fn source28_upgrade_preserves_objects_before_native_orphan_grace_and_write
     let (owned, ownership) = captures.remove(0);
     let (orphan, orphan_ownership) = captures.remove(0);
     drop(orphan_ownership);
-    let present = |m: &cyder_domain::request_evidence::ArtifactInitialManifestV4| {
+    let present = |m: &cyder_domain::request_evidence::ArtifactInitialManifest| {
         backend
             .head(
                 m.request_id().clone(),
@@ -239,19 +217,10 @@ async fn source28_upgrade_preserves_objects_before_native_orphan_grace_and_write
             )
             .is_ok()
     };
-    connection
-        .migrate_current(1_800_000_001_000, phase2_preparation::FailurePoint::None)
-        .unwrap();
+    cyder_database::test_support::fresh::verify_sqlite_restart(&db);
     assert!(
         present(&owned) && present(&orphan),
-        "registered Source28 upgrade cannot remove external bytes"
-    );
-    assert_eq!(
-        source28::rows(
-            &db,
-            "SELECT CAST(COUNT(*) AS TEXT) AS value FROM request_record"
-        )[0],
-        "0"
+        "a verified native restart preserves external bytes"
     );
     let reconciler =
         ArtifactReconciler::new(db.runtime(), writer.clone(), backend.clone(), &config).unwrap();

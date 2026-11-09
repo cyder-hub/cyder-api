@@ -51,7 +51,7 @@ Pinia 仅在当前登录会话内缓存。全量/定向分范围单飞，按请�
 
 列表名称/查看、运行状态及审计资源链接进入详情。凭证和 Patch 审计分别定位 owner 的固定 section；失效或当前身份无权限时没有链接。支持查询的余额摘要打开额度明细 Dialog，不改变 URL。详情编辑携带固定 `from=detail`，编辑返回同一 Provider 详情；直接进入旧 edit 地址则返回列表。保存后仍留编辑，来源参数不接受任意返回 URL。
 
-模型/凭证的单项、批量和高级测试复用现有正式诊断。批量使用全部已保存目标，模型分页不缩小执行集合。先由 admin 选择当前消费 Key，再经 PREVIEW/PREPARE/真实执行；User 治理、V24、费用与钱包扣款照常生效。费用和 Token 留在诊断结果中，不成为上游额度。诊断结束仅将相应快照标旧。
+模型/凭证的单项、批量和高级测试复用现有正式诊断。批量使用全部已保存目标，模型分页不缩小执行集合。先由 admin 选择当前消费 Key，再经 PREVIEW/PREPARE/真实执行；User 治理、请求证据、费用与钱包扣款照常生效。费用和 Token 留在诊断结果中，不成为上游额度。诊断结束仅将相应快照标旧。
 
 ## 来源、限制与验证
 
@@ -59,4 +59,4 @@ Pinia 仅在当前登录会话内缓存。全量/定向分范围单飞，按请�
 
 测试覆盖精确十进制、按身份归并、六个 transport、超时/取消/配置变更、同源和角色、旧快照保留及移动端。固定官方 host 的浏览器展示验证通过 CDP 注入管理响应；真实 transport 由 service 假上游验证，不提供产品测试 host 开关。真实账号权限、远端可达性及付费调用未实测。百万级验证按用户要求 SKIPPED_NOT_REQUIRED。
 
-接口见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml)，新渠道生成/目录和固定会话见 [OpenCode Go 与 Command Code](opencode-go-command-code.md)，升级与匹配恢复见 [Current32 指南](database-refactor-phase3-upgrade.md)。
+接口见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml)，新渠道生成/目录和固定会话见 [OpenCode Go 与 Command Code](opencode-go-command-code.md)，安装与存储要求见[部署说明](deployment.md)。

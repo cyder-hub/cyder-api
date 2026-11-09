@@ -15,11 +15,6 @@ pub mod logical_model;
 pub mod model;
 pub mod model_diagnostics;
 pub mod operation_audit;
-#[cfg(feature = "test-support")]
-pub mod test_support {
-    /// Frozen notification decoding for historical migration fixtures only.
-    pub mod operations;
-}
 pub mod payload;
 pub mod provider;
 pub mod request_evidence;

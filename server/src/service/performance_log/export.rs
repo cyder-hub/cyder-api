@@ -314,7 +314,7 @@ fn generate(
     let result = (|| {
         write_json(
             &mut output,
-            &serde_json::json!({"export_format_version":1,"kind":"EXPORT_BEGIN","range":range,
+            &serde_json::json!({"kind":"EXPORT_BEGIN","range":range,
             "captured_at_ms":captured_at_ms,"collector_at_capture":snapshot,
             "source_boundary":"FIXED_OPEN_FILE_HANDLES_AND_LENGTHS; UNFLUSHED_QUEUE_EXCLUDED",
             "completeness":"ONLY_COMPLETE_RETAINED_RECORDS; PREVIOUS_BOOT_TAIL_AND_DELETED_HISTORY_UNKNOWN",
@@ -327,7 +327,7 @@ fn generate(
             }
             write_json(
                 &mut output,
-                &serde_json::json!({"export_format_version":1,"kind":"EXPORT_SOURCE",
+                &serde_json::json!({"kind":"EXPORT_SOURCE",
                 "name":source.name,"snapshot_bytes":source.length}),
             )?;
             let mut reader = std::io::BufReader::with_capacity(
@@ -365,16 +365,14 @@ fn generate(
                 let source = record["source"]
                     .as_str()
                     .ok_or(ExportError::InvalidRecord)?;
-                if !["SERVER", "CLIENT"].contains(&source)
-                    || record["format_version"] != event::FORMAT_VERSION
-                {
+                if !["SERVER", "CLIENT"].contains(&source) {
                     return Err(ExportError::InvalidRecord);
                 }
                 if record["kind"] == "BOOT" && !saw_boot {
                     saw_boot = true;
                     write_json(
                         &mut output,
-                        &serde_json::json!({"export_format_version":1,"kind":"EXPORT_BOOT",
+                        &serde_json::json!({"kind":"EXPORT_BOOT",
                         "instance_id":record["instance_id"],"boot_id":record["boot_id"],"collector":record["collector"]}),
                     )?;
                 }
@@ -394,7 +392,7 @@ fn generate(
             if !saw_boot {
                 write_json(
                     &mut output,
-                    &serde_json::json!({"export_format_version":1,"kind":"EXPORT_GAP","reason":"BOOT_METADATA_UNAVAILABLE"}),
+                    &serde_json::json!({"kind":"EXPORT_GAP","reason":"BOOT_METADATA_UNAVAILABLE"}),
                 )?;
             }
         }
@@ -403,7 +401,7 @@ fn generate(
         }
         write_json(
             &mut output,
-            &serde_json::json!({"export_format_version":1,"kind":"EXPORT_COMPLETE","range":range,"counts":counts,
+            &serde_json::json!({"kind":"EXPORT_COMPLETE","range":range,"counts":counts,
             "unknown_gaps":true,"incomplete_tails_ignored":counts.incomplete_tail_files}),
         )?;
         let mut finished = output.finish().map_err(|_| ExportError::Storage)?;
@@ -497,6 +495,40 @@ mod tests {
         assert_eq!(artifact.counts.source_files, 2);
         assert_eq!(artifact.counts.incomplete_tail_files, 1);
         let rows = decoded(&artifact);
+        for row in &rows {
+            let expected: &[&str] = match row["kind"].as_str().unwrap() {
+                "EXPORT_BEGIN" => &[
+                    "kind",
+                    "range",
+                    "captured_at_ms",
+                    "collector_at_capture",
+                    "source_boundary",
+                    "completeness",
+                    "stage_semantics",
+                ],
+                "EXPORT_SOURCE" => &["kind", "name", "snapshot_bytes"],
+                "EXPORT_BOOT" => &["kind", "instance_id", "boot_id", "collector"],
+                "EXPORT_COMPLETE" => &[
+                    "kind",
+                    "range",
+                    "counts",
+                    "unknown_gaps",
+                    "incomplete_tails_ignored",
+                ],
+                _ => {
+                    assert_eq!(row.as_object().unwrap().len(), 34);
+                    continue;
+                }
+            };
+            assert_eq!(
+                row.as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<std::collections::BTreeSet<_>>(),
+                expected.iter().copied().collect()
+            );
+        }
         assert_eq!(rows.first().unwrap()["kind"], "EXPORT_BEGIN");
         assert_eq!(rows.last().unwrap()["kind"], "EXPORT_COMPLETE");
         assert_eq!(
@@ -639,6 +671,55 @@ mod tests {
             0
         );
         assert_eq!(log.export_slot.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn export_uses_time_and_source_checks_without_a_format_gate() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("logs/performance");
+        let (log, _) = logger(
+            root.clone(),
+            PerformanceLogConfig {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .await;
+        let log = Arc::new(log);
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join(format!("performance-0_{}_000001.jsonl", Uuid::new_v4()));
+        std::fs::write(&source, b"{\"utc_ms\":2,\"source\":\"CLIENT\",\"producer_tag\":987,\"extension\":true}\n{\"tail\":").unwrap();
+        let range = ExportRange {
+            from_ms: 1,
+            to_ms: 3,
+        };
+        let artifact = log.export(range).await.unwrap();
+        let rows = decoded(&artifact);
+        let gap = rows.iter().find(|row| row["kind"] == "EXPORT_GAP").unwrap();
+        assert_eq!(
+            gap,
+            &serde_json::json!({"kind":"EXPORT_GAP","reason":"BOOT_METADATA_UNAVAILABLE"})
+        );
+        assert_eq!(artifact.counts.events, 1);
+        assert_eq!(artifact.counts.client_events, 1);
+        assert_eq!(artifact.counts.incomplete_tail_files, 1);
+        assert!(
+            rows.iter()
+                .any(|row| row["extension"] == true && row["producer_tag"] == 987)
+        );
+        drop(artifact);
+        for record in [
+            serde_json::json!({"utc_ms":0,"source":"OTHER"}),
+            serde_json::json!({"utc_ms":"0","source":"SERVER"}),
+            serde_json::json!({"source":"SERVER"}),
+        ] {
+            std::fs::write(&source, format!("{record}\n")).unwrap();
+            assert!(
+                matches!(log.export(range).await, Err(ExportError::InvalidRecord)),
+                "complete bad records outside range also fail: {record}"
+            );
+            assert_eq!(log.export_slot.available_permits(), 1);
+        }
     }
 
     #[tokio::test]

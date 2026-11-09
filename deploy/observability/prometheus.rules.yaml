@@ -14,10 +14,10 @@ groups:
         labels: {severity: warning}
         annotations: {summary: "Cyder scrape is unavailable; inspect process, network and dedicated metrics auth"}
       - alert: CyderTaskCatalogMismatch
-        expr: (count by (job, instance) (cyder_api_supervised_task_state{job="cyder-api"}) != 10) or (up{job="cyder-api"} == 1 unless on(job, instance) count by (job, instance) (cyder_api_supervised_task_state{job="cyder-api"}))
+        expr: (count by (job, instance) (cyder_api_supervised_task_state{job="cyder-api"}) != 8) or (up{job="cyder-api"} == 1 unless on(job, instance) count by (job, instance) (cyder_api_supervised_task_state{job="cyder-api"}))
         for: 2m
         labels: {severity: warning}
-        annotations: {summary: "Cyder fixed task catalog must contain ten entries"}
+        annotations: {summary: "Cyder fixed task catalog must contain eight entries"}
       - alert: CyderTaskDegraded
         expr: cyder_api_supervised_task_state{job="cyder-api",state=~"DEGRADED|FAILED"} == 1
         for: 2m

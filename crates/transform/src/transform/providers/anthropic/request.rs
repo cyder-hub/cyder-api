@@ -776,7 +776,7 @@ impl AnthropicRequestPayload {
                     reason_code: crate::transform::TransformReasonCode::SyntheticAnthropicMaxTokens,
                     safe_summary: None,
                 },
-                cyder_domain::request_evidence::v23::TransformSafeParametersV23 {
+                cyder_domain::request_evidence::facts::TransformSafeParameters {
                     default_max_tokens: Some(ANTHROPIC_REQUIRED_MAX_TOKENS_GATEWAY_DEFAULT),
                     ..Default::default()
                 },

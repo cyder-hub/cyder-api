@@ -49,7 +49,7 @@ test("usage integer boundaries distinguish zero, empty, unknown and exact values
 
 test("image labels come from card specifications, never guessed namespaced values", () => {
   const label={namespace:"saved-provider",value:"high"};
-  const pricing={standard:{tier_basis:null,base:{min_basis_quantity:0,items:[{selector:{kind:"USAGE"},unit_price:{mode:"SPEC_TABLE",rows:[{spec:{quality:label,resolution_tier:null}}]}}]},tiers:[]},scheduled:null};
+  const pricing={standard:{tier_mode:"NONE",base:{min_basis_quantity:"0",items:[{selector:{kind:"USAGE"},unit_price:{mode:"SPEC_TABLE",rows:[{spec:{quality:label,resolution_tier:null}}]}}]},tiers:[]},scheduled:null};
   assert.deepEqual(specLabels(pricing,"quality"),[label]);
   const draft=applyPreset("IMAGE_GENERATION","oneImage");draft.images[0].quality=labelToken(label);
   let result=buildSimulationUsage("IMAGE_GENERATION",draft,pricing);assert.equal(result.ok,true);assert.deepEqual(result.usage.images[0].quality,label);
@@ -58,29 +58,28 @@ test("image labels come from card specifications, never guessed namespaced value
   draft.images=Array(33).fill(draft.images[0]);assert.equal(buildSimulationUsage("IMAGE_GENERATION",draft,pricing).error,"tooMany");
 });
 
-function imageVersion(id, effectiveFrom, schema = 3, cancelledAt = null) {
+function imageVersion(id, effectiveFrom, cancelledAt = null) {
   const quality = { namespace: `version-${id}`, value: "quality" };
   const resolution = { namespace: `version-${id}`, value: "resolution" };
   const profile = {
-    tier_basis: null,
-    base: { min_basis_quantity: 0, items: [{
+    tier_mode: "NONE",
+    base: { min_basis_quantity: "0", items: [{
       selector: { kind: "USAGE" },
       unit_price: { mode: "SPEC_TABLE", rows: [{ spec: { quality, resolution_tier: resolution } }] },
     }] },
     tiers: [],
   };
   return {
-    id, version_no: id, effective_from: effectiveFrom, cancelled_at: cancelledAt,
-    pricing_schema_version: schema,
+    id, effective_from: effectiveFrom, cancelled_at: cancelledAt,
     pricing: { standard: profile, scheduled: null },
   };
 }
 
 test("saved image simulation selects specifications at historical, current and future timestamps", () => {
-  const history = imageVersion(1, 100, 2);
+  const history = imageVersion(1, 100);
   const current = imageVersion(2, 200);
   const future = imageVersion(3, 300);
-  const cancelled = imageVersion(4, 250, 3, 0);
+  const cancelled = imageVersion(4, 250, 0);
   const versions = [future, cancelled, history, current];
   const order = [...versions];
   const target = { kind: "MODEL_BINDING", scene: "IMAGE_GENERATION", modelId: 10, modelRevision: 0, profileRevision: 0, versions };
@@ -113,7 +112,7 @@ test("simulation metadata has no current-version fallback before publication and
   }
   assert.equal(simulationPricingAt({ ...target, versions: [] }, 300), null);
   assert.equal(simulationPricingAt({ ...target, versions: [{ ...version, cancelled_at: 1 }] }, 300), null);
-  const tied = { ...imageVersion(11, 100), version_no: 1 };
+  const tied = imageVersion(11, 100);
   assert.equal(simulationPricingAt({ ...target, versions: [tied, version] }, 100), tied.pricing, "same-instant tie uses the backend's version ID ordering");
   const draft = { kind: "DRAFT", scene: "IMAGE_GENERATION", currency: "USD", pricing: version.pricing };
   for (const at of [0, 100, 300]) assert.equal(simulationPricingAt(draft, at), version.pricing);
@@ -157,7 +156,7 @@ test("all entry points share dialog and structural draft builder; monetary arith
     "../src/components/pricing/PriceSimulationDialog.vue","../src/pages/model-edit/components/ModelRateCardPanel.vue","../src/pages/rate-card/RateCardNewPage.vue","../src/pages/rate-card/RateCardEditPage.vue","../src/services/priceSimulation.ts",
   ].map(read));
   for(const source of [panel,create,edit]) assert.match(source,/PriceSimulationDialog/);
-  for(const source of [create,edit]) assert.match(source,/buildPricingV5Structure/);
+  for(const source of [create,edit]) assert.match(source,/buildPricingStructure/);
   assert.match(panel,/profileRevision: profile\.revision/);assert.match(panel,/modelRevision: props\.modelRevision/);
   assert.match(panel,/versions: card\?\.versions \?\? \[\]/);
   assert.doesNotMatch(panel,/buildRateCardLifecycleCapabilities/);
@@ -167,5 +166,5 @@ test("all entry points share dialog and structural draft builder; monetary arith
   assert.match(dialog,/canAcceptSimulation/);assert.match(dialog,/controller\?\.abort/);assert.match(dialog,/watch\(signature, invalidate/);
   assert.match(dialog,/layer="layer"/);assert.match(dialog,/DialogFooter/);assert.match(dialog,/app-scroll-x/);
   assert.match(dialog,/formatPicoAmountString/);assert.doesNotMatch(dialog,/Number\(.*amount|parseFloat|calculateLineAmount/);
-  assert.match(service,/\.\/http/);assert.match(service,/schedule_id: target\.scheduleId/);assert.match(service,/PricingPayloadV5/);assert.doesNotMatch(service,/fetch\(|wallet_debit|cost_accounting|fx_rate/);
+  assert.match(service,/\.\/http/);assert.match(service,/schedule_id: target\.scheduleId/);assert.match(service,/PricingPayload/);assert.doesNotMatch(service,/fetch\(|wallet_debit|cost_accounting|fx_rate/);
 });

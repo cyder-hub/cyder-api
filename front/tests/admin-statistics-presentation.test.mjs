@@ -43,3 +43,12 @@ test("TPS uses exact integer rounding and quantiles show their actual interval",
   assert.equal(adminQuantileText({ lower_ms: "1000", upper_ms: "1999" }), "1–1.999 s");
   assert.equal(adminQuantileText({ lower_ms: "1000", upper_ms: null }), "≥1 s");
 });
+
+
+test("management, personal analysis and personal context retain their distinct preset contracts", async () => {
+  const [{ADMIN_STATISTICS_PRESETS},{SELF_STATISTICS_PRESETS},{SELF_STATISTICS_TIME_PRESETS}] = await Promise.all([
+    import("../src/services/types/adminStatistics.ts"),import("../src/services/types/selfStatistics.ts"),import("../src/services/types/selfStatisticsChunks.ts")]);
+  assert.equal(ADMIN_STATISTICS_PRESETS.length,11);assert.equal(SELF_STATISTICS_TIME_PRESETS.length,8);assert.equal(SELF_STATISTICS_PRESETS.length,6);
+  assert.equal(SELF_STATISTICS_PRESETS.includes("LAST_HOUR"),false);assert.equal(SELF_STATISTICS_TIME_PRESETS.includes("LAST_HOUR"),true);
+  assert.equal(ADMIN_STATISTICS_PRESETS.includes("LAST_365_DAYS"),true);assert.equal(SELF_STATISTICS_TIME_PRESETS.includes("LAST_365_DAYS"),false);
+});

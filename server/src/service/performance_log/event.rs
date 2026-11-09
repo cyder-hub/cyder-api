@@ -3,7 +3,6 @@ use crate::config::PerformanceLogConfig;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub(crate) const FORMAT_VERSION: u16 = 1;
 pub(crate) const MAX_EVENT_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_DETAILS: usize = 24;
 pub(crate) const MAX_BUFFERED_BYTES: usize = 32 * 1024 * 1024;
@@ -38,9 +37,7 @@ pub(crate) enum Operation {
     SelfCredit,
     Records,
     CostAnalysis,
-    OperationsEvaluation,
     TerminalPersistence,
-    PerformanceExport,
     Collector,
 }
 
@@ -66,6 +63,12 @@ pub(crate) enum ObservedDatabaseBackend {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum Stage {
     Admission,
+    WriterAdmission,
+    WriterByteWait,
+    TerminalPreparationWait,
+    ArtifactWait,
+    TerminalBuild,
+    WriterQueue,
     DatabaseQueue,
     Connection,
     Sql,
@@ -85,6 +88,16 @@ pub(crate) struct StageTiming {
     pub stage: Stage,
     pub duration_us: u64,
     pub count: u64,
+}
+
+impl StageTiming {
+    pub(crate) fn elapsed(stage: Stage, started: std::time::Instant) -> Self {
+        Self {
+            stage,
+            duration_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            count: 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -174,7 +187,6 @@ pub(crate) struct CollectorMetadata<'a> {
 
 #[derive(Serialize)]
 pub(crate) struct StoredEvent<'a> {
-    pub format_version: u16,
     pub build_version: &'static str,
     pub instance_id: Uuid,
     pub boot_id: Uuid,

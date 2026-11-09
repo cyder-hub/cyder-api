@@ -1,21 +1,18 @@
 //! Retained facts and pure per-request interpretation. No projection read or write.
 mod admin;
-mod native24;
+mod native;
 pub use admin::*;
-mod record;
-pub use record::StatisticsOperationsRecordSelection;
-pub(crate) use record::{OperationsRecordScope, numbered_parameters};
 mod options;
 pub use options::*;
-mod legacy;
-pub use legacy::*;
+mod operational;
+pub use operational::*;
 mod personal;
 mod personal_history;
 pub use personal::*;
 mod operations;
 mod personal_ranking;
 pub(in crate::statistics) mod ranking;
-pub use ranking::FactRankMetricV24;
+pub use ranking::FactRankMetric;
 pub(in crate::statistics) mod scan;
 pub use operations::*;
 mod totals;
@@ -25,7 +22,7 @@ pub(in crate::statistics) mod source;
 pub(crate) mod statement;
 use crate::error::PersistenceError;
 use cyder_domain::{
-    request_evidence::v22::UsageDimensionV22,
+    request_evidence::facts::UsageDimension,
     statistics::{
         KnownQuantity, TokenTotals,
         operations::*,
@@ -33,7 +30,7 @@ use cyder_domain::{
             OperationsQualityTotals, QualityFailureClassification, QualityHistogramSnapshot,
         },
         self_statistics::SelfStatisticsLabel,
-        v22::*,
+        totals::*,
     },
 };
 pub use scan::*;
@@ -51,13 +48,13 @@ pub struct FactRequestDelta {
 pub struct FactUsageDelta {
     pub owner_count: u64,
     pub tokens: TokenTotals,
-    pub usage: RequestUsageTotalsV22,
-    pub quantities: BTreeMap<UsageDimensionV22, KnownQuantity>,
+    pub usage: RequestUsageTotals,
+    pub quantities: BTreeMap<UsageDimension, KnownQuantity>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FactMoneyDelta {
-    pub paired: cyder_domain::statistics::v24::MoneyTotalsV24,
+    pub paired: cyder_domain::statistics::request::MoneyTotals,
     pub valuation: OperationsMoneyTotals,
     pub cost: OperationsMoneyTotals,
     pub wallet: Option<OperationsWalletTotals>,
@@ -89,7 +86,7 @@ pub struct FactRequest {
     pub provider: Option<OperationsFrozenIdentity>,
     pub api_id: Option<cyder_domain::channel::ChannelApiId>,
     pub primary: Option<FactOwnerIdentity>,
-    pub totals: StatisticsTotalsV22,
+    pub totals: StatisticsTotals,
 }
 impl FactRequest {
     pub fn dimensions(&self) -> &OperationsDimensions {
@@ -107,8 +104,8 @@ pub struct FactSnapshot {
     pub failure: Option<QualityFailureClassification>,
     pub invalid_timing: bool,
     pub personal_wallet: cyder_domain::statistics::self_statistics::SelfStatisticsWalletObservation,
-    pub usage_completeness: Option<cyder_domain::usage::v2::UsageFactCompleteness>,
-    pub usage_finality: Option<cyder_domain::usage::v2::UsageFactFinality>,
+    pub usage_completeness: Option<cyder_domain::usage::observation::UsageFactCompleteness>,
+    pub usage_finality: Option<cyder_domain::usage::observation::UsageFactFinality>,
 }
 
 impl FactSnapshot {

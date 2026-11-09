@@ -1,11 +1,10 @@
 use cyder_domain::auth::{
-    validate_manager_credential_epoch, validate_manager_recovery_code_record,
-    validate_manager_totp_envelope,
+    validate_credential_epoch, validate_recovery_code_record, validate_totp_envelope,
 };
 use diesel::{
     QueryableByName,
     result::Error as DieselError,
-    sql_types::{BigInt, Binary, Bool, Integer, Text},
+    sql_types::{BigInt, Binary, Bool, Text},
 };
 use thiserror::Error;
 
@@ -25,11 +24,9 @@ pub struct UserTotpRecord {
     pub user_id: i64,
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
-    pub secret_format_version: i32,
     pub secret_key_fingerprint: String,
     pub last_accepted_step: i64,
     pub enabled_at: i64,
-    pub binding_version: String,
 }
 
 impl std::fmt::Debug for UserTotpRecord {
@@ -38,7 +35,6 @@ impl std::fmt::Debug for UserTotpRecord {
             .debug_struct("UserTotpRecord")
             .field("user_id", &self.user_id)
             .field("last_accepted_step", &self.last_accepted_step)
-            .field("binding_version", &self.binding_version)
             .finish_non_exhaustive()
     }
 }
@@ -62,7 +58,6 @@ pub struct CompleteTotpSetupInput {
     pub new_epoch: String,
     pub secret_ciphertext: Vec<u8>,
     pub secret_nonce: Vec<u8>,
-    pub secret_format_version: i32,
     pub secret_key_fingerprint: String,
     pub accepted_step: i64,
     pub recovery_codes: Vec<NewRecoveryCode>,
@@ -112,16 +107,12 @@ struct TotpRow {
     secret_ciphertext: Vec<u8>,
     #[diesel(sql_type=Binary)]
     secret_nonce: Vec<u8>,
-    #[diesel(sql_type=Integer)]
-    secret_format_version: i32,
     #[diesel(sql_type=Text)]
     secret_key_fingerprint: String,
     #[diesel(sql_type=BigInt)]
     last_accepted_step: i64,
     #[diesel(sql_type=BigInt)]
     enabled_at: i64,
-    #[diesel(sql_type=Text)]
-    binding_version: String,
 }
 
 #[derive(QueryableByName)]
@@ -154,30 +145,21 @@ struct CountRow {
 
 impl TotpRow {
     fn decode(self) -> Result<UserTotpRecord, UserTotpRepositoryError> {
-        validate_manager_totp_envelope(
+        validate_totp_envelope(
             &self.secret_ciphertext,
             &self.secret_nonce,
-            self.secret_format_version,
             &self.secret_key_fingerprint,
             self.last_accepted_step,
             self.enabled_at,
         )
         .map_err(|_| UserTotpRepositoryError::Inconsistent)?;
-        if !matches!(
-            self.binding_version.as_str(),
-            "LEGACY_MANAGER_V1" | "USER_V1"
-        ) {
-            return Err(UserTotpRepositoryError::Inconsistent);
-        }
         Ok(UserTotpRecord {
             user_id: self.user_id,
             secret_ciphertext: self.secret_ciphertext,
             secret_nonce: self.secret_nonce,
-            secret_format_version: self.secret_format_version,
             secret_key_fingerprint: self.secret_key_fingerprint,
             last_accepted_step: self.last_accepted_step,
             enabled_at: self.enabled_at,
-            binding_version: self.binding_version,
         })
     }
 }
@@ -191,8 +173,8 @@ impl UserTotpRepository {
             || input.current_session_id <= 0
             || input.expected_step < 0
             || input.now_ms < 0
-            || validate_manager_credential_epoch(&input.expected_epoch).is_err()
-            || validate_manager_credential_epoch(&input.new_epoch).is_err()
+            || validate_credential_epoch(&input.expected_epoch).is_err()
+            || validate_credential_epoch(&input.new_epoch).is_err()
             || input.expected_epoch == input.new_epoch
             || input.session.refresh_jti.is_empty()
             || input.session.signing_key_id.is_empty()
@@ -203,7 +185,7 @@ impl UserTotpRepository {
         }
         let session_id = database.id_generator().generate_id();
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             async_db_execute!(connection as conn,no_models,write_transaction(UserTotpRepositoryError),async move |conn| {
                 let lock_query=if backend==DatabaseBackendKind::Postgres {"SELECT role,is_enabled,credential_epoch,credential_revision,updated_at FROM users WHERE id=$1 FOR UPDATE"} else {"SELECT role,is_enabled,credential_epoch,credential_revision,updated_at FROM users WHERE id=$1"};
                 let owner=diesel_async::RunQueryDsl::get_result::<UserStateRow>(diesel::sql_query(lock_query).bind::<BigInt,_>(input.user_id),&mut *conn).await.optional()?.ok_or(UserTotpRepositoryError::Conflict)?;
@@ -212,7 +194,7 @@ impl UserTotpRepository {
                     .bind::<BigInt,_>(input.current_session_id).bind::<BigInt,_>(input.user_id).bind::<Text,_>(&input.expected_epoch).bind::<BigInt,_>(input.now_ms),&mut *conn).await?.value;
                 if active!=1 {return Err(UserTotpRepositoryError::Conflict);}
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM user_totp_recovery_code WHERE user_id=$1").bind::<BigInt,_>(input.user_id),&mut *conn).await?;
-                let removed=diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM user_totp WHERE user_id=$1 AND binding_version='USER_V1' AND last_accepted_step=$2")
+                let removed=diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM user_totp WHERE user_id=$1 AND last_accepted_step=$2")
                     .bind::<BigInt,_>(input.user_id).bind::<BigInt,_>(input.expected_step),&mut *conn).await?;
                 if removed!=1 {return Err(UserTotpRepositoryError::Conflict);}
                 let next_revision=owner.credential_revision.checked_add(1).ok_or(UserTotpRepositoryError::Inconsistent)?;
@@ -236,13 +218,12 @@ impl UserTotpRepository {
         if input.user_id <= 0
             || input.now_ms < 0
             || input.accepted_step < 0
-            || validate_manager_credential_epoch(&input.expected_epoch).is_err()
-            || validate_manager_credential_epoch(&input.new_epoch).is_err()
+            || validate_credential_epoch(&input.expected_epoch).is_err()
+            || validate_credential_epoch(&input.new_epoch).is_err()
             || input.expected_epoch == input.new_epoch
-            || validate_manager_totp_envelope(
+            || validate_totp_envelope(
                 &input.secret_ciphertext,
                 &input.secret_nonce,
-                input.secret_format_version,
                 &input.secret_key_fingerprint,
                 input.accepted_step,
                 input.now_ms,
@@ -250,12 +231,7 @@ impl UserTotpRepository {
             .is_err()
             || input.recovery_codes.len() != 10
             || input.recovery_codes.iter().any(|code| {
-                validate_manager_recovery_code_record(
-                    &code.code_id,
-                    &code.code_verifier,
-                    input.now_ms,
-                )
-                .is_err()
+                validate_recovery_code_record(&code.code_id, &code.code_verifier).is_err()
             })
             || input.session.refresh_jti.is_empty()
             || input.session.signing_key_id.is_empty()
@@ -274,7 +250,7 @@ impl UserTotpRepository {
         }
         let session_id = database.id_generator().generate_id();
         let backend = database.backend();
-        database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             async_db_execute!(connection as conn,no_models,write_transaction(UserTotpRepositoryError),async move |conn| {
                 let lock_query=if backend==DatabaseBackendKind::Postgres {
                     "SELECT role,is_enabled,credential_epoch,credential_revision,updated_at FROM users WHERE id=$1 FOR UPDATE"
@@ -287,16 +263,16 @@ impl UserTotpRepository {
                     if count!=1 {return Err(UserTotpRepositoryError::Conflict);}
                 }
                 if let Some(expected_step)=input.expected_step {
-                    let changed=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_totp SET secret_ciphertext=$1,secret_nonce=$2,secret_format_version=$3,secret_key_fingerprint=$4,last_accepted_step=$5,enabled_at=$6,binding_version='USER_V1' WHERE user_id=$7 AND last_accepted_step=$8 AND (binding_version='USER_V1' OR (binding_version='LEGACY_MANAGER_V1' AND $9))")
-                        .bind::<Binary,_>(&input.secret_ciphertext).bind::<Binary,_>(&input.secret_nonce).bind::<Integer,_>(input.secret_format_version).bind::<Text,_>(&input.secret_key_fingerprint)
-                        .bind::<BigInt,_>(input.accepted_step).bind::<BigInt,_>(input.now_ms).bind::<BigInt,_>(input.user_id).bind::<BigInt,_>(expected_step).bind::<Bool,_>(input.current_session_id.is_none()),&mut *conn).await?;
+                    let changed=diesel_async::RunQueryDsl::execute(diesel::sql_query("UPDATE user_totp SET secret_ciphertext=$1,secret_nonce=$2,secret_key_fingerprint=$3,last_accepted_step=$4,enabled_at=$5 WHERE user_id=$6 AND last_accepted_step=$7")
+                        .bind::<Binary,_>(&input.secret_ciphertext).bind::<Binary,_>(&input.secret_nonce).bind::<Text,_>(&input.secret_key_fingerprint)
+                        .bind::<BigInt,_>(input.accepted_step).bind::<BigInt,_>(input.now_ms).bind::<BigInt,_>(input.user_id).bind::<BigInt,_>(expected_step),&mut *conn).await?;
                     if changed!=1 {return Err(UserTotpRepositoryError::Conflict);}
                 } else {
                     let count=diesel_async::RunQueryDsl::get_result::<CountRow>(diesel::sql_query("SELECT COUNT(*) AS value FROM user_totp WHERE user_id=$1").bind::<BigInt,_>(input.user_id),&mut *conn).await?.value;
                     if count!=0 {return Err(UserTotpRepositoryError::Conflict);}
-                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_format_version,secret_key_fingerprint,last_accepted_step,enabled_at,binding_version) VALUES($1,$2,$3,$4,$5,$6,$7,'USER_V1')")
+                    diesel_async::RunQueryDsl::execute(diesel::sql_query("INSERT INTO user_totp(user_id,secret_ciphertext,secret_nonce,secret_key_fingerprint,last_accepted_step,enabled_at) VALUES($1,$2,$3,$4,$5,$6)")
                         .bind::<BigInt,_>(input.user_id).bind::<Binary,_>(&input.secret_ciphertext).bind::<Binary,_>(&input.secret_nonce)
-                        .bind::<Integer,_>(input.secret_format_version).bind::<Text,_>(&input.secret_key_fingerprint)
+                        .bind::<Text,_>(&input.secret_key_fingerprint)
                         .bind::<BigInt,_>(input.accepted_step).bind::<BigInt,_>(input.now_ms),&mut *conn).await?;
                 }
                 diesel_async::RunQueryDsl::execute(diesel::sql_query("DELETE FROM user_totp_recovery_code WHERE user_id=$1").bind::<BigInt,_>(input.user_id),&mut *conn).await?;
@@ -328,7 +304,7 @@ impl UserTotpRepository {
         database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             let row=async_db_execute!(connection as conn,no_models,{
                 diesel_async::RunQueryDsl::get_result::<TotpRow>(
-                    diesel::sql_query("SELECT t.user_id,t.secret_ciphertext,t.secret_nonce,t.secret_format_version,t.secret_key_fingerprint,t.last_accepted_step,t.enabled_at,t.binding_version FROM user_totp t JOIN users u ON u.id=t.user_id WHERE t.user_id=$1 AND u.role IN ('admin','manager','user') AND u.is_enabled=TRUE")
+                    diesel::sql_query("SELECT t.user_id,t.secret_ciphertext,t.secret_nonce,t.secret_key_fingerprint,t.last_accepted_step,t.enabled_at FROM user_totp t JOIN users u ON u.id=t.user_id WHERE t.user_id=$1 AND u.role IN ('admin','manager','user') AND u.is_enabled=TRUE")
                         .bind::<BigInt,_>(user_id),&mut **conn,
                 ).await.optional()
             })?;
@@ -346,15 +322,15 @@ impl UserTotpRepository {
         if user_id <= 0
             || expected_step < 0
             || new_step <= expected_step
-            || validate_manager_credential_epoch(expected_epoch).is_err()
+            || validate_credential_epoch(expected_epoch).is_err()
         {
             return Err(UserTotpRepositoryError::InvalidInput);
         }
         let epoch = expected_epoch.to_owned();
-        database.run_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
+        database.run_write_domain_error(DatabaseWorkload::Foreground,move |connection|Box::pin(async move {
             let changed=async_db_execute!(connection as conn,no_models,{
                 diesel_async::RunQueryDsl::execute(
-                    diesel::sql_query("UPDATE user_totp SET last_accepted_step=$1 WHERE user_id=$2 AND last_accepted_step=$3 AND binding_version='USER_V1' AND EXISTS(SELECT 1 FROM users WHERE id=$2 AND role IN ('admin','manager','user') AND is_enabled=TRUE AND credential_epoch=$4)")
+                    diesel::sql_query("UPDATE user_totp SET last_accepted_step=$1 WHERE user_id=$2 AND last_accepted_step=$3 AND EXISTS(SELECT 1 FROM users WHERE id=$2 AND role IN ('admin','manager','user') AND is_enabled=TRUE AND credential_epoch=$4)")
                         .bind::<BigInt,_>(new_step).bind::<BigInt,_>(user_id).bind::<BigInt,_>(expected_step).bind::<Text,_>(&epoch),&mut **conn,
                 ).await
             })?;

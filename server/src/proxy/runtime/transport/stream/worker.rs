@@ -292,7 +292,7 @@ pub(super) async fn run_guarded_stream_worker(
     response: reqwest::Response,
     url: String,
     status_code: StatusCode,
-    mut api_key_request_lease: ApiKeyRequestLeaseFinalizer,
+    mut user_request_lease: UserRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
     response_mode: ProxyResponseMode,
@@ -319,7 +319,7 @@ pub(super) async fn run_guarded_stream_worker(
         response,
         url,
         status_code,
-        &mut api_key_request_lease,
+        &mut user_request_lease,
         downstream_protocol,
         upstream_protocol,
         response_mode,
@@ -332,7 +332,7 @@ pub(super) async fn run_guarded_stream_worker(
         log_id,
     )
     .await;
-    complete_stream_worker_after(api_key_request_lease.release(), worker_completion).await;
+    complete_stream_worker_after(user_request_lease.release(), worker_completion).await;
 }
 
 async fn complete_stream_worker_after<F>(cleanup: F, completion: StreamWorkerCompletion)
@@ -354,7 +354,7 @@ async fn run_guarded_stream_worker_body(
     response: reqwest::Response,
     url: String,
     status_code: StatusCode,
-    api_key_request_lease: &mut ApiKeyRequestLeaseFinalizer,
+    user_request_lease: &mut UserRequestLeaseFinalizer,
     downstream_protocol: DownstreamProtocol,
     upstream_protocol: UpstreamProtocol,
     response_mode: ProxyResponseMode,
@@ -369,7 +369,7 @@ async fn run_guarded_stream_worker_body(
     let stream_artifact_sessions = match response_committed.await {
         Ok(sessions) => sessions,
         Err(_) => {
-            api_key_request_lease.release().await;
+            user_request_lease.release().await;
             return;
         }
     };
@@ -395,7 +395,7 @@ async fn run_guarded_stream_worker_body(
     {
         Ok(sensitive) => sensitive,
         Err(proxy_error) => {
-            upstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+            upstream_capture.finish_partial(ArtifactPartialReason::ExecutionInterrupted);
             finalize_guarded_transform_failure(
                 &app_state,
                 &cancellation,
@@ -406,7 +406,7 @@ async fn run_guarded_stream_worker_body(
                 &url,
                 status_code,
                 &response_visibility,
-                api_key_request_lease,
+                user_request_lease,
                 downstream_protocol,
                 &request_id,
                 &proxy_error,
@@ -445,6 +445,7 @@ async fn run_guarded_stream_worker_body(
         SseBodyLimitCounter::new(sse_response_limits.upstream_body_limit_bytes);
     let mut saw_nonempty_raw_body = false;
     let mut downstream_terminal_observed = false;
+    let mut deferred_terminal_frames = Vec::new();
     let mut active_read_deadline = None;
 
     loop {
@@ -466,10 +467,10 @@ async fn run_guarded_stream_worker_body(
             cause = cancellation.cancelled() => {
                 let partial_reason = match cause {
                     crate::service::lifecycle::RequestCancellationCause::ClientDisconnected => {
-                        ArtifactPartialReasonV4::ClientCancelled
+                        ArtifactPartialReason::ClientCancelled
                     }
                     crate::service::lifecycle::RequestCancellationCause::GatewayShutdown => {
-                        ArtifactPartialReasonV4::ShutdownInterrupted
+                        ArtifactPartialReason::ShutdownInterrupted
                     }
                 };
                 upstream_capture.finish_partial(partial_reason);
@@ -525,12 +526,12 @@ async fn run_guarded_stream_worker_body(
                 None => {
                     let partial_reason = match cancellation.cancellation_cause() {
                         Some(crate::service::lifecycle::RequestCancellationCause::ClientDisconnected) => {
-                            ArtifactPartialReasonV4::ClientCancelled
+                            ArtifactPartialReason::ClientCancelled
                         }
                         Some(crate::service::lifecycle::RequestCancellationCause::GatewayShutdown) => {
-                            ArtifactPartialReasonV4::ShutdownInterrupted
+                            ArtifactPartialReason::ShutdownInterrupted
                         }
-                        None => ArtifactPartialReasonV4::ExecutionInterrupted,
+                        None => ArtifactPartialReason::ExecutionInterrupted,
                     };
                     upstream_capture.finish_partial(partial_reason);
                     downstream_capture.finish_partial(partial_reason);
@@ -591,7 +592,7 @@ async fn run_guarded_stream_worker_body(
                             &url,
                             status_code,
                             &response_visibility,
-                            api_key_request_lease,
+                            user_request_lease,
                             &proxy_error,
                         )
                         .await;
@@ -599,14 +600,14 @@ async fn run_guarded_stream_worker_body(
                     }
                 };
                 if !allowed_chunk.is_empty() {
-                    transformer.enter_v23();
+                    transformer.record_entry();
                     evidence_context
                         .lock()
                         .await
                         .evidence
                         .record_transform_run_fact(
-                            cyder_transform::TransformSideV23::Response,
-                            cyder_transform::TransformRunFactV23::Entered,
+                            cyder_transform::TransformSide::Response,
+                            cyder_transform::TransformRunFact::Entered,
                         );
                 }
                 parser
@@ -629,7 +630,7 @@ async fn run_guarded_stream_worker_body(
                     &url,
                     status_code,
                     &response_visibility,
-                    api_key_request_lease,
+                    user_request_lease,
                     &proxy_error,
                 )
                 .await;
@@ -643,7 +644,7 @@ async fn run_guarded_stream_worker_body(
                 Ok(None) => break,
                 Err(parse_error) => {
                     parser.finish_abnormally();
-                    upstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                    upstream_capture.finish_partial(ArtifactPartialReason::ExecutionInterrupted);
                     let proxy_error = upstream_stream_error(
                         ProxyErrorCode::UpstreamResponseError,
                         &response_visibility,
@@ -684,7 +685,7 @@ async fn run_guarded_stream_worker_body(
                         &url,
                         status_code,
                         &response_visibility,
-                        api_key_request_lease,
+                        user_request_lease,
                         &proxy_error,
                     )
                     .await;
@@ -719,7 +720,7 @@ async fn run_guarded_stream_worker_body(
                     &url,
                     status_code,
                     &response_visibility,
-                    api_key_request_lease,
+                    user_request_lease,
                     &proxy_error,
                 )
                 .await;
@@ -747,7 +748,7 @@ async fn run_guarded_stream_worker_body(
                             upstream_capture.finish_complete();
                         } else {
                             upstream_capture
-                                .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                                .finish_partial(ArtifactPartialReason::ExecutionInterrupted);
                         }
                         let proxy_error = transform_failure_to_proxy_error(
                             &failure,
@@ -797,7 +798,7 @@ async fn run_guarded_stream_worker_body(
                             &url,
                             status_code,
                             &response_visibility,
-                            api_key_request_lease,
+                            user_request_lease,
                             downstream_protocol,
                             &request_id,
                             &proxy_error,
@@ -818,7 +819,7 @@ async fn run_guarded_stream_worker_body(
                     .source_termination()
                     .or_else(|| source_done.then_some(SourceStreamTermination::Succeeded));
                 if let Some(source_termination) = source_termination {
-                    transformer.complete_v23();
+                    transformer.record_completion();
                     native_usage.apply_once(&evidence_context).await;
                     sync_stream_usage_to_evidence_context(
                         &evidence_context,
@@ -860,7 +861,7 @@ async fn run_guarded_stream_worker_body(
                                 upstream_capture.finish_complete();
                             } else {
                                 upstream_capture
-                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                                    .finish_partial(ArtifactPartialReason::ExecutionInterrupted);
                             }
                             snapshot_and_record_stream_transform_summary_once(
                                 &evidence_context,
@@ -877,7 +878,7 @@ async fn run_guarded_stream_worker_body(
                                 &url,
                                 status_code,
                                 &response_visibility,
-                                api_key_request_lease,
+                                user_request_lease,
                                 downstream_protocol,
                                 &request_id,
                                 &proxy_error,
@@ -938,13 +939,22 @@ async fn run_guarded_stream_worker_body(
                             &url,
                             status_code,
                             &response_visibility,
-                            api_key_request_lease,
+                            user_request_lease,
                             &proxy_error,
                         )
                         .await;
                         return;
                     }
-                    let delivery = if downstream_terminal {
+                    let defer_success = source_termination != Some(SourceStreamTermination::Failed)
+                        && !native_usage.openrouter_images_failed()
+                        && !native_usage.newapi_images_failed()
+                        && (downstream_terminal
+                            || downstream_event_terminal
+                            || !deferred_terminal_frames.is_empty());
+                    let delivery = if defer_success {
+                        deferred_terminal_frames.push((transformed_chunk, downstream_terminal));
+                        Ok(())
+                    } else if downstream_terminal {
                         send_terminal_body_event(
                             &sender,
                             transformed_chunk,
@@ -994,7 +1004,7 @@ async fn run_guarded_stream_worker_body(
                             &evidence_context,
                             &url,
                             status_code,
-                            api_key_request_lease,
+                            user_request_lease,
                             &proxy_error,
                         )
                         .await;
@@ -1033,7 +1043,9 @@ async fn run_guarded_stream_worker_body(
                             transformer,
                             &url,
                             status_code,
-                            api_key_request_lease,
+                            user_request_lease,
+                            &sender,
+                            deferred_terminal_frames,
                         )
                         .await;
                         return;
@@ -1046,7 +1058,7 @@ async fn run_guarded_stream_worker_body(
                                 downstream_capture.finish_complete();
                             } else {
                                 downstream_capture
-                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                                    .finish_partial(ArtifactPartialReason::ExecutionInterrupted);
                             }
                             finalize_guarded_stream_success(
                                 &app_state,
@@ -1056,7 +1068,9 @@ async fn run_guarded_stream_worker_body(
                                 transformer,
                                 &url,
                                 status_code,
-                                api_key_request_lease,
+                                user_request_lease,
+                                &sender,
+                                deferred_terminal_frames,
                             )
                             .await;
                             return;
@@ -1066,7 +1080,7 @@ async fn run_guarded_stream_worker_body(
                                 downstream_capture.finish_complete();
                             } else {
                                 downstream_capture
-                                    .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                                    .finish_partial(ArtifactPartialReason::ExecutionInterrupted);
                             }
                             let proxy_error = upstream_stream_error(
                                 ProxyErrorCode::UpstreamResponseError,
@@ -1099,7 +1113,7 @@ async fn run_guarded_stream_worker_body(
                                 &evidence_context,
                                 &url,
                                 status_code,
-                                api_key_request_lease,
+                                user_request_lease,
                                 &proxy_error,
                             )
                             .await;
@@ -1129,8 +1143,7 @@ async fn run_guarded_stream_worker_body(
                 if downstream_terminal_observed {
                     downstream_capture.finish_complete();
                 } else {
-                    downstream_capture
-                        .finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+                    downstream_capture.finish_partial(ArtifactPartialReason::ExecutionInterrupted);
                 }
                 snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer)
                     .await;
@@ -1147,7 +1160,7 @@ async fn run_guarded_stream_worker_body(
                     &evidence_context,
                     &url,
                     status_code,
-                    api_key_request_lease,
+                    user_request_lease,
                     &proxy_error,
                 )
                 .await;
@@ -1164,7 +1177,7 @@ async fn run_guarded_stream_worker_body(
         }
         if upstream_limit_exceeded {
             parser.finish_abnormally();
-            upstream_capture.finish_partial(ArtifactPartialReasonV4::BodyLimitExceeded);
+            upstream_capture.finish_partial(ArtifactPartialReason::BodyLimitExceeded);
             let proxy_error = upstream_stream_error(
                 ProxyErrorCode::UpstreamResponseError,
                 &response_visibility,
@@ -1185,7 +1198,7 @@ async fn run_guarded_stream_worker_body(
                 &url,
                 status_code,
                 &response_visibility,
-                api_key_request_lease,
+                user_request_lease,
                 &proxy_error,
             )
             .await;
@@ -1198,7 +1211,7 @@ async fn run_guarded_stream_worker_body(
     }
 
     if cancellation.is_cancelled() {
-        downstream_capture.finish_partial(ArtifactPartialReasonV4::ClientCancelled);
+        downstream_capture.finish_partial(ArtifactPartialReason::ClientCancelled);
         snapshot_and_record_stream_transform_summary_once(&evidence_context, &transformer).await;
         return;
     }
@@ -1219,7 +1232,7 @@ async fn run_guarded_stream_worker_body(
             &url,
             status_code,
             &response_visibility,
-            api_key_request_lease,
+            user_request_lease,
             &proxy_error,
         )
         .await;
@@ -1244,7 +1257,7 @@ async fn run_guarded_stream_worker_body(
             &url,
             status_code,
             &response_visibility,
-            api_key_request_lease,
+            user_request_lease,
             downstream_protocol,
             &request_id,
             &proxy_error,
@@ -1280,7 +1293,7 @@ async fn run_guarded_stream_worker_body(
                 &url,
                 status_code,
                 &response_visibility,
-                api_key_request_lease,
+                user_request_lease,
                 downstream_protocol,
                 &request_id,
                 &proxy_error,
@@ -1289,7 +1302,7 @@ async fn run_guarded_stream_worker_body(
             return;
         }
     };
-    transformer.complete_v23();
+    transformer.record_completion();
     // Keep the legacy Gemini/OpenAI EOF sentinel inside the same restoration
     // and byte/frame budget boundary as every other downstream event.
     if downstream_protocol == DownstreamProtocol::Openai
@@ -1335,7 +1348,7 @@ async fn run_guarded_stream_worker_body(
                     &url,
                     status_code,
                     &response_visibility,
-                    api_key_request_lease,
+                    user_request_lease,
                     downstream_protocol,
                     &request_id,
                     &proxy_error,
@@ -1374,14 +1387,18 @@ async fn run_guarded_stream_worker_body(
                 &url,
                 status_code,
                 &response_visibility,
-                api_key_request_lease,
+                user_request_lease,
                 &proxy_error,
             )
             .await;
             return;
         }
-        let delivery = if downstream_terminal {
-            send_terminal_body_event(&sender, event_bytes, &cancellation, &coordinator).await
+        let delivery = if downstream_terminal
+            || is_downstream_terminal_event(downstream_protocol, &event)
+            || !deferred_terminal_frames.is_empty()
+        {
+            deferred_terminal_frames.push((event_bytes, downstream_terminal));
+            Ok(())
         } else {
             send_body_frame(&sender, Ok(event_bytes), &cancellation, &coordinator).await
         };
@@ -1417,7 +1434,7 @@ async fn run_guarded_stream_worker_body(
                         &evidence_context,
                         &url,
                         status_code,
-                        api_key_request_lease,
+                        user_request_lease,
                         &proxy_error,
                     )
                     .await;
@@ -1429,7 +1446,7 @@ async fn run_guarded_stream_worker_body(
     if downstream_terminal_observed {
         downstream_capture.finish_complete();
     } else {
-        downstream_capture.finish_partial(ArtifactPartialReasonV4::ExecutionInterrupted);
+        downstream_capture.finish_partial(ArtifactPartialReason::ExecutionInterrupted);
     }
     // A stream may legally end at EOF without an explicit terminator frame. A
     // native reducer only applies once its own terminal stage was observed, and
@@ -1444,7 +1461,9 @@ async fn run_guarded_stream_worker_body(
         transformer,
         &url,
         status_code,
-        api_key_request_lease,
+        user_request_lease,
+        &sender,
+        deferred_terminal_frames,
     )
     .await;
 }

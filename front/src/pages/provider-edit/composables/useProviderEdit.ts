@@ -82,7 +82,6 @@ export function useProviderEdit() {
           is_enabled: detail.provider.is_enabled,
           credential_selection_mode: detail.provider.credential_selection_mode,
           channel_type: detail.provider.channel_type,
-          config_structure_version: detail.provider.config_structure_version,
           channel_config: detail.provider.channel_config,
           models: detail.models.map((m) => ({
             id: m.id,

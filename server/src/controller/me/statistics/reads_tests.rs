@@ -14,7 +14,6 @@ use cyder_database::{
     TestDatabase,
     api_key::ApiKeyIssuance,
     startup::StartupDatabaseConnection,
-    statistics::StatisticsRepository,
     user::{CreateUserKeyInput, UserKeyRepository, UserKeySnapshot},
 };
 use cyder_domain::credit::AccountCurrency;
@@ -28,7 +27,7 @@ async fn cancelled(
     received_at: i64,
 ) {
     assert_eq!(owner.user_id(), key.user_id);
-    cyder_database::terminal_v24::TerminalStoreV24::persist(
+    cyder_database::terminal::TerminalStore::persist(
         database,
         crate::current_statistics_fixture::cancelled(database, key, received_at),
     )
@@ -38,15 +37,9 @@ async fn cancelled(
 
 async fn verify(database: &TestDatabase) {
     drop(
-        StartupDatabaseConnection::establish_with_id_generator_and_currency(
-            database.database_url(),
-            Duration::from_secs(5),
-            database.runtime().id_generator(),
-            AccountCurrency::Usd,
-        )
-        .unwrap(),
+        StartupDatabaseConnection::establish(database.database_url(), Duration::from_secs(5))
+            .unwrap(),
     );
-    database.refresh_statistics_schema_boundary();
     let state = create_test_app_state(database.clone()).await;
     state
         .auth()
@@ -450,14 +443,11 @@ async fn sqlite_personal_statistics_apis_bind_current_sessions_and_safe_facts() 
 }
 
 #[tokio::test]
-#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_phase2_test"]
+#[ignore = "requires dedicated loopback PostgreSQL17 cyder_database_refactor_test"]
 async fn postgres17_personal_statistics_apis_bind_current_sessions_and_safe_facts() {
     let url = std::env::var("CYDER_TEST_POSTGRES_URL").expect("dedicated PostgreSQL test URL");
-    TestDatabase::reset_dedicated_postgres17_schema(
-        &url,
-        cyder_database::test_support::phase2_source28_postgres::DATABASE,
-        "postgres",
-    );
+    let _owned_postgres = cyder_database::test_support::fresh::OwnedPostgres::new();
+    assert_eq!(_owned_postgres.url(), &url);
     let database = TestDatabase::new_postgres(&url).await;
     verify(&database).await;
 }

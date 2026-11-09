@@ -9,24 +9,24 @@ use cyder_domain::statistics::{
     admin_time::AdminStatisticsTimePlan,
     operations::*,
     quality::OperationsQualityTotals,
-    v24::{MoneyTotalsV24, StatisticsGroupV24, StatisticsGroupingV24, UsageTotalsV24},
+    request::{MoneyTotals, StatisticsGroup, StatisticsGrouping, UsageTotals},
 };
 use std::collections::BTreeMap;
 mod models;
 
 #[derive(Clone, Debug)]
-pub struct StatisticsAdminScopeV24 {
+pub struct StatisticsAdminScope {
     pub time: AdminStatisticsTimePlan,
     pub view: OperationsView,
     pub filters: OperationsFilters,
 }
-impl StatisticsAdminScopeV24 {
-    pub(super) fn selection(&self, grouping: StatisticsGroupingV24) -> OperationsSelection {
+impl StatisticsAdminScope {
+    pub(super) fn selection(&self, grouping: StatisticsGrouping) -> OperationsSelection {
         OperationsSelection {
             view: self.view,
             filters: self.filters,
             money_metric: OperationsMoneyMetric::Valuation,
-            grouping: if grouping == StatisticsGroupingV24::Logical {
+            grouping: if grouping == StatisticsGrouping::Logical {
                 OperationsGrouping::Logical
             } else {
                 OperationsGrouping::Physical
@@ -49,7 +49,7 @@ impl StatisticsAdminScopeV24 {
             &self.time.current_buckets,
         )?;
         FactReadPlan::ranges(
-            self.selection(StatisticsGroupingV24::Physical),
+            self.selection(StatisticsGrouping::Physical),
             std::iter::once(self.time.current)
                 .chain(self.time.previous)
                 .collect(),
@@ -58,17 +58,17 @@ impl StatisticsAdminScopeV24 {
     }
     fn plan(&self, range: StatisticsRange) -> Result<FactReadPlan, PersistenceError> {
         self.validate()?;
-        FactReadPlan::ranges(self.selection(StatisticsGroupingV24::Physical), vec![range])
+        FactReadPlan::ranges(self.selection(StatisticsGrouping::Physical), vec![range])
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StatisticsAdminSummaryV24 {
+pub struct StatisticsAdminSummary {
     pub requests: OperationsRequestCounts,
-    pub usage: UsageTotalsV24,
-    pub money: MoneyTotalsV24,
+    pub usage: UsageTotals,
+    pub money: MoneyTotals,
 }
-impl StatisticsAdminSummaryV24 {
+impl StatisticsAdminSummary {
     pub fn observe(&mut self, cell: &FactCell) -> Result<(), PersistenceError> {
         let mut next = self.clone();
         next.requests
@@ -76,7 +76,7 @@ impl StatisticsAdminSummaryV24 {
             .map_err(integrity)?;
         let (u, t) = (&cell.usage.usage, &cell.usage.tokens);
         next.usage
-            .merge(UsageTotalsV24 {
+            .merge(UsageTotals {
                 quantities: [
                     u.known_token_lower_bound,
                     u.input_tokens,
@@ -96,48 +96,48 @@ impl StatisticsAdminSummaryV24 {
     }
 }
 #[derive(Clone, Debug)]
-pub struct StatisticsAdminCurrentV24 {
-    pub summary: StatisticsAdminSummaryV24,
+pub struct StatisticsAdminCurrent {
+    pub summary: StatisticsAdminSummary,
     pub quality: OperationsQualityTotals,
-    pub trend: Vec<StatisticsAdminSummaryV24>,
+    pub trend: Vec<StatisticsAdminSummary>,
 }
 #[derive(Clone, Debug)]
-pub struct StatisticsAdminModelsQueryV24 {
-    pub scope: StatisticsAdminScopeV24,
-    pub grouping: StatisticsGroupingV24,
-    pub order: super::FactRankMetricV24,
+pub struct StatisticsAdminModelsQuery {
+    pub scope: StatisticsAdminScope,
+    pub grouping: StatisticsGrouping,
+    pub order: super::FactRankMetric,
     pub descending: bool,
     pub page: StatisticsOperationsPage,
 }
 #[derive(Clone, Debug)]
-pub struct StatisticsAdminModelRowV24 {
-    pub group: StatisticsGroupV24,
+pub struct StatisticsAdminModelRow {
+    pub group: StatisticsGroup,
     pub name: Option<String>,
     pub provider_name: Option<String>,
     pub enabled: Option<bool>,
     pub deleted: bool,
-    pub current: StatisticsAdminSummaryV24,
-    pub previous: Option<StatisticsAdminSummaryV24>,
+    pub current: StatisticsAdminSummary,
+    pub previous: Option<StatisticsAdminSummary>,
 }
 #[derive(Clone, Debug)]
-pub struct StatisticsAdminModelsV24 {
+pub struct StatisticsAdminModels {
     pub total: i64,
     pub page: StatisticsOperationsPage,
-    pub rows: Vec<StatisticsAdminModelRowV24>,
+    pub rows: Vec<StatisticsAdminModelRow>,
 }
 impl StatisticsRepository {
-    pub async fn admin_current_v24(
+    pub async fn admin_current(
         database: &DatabaseRuntime,
-        scope: StatisticsAdminScopeV24,
-    ) -> Result<StatisticsAdminCurrentV24, PersistenceError> {
-        let selection = scope.selection(StatisticsGroupingV24::Physical);
+        scope: StatisticsAdminScope,
+    ) -> Result<StatisticsAdminCurrent, PersistenceError> {
+        let selection = scope.selection(StatisticsGrouping::Physical);
         let plan = scope.plan(scope.time.current)?;
         let plan = if scope.view == OperationsView::Component {
             plan.summary_only()
         } else {
             plan
         };
-        let initial = StatisticsAdminCurrentV24 {
+        let initial = StatisticsAdminCurrent {
             summary: Default::default(),
             quality: Default::default(),
             trend: vec![Default::default(); scope.time.current_buckets.len()],
@@ -165,47 +165,47 @@ impl StatisticsRepository {
         })
         .await
     }
-    pub async fn admin_previous_v24(
+    pub async fn admin_previous(
         database: &DatabaseRuntime,
-        scope: StatisticsAdminScopeV24,
-    ) -> Result<StatisticsAdminSummaryV24, PersistenceError> {
+        scope: StatisticsAdminScope,
+    ) -> Result<StatisticsAdminSummary, PersistenceError> {
         let range = scope
             .time
             .previous
             .ok_or_else(|| invalid("this time selection has no previous period"))?;
-        let selection = scope.selection(StatisticsGroupingV24::Physical);
+        let selection = scope.selection(StatisticsGrouping::Physical);
         StatisticsFacts::fold(
             database,
             scope.plan(range)?.summary_only(),
             Default::default(),
-            move |state: &mut StatisticsAdminSummaryV24, source| {
+            move |state: &mut StatisticsAdminSummary, source| {
                 state.observe(&source.contribution(selection)?.total)
             },
         )
         .await
     }
-    pub async fn admin_today_v24(
+    pub async fn admin_today(
         database: &DatabaseRuntime,
-        scope: StatisticsAdminScopeV24,
-    ) -> Result<StatisticsAdminSummaryV24, PersistenceError> {
+        scope: StatisticsAdminScope,
+    ) -> Result<StatisticsAdminSummary, PersistenceError> {
         if scope.view != OperationsView::Request || scope.filters != OperationsFilters::default() {
             return Err(invalid("home requires REQUEST and all traffic"));
         }
-        let selection = scope.selection(StatisticsGroupingV24::Physical);
+        let selection = scope.selection(StatisticsGrouping::Physical);
         StatisticsFacts::fold(
             database,
             scope.plan(scope.time.current)?.summary_only(),
             Default::default(),
-            move |state: &mut StatisticsAdminSummaryV24, source| {
+            move |state: &mut StatisticsAdminSummary, source| {
                 state.observe(&source.contribution(selection)?.total)
             },
         )
         .await
     }
-    pub async fn admin_lifetime_v24(
+    pub async fn admin_lifetime(
         database: &DatabaseRuntime,
         as_of_ms: i64,
-    ) -> Result<StatisticsAdminSummaryV24, PersistenceError> {
+    ) -> Result<StatisticsAdminSummary, PersistenceError> {
         let selection = OperationsSelection {
             view: OperationsView::Request,
             grouping: OperationsGrouping::Physical,
@@ -217,15 +217,15 @@ impl StatisticsRepository {
             database,
             plan,
             Default::default(),
-            move |state: &mut StatisticsAdminSummaryV24, source| {
+            move |state: &mut StatisticsAdminSummary, source| {
                 state.observe(&source.contribution(selection)?.total)
             },
         )
         .await
     }
-    pub async fn admin_analysis_v24(
+    pub async fn admin_analysis(
         database: &DatabaseRuntime,
-        scope: StatisticsAdminScopeV24,
+        scope: StatisticsAdminScope,
     ) -> Result<OperationsQualityTotals, PersistenceError> {
         if scope.view != OperationsView::Request {
             return Err(invalid("analysis requires REQUEST"));

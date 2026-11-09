@@ -28,7 +28,7 @@ async fn consumer(db: &cyder_database::TestDatabase) -> i64 {
     let now = Utc::now().timestamp_millis();
     let user=UserAuthRepository::create_user(&db.runtime(),CreateAuthenticatedUserInput {
         username:"diagnostic_settings_owner".into(),nickname:"private-consumer".into(),currency:AccountCurrency::Usd,opening_balance:ManagerAmountMicros::try_new(0).unwrap(),
-        password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$cjEwM2ZpeHR1cmUtc2FsdA$lFnBotgnJ4vdftDBfxBvNZ1SjhkVqx2wmVIA2rXAI00".into(),credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now,
+        password_verifier:"$argon2id$v=19$m=65536,t=3,p=4$bmF0aXZlLXRlc3Qtc2FsdA$ETyl98CcwkAYt4F1haz4yUN5NUBFwgb56FGx4dpdKmQ".into(),credential_epoch:uuid::Uuid::new_v4().to_string(),now_ms:now,
     }).await.unwrap();
     let key = UserKeyRepository::issue(
         &db.runtime(),
@@ -201,7 +201,7 @@ async fn committed_diagnostic_settings_readback_failure_returns_saved_receipt_wi
 #[tokio::test]
 async fn diagnostic_settings_require_the_current_grant_before_input_or_storage() {
     use cyder_domain::system_setting::SystemSettingKey;
-    let db = current_database("phase3-diagnostic-settings-permission.sqlite").await;
+    let db = current_database("diagnostic-settings-permission.sqlite").await;
     let runner = Arc::new(AdminMutationRunner::new(Arc::new(
         crate::service::catalog::CatalogService::new(db.runtime(), true).await,
     )));
@@ -261,7 +261,7 @@ async fn saved_settings_read_failure_records_success_and_post_commit_failure() {
 }
 #[tokio::test]
 async fn consumer_selection_records_only_actual_safe_changes_and_cas_results() {
-    let db = current_database("phase3-settings-results.sqlite").await;
+    let db = current_database("settings-results.sqlite").await;
     let runner = Arc::new(AdminMutationRunner::new(Arc::new(
         crate::service::catalog::CatalogService::new(db.runtime(), true).await,
     )));

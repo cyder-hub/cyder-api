@@ -1,6 +1,6 @@
 # Web Security and Client Identity Living Contract
 
-This document defines the browser boundary and client-IP trust contract for the single-administrator Cyder gateway, including fixed admin/manager/user login and personal consoles. Public roots are fixed at `/app`, `/api`, and `/ai`; `base_path` is retired.
+This document defines the browser boundary and client-IP trust contract for the single-administrator Cyder gateway, including fixed admin/manager/user login and personal consoles. Public roots are fixed at `/app`, `/api`, and `/ai`. There is no configurable base path.
 
 ## Route ownership
 
@@ -214,10 +214,7 @@ For multiple trusted hops, each controlled proxy must append only after its inbo
 - A browser Auth `403/1403` means Origin, Fetch Metadata, JSON Content-Type, or `X-Cyder-Auth` failed before authentication. Compare the browser-visible origin with the exact startup configuration; do not relax CORS or trust forwarded host/proto.
 - A production response setting `cyder_session_dev`, omitting `Secure`, or using a Cookie Path outside `/api/auth` is a security defect.
 
-Router/parser matrices remain the deterministic regression mechanism. R9.7
-also provides a local, non-CI Chrome/CDP acceptance against both real Compose
-layouts, an exact-SPKI test TLS terminator, and a distinct Origin. Run and
-clean that environment only as documented in
-[Security hardening and acceptance](security-hardening.md); it is release
-evidence, not a shipped reverse-proxy template or a dependency of ordinary
-unit tests.
+Router and parser matrices provide deterministic regression coverage. The real
+Chrome suite exercises the browser authentication and security-header boundary
+against private fixture processes; see [Security hardening](security-hardening.md)
+and [Frontend conventions](frontend-console-conventions.md).

@@ -1,14 +1,14 @@
-//! Closed Rate Card domain shared by persistence, management, cache, and R7.4 rating.
+//! Closed Rate Card domain shared by persistence, management, cache, and rating.
 //!
 //! This module deliberately has no database, HTTP, cache, or proxy dependencies.
 
 mod currency;
 mod lifecycle;
+mod selection;
 mod types;
-pub mod v2;
-pub mod v3;
-pub mod v4;
-pub mod v5;
+pub use selection::*;
+mod pricing;
+pub use pricing::*;
 
 pub use currency::{
     ACTIVE_CURRENCY_CODES, CURRENCY_REGISTRY_PUBLISHED_AT, CURRENCY_REGISTRY_SNAPSHOT_AT,

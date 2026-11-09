@@ -355,15 +355,6 @@ impl AppInfra {
             .store(false, Ordering::Release);
     }
 
-    #[cfg(test)]
-    pub(crate) async fn drain_request_cleanup_tasks(
-        &self,
-        overdue_after: Duration,
-    ) -> RequestCleanupDrainReport {
-        self.drain_request_cleanup_tasks_until(tokio::time::Instant::now() + overdue_after)
-            .await
-    }
-
     pub(crate) async fn drain_request_cleanup_tasks_until(
         &self,
         deadline: tokio::time::Instant,
@@ -659,7 +650,7 @@ mod tests {
 
         let error = bundle
             .client
-            .get("http://r3-dns-failure.invalid/")
+            .get("http://dns-failure.invalid/")
             .send()
             .await
             .expect_err("controlled DNS failure should fail before connecting");
@@ -842,11 +833,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r97_http_client_environment_proxy_child() {
-        let Ok(target_url) = std::env::var("CYDER_R97_PROXY_CHILD_TARGET") else {
+    async fn http_client_environment_proxy_child() {
+        let Ok(target_url) = std::env::var("CYDER_PROXY_CHILD_TARGET") else {
             return;
         };
-        let explicit_proxy = std::env::var("CYDER_R97_PROXY_CHILD_EXPLICIT").ok();
+        let explicit_proxy = std::env::var("CYDER_PROXY_CHILD_EXPLICIT").ok();
         let bundle = HttpClientBundle::build(
             OutboundHttpConfig::default(),
             ProxyRequestConfig::default(),
@@ -877,11 +868,11 @@ mod tests {
             let executable = std::env::current_exe().expect("test executable should resolve");
             let mut command = Command::new(executable);
             command
-                .arg("service::infra::tests::r97_http_client_environment_proxy_child")
+                .arg("service::infra::tests::http_client_environment_proxy_child")
                 .arg("--exact")
                 .arg("--nocapture")
-                .env("CYDER_R97_PROXY_CHILD_TARGET", target_url)
-                .env_remove("CYDER_R97_PROXY_CHILD_EXPLICIT");
+                .env("CYDER_PROXY_CHILD_TARGET", target_url)
+                .env_remove("CYDER_PROXY_CHILD_EXPLICIT");
             for name in [
                 "HTTP_PROXY",
                 "http_proxy",
@@ -894,7 +885,7 @@ mod tests {
             }
             command.env("NO_PROXY", "").env("no_proxy", "");
             if let Some(explicit_proxy_url) = explicit_proxy_url {
-                command.env("CYDER_R97_PROXY_CHILD_EXPLICIT", explicit_proxy_url);
+                command.env("CYDER_PROXY_CHILD_EXPLICIT", explicit_proxy_url);
             }
             command.output().expect("proxy child process should run")
         })
@@ -913,7 +904,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn r97_environment_proxy_variables_cannot_bypass_yaml_transport_selection() {
+    async fn environment_proxy_variables_cannot_bypass_yaml_transport_selection() {
         let target_hits = Arc::new(AtomicUsize::new(0));
         let target_listener = TcpListener::bind("127.0.0.1:0")
             .await

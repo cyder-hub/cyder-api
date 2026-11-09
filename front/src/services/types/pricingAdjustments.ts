@@ -5,7 +5,7 @@ export interface PricingAdjustmentDetail {
   model_id: number;
   name: string;
   description: string | null;
-  factor_ppm: number;
+  factor_permille: number;
   starts_at: number;
   ends_at: number;
   stopped_at: number | null;
@@ -29,7 +29,7 @@ export interface CreatePricingAdjustmentPayload {
   model_id: number;
   name: string;
   description: string | null;
-  factor_ppm: number;
+  factor_permille: number;
   starts_at: number;
   ends_at: number;
 }

@@ -24,6 +24,7 @@ pub(crate) struct UserAuthTokenPair {
     pub access_token: String,
     pub mediator_token: String,
     /// Remains server-side; the browser receives only the mediator cookie.
+    #[cfg(test)]
     pub refresh_token: String,
 }
 
@@ -246,7 +247,7 @@ impl AuthService {
             .tokens
             .issue_access(session.user_id, session.id, &session.credential_epoch, now)
             .map_err(|_| UserSessionError::Unavailable)?;
-        let refresh_token = self
+        let _refresh_token = self
             .tokens
             .issue_refresh(
                 session.user_id,
@@ -273,7 +274,8 @@ impl AuthService {
             .map_err(|_| UserSessionError::Unavailable)?;
         Ok(UserAuthTokenPair {
             access_token,
-            refresh_token,
+            #[cfg(test)]
+            refresh_token: _refresh_token,
             mediator_token,
         })
     }
@@ -386,6 +388,7 @@ impl AuthService {
         }
     }
 
+    #[cfg(test)]
     /// Used for explicit refresh testing and any trusted server-side refresh
     /// holder. The browser never receives this token.
     pub(crate) async fn refresh_with_token(
@@ -495,6 +498,7 @@ impl AuthService {
         Ok(revoked)
     }
 
+    #[cfg(test)]
     pub(crate) async fn change_own_password(
         &self,
         access_token: &str,
@@ -547,9 +551,7 @@ impl AuthService {
         let current = UserAuthRepository::load(&self.database, context.user_id)
             .await
             .map_err(map_credential_error)?;
-        let verifier = current
-            .password_verifier()
-            .ok_or(UserSessionError::Invalid)?;
+        let verifier = current.password_verifier();
         match self
             .password_engine
             .verify(
@@ -592,7 +594,9 @@ impl AuthService {
         .map_err(map_credential_error)?;
         self.invalidate_replaced_approvals(context.user_id, &context.credential_epoch);
         self.invalidate_replaced_totp_challenges(context.user_id, &context.credential_epoch);
-
+        (self.publish_user)(context.user_id)
+            .await
+            .map_err(|_| UserSessionError::OutcomeUnknown)?;
         let session =
             UserSessionRepository::get_owned(&self.database, context.user_id, changed.session_id)
                 .await

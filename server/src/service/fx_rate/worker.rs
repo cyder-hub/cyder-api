@@ -48,7 +48,7 @@ pub struct SystemFxRateWorkerClock;
 
 impl FxRateWorkerClock for SystemFxRateWorkerClock {
     fn now_ms(&self) -> i64 {
-        Utc::now().timestamp_millis().max(0)
+        Utc::now().timestamp_millis()
     }
 }
 

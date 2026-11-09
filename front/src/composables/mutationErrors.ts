@@ -1,19 +1,12 @@
 import type {
   ManagerRuntimeSyncResource,
-  LogicalPublicNameImpactRootKind,
   LogicalPublicNameConflictOwner,
 } from "../services/types";
-
-export interface MutationStateConflict {
-  operation: null;
-  root: { type: LogicalPublicNameImpactRootKind; id: number };
-}
 
 export interface MutationClientError {
   status: number | null;
   code: number | null;
   message: string;
-  stateConflict: MutationStateConflict | null;
   committedRuntimeFailure: ManagerRuntimeSyncResource | null;
   publicNameConflict: {
     publicName: string;
@@ -27,26 +20,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function numberValue(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
-}
-
-function publicNameRootKind(value: unknown): LogicalPublicNameImpactRootKind | null {
-  return value === "LOGICAL_MODEL" || value === "MODEL" ||
-    value === "PROVIDER" || value === "PATCH_VARIANT" ? value : null;
-}
-
-function parseStateConflict(
-  status: number | null,
-  code: number | null,
-  data: Record<string, unknown> | undefined,
-): MutationStateConflict | null {
-  if (
-    status !== 409 || code !== 1214 ||
-    data?.symbol !== "PUBLIC_NAME_STATE_CONFLICT" ||
-    data.reason !== "STATE_CHANGED" || !isRecord(data.root)
-  ) return null;
-  const type = publicNameRootKind(data.root.type);
-  const id = numberValue(data.root.id);
-  return type && id !== null ? { operation: null, root: { type, id } } : null;
 }
 
 function parseCommittedRuntimeFailure(
@@ -95,7 +68,6 @@ export function normalizeMutationError(
       : null;
   return {
     status, code, message,
-    stateConflict: parseStateConflict(status, code, data),
     committedRuntimeFailure: parseCommittedRuntimeFailure(status, code, data),
     publicNameConflict,
   };

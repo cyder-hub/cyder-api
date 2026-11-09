@@ -138,7 +138,7 @@ fn mutation_event_schema(event_name: &str) -> Option<AdminMutationEventSchema> {
         | "manager.pricing_adjustment_stopped"
         | "manager.pricing_adjustment_deleted" => AdminMutationEventSchema {
             required_fields: PRICING_ADJUSTMENT_FIELDS,
-            optional_fields: &["starts_at", "ends_at", "stopped_at", "factor_ppm"],
+            optional_fields: &["starts_at", "ends_at", "stopped_at", "factor_permille"],
             require_target_identity: false,
         },
         "manager.provider_created" | "manager.provider_updated" | "manager.provider_deleted" => {

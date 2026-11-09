@@ -6,10 +6,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
     response::Response,
 };
-use cyder_database::{
-    api_key::{ApiKeyRepository, UpdateApiKeyMetadataPayload},
-    query_v2::QueryV2Repository,
-};
+use cyder_database::query::RequestQueryRepository;
 use cyder_domain::{
     channel::ChannelType,
     enums::DownstreamProtocol,
@@ -697,7 +694,7 @@ async fn downstream_api_models_local_list_detail_and_404_share_projection_withou
     fixture.app_state().flush_request_records().await;
     for request_id in request_ids {
         assert!(
-            QueryV2Repository::get_request(fixture.database(), request_id)
+            RequestQueryRepository::get_request(fixture.database(), request_id)
                 .await
                 .is_err(),
             "local directory call must not persist generation Evidence"
@@ -706,10 +703,6 @@ async fn downstream_api_models_local_list_detail_and_404_share_projection_withou
     assert!(upstream.requests().await.is_empty());
     fixture.close().await;
     upstream.stop().await;
-}
-
-async fn update_directory_key(fixture: &ImageRouterFixture, payload: UpdateApiKeyMetadataPayload) {
-    fixture.update_user_key_metadata(payload).await.unwrap();
 }
 
 #[tokio::test]
@@ -750,14 +743,14 @@ async fn downstream_api_models_auth_governance_and_hidden_detail_preserve_priori
         assert_eq!(response.status(), expected);
         let _ = json_body(response).await;
     }
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            max_concurrent_requests: Some(Some(1)),
-            ..Default::default()
-        },
-    )
-    .await;
+    {
+        fixture
+            .update_user_limits(|draft| {
+                draft.max_concurrent_requests = Some(1);
+            })
+            .await
+            .unwrap();
+    };
     for (path, expected) in [
         (detail.as_str(), StatusCode::OK),
         ("/models/missing", StatusCode::NOT_FOUND),
@@ -787,14 +780,14 @@ async fn downstream_api_models_auth_governance_and_hidden_detail_preserve_priori
     assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
     let hidden_body = json_body(hidden).await;
     assert_eq!(hidden_body["error"]["status"], "NOT_FOUND");
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            is_enabled: Some(false),
-            ..Default::default()
-        },
-    )
-    .await;
+    {
+        fixture
+            .update_key(|draft| {
+                draft.is_enabled = false;
+            })
+            .await
+            .unwrap();
+    };
     let (disabled, _) = directory_request(
         &fixture,
         DownstreamProtocol::Gemini,
@@ -819,14 +812,14 @@ async fn downstream_api_models_user_rpm_precedes_hidden_detail() {
         &upstream.base_url,
     )
     .await;
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            rate_limit_rpm: Some(Some(1)),
-            ..Default::default()
-        },
-    )
-    .await;
+    {
+        fixture
+            .update_user_limits(|draft| {
+                draft.rate_limit_rpm = Some(1);
+            })
+            .await
+            .unwrap();
+    };
     for expected in [StatusCode::NOT_FOUND, StatusCode::TOO_MANY_REQUESTS] {
         let (response, _) = directory_request(
             &fixture,
@@ -865,14 +858,14 @@ async fn downstream_api_models_cancellation_releases_the_user_lease() {
         &upstream.base_url,
     )
     .await;
-    update_directory_key(
-        &fixture,
-        UpdateApiKeyMetadataPayload {
-            max_concurrent_requests: Some(Some(1)),
-            ..Default::default()
-        },
-    )
-    .await;
+    {
+        fixture
+            .update_user_limits(|draft| {
+                draft.max_concurrent_requests = Some(1);
+            })
+            .await
+            .unwrap();
+    };
     let pause = LocalModelsPause {
         entered: Arc::new(tokio::sync::Notify::new()),
         resume: Arc::new(tokio::sync::Notify::new()),

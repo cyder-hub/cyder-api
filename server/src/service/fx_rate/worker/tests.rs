@@ -5,11 +5,8 @@ use crate::service::{
 };
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use cyder_database::{TestDatabase, fx_rate::v2::FxRateRepositoryV2 as Repository};
-use cyder_domain::fx::{
-    FxRatio,
-    v2::{FxFactCandidateV2, FxSourceV2},
-};
+use cyder_database::{TestDatabase, fx_rate::FxRateRepository as Repository};
+use cyder_domain::fx::{FxFactCandidate, FxRatio, FxSource};
 use reqwest::Client;
 use std::{
     collections::VecDeque,
@@ -77,11 +74,11 @@ impl FxRateWorkerSleeper for TestSleeper {
 }
 struct QueueFetcher {
     calls: AtomicUsize,
-    responses: Mutex<VecDeque<Result<FxFactCandidateV2, FxProviderError>>>,
+    responses: Mutex<VecDeque<Result<FxFactCandidate, FxProviderError>>>,
 }
 #[async_trait]
 impl FxRateFetcher for QueueFetcher {
-    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidateV2, FxProviderError> {
+    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidate, FxProviderError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
         self.responses
             .lock()
@@ -90,9 +87,9 @@ impl FxRateFetcher for QueueFetcher {
             .expect("bounded fixture response")
     }
 }
-fn automatic(day: u32) -> FxFactCandidateV2 {
+fn automatic(day: u32) -> FxFactCandidate {
     let d = NaiveDate::from_ymd_opt(2026, 10, day).unwrap();
-    FxFactCandidateV2::ecb(
+    FxFactCandidate::ecb(
         d,
         FxRatio::try_new(1, 1).unwrap(),
         d,
@@ -102,7 +99,7 @@ fn automatic(day: u32) -> FxFactCandidateV2 {
 }
 fn service(
     db: &TestDatabase,
-    responses: Vec<Result<FxFactCandidateV2, FxProviderError>>,
+    responses: Vec<Result<FxFactCandidate, FxProviderError>>,
     clock: Arc<TestClock>,
 ) -> (Arc<FxRateService>, Arc<QueueFetcher>) {
     let fetcher = Arc::new(QueueFetcher {
@@ -130,7 +127,7 @@ fn supervisor() -> (Arc<TaskSupervisor>, TaskReporter) {
 
 #[tokio::test]
 async fn worker_ticks_immediately_then_daily_and_shutdown_cancels_sleep() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-worker-daily.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-worker-daily.sqlite").await;
     let clock = Arc::new(TestClock::new());
     let (fx, calls) = service(
         &db,
@@ -166,7 +163,7 @@ async fn worker_ticks_immediately_then_daily_and_shutdown_cancels_sleep() {
 }
 #[tokio::test]
 async fn worker_retries_at_one_two_four_and_six_hour_cap_then_resets() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-worker-backoff.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-worker-backoff.sqlite").await;
     let clock = Arc::new(TestClock::new());
     let (fx, calls) = service(
         &db,
@@ -226,7 +223,7 @@ struct BlockingFetcher {
 }
 #[async_trait]
 impl FxRateFetcher for BlockingFetcher {
-    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidateV2, FxProviderError> {
+    async fn fetch(&self, _: Arc<Client>, _: i64) -> Result<FxFactCandidate, FxProviderError> {
         self.calls.fetch_add(1, Ordering::Acquire);
         self.entered.notify_one();
         self.release.acquire().await.unwrap().forget();
@@ -235,7 +232,7 @@ impl FxRateFetcher for BlockingFetcher {
 }
 #[tokio::test]
 async fn refresh_in_progress_is_neutral_and_preserves_supervisor_state_and_time() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-worker-neutral.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-worker-neutral.sqlite").await;
     let clock = Arc::new(TestClock::new());
     let fetcher = Arc::new(BlockingFetcher {
         entered: Notify::new(),
@@ -292,7 +289,7 @@ async fn refresh_in_progress_is_neutral_and_preserves_supervisor_state_and_time(
 }
 #[tokio::test]
 async fn disabled_and_manual_override_ticks_never_fetch() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-worker-disabled.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-worker-disabled.sqlite").await;
     let clock = Arc::new(TestClock::new());
     let (fx, calls) = service(&db, vec![], clock.clone());
     let state = fx.state().await.unwrap();
@@ -311,7 +308,7 @@ async fn disabled_and_manual_override_ticks_never_fetch() {
     let manual = fx
         .manual(
             off.state.pair(),
-            FxFactCandidateV2::manual(FxRatio::try_new(8, 1).unwrap(), Some("operator fallback"))
+            FxFactCandidate::manual(FxRatio::try_new(8, 1).unwrap(), Some("operator fallback"))
                 .unwrap(),
         )
         .await
@@ -335,7 +332,7 @@ async fn disabled_and_manual_override_ticks_never_fetch() {
             .unwrap()
             .candidate()
             .source(),
-        FxSourceV2::Manual
+        FxSource::Manual
     );
     cancel.cancel();
     worker.await.unwrap();
@@ -343,7 +340,7 @@ async fn disabled_and_manual_override_ticks_never_fetch() {
 }
 #[tokio::test]
 async fn two_instances_and_restart_reuse_current_value_without_persisted_fetch_history() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-worker-instances.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-worker-instances.sqlite").await;
     let clock = Arc::new(TestClock::new());
     let (first, _) = service(&db, vec![Ok(automatic(19))], clock.clone());
     let (second, _) = service(&db, vec![Ok(automatic(19))], clock.clone());
@@ -374,7 +371,7 @@ async fn two_instances_and_restart_reuse_current_value_without_persisted_fetch_h
 }
 #[tokio::test]
 async fn invalid_clock_never_fetches_or_manufactures_a_zero_attempt() {
-    let db = TestDatabase::new_sqlite_default("phase2-fx-worker-clock.sqlite").await;
+    let db = TestDatabase::new_sqlite_default("native-fx-worker-clock.sqlite").await;
     let clock = Arc::new(TestClock::new());
     clock.set(-1);
     let (fx, calls) = service(&db, vec![Ok(automatic(20))], clock.clone());

@@ -3,10 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{
-    ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiIdentity, ChannelRulesRegistryError,
-    ChannelRulesVersion, channel_rules_definition,
-};
+use super::{ApiRequestContractId, ChannelApiIdentity};
 
 /// Construction/decoding input, not a validated request snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -18,7 +15,6 @@ pub struct FrozenChannelApiIdentityInput {
     pub model_version_id: i64,
     pub api: ChannelApiIdentity,
     pub request_contract: ApiRequestContractId,
-    pub rules_version: ChannelRulesVersion,
 }
 
 /// No Source ID, live configuration reference, or credential material is admitted.
@@ -32,7 +28,6 @@ pub struct FrozenChannelApiIdentity {
     model_version_id: i64,
     api: ChannelApiIdentity,
     request_contract: ApiRequestContractId,
-    rules_version: ChannelRulesVersion,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -43,8 +38,6 @@ pub enum FrozenChannelApiIdentityError {
     UnknownApi,
     #[error("frozen request contract does not match the selected API")]
     IncompatibleRequestContract,
-    #[error("frozen channel rules version is not supported")]
-    UnsupportedRulesVersion,
 }
 
 impl TryFrom<FrozenChannelApiIdentityInput> for FrozenChannelApiIdentity {
@@ -62,16 +55,9 @@ impl TryFrom<FrozenChannelApiIdentityInput> for FrozenChannelApiIdentity {
         {
             return Err(Self::Error::InvalidId);
         }
-        let rules = channel_rules_definition(input.api.channel_type, input.rules_version).map_err(
-            |error| match error {
-                ChannelRulesRegistryError::UnsupportedRulesVersion => {
-                    Self::Error::UnsupportedRulesVersion
-                }
-                ChannelRulesRegistryError::UnknownApi => Self::Error::UnknownApi,
-            },
-        )?;
-        let definition = rules
-            .api(input.api.api_id)
+        let definition = input
+            .api
+            .definition()
             .map_err(|_| Self::Error::UnknownApi)?;
         if input.request_contract != definition.request_contract {
             return Err(Self::Error::IncompatibleRequestContract);
@@ -83,27 +69,11 @@ impl TryFrom<FrozenChannelApiIdentityInput> for FrozenChannelApiIdentity {
             model_version_id: input.model_version_id,
             api: input.api,
             request_contract: input.request_contract,
-            rules_version: input.rules_version,
         })
     }
 }
 
 impl FrozenChannelApiIdentity {
-    /// Current execution construction is stricter than historical decoding.
-    pub fn try_new_current(
-        input: FrozenChannelApiIdentityInput,
-    ) -> Result<Self, FrozenChannelApiIdentityError> {
-        if input.rules_version != CHANNEL_RULES_VERSION {
-            return Err(FrozenChannelApiIdentityError::UnsupportedRulesVersion);
-        }
-        Self::try_from(input)
-    }
-
-    pub fn rules_definition(
-        self,
-    ) -> Result<super::ChannelRulesDefinition, ChannelRulesRegistryError> {
-        channel_rules_definition(self.api.channel_type, self.rules_version)
-    }
     pub const fn provider_id(self) -> i64 {
         self.provider_id
     }
@@ -127,10 +97,6 @@ impl FrozenChannelApiIdentity {
     pub const fn request_contract(self) -> ApiRequestContractId {
         self.request_contract
     }
-
-    pub const fn rules_version(self) -> ChannelRulesVersion {
-        self.rules_version
-    }
 }
 
 #[cfg(test)]
@@ -149,7 +115,6 @@ mod tests {
                 api_id: ChannelApiId::OpenaiChat,
             },
             request_contract: ApiRequestContractId::ChatCompletions,
-            rules_version: CHANNEL_RULES_VERSION,
         }
     }
 
@@ -159,7 +124,7 @@ mod tests {
         let json = serde_json::to_string(&frozen).unwrap();
         assert_eq!(
             json,
-            r#"{"provider_id":1,"provider_version_id":11,"model_id":2,"model_version_id":22,"api":{"channel_type":"GEMINI","api_id":"openai_chat"},"request_contract":"CHAT_COMPLETIONS","rules_version":7}"#
+            r#"{"provider_id":1,"provider_version_id":11,"model_id":2,"model_version_id":22,"api":{"channel_type":"GEMINI","api_id":"openai_chat"},"request_contract":"CHAT_COMPLETIONS"}"#
         );
         assert_eq!(
             serde_json::from_str::<FrozenChannelApiIdentity>(&json).unwrap(),
@@ -174,7 +139,6 @@ mod tests {
             frozen.request_contract(),
             ApiRequestContractId::ChatCompletions
         );
-        assert_eq!(frozen.rules_version(), CHANNEL_RULES_VERSION);
     }
 
     #[test]
@@ -214,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn foreign_api_and_contract_and_unrecognized_rules_are_rejected() {
+    fn foreign_api_and_incompatible_contract_are_rejected() {
         let mut invalid = input();
         invalid.api.channel_type = ChannelType::Anthropic;
         assert_eq!(
@@ -227,30 +191,10 @@ mod tests {
             FrozenChannelApiIdentity::try_from(invalid),
             Err(FrozenChannelApiIdentityError::IncompatibleRequestContract)
         );
-        for version in [0, 8, u32::MAX] {
-            let mut invalid = input();
-            invalid.rules_version = ChannelRulesVersion(version);
-            assert_eq!(
-                FrozenChannelApiIdentity::try_from(invalid),
-                Err(FrozenChannelApiIdentityError::UnsupportedRulesVersion)
-            );
-        }
-        // Historical identities remain readable even though execution now
-        // requires V7 rules.
-        for version in [1, 2, 3, 4, 5, 6] {
-            let mut historical = input();
-            historical.rules_version = ChannelRulesVersion(version);
-            let frozen = FrozenChannelApiIdentity::try_from(historical).unwrap();
-            assert_eq!(frozen.rules_version(), ChannelRulesVersion(version));
-            assert_eq!(
-                FrozenChannelApiIdentity::try_new_current(historical),
-                Err(FrozenChannelApiIdentityError::UnsupportedRulesVersion)
-            );
-        }
     }
 
     #[test]
-    fn deserialization_cannot_bypass_validation_or_admit_old_source_fields() {
+    fn deserialization_cannot_bypass_validation_or_admit_extra_fields() {
         let frozen = FrozenChannelApiIdentity::try_from(input()).unwrap();
         let baseline = serde_json::to_value(frozen).unwrap();
         for field in [
@@ -263,12 +207,7 @@ mod tests {
             invalid[field] = serde_json::json!(0);
             assert!(serde_json::from_value::<FrozenChannelApiIdentity>(invalid).is_err());
         }
-        for field in [
-            "source_id",
-            "upstream_source_id",
-            "source_version_id",
-            "secret",
-        ] {
+        for field in ["unknown", "provider_config", "secret"] {
             let mut invalid = baseline.clone();
             invalid[field] = serde_json::json!(3);
             assert!(serde_json::from_value::<FrozenChannelApiIdentity>(invalid).is_err());
@@ -297,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn new_channels_can_only_construct_current_v4_identities() {
+    fn channel_api_identities_validate_declared_api_contracts() {
         for (channel_type, api_id, request_contract) in [
             (
                 ChannelType::Cliproxyapi,
@@ -316,13 +255,7 @@ mod tests {
                 api_id,
             };
             value.request_contract = request_contract;
-            value.rules_version = ChannelRulesVersion(3);
-            assert_eq!(
-                FrozenChannelApiIdentity::try_from(value),
-                Err(FrozenChannelApiIdentityError::UnsupportedRulesVersion)
-            );
-            value.rules_version = CHANNEL_RULES_VERSION;
-            assert!(FrozenChannelApiIdentity::try_new_current(value).is_ok());
+            assert!(FrozenChannelApiIdentity::try_from(value).is_ok());
         }
     }
 }

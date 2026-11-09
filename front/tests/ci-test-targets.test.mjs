@@ -1,8 +1,50 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir, access } from "node:fs/promises";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 
 const root = new URL("../../", import.meta.url);
+
+test("CI and image detection cover shared crates, configuration and paired test inputs", async () => {
+  const temporary = mkdtempSync(join(tmpdir(), "cyder-ci-inputs-"));
+  try {
+    for (const [file, step, scenarios] of [
+      [".github/workflows/ci.yml", "Detect changed paths", [
+        ["crates/database/src/bootstrap/mod.rs", ["run_backend=true", "run_postgres_contracts=true", "run_docker_smoke=true"]],
+        ["front/tests/connection-guide.test.mjs", ["run_backend=true", "run_frontend=true"]],
+        ["scripts/image-smoke.py", ["run_docker_smoke=true"]],
+        ["deploy/full/compose.yaml", ["run_s3_conformance=true"]],
+        ["scripts/benchmark-baseline.mjs", ["run_backend=true"]],
+        ["scripts/benchmark/frontend.mjs", ["run_backend=true"]],
+      ]],
+      [".github/workflows/master-image.yml", "Detect image changes", [
+        ["crates/domain/src/credit/wallet.rs", ["run_build=true"]],
+        ["crates/database/migrations/sqlite/20261106000000_base/up.sql", ["run_build=true"]],
+        ["config.example.yaml", ["run_build=true"]],
+        ["README.md", ["run_build=false"]],
+      ]],
+    ]) {
+      const workflow = await readFile(new URL(file, root), "utf8");
+      const block = workflow.slice(workflow.indexOf(`- name: ${step}`)).split("        run: |\n")[1];
+      const script = block.split("\n").slice(0, block.split("\n").findIndex(line => line.trim() && !line.startsWith("          "))).map(line => line.slice(10)).join("\n");
+      assert.ok(script.includes("run_build=") || script.includes("run_backend="));
+      for (const [changed, expected] of scenarios) {
+        const input = join(temporary, "changed"), output = join(temporary, "output");
+        writeFileSync(input, changed + "\n"); writeFileSync(output, "");
+        const result = spawnSync("bash", ["-eu", "-c", `git() { case "$1" in cat-file) return 0;; diff|diff-tree) cat "$FIXTURE_CHANGED_FILES";; *) return 1;; esac; }\n${script}`], {
+          encoding: "utf8", timeout: 10000,
+          env: { ...process.env, EVENT_NAME: file.includes("master-image") ? "push" : "pull_request", BASE_SHA: "base", HEAD_SHA: "head", FIXTURE_CHANGED_FILES: input, TMPDIR: temporary, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(temporary, "summary") },
+        });
+        assert.equal(result.status, 0, result.stderr);
+        const flags = readFileSync(output, "utf8").split("\n");
+        for (const flag of expected) assert.ok(flags.includes(flag), `${file}: ${changed} requires ${flag}`);
+      }
+    }
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
 
 test("CI literal and paired Cargo test targets exist in the current manifests", async () => {
   const workflow = await readFile(new URL(".github/workflows/ci.yml", root), "utf8");
@@ -49,4 +91,13 @@ test("CI literal and paired Cargo test targets exist in the current manifests", 
     }
   }
   assert.ok(checked >= 10, "mandatory PostgreSQL targets must be checked");
+});
+
+test("CI and deployment use the same pinned public MinIO mirror", async () => {
+  const workflow = await readFile(new URL(".github/workflows/ci.yml", root), "utf8");
+  const compose = await readFile(new URL("deploy/full/compose.yaml", root), "utf8");
+  const ciImages = [...workflow.matchAll(/^\s*MINIO_IMAGE: (\S+)$/gm)].map(match => match[1]);
+  const deploymentImage = /MINIO_IMAGE:-([^}]+)/.exec(compose)?.[1];
+  assert.deepEqual(ciImages, [deploymentImage], "S3 and benchmark jobs must share the deployment artifact");
+  assert.match(deploymentImage, /^ghcr\.1ms\.run\/netvark\/minio@sha256:[a-f0-9]{64}$/);
 });

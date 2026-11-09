@@ -7,8 +7,6 @@ use zeroize::Zeroizing;
 
 use super::{limits::*, presets::*};
 
-pub const POLICY_FORMAT_VERSION: u32 = 1;
-
 /// Serialization is explicit for encrypted payloads and session-bound personal
 /// responses. Debug never reveals plaintext, affixes, or derived targets.
 #[derive(Clone, PartialEq, Eq)]
@@ -295,10 +293,37 @@ pub struct ExactRule {
     pub final_target: SensitiveText,
 }
 
+/// Borrowed storage body: derived targets remain runtime/API facts only.
+#[derive(Serialize)]
+pub struct StoredPolicyBody<'a> {
+    presets: &'a [PresetRule],
+    exact_rules: StoredExactRules<'a>,
+    excluded_provider_ids: &'a [i64],
+}
+struct StoredExactRules<'a>(&'a [ExactRule]);
+impl Serialize for StoredExactRules<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Rule<'a> {
+            id: &'a ExactRuleId,
+            enabled: bool,
+            action: RuleAction,
+            original: &'a SensitiveText,
+            replacement: &'a Replacement,
+        }
+        serializer.collect_seq(self.0.iter().map(|r| Rule {
+            id: &r.id,
+            enabled: r.enabled,
+            action: r.action,
+            original: &r.original,
+            replacement: &r.replacement,
+        }))
+    }
+}
+
 /// Only construction and decode paths can create a validated policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SensitivePolicy {
-    format_version: u32,
     presets: Vec<PresetRule>,
     exact_rules: Vec<ExactRule>,
     excluded_provider_ids: Vec<i64>,
@@ -329,8 +354,6 @@ pub struct PolicyWarning {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum PolicyError {
-    #[error("unsupported sensitive policy format")]
-    UnsupportedVersion,
     #[error("sensitive policy payload is invalid")]
     InvalidPayload,
     #[error("preset catalog must contain each supported rule exactly once")]
@@ -357,8 +380,6 @@ pub enum PolicyError {
     InvalidDigestLength,
     #[error("provider identities must be positive and unique")]
     InvalidProviders,
-    #[error("stored replacement does not match its configuration")]
-    TargetMismatch,
 }
 
 fn validate_text(text: &str, too_large: PolicyError) -> Result<Vec<WarningCode>, PolicyError> {
@@ -538,7 +559,6 @@ impl SensitivePolicy {
         exact_rules.sort_by(|a, b| a.id.cmp(&b.id));
         Ok((
             Self {
-                format_version: POLICY_FORMAT_VERSION,
                 presets,
                 exact_rules,
                 excluded_provider_ids: providers.into_iter().collect(),
@@ -585,26 +605,59 @@ impl SensitivePolicy {
             excluded_provider_ids: self.excluded_provider_ids.clone(),
         }
     }
+    pub fn stored_body(&self) -> StoredPolicyBody<'_> {
+        StoredPolicyBody {
+            presets: &self.presets,
+            exact_rules: StoredExactRules(&self.exact_rules),
+            excluded_provider_ids: &self.excluded_provider_ids,
+        }
+    }
     pub fn decode(payload: &[u8]) -> Result<Self, PolicyError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
+        struct StoredRule {
+            id: ExactRuleId,
+            enabled: bool,
+            action: RuleAction,
+            original: SensitiveText,
+            replacement: Replacement,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
         struct Stored {
-            format_version: u32,
             presets: Vec<PresetRule>,
-            exact_rules: Vec<ExactRule>,
+            exact_rules: Vec<StoredRule>,
             excluded_provider_ids: Vec<i64>,
         }
-        let stored: Stored =
-            serde_json::from_slice(payload).map_err(|_| PolicyError::InvalidPayload)?;
-        if stored.format_version != POLICY_FORMAT_VERSION {
-            return Err(PolicyError::UnsupportedVersion);
+        let codec = crate::canonical::CanonicalJsonCodec::try_new(
+            payload.len().max(1),
+            crate::canonical::MAX_CANONICAL_JSON_DEPTH,
+        )
+        .map_err(|_| PolicyError::InvalidPayload)?;
+        let value: serde_json::Value = codec
+            .decode(payload)
+            .map_err(|_| PolicyError::InvalidPayload)?;
+        if !value.is_object()
+            || ["presets", "exact_rules"].into_iter().any(|field| {
+                value
+                    .get(field)
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(|rules| rules.iter().any(|rule| !rule.is_object()))
+            })
+            || value["presets"].as_array().is_some_and(|rules| {
+                rules
+                    .iter()
+                    .any(|rule| rule.get("hash").is_some_and(|hash| !hash.is_object()))
+            })
+            || value["exact_rules"]
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|rule| !rule["replacement"].is_object()))
+        {
+            return Err(PolicyError::InvalidPayload);
         }
-        let targets = stored
-            .exact_rules
-            .iter()
-            .map(|r| (r.id.clone(), r.final_target.clone()))
-            .collect::<Vec<_>>();
-        let (policy, _) = Self::from_draft(PolicyDraft {
+        let stored: Stored =
+            serde_json::from_value(value).map_err(|_| PolicyError::InvalidPayload)?;
+        Self::from_draft(PolicyDraft {
             presets: stored.presets,
             exact_rules: stored
                 .exact_rules
@@ -618,16 +671,7 @@ impl SensitivePolicy {
                 })
                 .collect(),
             excluded_provider_ids: stored.excluded_provider_ids,
-        })?;
-        if targets.iter().any(|(id, target)| {
-            policy
-                .exact_rules
-                .iter()
-                .find(|r| &r.id == id)
-                .is_none_or(|r| &r.final_target != target)
-        }) {
-            return Err(PolicyError::TargetMismatch);
-        }
-        Ok(policy)
+        })
+        .map(|(policy, _)| policy)
     }
 }

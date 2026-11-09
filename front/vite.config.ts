@@ -8,6 +8,21 @@ import { externalVaulStyles } from './build/vaulStyles.ts'
 export default defineConfig({
   base: '/app/',
   plugins: [externalVaulStyles(), vue(), tailwindcss()],
+  build: {
+    rolldownOptions: {
+      output: {
+        strictExecutionOrder: true,
+        codeSplitting: {
+          groups: [{
+            name: 'charts',
+            test: /node_modules\/(?:echarts|zrender)\//,
+            minSize: 100_000,
+            maxSize: 1_000_000,
+          }],
+        },
+      },
+    },
+  },
   server: {
     port: 29528, // Matches front/vite.config.ts port
     allowedHosts: true,

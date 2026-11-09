@@ -1,4 +1,4 @@
-use cyder_domain::request_evidence::{ArtifactKindV4, v22::CapturedUrlV22};
+use cyder_domain::request_evidence::{ArtifactKind, facts::CapturedUrl};
 use cyder_domain::user::UserIdentity;
 use std::{
     collections::BTreeMap,
@@ -11,7 +11,6 @@ use std::{
 use tokio::sync::oneshot;
 
 use crate::service::artifact::ArtifactCaptureHandle;
-use crate::service::runtime::credit::CreditRuntimeLease;
 use cyder_domain::enums::{
     ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
     RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamOutcome,
@@ -21,78 +20,35 @@ use cyder_transform::wire_usage::{
     WireUsageError, WireUsageObservation, WireUsageProfile, WireValue,
 };
 use cyder_transform::{
-    TransformCollectorV23, TransformFailure, TransformOutcomeSummary, TransformRunFactV23,
-    TransformSideV23,
+    TransformCollector, TransformFailure, TransformOutcomeSummary, TransformRunFact, TransformSide,
 };
 
 use super::{
-    ApiKeySnapshot, DiagnosticCollectorV5, DiagnosticDetailV5, DiagnosticValidationError,
-    ErrorFacts, EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
-    FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot, PatchConflictDetailV2,
-    PatchEvaluatedDetailV2, PatchLayerDetailV2, PatchRuleAppliedDetailV2,
-    PatchRuleOverriddenDetailV2, ProviderSnapshot, RequestCompletionNotifier,
-    RequestCompletionPersistence, RequestCompletionReceipt, RequestCompletionReceiver,
-    RequestCompletionSubscriptionError, RequestRecordId, RequestRecordInput,
-    RequestRecordValidationError, RequestTiming, RequestTimingInput, SelectedChannelApiSnapshot,
-    TargetSnapshot, TerminalOutcome, TransformSegmentV3, UpstreamSnapshot,
+    ApiKeySnapshot, DiagnosticCollector, DiagnosticDetail, DiagnosticValidationError, ErrorFacts,
+    EvidenceErrorCategory, EvidenceFinalizer, EvidenceGapReason, EvidenceWriter,
+    FrozenRequestEvidence, LogicalModelSnapshot, ModelSnapshot, PatchConflictDetail,
+    PatchEvaluatedDetail, PatchLayerDetail, PatchRuleAppliedDetail, PatchRuleOverriddenDetail,
+    ProviderSnapshot, RequestCompletionNotifier, RequestCompletionPersistence,
+    RequestCompletionReceipt, RequestCompletionReceiver, RequestCompletionSubscriptionError,
+    RequestRecordId, RequestRecordInput, RequestRecordValidationError, RequestTiming,
+    RequestTimingInput, SelectedChannelApiSnapshot, TargetSnapshot, TerminalOutcome,
+    TransformSegment, UpstreamSnapshot,
 };
 use crate::logging::{RequestCompletionError, RequestCompletionFacts};
-
-#[derive(Debug, Clone)]
-pub(crate) enum RequestApiKeyIdentity {
-    Current {
-        id: i64,
-        credential_id: i64,
-        name: String,
-        key_mask: String,
-    },
-    #[cfg(test)]
-    Historical {
-        snapshot: ApiKeySnapshot,
-        version_id: i64,
-    },
-}
-
-impl RequestApiKeyIdentity {
-    fn into_snapshot(self) -> ApiKeySnapshot {
-        match self {
-            Self::Current {
-                id,
-                credential_id,
-                name,
-                key_mask,
-            } => ApiKeySnapshot {
-                id,
-                credential_id,
-                name,
-                key_mask,
-            },
-            #[cfg(test)]
-            Self::Historical { snapshot, .. } => snapshot,
-        }
-    }
-    #[cfg(test)]
-    fn source_version_id(&self) -> Option<i64> {
-        match self {
-            Self::Historical { version_id, .. } => Some(*version_id),
-            Self::Current { .. } => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub(crate) struct RequestEvidenceStart {
     pub(crate) request_id: String,
     pub(crate) observation: Arc<crate::logging::RequestObservationContext>,
     pub(crate) client_request_id: Option<String>,
-    pub(crate) api_key: RequestApiKeyIdentity,
-    pub(crate) user_identity: Option<UserIdentity>,
+    pub(crate) api_key: ApiKeySnapshot,
+    pub(crate) user_identity: UserIdentity,
     pub(crate) client_ip: Option<String>,
     pub(crate) operation: RequestOperation,
     pub(crate) downstream_protocol: DownstreamProtocol,
     pub(crate) stream_mode: RequestStreamMode,
     pub(crate) downstream_method: String,
-    pub(crate) downstream_request_url: Option<CapturedUrlV22>,
+    pub(crate) downstream_request_url: Option<CapturedUrl>,
     pub(crate) received_at: i64,
     pub(crate) received_instant: Instant,
 }
@@ -126,14 +82,14 @@ pub(crate) enum RequestEvidenceStreamingResponseCommit {
 struct RequestEvidenceDraft {
     request_id: RequestRecordId,
     client_request_id: Option<String>,
-    api_key: RequestApiKeyIdentity,
-    user_identity: Option<UserIdentity>,
+    api_key: ApiKeySnapshot,
+    user_identity: UserIdentity,
     client_ip: Option<String>,
     operation: RequestOperation,
     downstream_protocol: DownstreamProtocol,
     stream_mode: RequestStreamMode,
     downstream_method: String,
-    downstream_request_url: Option<CapturedUrlV22>,
+    downstream_request_url: Option<CapturedUrl>,
     received_at: i64,
     received_instant: Instant,
     requested_model_name: Option<String>,
@@ -142,43 +98,41 @@ struct RequestEvidenceDraft {
     logical_model: Option<LogicalModelSnapshot>,
     target: Option<TargetSnapshot>,
     upstream: Option<UpstreamSnapshot>,
-    upstream_request_url: Option<CapturedUrlV22>,
-    patch: Option<cyder_domain::request_evidence::v22::PatchV22>,
+    upstream_request_url: Option<CapturedUrl>,
+    patch: Option<cyder_domain::request_evidence::facts::PatchEvidence>,
     upstream_outcome: UpstreamOutcome,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<u16>,
     actual_response_recorded: bool,
     timing: RequestEvidenceTimingFacts,
     usage_observation: Option<WireUsageObservation>,
-    native_usage_components: BTreeMap<u16, cyder_domain::usage::v2::UsageComponentObservation>,
+    native_usage_components:
+        BTreeMap<u16, cyder_domain::usage::observation::UsageComponentObservation>,
     usage_finality: WireFinality,
-    dispatch_pricing: Option<super::dispatch_pricing::FrozenEvidencePricing>,
-    #[cfg(test)]
-    billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
+    dispatch_pricing: Option<crate::service::billing_context::accounting::FrozenDispatchPricing>,
     is_diagnostic: bool,
-    #[cfg(test)]
-    source_diagnostic_context: Option<cyder_domain::model_diagnostics::DiagnosticRequestContext>,
-    diagnostics: DiagnosticCollectorV5,
-    request_transform: TransformCollectorV23,
-    response_transform: TransformCollectorV23,
+    diagnostics: DiagnosticCollector,
+    request_transform: TransformCollector,
+    response_transform: TransformCollector,
 }
 
-fn unentered_transform(side: TransformSideV23) -> TransformCollectorV23 {
-    let mut collector = TransformCollectorV23::new(side);
-    collector.record_run_fact(TransformRunFactV23::NotExecuted);
+fn unentered_transform(side: TransformSide) -> TransformCollector {
+    let mut collector = TransformCollector::new(side);
+    collector.record_run_fact(TransformRunFact::NotExecuted);
     collector
 }
 
 struct RequestEvidenceInner {
+    reservation: Mutex<Option<super::writer::EvidenceReservation>>,
+    persistence: Mutex<Option<tokio::sync::watch::Receiver<Option<RequestCompletionPersistence>>>>,
     terminal: AtomicBool,
     observation: Arc<crate::logging::RequestObservationContext>,
     draft: Mutex<RequestEvidenceDraft>,
     artifact_captures: Mutex<ArtifactCaptureSlots>,
-    credit_lease: Mutex<Option<CreditRuntimeLease>>,
     writer: Arc<EvidenceWriter>,
     finalizer: Arc<EvidenceFinalizer>,
     completion: Mutex<RequestCompletionSlot>,
-    sensitive_evaluation: Option<Arc<super::SensitiveEvaluation>>,
+    sensitive_evaluation: Arc<super::SensitiveEvaluation>,
 }
 
 #[derive(Default)]
@@ -196,28 +150,18 @@ struct ArtifactCaptureSlots {
 }
 
 impl ArtifactCaptureSlots {
-    fn insert(&mut self, kind: ArtifactKindV4, handle: ArtifactCaptureHandle) -> bool {
+    fn insert(&mut self, kind: ArtifactKind, handle: ArtifactCaptureHandle) -> bool {
         let slot = match kind {
-            ArtifactKindV4::DownstreamRequest => &mut self.downstream_request,
-            ArtifactKindV4::UpstreamRequest => &mut self.upstream_request,
-            ArtifactKindV4::UpstreamResponse => &mut self.upstream_response,
-            ArtifactKindV4::DownstreamResponse => &mut self.downstream_response,
+            ArtifactKind::DownstreamRequest => &mut self.downstream_request,
+            ArtifactKind::UpstreamRequest => &mut self.upstream_request,
+            ArtifactKind::UpstreamResponse => &mut self.upstream_response,
+            ArtifactKind::DownstreamResponse => &mut self.downstream_response,
         };
         if slot.is_some() {
             return false;
         }
         *slot = Some(handle);
         true
-    }
-
-    #[cfg(test)]
-    fn take(&mut self, kind: ArtifactKindV4) -> Option<ArtifactCaptureHandle> {
-        match kind {
-            ArtifactKindV4::DownstreamRequest => self.downstream_request.take(),
-            ArtifactKindV4::UpstreamRequest => self.upstream_request.take(),
-            ArtifactKindV4::UpstreamResponse => self.upstream_response.take(),
-            ArtifactKindV4::DownstreamResponse => self.downstream_response.take(),
-        }
     }
 
     fn into_ordered(self) -> Vec<ArtifactCaptureHandle> {
@@ -249,9 +193,9 @@ impl ArtifactCaptureSlots {
 
 /// Authenticated request-scoped evidence with one terminal freeze/submit edge.
 ///
-/// Clones share the same typed draft and atomic terminal latch. Ordinary async
-/// owners only schedule bounded finalization, never waiting for Artifact or
-/// database persistence. `Drop` performs no I/O; synchronous cleanup freezes
+/// Clones share the typed draft and atomic terminal latch. Dispatched requests
+/// reserve bounded capacity and async completion waits for the actual commit.
+/// `Drop` performs no I/O; synchronous cleanup freezes
 /// once and hands the owned evidence to the same supervised finalizer.
 #[derive(Clone)]
 pub(crate) struct RequestEvidenceHandle {
@@ -294,16 +238,16 @@ impl RequestEvidenceHandle {
     ) -> Result<Self, RequestRecordValidationError> {
         debug_assert_eq!(start.request_id, start.observation.request_id());
         let request_id = RequestRecordId::parse(start.request_id)?;
-        let diagnostics = DiagnosticCollectorV5::new(request_id.clone());
-        let sensitive_evaluation = start.user_identity.as_ref().map(|identity| {
-            Arc::new(super::SensitiveEvaluation::new(
-                request_id.clone(),
-                identity.user_id(),
-                start.operation,
-            ))
-        });
+        let diagnostics = DiagnosticCollector::new(request_id.clone());
+        let sensitive_evaluation = Arc::new(super::SensitiveEvaluation::new(
+            request_id.clone(),
+            start.user_identity.user_id(),
+            start.operation,
+        ));
         Ok(Self {
             inner: Arc::new(RequestEvidenceInner {
+                reservation: Mutex::new(None),
+                persistence: Mutex::new(None),
                 terminal: AtomicBool::new(false),
                 observation: start.observation,
                 draft: Mutex::new(RequestEvidenceDraft {
@@ -336,17 +280,12 @@ impl RequestEvidenceHandle {
                     native_usage_components: BTreeMap::new(),
                     usage_finality: WireFinality::NonFinal,
                     dispatch_pricing: None,
-                    #[cfg(test)]
-                    billing_profiles: Vec::new(),
                     is_diagnostic: false,
-                    #[cfg(test)]
-                    source_diagnostic_context: None,
                     diagnostics,
-                    request_transform: unentered_transform(TransformSideV23::Request),
-                    response_transform: unentered_transform(TransformSideV23::Response),
+                    request_transform: unentered_transform(TransformSide::Request),
+                    response_transform: unentered_transform(TransformSide::Response),
                 }),
                 artifact_captures: Mutex::new(ArtifactCaptureSlots::default()),
-                credit_lease: Mutex::new(None),
                 writer,
                 finalizer,
                 completion: Mutex::new(RequestCompletionSlot::default()),
@@ -367,12 +306,87 @@ impl RequestEvidenceHandle {
         self.inner.terminal.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_diagnostic(&self) -> bool {
+        self.lock_draft().is_diagnostic
+    }
+
+    pub(crate) async fn reserve_persistence(&self) -> Result<(), EvidenceGapReason> {
+        if self
+            .inner
+            .persistence
+            .lock()
+            .expect("persistence receipt lock")
+            .is_some()
+        {
+            return Ok(());
+        }
+        let started = Instant::now();
+        let result = self.inner.finalizer.reserve_request().await;
+        if result.is_err() {
+            self.inner.writer.record_stage(
+                &self.request_id(),
+                crate::service::performance_log::Stage::WriterAdmission,
+                started,
+                crate::service::performance_log::Outcome::Rejected,
+            );
+        }
+        let mut reservation = result?;
+        reservation.record_stage(
+            crate::service::performance_log::Stage::WriterAdmission,
+            started,
+        );
+        let mut slot = self
+            .inner
+            .reservation
+            .lock()
+            .expect("persistence reservation lock");
+        if self.is_terminal() || slot.is_some() {
+            return Err(EvidenceGapReason::WriterNotAccepting);
+        }
+        *self
+            .inner
+            .persistence
+            .lock()
+            .expect("persistence receipt lock") = Some(reservation.subscribe());
+        *slot = Some(reservation);
+        Ok(())
+    }
+
+    async fn wait_for_persistence(&self) -> bool {
+        let receiver = self
+            .inner
+            .persistence
+            .lock()
+            .expect("persistence receipt lock")
+            .clone();
+        let Some(mut receiver) = receiver else {
+            return true;
+        };
+        let wait = async {
+            loop {
+                if let Some(result) = *receiver.borrow_and_update() {
+                    return matches!(
+                        result,
+                        RequestCompletionPersistence::Inserted
+                            | RequestCompletionPersistence::AlreadyPersisted
+                    );
+                }
+                if receiver.changed().await.is_err() {
+                    return false;
+                }
+            }
+        };
+        tokio::time::timeout(self.inner.writer.drain_overdue_after(), wait)
+            .await
+            .unwrap_or(false)
+    }
+
     pub(crate) fn request_record_id(&self) -> RequestRecordId {
         self.lock_draft().request_id.clone()
     }
     /// Includes the authenticated consumption User, including diagnostics.
     /// This collector never contains a policy, plaintext or a restore map.
-    pub(crate) fn sensitive_evaluation(&self) -> Option<Arc<super::SensitiveEvaluation>> {
+    pub(crate) fn sensitive_evaluation(&self) -> Arc<super::SensitiveEvaluation> {
         self.inner.sensitive_evaluation.clone()
     }
 
@@ -391,21 +405,6 @@ impl RequestEvidenceHandle {
                 return false;
             }
             draft.is_diagnostic = true;
-            true
-        })
-    }
-
-    // Source16 persistence fixtures retain the original immutable context.
-    #[cfg(test)]
-    pub(crate) fn bind_source_diagnostic_context(
-        &self,
-        context: cyder_domain::model_diagnostics::DiagnosticRequestContext,
-    ) -> bool {
-        if !self.mark_diagnostic_request(context.request_id(), context.selection()) {
-            return false;
-        }
-        self.mutate(|draft| {
-            draft.source_diagnostic_context = Some(context);
             true
         })
     }
@@ -435,7 +434,7 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn record_artifact_capture(
         &self,
-        kind: ArtifactKindV4,
+        kind: ArtifactKind,
         handle: ArtifactCaptureHandle,
     ) -> bool {
         if self.is_terminal() {
@@ -465,8 +464,8 @@ impl RequestEvidenceHandle {
             Some(downstream_http_status),
         )
         .is_err()
-            || upstream_response.artifact_kind() != ArtifactKindV4::UpstreamResponse
-            || downstream_response.artifact_kind() != ArtifactKindV4::DownstreamResponse
+            || upstream_response.artifact_kind() != ArtifactKind::UpstreamResponse
+            || downstream_response.artifact_kind() != ArtifactKind::DownstreamResponse
             || self.is_terminal()
         {
             return RequestEvidenceStreamingResponseCommit::Rejected;
@@ -493,33 +492,6 @@ impl RequestEvidenceHandle {
         draft.actual_response_recorded = true;
         captures.insert_streaming_response(upstream_response, downstream_response);
         RequestEvidenceStreamingResponseCommit::Committed
-    }
-
-    #[cfg(test)]
-    pub(crate) fn take_artifact_capture_for_test(
-        &self,
-        kind: ArtifactKindV4,
-    ) -> Option<ArtifactCaptureHandle> {
-        self.inner
-            .artifact_captures
-            .lock()
-            .expect("request Artifact capture slots lock poisoned")
-            .take(kind)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_artifact_capture_for_test(&self, kind: ArtifactKindV4) -> bool {
-        let captures = self
-            .inner
-            .artifact_captures
-            .lock()
-            .expect("request Artifact capture slots lock poisoned");
-        match kind {
-            ArtifactKindV4::DownstreamRequest => captures.downstream_request.is_some(),
-            ArtifactKindV4::UpstreamRequest => captures.upstream_request.is_some(),
-            ArtifactKindV4::UpstreamResponse => captures.upstream_response.is_some(),
-            ArtifactKindV4::DownstreamResponse => captures.downstream_response.is_some(),
-        }
     }
 
     pub(crate) fn record_stream_mode(&self, stream_mode: RequestStreamMode) -> bool {
@@ -579,16 +551,6 @@ impl RequestEvidenceHandle {
         })
     }
 
-    pub(crate) fn record_target(&self, target: TargetSnapshot) -> bool {
-        self.mutate(|draft| {
-            if draft.target.is_some() {
-                return false;
-            }
-            draft.target = Some(target);
-            true
-        })
-    }
-
     pub(crate) fn record_logical_model(&self, logical_model: LogicalModelSnapshot) -> bool {
         if logical_model.validate().is_err() {
             return false;
@@ -643,7 +605,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn record_upstream_request(
         &self,
         method: Option<String>,
-        request_url: Option<CapturedUrlV22>,
+        request_url: Option<CapturedUrl>,
     ) -> bool {
         self.mutate(|draft| {
             if draft.upstream.is_some() {
@@ -684,64 +646,18 @@ impl RequestEvidenceHandle {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn begin_usage_observation(
-        &self,
-        profile: WireUsageProfile,
-        input_image_count: i64,
-    ) -> Result<bool, WireUsageError> {
-        if input_image_count < 0 {
-            return Err(WireUsageError::NegativeQuantity(input_image_count));
-        }
-        if self.is_terminal() {
-            return Ok(false);
-        }
-        let mut draft = self.lock_draft();
-        if self.is_terminal() || draft.usage_observation.is_some() {
-            return Ok(false);
-        }
-        let expected_profile = draft
-            .target
-            .as_ref()
-            .and_then(|target| target.channel_api.as_ref())
-            .and_then(|channel_api| {
-                WireUsageProfile::for_channel_api(&channel_api.identity().api()).ok()
-            });
-        if expected_profile != Some(profile) {
-            return Ok(false);
-        }
-        let mut observation = WireUsageObservation::dispatched(profile);
-        observation.observe_meter(
-            WireMeter::ImageInputCount,
-            input_image_count,
-            WireEvidenceSource::DerivedExact,
-        )?;
-        draft.usage_observation = Some(observation);
-        draft.usage_finality = WireFinality::NonFinal;
-        draft.upstream_outcome = UpstreamOutcome::Indeterminate;
-        Ok(true)
-    }
-
     pub(crate) fn begin_dispatch_evidence(
         &self,
-        pricing: impl Into<super::dispatch_pricing::FrozenEvidencePricing>,
-        #[cfg(test)] billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
+        pricing: crate::service::billing_context::accounting::FrozenDispatchPricing,
         profile: WireUsageProfile,
         input_image_count: i64,
-        credit_lease: Option<CreditRuntimeLease>,
     ) -> Result<bool, WireUsageError> {
-        let pricing = pricing.into();
         if input_image_count < 0 {
             return Err(WireUsageError::NegativeQuantity(input_image_count));
         }
         if self.is_terminal() {
             return Ok(false);
         }
-        let mut lease_slot = self
-            .inner
-            .credit_lease
-            .lock()
-            .expect("request credit lease lock poisoned");
         let mut draft = self.lock_draft();
         let expected_profile = draft
             .target
@@ -754,8 +670,6 @@ impl RequestEvidenceHandle {
             || draft.dispatch_pricing.is_some()
             || draft.usage_observation.is_some()
             || expected_profile != Some(profile)
-            || (credit_lease.is_some() && lease_slot.is_some())
-            || pricing.requires_credit_lease() != credit_lease.is_some()
         {
             return Ok(false);
         }
@@ -766,41 +680,16 @@ impl RequestEvidenceHandle {
             WireEvidenceSource::DerivedExact,
         )?;
         draft.dispatch_pricing = Some(pricing);
-        #[cfg(test)]
-        {
-            draft.billing_profiles = billing_profiles;
-        }
         draft.usage_observation = Some(observation);
         draft.usage_finality = WireFinality::NonFinal;
         draft.upstream_outcome = UpstreamOutcome::Indeterminate;
-        *lease_slot = credit_lease;
         Ok(true)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn freeze_dispatch_pricing(
-        &self,
-        pricing: impl Into<super::dispatch_pricing::FrozenEvidencePricing>,
-        #[cfg(test)] billing_profiles: Vec<cyder_database::terminal_v17::BillingProfileSnapshotV17>,
-    ) -> bool {
-        let pricing = pricing.into();
-        self.mutate(|draft| {
-            if draft.dispatch_pricing.is_some() {
-                return false;
-            }
-            draft.dispatch_pricing = Some(pricing);
-            #[cfg(test)]
-            {
-                draft.billing_profiles = billing_profiles;
-            }
-            true
-        })
     }
 
     pub(crate) fn usage_component_identity(
         &self,
         component_id: u16,
-    ) -> Option<cyder_domain::usage::v2::UsageComponentIdentity> {
+    ) -> Option<cyder_domain::usage::observation::UsageComponentIdentity> {
         self.lock_draft()
             .dispatch_pricing
             .as_ref()?
@@ -811,7 +700,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn component_image_spec(
         &self,
         component_id: u16,
-    ) -> Option<cyder_domain::usage::v2::ImageSpec> {
+    ) -> Option<cyder_domain::usage::observation::ImageSpec> {
         self.lock_draft()
             .dispatch_pricing
             .as_ref()?
@@ -823,7 +712,7 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn apply_native_usage_component(
         &self,
-        component: cyder_domain::usage::v2::UsageComponentObservation,
+        component: cyder_domain::usage::observation::UsageComponentObservation,
     ) -> bool {
         self.mutate(|draft| {
             let component_id = component.identity().component_id;
@@ -840,23 +729,6 @@ impl RequestEvidenceHandle {
                 .insert(component_id, component);
             true
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn attach_credit_lease(&self, lease: CreditRuntimeLease) -> bool {
-        if self.is_terminal() {
-            return false;
-        }
-        let mut slot = self
-            .inner
-            .credit_lease
-            .lock()
-            .expect("request credit lease lock poisoned");
-        if self.is_terminal() || slot.is_some() {
-            return false;
-        }
-        *slot = Some(lease);
-        true
     }
 
     pub(crate) fn observe_usage_meter(
@@ -960,7 +832,7 @@ impl RequestEvidenceHandle {
     pub(crate) fn record_diagnostic(
         &self,
         stage: ExecutionStage,
-        detail: DiagnosticDetailV5,
+        detail: DiagnosticDetail,
     ) -> Result<bool, DiagnosticValidationError> {
         if self.is_terminal() {
             return Ok(false);
@@ -979,9 +851,9 @@ impl RequestEvidenceHandle {
             .try_record(stage, occurred_after_ms, detail)
     }
 
-    pub(crate) fn record_patch_evaluation_v22(
+    pub(crate) fn record_patch_evaluation(
         &self,
-        patch: cyder_domain::request_evidence::v22::PatchV22,
+        patch: cyder_domain::request_evidence::facts::PatchEvidence,
     ) -> bool {
         self.mutate(|draft| match &draft.patch {
             Some(existing) => existing == &patch,
@@ -992,12 +864,12 @@ impl RequestEvidenceHandle {
         })
     }
 
-    pub(crate) fn record_patch_application_v22(
+    pub(crate) fn record_patch_application(
         &self,
-        result: cyder_domain::request_evidence::v22::PatchApplicationResultV22,
-        failed_rule: Option<cyder_domain::request_evidence::v22::PatchRuleReferenceV22>,
+        result: cyder_domain::request_evidence::facts::PatchApplicationResult,
+        failed_rule: Option<cyder_domain::request_evidence::facts::PatchRuleReference>,
     ) -> bool {
-        use cyder_domain::request_evidence::v22::PatchApplicationResultV22::*;
+        use cyder_domain::request_evidence::facts::PatchApplicationResult::*;
         self.mutate(|draft| {
             let Some(patch) = draft.patch.as_mut() else {
                 return false;
@@ -1022,17 +894,17 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn record_patch_diagnostics<L, C, A, O>(
         &self,
-        evaluation: PatchEvaluatedDetailV2,
+        evaluation: PatchEvaluatedDetail,
         layers: L,
         conflicts: C,
         applied: A,
         overridden: O,
     ) -> Result<bool, DiagnosticValidationError>
     where
-        L: IntoIterator<Item = PatchLayerDetailV2>,
-        C: IntoIterator<Item = PatchConflictDetailV2>,
-        A: IntoIterator<Item = PatchRuleAppliedDetailV2>,
-        O: IntoIterator<Item = PatchRuleOverriddenDetailV2>,
+        L: IntoIterator<Item = PatchLayerDetail>,
+        C: IntoIterator<Item = PatchConflictDetail>,
+        A: IntoIterator<Item = PatchRuleAppliedDetail>,
+        O: IntoIterator<Item = PatchRuleOverriddenDetail>,
     {
         if self.is_terminal() {
             return Ok(false);
@@ -1049,13 +921,13 @@ impl RequestEvidenceHandle {
         draft.diagnostics.try_record(
             ExecutionStage::Patch,
             occurred_after_ms,
-            DiagnosticDetailV5::PatchEvaluated(evaluation),
+            DiagnosticDetail::PatchEvaluated(evaluation),
         )?;
         for layer in layers {
             draft.diagnostics.try_record(
                 ExecutionStage::Patch,
                 occurred_after_ms,
-                DiagnosticDetailV5::PatchLayer(layer),
+                DiagnosticDetail::PatchLayer(layer),
             )?;
         }
         draft.diagnostics.record_patch_details(
@@ -1068,111 +940,61 @@ impl RequestEvidenceHandle {
         Ok(true)
     }
 
-    pub(crate) fn record_transform_run_fact(
-        &self,
-        side: TransformSideV23,
-        fact: TransformRunFactV23,
-    ) {
+    pub(crate) fn record_transform_run_fact(&self, side: TransformSide, fact: TransformRunFact) {
         let mut draft = self.lock_draft();
         if self.is_terminal() {
             return;
         }
         let collector = match side {
-            TransformSideV23::Request => &mut draft.request_transform,
-            TransformSideV23::Response => &mut draft.response_transform,
+            TransformSide::Request => &mut draft.request_transform,
+            TransformSide::Response => &mut draft.response_transform,
         };
         collector.record_run_fact(fact);
     }
 
     pub(crate) fn record_transform_diagnostics(
         &self,
-        segment: TransformSegmentV3,
-        _protocols_share_wire_format: bool,
+        segment: TransformSegment,
         summary: &TransformOutcomeSummary,
-        _failure: Option<&TransformFailure>,
-    ) -> Result<bool, DiagnosticValidationError> {
-        #[cfg(test)]
-        if self.lock_draft().api_key.source_version_id().is_some() {
-            return self.record_legacy_transform_diagnostics(
-                segment,
-                _protocols_share_wire_format,
-                summary,
-                _failure,
-            );
-        }
+        failure: Option<&TransformFailure>,
+    ) -> bool {
         let mut draft = self.lock_draft();
         if self.is_terminal() {
-            return Ok(false);
+            return false;
         }
         let side = match segment {
-            TransformSegmentV3::Request => TransformSideV23::Request,
-            TransformSegmentV3::NonStreamResponse | TransformSegmentV3::StreamResponse => {
-                TransformSideV23::Response
+            TransformSegment::Request => TransformSide::Request,
+            TransformSegment::NonStreamResponse | TransformSegment::StreamResponse => {
+                TransformSide::Response
             }
         };
-        let mut collector = summary.collector_v23(side).clone();
-        if let Some(failure) = _failure {
+        let mut collector = summary.collector(side).clone();
+        if let Some(failure) = failure {
             if failure.reason_code
                 != cyder_domain::request_evidence::TransformReasonCode::UpstreamApplicationFailed
             {
                 collector.record_run_fact(match failure.origin {
                     cyder_domain::request_evidence::TransformFailureOrigin::DownstreamInput
                     | cyder_domain::request_evidence::TransformFailureOrigin::TargetCapability => {
-                        TransformRunFactV23::Rejected
+                        TransformRunFact::Rejected
                     }
-                    _ => TransformRunFactV23::Error,
+                    _ => TransformRunFact::Error,
                 });
             }
         }
         if !collector.has_run_fact() {
-            return Ok(true);
+            return true;
         }
         #[cfg(test)]
         if self.inner.writer.transform_collection_failure_for_test() {
-            collector.mark_unavailable(cyder_domain::request_evidence::v23::DiagnosticUnavailableReasonV23::CollectionFailed);
+            collector.mark_unavailable(cyder_domain::request_evidence::facts::DiagnosticUnavailableReason::CollectionFailed);
         }
+        // Producer snapshots are cumulative; replacement avoids counting stream events twice.
         match side {
-            TransformSideV23::Request => draft.request_transform = collector,
-            TransformSideV23::Response => draft.response_transform = collector,
+            TransformSide::Request => draft.request_transform = collector,
+            TransformSide::Response => draft.response_transform = collector,
         }
-        Ok(true)
-    }
-
-    #[cfg(test)]
-    fn record_legacy_transform_diagnostics(
-        &self,
-        segment: TransformSegmentV3,
-        protocols_share_wire_format: bool,
-        summary: &TransformOutcomeSummary,
-        failure: Option<&TransformFailure>,
-    ) -> Result<bool, DiagnosticValidationError> {
-        if self.is_terminal() {
-            return Ok(false);
-        }
-        let details = super::project_transform_segment(
-            segment,
-            protocols_share_wire_format,
-            summary,
-            failure,
-        )?;
-        if details.is_empty() {
-            return Ok(true);
-        }
-        let mut draft = self.lock_draft();
-        if self.is_terminal() {
-            return Ok(false);
-        }
-        let occurred_after_ms = draft
-            .received_instant
-            .elapsed()
-            .as_millis()
-            .min(i64::MAX as u128) as i64;
-        draft.diagnostics.record_transform_segment(
-            ExecutionStage::Transform,
-            occurred_after_ms,
-            segment,
-            details,
-        )
+        true
     }
 
     #[cfg(test)]
@@ -1180,6 +1002,7 @@ impl RequestEvidenceHandle {
         self.finish_detached(TerminalOutcome::success(visibility))
     }
 
+    #[cfg(test)]
     pub(crate) async fn finish_success_async(
         &self,
         visibility: ResponseVisibility,
@@ -1302,7 +1125,17 @@ impl RequestEvidenceHandle {
             }
         };
         on_terminal();
-        self.inner.finalizer.submit(frozen)
+        let finish = self.inner.finalizer.submit(frozen);
+        // Formal diagnostics independently assert the upstream response and
+        // then await their own completion receipt before reporting the result.
+        let diagnostic = self.is_diagnostic();
+        if finish == RequestEvidenceFinish::Submitted
+            && !diagnostic
+            && !self.wait_for_persistence().await
+        {
+            return RequestEvidenceFinish::WriterRejected;
+        }
+        finish
     }
 
     fn finish_detached(&self, outcome: TerminalOutcome) -> RequestEvidenceFinish {
@@ -1330,33 +1163,28 @@ impl RequestEvidenceHandle {
             return Err(RequestEvidenceFinish::AlreadyTerminal);
         }
 
-        let credit_lease = self
+        let draft = self.lock_draft().clone();
+        let reservation = self
             .inner
-            .credit_lease
+            .reservation
             .lock()
-            .expect("request credit lease lock poisoned")
+            .expect("persistence reservation lock")
             .take();
 
-        let draft = self.lock_draft().clone();
         let sensitive_content_summary = self
             .inner
             .sensitive_evaluation
-            .as_ref()
-            .map(|evaluation| {
-                evaluation.seal(
-                    outcome.status,
-                    draft.target.as_ref().map(|target| target.provider.id),
-                )
-            })
-            .transpose()
+            .seal(
+                outcome.status,
+                draft.target.as_ref().map(|target| target.provider.id),
+            )
             .map_err(|_| {
                 self.invalid_domain_snapshot(
                     &draft.request_id,
                     "sensitive_content_summary",
                     "invalid safe evaluation",
                 )
-            })?
-            .flatten();
+            })?;
         let terminal_stage = outcome.stage;
         let completion = self.take_completion_notifier(
             &draft.request_id,
@@ -1392,16 +1220,10 @@ impl RequestEvidenceHandle {
             Ok(timing) => timing,
             Err(error) => return Err(self.invalid_snapshot(&request_id, error)),
         };
-        #[cfg(test)]
-        let source_api_key_version_id = draft.api_key.source_version_id();
-        #[cfg(test)]
-        let native_capture = source_api_key_version_id.is_none();
-        #[cfg(not(test))]
-        let native_capture = true;
         let input = RequestRecordInput {
             request_id: draft.request_id,
             client_request_id: draft.client_request_id,
-            api_key: draft.api_key.into_snapshot(),
+            api_key: draft.api_key,
             client_ip: draft.client_ip,
             operation: draft.operation,
             downstream_protocol: draft.downstream_protocol,
@@ -1450,7 +1272,7 @@ impl RequestEvidenceHandle {
                 }
                 let mut aggregated_usage_issues = std::collections::BTreeMap::new();
                 for issue in observation.issues() {
-                    let reason = cyder_transform::wire_usage::issue_reason_v2(issue.reason);
+                    let reason = cyder_transform::wire_usage::usage_issue_reason(issue.reason);
                     let quantity_key = issue
                         .affected_fields
                         .fields()
@@ -1468,17 +1290,14 @@ impl RequestEvidenceHandle {
                     let result = diagnostics.try_record(
                         terminal_stage,
                         total_duration_ms,
-                        DiagnosticDetailV5::UsageObservationDegraded(
-                            super::UsageObservationDegradedDetailV1 {
+                        DiagnosticDetail::UsageObservationDegraded(
+                            super::UsageObservationDegradedDetail {
                                 reason,
                                 quantity_key,
                             },
                         ),
                     );
-                    if let Err(error) = result {
-                        if !native_capture {
-                            return Err(self.invalid_diagnostic(&request_id, error));
-                        }
+                    if result.is_err() {
                         cyder_tools::log::warn!(
                             "request diagnostics degraded: request_id={} reason=usage_observation_collection_failed",
                             request_id.as_str()
@@ -1491,54 +1310,38 @@ impl RequestEvidenceHandle {
         };
         let dispatched = record.timing.upstream_request_sent_after_ms.is_some();
         let usage_fact = match draft.dispatch_pricing.as_ref().filter(|_| dispatched) {
-            Some(pricing) => {
-                #[cfg(not(test))]
-                let project = super::project_request_usage_fact_v24;
-                #[cfg(test)]
-                let project = if native_capture {
-                    super::project_request_usage_fact_v24
-                } else {
-                    super::project_request_usage_v2
-                };
-                project(
-                    wire_usage_observation.as_ref(),
-                    draft.usage_finality,
-                    &pricing.identities(),
-                    draft.native_usage_components.into_values().collect(),
-                    record.outcome.status == RequestRecordStatus::Success,
-                    record.actual_response_mode != ActualResponseMode::NotFormed,
-                )
-                .map_err(|error| self.invalid_usage_projection(&request_id, error))?
-            }
-            None => cyder_domain::usage::v2::RequestUsageFact::not_applicable(),
+            Some(pricing) => super::project_request_usage_fact(
+                wire_usage_observation.as_ref(),
+                draft.usage_finality,
+                &pricing.identities(),
+                draft.native_usage_components.into_values().collect(),
+                record.outcome.status == RequestRecordStatus::Success,
+                record.actual_response_mode != ActualResponseMode::NotFormed,
+            )
+            .map_err(|error| self.invalid_usage_projection(&request_id, error))?,
+            None => cyder_domain::usage::observation::RequestUsageFact::not_applicable(),
         };
-        let native = if native_capture {
-            Some(super::terminal_v24::NativeCaptureV24 {
-                request_source: if draft.is_diagnostic {
-                    cyder_domain::request_evidence::v23::RequestSourceV23::AdminDiagnostic
-                } else {
-                    cyder_domain::request_evidence::v23::RequestSourceV23::Standard
-                },
-                downstream_url: draft.downstream_request_url,
-                upstream_url: draft.upstream_request_url,
-                patch: draft.patch,
-                request_transform_status: draft.request_transform.status(),
-                response_transform_status: draft.response_transform.status(),
-                diagnostic: Some(cyder_domain::request_evidence::v23::DiagnosticV23 {
-                    request: draft.request_transform.finish().diagnostic,
-                    response: draft.response_transform.finish().diagnostic,
-                }),
-                producer_profile: usage_fact
-                    .components()
-                    .first()
-                    .map(|c| c.producer_profile()),
-                usage: cyder_domain::usage::v24::normalize_request_usage_v24(&usage_fact).map_err(
-                    |_| self.invalid_usage_projection(&request_id, "invalid native usage"),
-                )?,
-                ..Default::default()
-            })
-        } else {
-            None
+        let capture = super::terminal::TerminalCapture {
+            request_source: if draft.is_diagnostic {
+                cyder_domain::request_evidence::facts::RequestSource::AdminDiagnostic
+            } else {
+                cyder_domain::request_evidence::facts::RequestSource::Standard
+            },
+            downstream_url: draft.downstream_request_url,
+            upstream_url: draft.upstream_request_url,
+            patch: draft.patch,
+            request_transform_status: draft.request_transform.status(),
+            response_transform_status: draft.response_transform.status(),
+            diagnostic: Some(cyder_domain::request_evidence::facts::Diagnostic {
+                request: draft.request_transform.finish().diagnostic,
+                response: draft.response_transform.finish().diagnostic,
+            }),
+            producer_profile: usage_fact
+                .components()
+                .first()
+                .map(|c| c.producer_profile()),
+            usage: cyder_domain::usage::owners::normalize_request_usage(&usage_fact)
+                .map_err(|_| self.invalid_usage_projection(&request_id, "invalid native usage"))?,
         };
         let diagnostic_events = diagnostics.into_events();
         let artifact_captures = std::mem::take(
@@ -1550,22 +1353,14 @@ impl RequestEvidenceHandle {
         )
         .into_ordered();
         Ok(FrozenRequestEvidence {
+            reservation,
             request_id,
             request_record: record,
-            #[cfg(test)]
-            source_api_key_version_id,
             user_identity: draft.user_identity,
-            #[cfg(test)]
-            usage_fact,
-            native,
+            capture,
             diagnostic_events,
             artifact_captures,
-            credit_lease,
             dispatch_pricing: draft.dispatch_pricing,
-            #[cfg(test)]
-            billing_profiles: draft.billing_profiles,
-            #[cfg(test)]
-            diagnostic_context: draft.source_diagnostic_context,
             sensitive_content_summary,
             completion,
         })
@@ -1591,13 +1386,6 @@ impl RequestEvidenceHandle {
             false,
         );
         self.complete_invalid_terminal_snapshot();
-        drop(
-            self.inner
-                .credit_lease
-                .lock()
-                .expect("request credit lease lock poisoned")
-                .take(),
-        );
         let finish = self.invalid_snapshot(&request_id, error);
         if let Some(completion) = completion {
             completion.complete(RequestCompletionPersistence::Failed {
@@ -1669,15 +1457,7 @@ impl RequestEvidenceHandle {
         request_id: &RequestRecordId,
         error: &'static str,
     ) -> RequestEvidenceFinish {
-        self.invalid_domain_snapshot(request_id, "usage_v2", error)
-    }
-
-    fn invalid_diagnostic(
-        &self,
-        request_id: &RequestRecordId,
-        error: DiagnosticValidationError,
-    ) -> RequestEvidenceFinish {
-        self.invalid_domain_snapshot(request_id, "diagnostic", &error.to_string())
+        self.invalid_domain_snapshot(request_id, "usage_observation", error)
     }
 
     fn invalid_domain_snapshot(

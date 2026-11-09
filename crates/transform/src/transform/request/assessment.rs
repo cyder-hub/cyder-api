@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use cyder_domain::channel::{ApiRequestContractId, ChannelRequestPolicy, ChannelRulesVersion};
+use cyder_domain::channel::{ApiRequestContractId, ChannelRequestPolicy};
 use cyder_domain::enums::RequestOperation;
 
 use super::*;
@@ -20,7 +20,6 @@ pub struct GenerationRequestAssessment {
     downstream_protocol: DownstreamProtocol,
     target_api: ChannelApiIdentity,
     target_contract: ApiRequestContractId,
-    rules_version: ChannelRulesVersion,
     /// Frozen for this plan only. Read-only after Patch; never re-read from the
     /// database or global configuration.
     policy: ChannelRequestPolicy,
@@ -44,9 +43,6 @@ impl GenerationRequestAssessment {
     }
     pub fn target_contract(&self) -> ApiRequestContractId {
         self.target_contract
-    }
-    pub fn rules_version(&self) -> ChannelRulesVersion {
-        self.rules_version
     }
     pub const fn policy(&self) -> ChannelRequestPolicy {
         self.policy
@@ -530,7 +526,6 @@ pub fn assess_generation_request(
         downstream_protocol,
         target_api,
         target_contract: definition.request_contract,
-        rules_version: target_api.channel_type.definition().rules_version,
         policy,
         loss_level,
         retained_actions: transformed

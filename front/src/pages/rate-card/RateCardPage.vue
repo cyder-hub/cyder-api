@@ -141,7 +141,7 @@ onBeforeUnmount(() => store.stop());
         </div>
         <div>
           <Label for="rate-card-scene-filter">{{
-            $t("rateCardV2.scene")
+            $t("rateCard.scene")
           }}</Label
           ><Select v-model="scene"
             ><SelectTrigger id="rate-card-scene-filter" class="mt-1.5 w-full"

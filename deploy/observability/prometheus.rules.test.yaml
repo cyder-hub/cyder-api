@@ -115,7 +115,7 @@
       ]
     },
     {
-      "name": "healthy ten tasks",
+      "name": "healthy eight tasks",
       "interval": "1m",
       "input_series": [
         {
@@ -124,10 +124,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -152,10 +148,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -214,10 +206,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -239,10 +227,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -325,10 +309,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -350,10 +330,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -428,10 +404,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -453,10 +425,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -518,7 +486,7 @@
       ]
     },
     {
-      "name": "nine catalog entries is a contract error",
+      "name": "seven catalog entries is a contract error",
       "interval": "1m",
       "input_series": [
         {
@@ -527,10 +495,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -551,10 +515,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -584,7 +544,7 @@
                 "severity": "warning"
               },
               "exp_annotations": {
-                "summary": "Cyder fixed task catalog must contain ten entries"
+                "summary": "Cyder fixed task catalog must contain eight entries"
               }
             }
           ]
@@ -612,7 +572,7 @@
       ]
     },
     {
-      "name": "degradable task keeps fixed ten catalog",
+      "name": "degradable task keeps fixed eight catalog",
       "interval": "1m",
       "input_series": [
         {
@@ -621,10 +581,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_persistence\",policy=\"CRITICAL\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -649,10 +605,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -725,10 +677,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -750,10 +698,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {
@@ -820,10 +764,6 @@
           "values": "1+0x35"
         },
         {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_evidence_post_commit\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"request_artifact_writer\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
@@ -845,10 +785,6 @@
         },
         {
           "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_replenishment\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
-          "values": "1+0x35"
-        },
-        {
-          "series": "cyder_api_supervised_task_state{job=\"cyder-api\",instance=\"fixture\",task_id=\"credit_runtime_reconciliation\",policy=\"DEGRADABLE\",state=\"RUNNING\"}",
           "values": "1+0x35"
         },
         {

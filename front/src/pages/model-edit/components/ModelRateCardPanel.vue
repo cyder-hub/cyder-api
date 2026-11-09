@@ -110,7 +110,7 @@ async function load(scene: BillingScene): Promise<void> {
   } catch (error) {
     draft.error = normalizeError(
       error,
-      t("rateCardV2.errors.loadCards"),
+      t("rateCard.errors.loadCards"),
     ).message;
   } finally {
     draft.loading = false;
@@ -143,7 +143,7 @@ async function save(scene: BillingScene): Promise<void> {
   const profile = profileForScene(props.billingProfiles, scene);
   const bound = draft.rateCardId !== "NONE";
   if (requiresWallet(draft.accountingMode) && !bound) {
-    draft.error = t("rateCardV2.errors.meteredBinding");
+    draft.error = t("rateCard.errors.meteredBinding");
     return;
   }
   draft.saving = true;
@@ -154,7 +154,7 @@ async function save(scene: BillingScene): Promise<void> {
       accounting_mode: draft.accountingMode,
       rate_card_id: bound ? Number(draft.rateCardId) : null,
     });
-    toastController.success(t("rateCardV2.messages.sceneSaved"));
+    toastController.success(t("rateCard.messages.sceneSaved"));
     emit("refresh");
   } catch (error) {
     const receipt = modelCommittedReceipt(error);
@@ -166,7 +166,7 @@ async function save(scene: BillingScene): Promise<void> {
     }
     draft.error = normalizeError(
       error,
-      t("rateCardV2.errors.saveScene"),
+      t("rateCard.errors.saveScene"),
     ).message;
   } finally {
     draft.saving = false;
@@ -197,15 +197,15 @@ onMounted(() => {
   >
     <div>
       <h2 class="text-base font-semibold text-gray-900">
-        {{ $t("rateCardV2.modelBillingTitle") }}
+        {{ $t("rateCard.modelBillingTitle") }}
       </h2>
-      <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.modelBillingHint')" />
+      <HelpHint :label="$t('common.details')" :content="$t('rateCard.modelBillingHint')" />
     </div>
     <p
       v-if="!scenes.length"
       class="rounded-lg border border-dashed border-gray-200 py-8 text-center text-sm text-gray-500"
     >
-      {{ $t("rateCardV2.noBillingScenes") }}
+      {{ $t("rateCard.noBillingScenes") }}
     </p>
     <article
       v-for="scene in scenes"
@@ -220,8 +220,8 @@ onMounted(() => {
             {{ $t(`modelCapabilities.items.${scene}.label`) }}
           </h3>
           <div class="mt-2 flex flex-wrap gap-2">
-            <Badge variant="outline">{{ $t(requiresWallet(ensure(scene).accountingMode) ? "rateCardV2.walletOn" : "rateCardV2.walletOff") }}</Badge
-            ><Badge variant="outline">{{ $t(includesCost(ensure(scene).accountingMode) ? "rateCardV2.costOn" : "rateCardV2.costOff") }}</Badge
+            <Badge variant="outline">{{ $t(requiresWallet(ensure(scene).accountingMode) ? "rateCard.walletOn" : "rateCard.walletOff") }}</Badge
+            ><Badge variant="outline">{{ $t(includesCost(ensure(scene).accountingMode) ? "rateCard.costOn" : "rateCard.costOff") }}</Badge
             ><Badge v-if="selectedCard(scene)" variant="outline">{{
               selectedCard(scene)?.currency_code
             }}</Badge>
@@ -248,8 +248,8 @@ onMounted(() => {
         <div class="space-y-3 rounded-lg border border-gray-200 p-3" data-accounting-switches>
           <div class="flex items-start justify-between gap-3">
             <div class="space-y-1">
-              <Label :for="`wallet-${scene}`">{{ $t("rateCardV2.walletDebit") }}</Label>
-              <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.walletDebitHint')" />
+              <Label :for="`wallet-${scene}`">{{ $t("rateCard.walletDebit") }}</Label>
+              <HelpHint :label="$t('common.details')" :content="$t('rateCard.walletDebitHint')" />
             </div>
             <Switch
               :id="`wallet-${scene}`"
@@ -259,8 +259,8 @@ onMounted(() => {
           </div>
           <div class="flex items-start justify-between gap-3 border-t border-gray-100 pt-3">
             <div class="space-y-1">
-              <Label :for="`cost-${scene}`">{{ $t("rateCardV2.includeCost") }}</Label>
-              <HelpHint :label="$t('common.details')" :content="$t('rateCardV2.includeCostHint')" />
+              <Label :for="`cost-${scene}`">{{ $t("rateCard.includeCost") }}</Label>
+              <HelpHint :label="$t('common.details')" :content="$t('rateCard.includeCostHint')" />
             </div>
             <Switch
               :id="`cost-${scene}`"
@@ -270,7 +270,7 @@ onMounted(() => {
           </div>
         </div>
         <div>
-          <Label>{{ $t("rateCardV2.searchRateCard") }}</Label>
+          <Label>{{ $t("rateCard.searchRateCard") }}</Label>
           <div class="relative mt-1.5">
             <Search
               class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
@@ -282,14 +282,14 @@ onMounted(() => {
           </div>
         </div>
         <div>
-          <Label>{{ $t("rateCardV2.rateCard") }}</Label
+          <Label>{{ $t("rateCard.rateCard") }}</Label
           ><Select
             :model-value="ensure(scene).rateCardId"
             @update:model-value="selectCard(scene, $event)"
             ><SelectTrigger class="mt-1.5 w-full"><SelectValue /></SelectTrigger
             ><SelectContent
               ><SelectItem value="NONE">{{
-                $t("rateCardV2.unbound")
+                $t("rateCard.unbound")
               }}</SelectItem
               ><SelectItem
                 v-for="card in ensure(scene).cards"
@@ -300,10 +300,10 @@ onMounted(() => {
             ></Select
           >
           <p class="mt-1 text-xs leading-5 text-gray-500">
-            {{ $t("rateCardV2.effectiveVersionAutomatic") }}
+            {{ $t("rateCard.effectiveVersionAutomatic") }}
           </p>
           <p v-if="ensure(scene).rateCardId === 'NONE' && !requiresWallet(ensure(scene).accountingMode)" class="mt-1 text-xs leading-5 text-gray-500" data-accounting-without-card>
-            {{ $t(ensure(scene).accountingMode === 'VALUATION_ONLY' ? 'rateCardV2.valuationWithoutCard' : 'rateCardV2.costWithoutCard') }}
+            {{ $t(ensure(scene).accountingMode === 'VALUATION_ONLY' ? 'rateCard.valuationWithoutCard' : 'rateCard.costWithoutCard') }}
           </p>
         </div>
       </div>
@@ -325,7 +325,7 @@ onMounted(() => {
           variant="outline"
           :disabled="ensure(scene).saving"
           @click="clear(scene)"
-          ><Unlink />{{ $t("rateCardV2.clearBinding") }}</Button
+          ><Unlink />{{ $t("rateCard.clearBinding") }}</Button
         ><Button :disabled="ensure(scene).saving" @click="save(scene)"
           ><Loader2 v-if="ensure(scene).saving" class="animate-spin" /><Save
             v-else

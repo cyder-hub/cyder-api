@@ -1,12 +1,12 @@
 import type { ApiRequestContractId } from "./requestPatch";
-/** Saved V24 owner billing bodies. All quantities, money and fact identities are exact strings. */
+/** Saved owner billing facts. All quantities, money and fact identities are exact strings. */
 export type PricingStatus = "RATED" | "PARTIALLY_RATED" | "UNRATED" | "RATING_FAILED" | "NOT_BILLABLE";
 export type WalletSettlementStatus = "NOT_REQUIRED" | "SETTLED" | "PARTIALLY_SETTLED" | "UNSETTLED";
 export type SavedUsageSource = "PROVIDER_REPORTED" | "GATEWAY_OBSERVED" | "CONTRACT_GUARANTEED" | "CALCULATED_RESIDUAL";
 export type SavedUsageUnknownReason = "NOT_OBSERVED" | "MISSING_PARTITION_MEMBER" | "CONFLICTING_OBSERVATION" | "ARITHMETIC_OVERFLOW" | "SNAPSHOT_REGRESSION" | "TERMINAL_NOT_OBSERVED";
 export type SavedImageSource = "PROVIDER_RESPONSE" | "STREAM_EVENT" | "GATEWAY_DECODED";
 export type SavedImageSpecSource = "PROVIDER_REPORTED" | "DECODED_HEADER" | "CONTRACT_GUARANTEED" | "REQUEST_DECLARED";
-export type SavedFxUse = "TOOL_TO_PRICING" | "PRIMARY_TO_WALLET" | "TOOL_TO_WALLET" | "PRICING_TO_USD" | "WALLET_TO_USD" | "USD_TO_WALLET";
+export type SavedFxUse = "PRICING_TO_USD" | "USD_TO_WALLET";
 export type SavedProducerProfile = "OPEN_AI_CONVERSATION" | "OPEN_AI_CONVERSATION_IMAGES" | "RESPONSES_CONVERSATION" | "ANTHROPIC_CONVERSATION" | "GEMINI_CONVERSATION" | "OPEN_AI_IMAGES" | "OPEN_AI_COMPATIBLE_IMAGES" | "GEMINI_IMAGES_BRIDGE" | "HOSTED_IMAGE_TOOL" | "EMBEDDING" | "RERANK" | "COUNT_TOKENS";
 export interface SavedUsageDimension {
   measure: "TOKEN" | "IMAGE";
@@ -50,7 +50,7 @@ export interface SavedOwnerBilling {
   rate_card_version_id?: string;
   schedule?: { schedule_version_id: string; matched: boolean };
   pricing_adjustment_id?: string;
-  adjustment_factor_ppm?: number;
+  adjustment_factor_permille?: number;
   usage?: SavedUsage[];
   images?: SavedImage[];
   issues?: SavedPricingIssue[];
@@ -78,8 +78,7 @@ export interface RequestTerminalDetail {
   upstream_first_body_chunk_after_ms?: number;
   max_upstream_response_idle_ms?: number;
   request_contract?: ApiRequestContractId;
-  rules_version?: number;
-  selection_reason?: "ADMIN_DIAGNOSTIC" | "ONLY_LEGAL_API" | "LOWEST_LOSS" | "PROTOCOL_MATCH" | "CHANNEL_DEFAULT" | "INSTANCE_DEFAULT" | "REMAINING_LOWEST_LOSS" | "REMAINING_PRIORITY";
+  selection_reason?: "ADMIN_DIAGNOSTIC" | "ONLY_LEGAL_API" | "PROTOCOL_MATCH" | "INSTANCE_DEFAULT" | "REMAINING_LOWEST_LOSS" | "REMAINING_PRIORITY";
   actual_upstream_method?: string;
   actual_upstream_url?: string;
   producer_profile?: SavedProducerProfile;

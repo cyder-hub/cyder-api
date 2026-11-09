@@ -2,8 +2,8 @@ use super::*;
 use cyder_database::TestDatabase;
 
 #[tokio::test]
-async fn current_app_state_builds_from_the_r102_schema() {
-    let database = TestDatabase::new_sqlite_default("r102-app-state.sqlite").await;
+async fn current_app_state_builds_from_the_base_schema() {
+    let database = TestDatabase::new_sqlite_default("app-state.sqlite").await;
     let state = create_test_app_state(database).await;
     assert_eq!(
         state.database().backend(),

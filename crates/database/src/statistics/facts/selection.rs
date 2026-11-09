@@ -1,6 +1,6 @@
 //! Shared native parent and owner predicates, with bound values before paging.
 use super::{PersistenceError, invalid};
-use crate::query_v2::v24::{RequestFiltersV24, filter::Bind as NativeBind};
+use crate::query::{RequestFilters, filter::Bind as NativeBind};
 use cyder_domain::statistics::operations::*;
 #[derive(Clone, Debug)]
 pub(crate) enum Bind {
@@ -38,7 +38,7 @@ impl SourceSelection {
         selection: OperationsSelection,
         group: Option<OperationsGroup>,
     ) -> Result<Self, PersistenceError> {
-        let predicate = RequestFiltersV24 {
+        let predicate = RequestFilters {
             operations: Some(selection),
             group,
             ..Default::default()

@@ -1,10 +1,7 @@
 use cyder_domain::request_evidence::{
-    ArtifactCaptureOutcomeV4, ArtifactContentEncodingV4, ArtifactContentTypeV4, ArtifactKindV4,
+    ArtifactCaptureOutcome, ArtifactContentEncoding, ArtifactContentType, ArtifactKind,
 };
-use std::{
-    io::Write as _,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use flate2::{Compression, write::GzEncoder};
 use reqwest::header::HeaderValue;
@@ -17,7 +14,7 @@ use tokio::{
 use super::*;
 use crate::{
     config::RequestArtifactConfig,
-    service::artifact::{ArtifactCaptureRequestV4, ArtifactWriter, local::test_object_store},
+    service::artifact::{ArtifactCaptureRequest, ArtifactWriter, local::test_object_store},
 };
 
 #[derive(Default)]
@@ -29,21 +26,21 @@ impl ArtifactStore for RejectingArtifactStore {
     fn try_reserve_plaintext(
         &self,
         plaintext_bytes: usize,
-    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCodeV4> {
+    ) -> Result<ArtifactPlaintextReservation, ArtifactFailureCode> {
         self.reservations.lock().unwrap().push(plaintext_bytes);
-        Err(ArtifactFailureCodeV4::ByteCapacityExhausted)
+        Err(ArtifactFailureCode::ByteCapacityExhausted)
     }
 
     fn capture(
         &self,
-        _request: crate::service::artifact::ArtifactCaptureRequestV4,
+        _request: crate::service::artifact::ArtifactCaptureRequest,
     ) -> crate::service::artifact::ArtifactCaptureHandle {
         panic!("response reader must not submit directly to the Artifact Store")
     }
 
     fn capture_with_plaintext_reservation(
         &self,
-        _request: crate::service::artifact::ArtifactCaptureRequestV4,
+        _request: crate::service::artifact::ArtifactCaptureRequest,
         _reservation: ArtifactPlaintextReservation,
     ) -> crate::service::artifact::ArtifactCaptureHandle {
         panic!("response reader must transfer capture ownership to the transport")
@@ -332,39 +329,39 @@ fn artifact_failure_mapping_is_stage_exact_and_never_claims_a_body_size() {
     let cases = [
         (
             UpstreamResponseReadError::InvalidContentEncoding,
-            ArtifactFailureCodeV4::BodyDecodeFailed,
+            ArtifactFailureCode::BodyDecodeFailed,
         ),
         (
             UpstreamResponseReadError::InvalidGzip,
-            ArtifactFailureCodeV4::BodyDecodeFailed,
+            ArtifactFailureCode::BodyDecodeFailed,
         ),
         (
             UpstreamResponseReadError::InvalidContentLength,
-            ArtifactFailureCodeV4::BodyReadFailed,
+            ArtifactFailureCode::BodyReadFailed,
         ),
         (
             UpstreamResponseReadError::RawBodyLimitExceeded {
                 limit_bytes: 4,
                 observed_bytes: 5,
             },
-            ArtifactFailureCodeV4::BodyLimitExceeded,
+            ArtifactFailureCode::BodyLimitExceeded,
         ),
         (
             UpstreamResponseReadError::DecodedBodyLimitExceeded {
                 limit_bytes: 4,
                 observed_bytes: 5,
             },
-            ArtifactFailureCodeV4::BodyLimitExceeded,
+            ArtifactFailureCode::BodyLimitExceeded,
         ),
         (
             UpstreamResponseReadError::Timeout {
                 phase: TimeoutPhase::FirstByte,
             },
-            ArtifactFailureCodeV4::BodyReadFailed,
+            ArtifactFailureCode::BodyReadFailed,
         ),
         (
             UpstreamResponseReadError::Transport { kind: "body" },
-            ArtifactFailureCodeV4::BodyReadFailed,
+            ArtifactFailureCode::BodyReadFailed,
         ),
     ];
     for (error, expected) in cases {
@@ -446,7 +443,7 @@ async fn declared_body_shortfall_is_a_read_failure_and_has_no_exact_size() {
     ));
     assert_eq!(
         error.artifact_failure_code(),
-        ArtifactFailureCodeV4::BodyReadFailed
+        ArtifactFailureCode::BodyReadFailed
     );
 
     let store = RejectingArtifactStore::default();
@@ -466,7 +463,7 @@ async fn declared_body_shortfall_is_a_read_failure_and_has_no_exact_size() {
     ));
     assert_eq!(
         capture_error.artifact_failure_code(),
-        ArtifactFailureCodeV4::BodyReadFailed
+        ArtifactFailureCode::BodyReadFailed
     );
     assert_eq!(*store.reservations.lock().unwrap(), vec![6]);
 
@@ -598,7 +595,7 @@ async fn error_capture_preserves_prefix_and_reports_hard_limit() {
     assert!(matches!(
         body.artifact,
         UpstreamResponseArtifactBody::Failed {
-            failure_code: ArtifactFailureCodeV4::BodyLimitExceeded,
+            failure_code: ArtifactFailureCode::BodyLimitExceeded,
             original_size_bytes: None,
         }
     ));
@@ -621,7 +618,7 @@ async fn error_capture_reserves_declared_identity_or_decoded_limit_and_capacity_
     assert!(matches!(
         known.artifact,
         UpstreamResponseArtifactBody::Failed {
-            failure_code: ArtifactFailureCodeV4::ByteCapacityExhausted,
+            failure_code: ArtifactFailureCode::ByteCapacityExhausted,
             original_size_bytes: Some(10),
         }
     ));
@@ -638,7 +635,7 @@ async fn error_capture_reserves_declared_identity_or_decoded_limit_and_capacity_
     assert!(matches!(
         unknown.artifact,
         UpstreamResponseArtifactBody::Failed {
-            failure_code: ArtifactFailureCodeV4::ByteCapacityExhausted,
+            failure_code: ArtifactFailureCode::ByteCapacityExhausted,
             original_size_bytes: Some(6),
         }
     ));
@@ -658,7 +655,7 @@ async fn error_capture_reserves_declared_identity_or_decoded_limit_and_capacity_
     assert!(matches!(
         compressed.artifact,
         UpstreamResponseArtifactBody::Failed {
-            failure_code: ArtifactFailureCodeV4::ByteCapacityExhausted,
+            failure_code: ArtifactFailureCode::ByteCapacityExhausted,
             original_size_bytes: Some(9),
         }
     ));
@@ -685,7 +682,7 @@ async fn decode_and_decoded_limit_override_capacity_failure() {
     assert!(matches!(
         decoded_limit.artifact,
         UpstreamResponseArtifactBody::Failed {
-            failure_code: ArtifactFailureCodeV4::BodyLimitExceeded,
+            failure_code: ArtifactFailureCode::BodyLimitExceeded,
             original_size_bytes: None,
         }
     ));
@@ -702,7 +699,7 @@ async fn decode_and_decoded_limit_override_capacity_failure() {
     assert_eq!(invalid_gzip, UpstreamResponseReadError::InvalidGzip);
     assert_eq!(
         invalid_gzip.artifact_failure_code(),
-        ArtifactFailureCodeV4::BodyDecodeFailed
+        ArtifactFailureCode::BodyDecodeFailed
     );
 }
 
@@ -749,11 +746,11 @@ async fn reserved_error_body_shrinks_and_transfers_without_copy_or_double_counti
     assert_eq!(plaintext_reservation.reserved_bytes(), 10);
     assert_eq!(writer.runtime_snapshot().buffered_plaintext_bytes, 10);
 
-    let capture = ArtifactCaptureRequestV4::try_new(
+    let capture = ArtifactCaptureRequest::try_new(
         "0f1cc9e5-12f7-45eb-a020-71a0b742fef5",
-        ArtifactKindV4::UpstreamResponse,
-        ArtifactContentTypeV4::Text,
-        ArtifactContentEncodingV4::Identity,
+        ArtifactKind::UpstreamResponse,
+        ArtifactContentType::Text,
+        ArtifactContentEncoding::Identity,
         bytes,
         1_724_000_000_000,
     )
@@ -763,10 +760,7 @@ async fn reserved_error_body_shrinks_and_transfers_without_copy_or_double_counti
         .resolve()
         .await
         .unwrap();
-    assert_eq!(
-        manifest.capture_outcome(),
-        ArtifactCaptureOutcomeV4::Complete
-    );
+    assert_eq!(manifest.capture_outcome(), ArtifactCaptureOutcome::Complete);
     assert_eq!(manifest.original_size_bytes(), Some(10));
     writer.close_and_drain().await;
     let snapshot = writer.runtime_snapshot();

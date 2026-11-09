@@ -1,7 +1,6 @@
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CompatibilityMatrix {
-    schema_version: u32,
     release: String,
     product_boundary: ProductBoundary,
     downstream_protocols: Vec<DownstreamProtocol>,
@@ -26,7 +25,7 @@ struct ProductBoundary {
     cost_schema: String,
     settlement_schema: String,
     artifact_schema: String,
-    old_business_schema: String,
+    database_installation: String,
     evidence: Vec<String>,
 }
 
@@ -194,8 +193,6 @@ struct UtilityContract {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct UsageContract {
-    schema_version: u16,
-    evidence_schema_version: u16,
     storage: String,
     semantic_dimensions: Vec<String>,
     unknown_policy: String,

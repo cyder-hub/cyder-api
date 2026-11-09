@@ -1,7 +1,7 @@
 name: "${COMPOSE_PROJECT_NAME:-cyder-api-full}"
 
 x-cyder-operator:
-  mc_image: "${MC_IMAGE:-quay.io/minio/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727}"
+  mc_image: "${MC_IMAGE:-ghcr.1ms.run/netvark/mc@sha256:a7fe349ef4bd8521fb8497f55c6042871b2ae640607cf99d9bede5e9bdf11727}"
   minio_bucket: "${MINIO_BUCKET:-cyder-api}"
 
 services:
@@ -69,7 +69,7 @@ services:
       start_period: 5s
 
   minio:
-    image: "${MINIO_IMAGE:-quay.io/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e}"
+    image: "${MINIO_IMAGE:-ghcr.1ms.run/netvark/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e}"
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: "${MINIO_ROOT_USER:-cyder-api}"

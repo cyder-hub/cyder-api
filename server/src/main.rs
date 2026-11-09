@@ -15,7 +15,7 @@ use cyder_api::service::app_state::{ServeOutcome, create_app_state};
 use cyder_api::service::http_server;
 use cyder_api::service::id_generator::install_process_id_generator;
 use cyder_api::service::secret_encryption::{
-    ManagerTotpPreparationState, prepare_secrets_before_startup,
+    UserTotpPreparationState, prepare_secrets_before_startup,
 };
 use cyder_database::startup::StartupDatabaseConnection;
 use cyder_database::{DatabaseInitError, runtime::DatabaseRuntime};
@@ -193,11 +193,9 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
         );
     }
     let id_generator = Arc::new(cyder_domain::id::IdGenerator::new(CONFIG.id.worker_id));
-    let mut startup_database = StartupDatabaseConnection::establish_with_id_generator_and_currency(
+    let mut startup_database = StartupDatabaseConnection::establish(
         &CONFIG.db_url,
         CONFIG.database_io.sqlite_busy_timeout(),
-        &id_generator,
-        CONFIG.wallet.default_currency,
     )?;
     let secret_preparation =
         prepare_secrets_before_startup(&CONFIG.secret_encryption, &mut startup_database)
@@ -225,25 +223,23 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
             rotated_records = secret_preparation.provider.rotated,
         );
     }
-    match secret_preparation.manager_totp.state {
-        ManagerTotpPreparationState::Disabled => {}
-        ManagerTotpPreparationState::UnavailablePreserved => {
+    match secret_preparation.user_totp.state {
+        UserTotpPreparationState::Disabled => {}
+        UserTotpPreparationState::UnavailablePreserved => {
             cyder_api::warn_event!(
                 "startup.user_totp_rotation_degraded",
                 reason = secret_preparation
-                    .manager_totp
+                    .user_totp
                     .failure
                     .map(|reason| reason.as_str()),
-                secret_format_version = secret_preparation.manager_totp.secret_format_version,
-                key_fingerprint_short = secret_preparation.manager_totp.key_fingerprint_short_str(),
+                key_fingerprint_short = secret_preparation.user_totp.key_fingerprint_short_str(),
             );
         }
         state => {
             cyder_api::info_event!(
                 "startup.user_totp_rotation_completed",
                 state = state.as_str(),
-                secret_format_version = secret_preparation.manager_totp.secret_format_version,
-                key_fingerprint_short = secret_preparation.manager_totp.key_fingerprint_short_str(),
+                key_fingerprint_short = secret_preparation.user_totp.key_fingerprint_short_str(),
             );
         }
     }

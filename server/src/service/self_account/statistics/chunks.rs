@@ -15,7 +15,7 @@ use cyder_domain::statistics::{
         SelfStatisticsGrouping, SelfStatisticsModelOrder, SelfStatisticsWalletTotals,
     },
     self_time::{SelfStatisticsTimePlan, SelfStatisticsTimePreset, SelfStatisticsTimeSelection},
-    v22::{PersonalTotalsV22, RequestUsageTotalsV22},
+    totals::{PersonalTotals, RequestUsageTotals},
 };
 mod response;
 pub(crate) use response::*;

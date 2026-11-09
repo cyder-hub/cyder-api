@@ -1,5 +1,3 @@
-#[cfg(test)]
-use cyder_domain::provider::balance::ProviderBalanceAuthType;
 use std::{fmt, sync::Arc};
 
 use axum::http::HeaderMap;
@@ -113,7 +111,6 @@ impl SelectedProviderCredential {
                     updated_at: 1,
                     secret_ciphertext: vec![1],
                     secret_nonce: vec![2],
-                    secret_format_version: 1,
                     secret_key_fingerprint: "f".repeat(64),
                 }),
                 client: Arc::new(reqwest::Client::new()),
@@ -159,30 +156,12 @@ impl SelectedProviderCredential {
         }
     }
 
-    pub(crate) fn key_mask(&self) -> &str {
-        match &self.source {
-            SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
-                &selected_key.key_mask
-            }
-            SelectedProviderCredentialSource::Diagnostic { summary, .. } => &summary.key_mask,
-        }
-    }
-
     pub(crate) fn selection_strategy(&self) -> GroupItemSelectionStrategy {
         self.selection_strategy
     }
 
     pub(crate) fn eligible_count(&self) -> u32 {
         self.eligible_count
-    }
-
-    pub(crate) fn credential_form(&self) -> ChannelCredentialForm {
-        match &self.source {
-            SelectedProviderCredentialSource::Runtime { selected_key, .. } => {
-                selected_key.credential_form
-            }
-            SelectedProviderCredentialSource::Diagnostic { summary, .. } => summary.credential_form,
-        }
     }
 
     pub(crate) fn evidence_summary(&self) -> cyder_domain::provider::ProviderCredentialSummary {
@@ -298,40 +277,6 @@ const fn credential_form_for_channel_auth(auth: ChannelApiAuth) -> ChannelCreden
 
 /// Materialize one already-decrypted Provider Credential for an explicit auth
 /// contract without constructing or consulting a Source.
-#[cfg(test)]
-pub(crate) async fn materialize_provider_credential_for_auth(
-    client: &reqwest::Client,
-    auth_type: ProviderBalanceAuthType,
-    key_id: i64,
-    secret: SensitiveSecret,
-    limits: &NonStreamResponseConfig,
-    deadline: Instant,
-) -> Result<ProviderCredential, ProviderCredentialError> {
-    if Instant::now() >= deadline {
-        return Err(ProviderCredentialError::DeadlineExceeded);
-    }
-    let request_secret = match auth_type {
-        ProviderBalanceAuthType::VertexOauth => SensitiveSecret::new(
-            match timeout_at(
-                deadline,
-                get_vertex_token_with_deadline(client, key_id, secret.expose(), limits, deadline),
-            )
-            .await
-            {
-                Ok(Ok(token)) => token,
-                Ok(Err(_)) => return Err(ProviderCredentialError::VertexTokenUnavailable),
-                Err(_) => return Err(ProviderCredentialError::DeadlineExceeded),
-            },
-        ),
-        _ => secret,
-    };
-
-    Ok(ProviderCredential {
-        key_id,
-        request_secret,
-    })
-}
-
 async fn auxiliary_client(
     app_state: &AppState,
     use_proxy: bool,
@@ -542,71 +487,8 @@ pub(crate) async fn resolve_stored_provider_credential_for_channel_auth(
 /// Resolve a current Stored Provider Credential for an explicit, Source-free
 /// auth contract. The caller owns the absolute deadline and may include its DB
 /// revalidation phase under the same deadline before invoking this helper.
-#[cfg(test)]
-pub(crate) async fn resolve_stored_provider_credential_for_auth(
-    stored: &StoredProviderApiKey,
-    auth_type: ProviderBalanceAuthType,
-    client: &reqwest::Client,
-    secret_encryption: &SecretEncryptionService,
-    limits: &NonStreamResponseConfig,
-    deadline: Instant,
-) -> Result<ProviderCredential, ProviderCredentialError> {
-    if Instant::now() >= deadline {
-        return Err(ProviderCredentialError::DeadlineExceeded);
-    }
-    let stored_secret = stored
-        .stored_secret()
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    let encrypted = EncryptedSecret::from_stored_envelope(stored_secret.secret().clone())
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    let secret = secret_encryption
-        .decrypt_current(SecretDomain::ProviderApiKey(stored.id), &encrypted)
-        .map_err(|_| ProviderCredentialError::CredentialUnavailable)?;
-    if Instant::now() >= deadline {
-        return Err(ProviderCredentialError::DeadlineExceeded);
-    }
-    materialize_provider_credential_for_auth(client, auth_type, stored.id, secret, limits, deadline)
-        .await
-}
-
 /// Apply exactly one of the closed Provider auth headers without consulting a
 /// Source. Existing auth headers are removed before inserting the new value.
-#[cfg(test)]
-pub(crate) fn apply_provider_credential_auth_header(
-    headers: &mut HeaderMap,
-    auth_type: ProviderBalanceAuthType,
-    credential: &ProviderCredential,
-) -> Result<(), ProviderCredentialError> {
-    let header_name = match auth_type {
-        ProviderBalanceAuthType::BearerApiKey | ProviderBalanceAuthType::VertexOauth => {
-            AUTHORIZATION
-        }
-        ProviderBalanceAuthType::GeminiApiKey => HeaderName::from_static("x-goog-api-key"),
-        ProviderBalanceAuthType::AnthropicApiKey => HeaderName::from_static("x-api-key"),
-    };
-
-    let secret = credential.expose_for_request();
-    let header_value = if header_name == AUTHORIZATION {
-        HeaderValue::try_from(format!("Bearer {secret}"))
-            .map_err(|_| ProviderCredentialError::InvalidAuthHeader)?
-    } else {
-        HeaderValue::try_from(secret).map_err(|_| ProviderCredentialError::InvalidAuthHeader)?
-    };
-
-    headers.remove(AUTHORIZATION);
-    headers.remove("x-api-key");
-    headers.remove("x-goog-api-key");
-    headers.insert(header_name, header_value);
-    let auth_header_count = [AUTHORIZATION.as_str(), "x-api-key", "x-goog-api-key"]
-        .into_iter()
-        .map(|name| headers.get_all(name).iter().count())
-        .sum::<usize>();
-    if auth_header_count != 1 {
-        return Err(ProviderCredentialError::InvalidAuthHeader);
-    }
-    Ok(())
-}
-
 /// Apply exactly the auth form declared by a code-owned Channel API.
 pub(crate) fn apply_channel_api_auth_header(
     headers: &mut HeaderMap,
@@ -641,9 +523,8 @@ mod tests {
     use super::*;
     use cyder_domain::{
         channel::{
-            ApiRequestContractId, CHANNEL_RULES_VERSION, ChannelApiId, ChannelApiIdentity,
-            ChannelType, FrozenChannelApiIdentity, FrozenChannelApiIdentityInput,
-            GenerationApiPolicy,
+            ApiRequestContractId, ChannelApiId, ChannelApiIdentity, ChannelType,
+            FrozenChannelApiIdentity, FrozenChannelApiIdentityInput, GenerationApiPolicy,
         },
         enums::RequestOperation,
         model_diagnostics::{DiagnosticCaseId, DiagnosticEntryKind},
@@ -708,21 +589,6 @@ mod tests {
         assert_eq!(headers, before);
     }
 
-    #[test]
-    fn provider_balance_auth_remains_independent_of_channel_api_auth() {
-        for auth in ProviderBalanceAuthType::ALL {
-            let mut headers = HeaderMap::new();
-            apply_provider_credential_auth_header(&mut headers, auth, &credential()).unwrap();
-            assert_eq!(
-                [AUTHORIZATION.as_str(), "x-api-key", "x-goog-api-key"]
-                    .into_iter()
-                    .map(|header| headers.get_all(header).iter().count())
-                    .sum::<usize>(),
-                1,
-            );
-        }
-    }
-
     #[tokio::test]
     async fn source_free_channel_materialization_obeys_the_caller_deadline() {
         let expired = materialize_provider_credential_for_channel_auth(
@@ -775,7 +641,6 @@ mod tests {
             revision: 1,
             secret_ciphertext: None,
             secret_nonce: None,
-            secret_format_version: None,
             secret_key_fingerprint: None,
             secret_hmac: None,
             deleted_at: None,
@@ -838,7 +703,6 @@ mod tests {
                     updated_at: 1,
                     secret_ciphertext: vec![1, 2, 3, 4],
                     secret_nonce: vec![0; 24],
-                    secret_format_version: 1,
                     secret_key_fingerprint: "fingerprint".to_string(),
                 }),
                 client: Arc::new(reqwest::Client::new()),
@@ -858,7 +722,7 @@ mod tests {
 
     #[test]
     fn model_diagnostics_disabled_credential_requires_exact_quick_check_proof() {
-        let identity = FrozenChannelApiIdentity::try_new_current(FrozenChannelApiIdentityInput {
+        let identity = FrozenChannelApiIdentity::try_from(FrozenChannelApiIdentityInput {
             provider_id: 9,
             provider_version_id: 10,
             model_id: 11,
@@ -868,7 +732,6 @@ mod tests {
                 api_id: ChannelApiId::Responses,
             },
             request_contract: ApiRequestContractId::Responses,
-            rules_version: CHANNEL_RULES_VERSION,
         })
         .unwrap();
         let proof = DiagnosticApiSelectionProof::capture(
@@ -900,7 +763,6 @@ mod tests {
             revision: 1,
             secret_ciphertext: Some(vec![1]),
             secret_nonce: Some(vec![2]),
-            secret_format_version: Some(1),
             secret_key_fingerprint: Some("f".repeat(64)),
             secret_hmac: Some("h".repeat(64)),
             deleted_at: None,

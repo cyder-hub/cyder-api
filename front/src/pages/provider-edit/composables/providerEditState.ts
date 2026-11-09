@@ -226,7 +226,6 @@ export function rebaseEditingProviderDataFromProvider(
   editingData.is_enabled = provider.is_enabled;
   editingData.credential_selection_mode = provider.credential_selection_mode;
   editingData.channel_type = provider.channel_type;
-  editingData.config_structure_version = provider.config_structure_version;
   editingData.channel_config = provider.channel_config;
   return editingData;
 }
@@ -290,7 +289,6 @@ export function createEmptyEditingProviderData(
     is_enabled: true,
     credential_selection_mode: "QUEUE",
     channel_type: definition.channel_type,
-    config_structure_version: definition.config_structure_version,
     channel_config: buildChannelConfig(
       createChannelConfigDraft(definition),
       definition,
@@ -390,7 +388,6 @@ export function hydrateEditingProviderDataFromBootstrap(
   editingData.is_enabled = provider.is_enabled;
   editingData.credential_selection_mode = provider.credential_selection_mode;
   editingData.channel_type = provider.channel_type;
-  editingData.config_structure_version = provider.config_structure_version;
   editingData.channel_config = provider.channel_config;
 
   if (response.created_credential) {

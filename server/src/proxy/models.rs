@@ -35,7 +35,7 @@ use {
     },
 };
 
-pub(super) async fn get_accessible_models(
+async fn get_accessible_models(
     app_state: &Arc<AppState>,
     api_key: &CacheApiKey,
     downstream_protocol: DownstreamProtocol,
@@ -131,7 +131,7 @@ pub(super) async fn execute_models_operation(
     #[cfg(test)] test_pause: Option<LocalModelsPause>,
 ) -> Result<Response<Body>, ProxyError> {
     let request_lease = admit_api_key_request(&app_state, &api_key).await?;
-    let mut request_lease = super::runtime::api_key_lease::ApiKeyRequestLeaseFinalizer::new(
+    let mut request_lease = super::runtime::user_lease::UserRequestLeaseFinalizer::new(
         request_lease,
         request_context.observation(),
     );
@@ -461,8 +461,8 @@ mod channel_tests {
     use super::*;
     use cyder_domain::{
         channel::{
-            ApiRequestContractId, CHANNEL_CONFIG_STRUCTURE_VERSION, ChannelConfig, ChannelType,
-            CompatibleApiRootConfig, KnownApiRootConfig,
+            ApiRequestContractId, ChannelConfig, ChannelType, CompatibleApiRootConfig,
+            KnownApiRootConfig,
         },
         enums::{ProviderApiKeyMode, RequestPatchOperation, RequestPatchPlacement},
         logical_model::LogicalPublicNameEntry,
@@ -513,7 +513,6 @@ mod channel_tests {
                 name: "Provider".to_string(),
                 provider_api_key_mode: ProviderApiKeyMode::Queue,
                 channel_type,
-                config_structure_version: CHANNEL_CONFIG_STRUCTURE_VERSION,
                 channel_config,
                 is_enabled: true,
             }],

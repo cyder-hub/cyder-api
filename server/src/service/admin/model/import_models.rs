@@ -232,7 +232,7 @@ impl ModelAdminService {
                         })?;
                     current_provider_is_expected(&provider.root, expected)?;
                     let current =
-                        CatalogV2Repository::current_model_directory_names(&database, provider_id)
+                        CatalogRepository::current_model_directory_names(&database, provider_id)
                             .await
                             .map_err(|_| {
                                 if let Some(record) = &recording {
@@ -264,7 +264,7 @@ impl ModelAdminService {
                     let selected = recording
                         .as_ref()
                         .map(|_| (model.clone(), profiles.clone()));
-                    CatalogV2Repository::insert_model_with_accounting_profiles(
+                    CatalogRepository::insert_model_with_accounting_profiles(
                         &database, model, profiles,
                     )
                     .await

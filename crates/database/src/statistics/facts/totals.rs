@@ -2,12 +2,12 @@
 use super::{FactCell, FactSnapshot, PersistenceError, integrity};
 use cyder_domain::{
     enums::RequestRecordStatus,
-    statistics::{operations::*, quality::OperationsQualityTotals, v22::StatisticsTotalsV22},
+    statistics::{operations::*, quality::OperationsQualityTotals, totals::StatisticsTotals},
 };
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactTotals {
-    pub paired: cyder_domain::statistics::v24::MoneyTotalsV24,
-    pub totals: StatisticsTotalsV22,
+    pub paired: cyder_domain::statistics::request::MoneyTotals,
+    pub totals: StatisticsTotals,
     pub quality: OperationsQualityTotals,
     pub invalid_timing_count: u64,
     pub upstream_429_count: u64,
@@ -17,7 +17,7 @@ impl FactTotals {
     pub fn empty(view: OperationsView) -> Self {
         Self {
             paired: Default::default(),
-            totals: StatisticsTotalsV22::empty(view),
+            totals: StatisticsTotals::empty(view),
             quality: OperationsQualityTotals::default(),
             invalid_timing_count: 0,
             upstream_429_count: 0,
@@ -63,7 +63,7 @@ impl FactTotals {
         }
         FactTotals {
             paired: cell.money.paired.clone(),
-            totals: StatisticsTotalsV22 {
+            totals: StatisticsTotals {
                 requests: cell.request.counts,
                 owner_count: cell.usage.owner_count,
                 tokens: cell.usage.tokens,

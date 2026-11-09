@@ -14,7 +14,7 @@ use hyper::body::{Frame, SizeHint};
 
 use crate::service::app_state::AppState;
 use crate::service::cache::types::CacheApiKey;
-use cyder_domain::{enums::RequestOperation, request_evidence::ArtifactKindV4};
+use cyder_domain::{enums::RequestOperation, request_evidence::ArtifactKind};
 use cyder_transform::images::{
     ImagesOperation, ImagesRequest, ImagesRequestError, MultipartAttachment, MultipartImagesRequest,
 };
@@ -44,9 +44,7 @@ pub(super) async fn images_proxy_handler(
 #[derive(Clone, Debug)]
 pub(super) struct ParsedImagesProxyRequest {
     request: ImagesRequest,
-    raw_body: Bytes,
     attachments: Vec<MultipartAttachment>,
-    content_type: String,
 }
 
 impl ParsedImagesProxyRequest {
@@ -58,7 +56,6 @@ impl ParsedImagesProxyRequest {
 pub(super) struct ImagesExecutionInput {
     pub cancellation: ProxyCancellationContext,
     pub api_key: Arc<CacheApiKey>,
-    pub operation: RequestOperation,
     pub execution_plan: ExecutionPlan,
     pub original_headers: HeaderMap,
     pub request_context: Arc<ProxyRequestContext>,
@@ -98,10 +95,10 @@ pub(super) async fn parse_images_downstream_request(
     )
     .await?;
     let (raw_body, artifact_capture) = outcome.into_parts();
-    if !evidence.record_artifact_capture(ArtifactKindV4::DownstreamRequest, artifact_capture) {
+    if !evidence.record_artifact_capture(ArtifactKind::DownstreamRequest, artifact_capture) {
         crate::error_event!(
             "artifact.capture_slot_rejected",
-            artifact_kind = ArtifactKindV4::DownstreamRequest.as_str(),
+            artifact_kind = ArtifactKind::DownstreamRequest.as_str(),
         );
     }
     let raw_body = raw_body?;
@@ -130,9 +127,7 @@ pub(super) async fn parse_images_downstream_request(
     };
     Ok(ParsedImagesProxyRequest {
         request,
-        raw_body,
         attachments,
-        content_type,
     })
 }
 
@@ -143,7 +138,6 @@ pub(super) async fn execute_images_proxy(
     let ImagesExecutionInput {
         cancellation,
         api_key,
-        operation,
         execution_plan,
         original_headers,
         request_context,
@@ -154,14 +148,11 @@ pub(super) async fn execute_images_proxy(
         ImagesOrchestrationInput {
             cancellation,
             api_key,
-            operation,
             execution_plan,
             original_headers,
             request_context,
             request: parsed_request.request,
-            raw_body: parsed_request.raw_body,
             attachments: parsed_request.attachments,
-            content_type: parsed_request.content_type,
         },
     )
     .await

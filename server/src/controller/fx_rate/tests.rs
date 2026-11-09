@@ -17,7 +17,6 @@ use crate::{
     },
     service::app_state::create_test_app_state,
 };
-use cyder_database::TestDatabase;
 
 async fn send_direct(
     app_state: &Arc<AppState>,
@@ -93,7 +92,7 @@ fn manual_and_fact_query_parsers_are_strict() {
 #[tokio::test]
 async fn committed_configuration_failure_returns_the_saved_consistent_pair() {
     for (revision, fact_id) in [(0, None), (7, Some(123))] {
-        let pair = cyder_domain::fx::v2::FxStatePairV2::try_new(revision, fact_id).unwrap();
+        let pair = cyder_domain::fx::FxStatePair::try_new(revision, fact_id).unwrap();
         let response = FxRateHttpError::from(FxRateAdminError::CommittedSourceUnavailable { pair })
             .into_response();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -113,8 +112,7 @@ async fn committed_configuration_failure_returns_the_saved_consistent_pair() {
 #[tokio::test]
 async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_work() {
     let database =
-        crate::service::admin::model::audit_tests::current_database("phase2-fx-controller.sqlite")
-            .await;
+        crate::service::admin::model::audit_tests::current_database("fx-controller.sqlite").await;
     let app_state = create_test_app_state(database.clone()).await;
     let (status, empty) = send_direct(&app_state, Method::GET, "/fx-rates/status", None).await;
     assert_eq!(status, StatusCode::OK, "{empty}");
@@ -275,7 +273,7 @@ async fn fx_rate_controller_manual_idempotency_cursor_and_negative_contracts_wor
 #[tokio::test]
 async fn fx_manual_optional_unicode_reason_and_explicit_nullable_state_pair_are_enforced() {
     let database = crate::service::admin::model::audit_tests::current_database(
-        "phase2-fx-controller-optional.sqlite",
+        "fx-controller-optional.sqlite",
     )
     .await;
     let app_state = create_test_app_state(database.clone()).await;
@@ -364,10 +362,9 @@ async fn fx_manual_optional_unicode_reason_and_explicit_nullable_state_pair_are_
 
 #[tokio::test]
 async fn manager_fx_route_enforces_auth_no_store_and_web_security() {
-    let database = crate::service::admin::model::audit_tests::current_database(
-        "r76-fx-manager-security.sqlite",
-    )
-    .await;
+    let database =
+        crate::service::admin::model::audit_tests::current_database("fx-manager-security.sqlite")
+            .await;
     drop(
         cyder_database::startup::StartupDatabaseConnection::establish(
             database.database_url(),

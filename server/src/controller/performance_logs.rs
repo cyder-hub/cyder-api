@@ -172,11 +172,9 @@ mod tests {
     async fn performance_logs_admin_only_gzip_headers_and_body_drop_own_cleanup() {
         let database = TestDatabase::new_sqlite_default("performance-export-http.sqlite").await;
         drop(
-            StartupDatabaseConnection::establish_with_id_generator_and_currency(
+            StartupDatabaseConnection::establish(
                 database.database_url(),
                 std::time::Duration::from_secs(5),
-                database.runtime().id_generator(),
-                AccountCurrency::Usd,
             )
             .unwrap(),
         );

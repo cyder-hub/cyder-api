@@ -265,3 +265,19 @@
   flex: 1;
   min-height: 0;
 }
+
+@media (min-width: 768px) {
+  .console-content:has(> .console-page > .app-page--fill) {
+    display: flex;
+    overflow: hidden;
+  }
+  .console-content:has(> .console-page > .app-page--fill) > .console-page {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+  }
+  .console-page > .app-page--fill {
+    flex: 1;
+    overflow: hidden;
+  }
+}

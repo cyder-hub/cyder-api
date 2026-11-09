@@ -37,7 +37,7 @@ pub struct StreamTransformer {
     channel_chat_done_seen: bool,
     terminal_failure: Option<crate::transform::TransformFailure>,
     stream_summary: crate::transform::TransformDiagnosticCollector,
-    completion_v23: Option<crate::TransformRunFactV23>,
+    completion_fact: Option<crate::TransformRunFact>,
 }
 
 fn skip_json_whitespace(bytes: &[u8], mut index: usize) -> usize {
@@ -284,7 +284,7 @@ impl StreamTransformer {
             channel_chat_done_seen: false,
             terminal_failure: None,
             stream_summary: Default::default(),
-            completion_v23: None,
+            completion_fact: None,
         }
     }
 
@@ -383,17 +383,17 @@ impl StreamTransformer {
     }
 
     /// The caller has consumed a source terminal or successfully encoded EOF output.
-    pub fn complete_v23(&mut self) {
-        if let Some(completion) = self.completion_v23 {
+    pub fn record_completion(&mut self) {
+        if let Some(completion) = self.completion_fact {
             self.stream_summary
-                .record_run_fact_v23(crate::TransformSideV23::Response, completion);
+                .record_run_fact(crate::TransformSide::Response, completion);
         }
     }
 
-    pub fn enter_v23(&mut self) {
-        self.stream_summary.record_run_fact_v23(
-            crate::TransformSideV23::Response,
-            crate::TransformRunFactV23::Entered,
+    pub fn record_entry(&mut self) {
+        self.stream_summary.record_run_fact(
+            crate::TransformSide::Response,
+            crate::TransformRunFact::Entered,
         );
     }
 
@@ -1223,7 +1223,7 @@ impl StreamTransformer {
     }
 
     pub fn transform_event(&mut self, event: SseEvent) -> TransformResult<StreamTransformOutput> {
-        self.enter_v23();
+        self.record_entry();
         if let Some(failure) = &self.terminal_failure {
             return Err(failure.clone());
         }
@@ -1272,9 +1272,9 @@ impl StreamTransformer {
             capture_transform_diagnostics(|| self.transform_event_inner(event));
         match result {
             Ok(mut success) => {
-                if self.completion_v23 == Some(crate::TransformRunFactV23::PassthroughCompleted) {
-                    success.summary.retain_response_observation_v23();
-                    captured_summary.retain_response_observation_v23();
+                if self.completion_fact == Some(crate::TransformRunFact::PassthroughCompleted) {
+                    success.summary.retain_response_observation();
+                    captured_summary.retain_response_observation();
                 }
                 success.summary = merge_transform_summaries([success.summary, captured_summary]);
                 if let Some(fact) = success.summary.control_fact() {
@@ -1431,7 +1431,7 @@ impl StreamTransformer {
                 | (UpstreamProtocol::Anthropic, DownstreamProtocol::Anthropic)
                 | (UpstreamProtocol::Gemini, DownstreamProtocol::Gemini)
         ) {
-            self.completion_v23 = Some(crate::TransformRunFactV23::PassthroughCompleted);
+            self.completion_fact = Some(crate::TransformRunFact::PassthroughCompleted);
             if matches!(
                 self.usage_reducer.declared_channel_profile(),
                 Some(
@@ -1578,7 +1578,7 @@ impl StreamTransformer {
         }
 
         let target_adapter = self.target_adapter();
-        self.completion_v23 = Some(crate::TransformRunFactV23::ConversionCompleted);
+        self.completion_fact = Some(crate::TransformRunFact::ConversionCompleted);
         let decoded_frame = self.decode_source_frame(&event.data);
 
         let decoded = decoded_frame?;

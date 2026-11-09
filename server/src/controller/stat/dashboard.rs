@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{RawQuery, State};
 use chrono::{TimeZone, Utc};
-use cyder_database::query_v2::{ProviderRuntimeV2, RequestStatV2};
+use cyder_database::query::{ProviderRuntime, RequestStat};
 
 use serde::Serialize;
 
@@ -20,8 +20,8 @@ use super::{
 #[derive(Serialize, Debug)]
 pub(super) struct DashboardResponse {
     overview: ManagerSystemOverview,
-    today: RequestStatV2,
-    provider_runtime: Vec<ProviderRuntimeV2>,
+    today: RequestStat,
+    provider_runtime: Vec<ProviderRuntime>,
     runtime_state_backend: RuntimeStateBackendOperatorStatus,
     task_supervision: TaskSupervisionResponse,
     generated_at: i64,

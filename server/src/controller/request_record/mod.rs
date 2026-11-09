@@ -19,23 +19,21 @@ use {
     crate::service::{
         admin::request_record::{
             RequestArtifactContentReadError, RequestArtifactListReadError, RequestArtifactListView,
-            RequestRecordDetailView, RequestRecordListFiltersInput, RequestRecordListInput,
-            RequestRecordListView, RequestRecordReadError, RequestRecordSourceFilter,
+            RequestRecordListFiltersInput, RequestRecordListInput, RequestRecordReadError,
+            RequestRecordSourceFilter,
         },
         app_state::{AppState, StateRouter},
         artifact::{ArtifactReadEncoding, ArtifactReadOpenError, ArtifactReadStreamError},
     },
     crate::utils::HttpResult,
     cyder_domain::enums::{
-        ActualResponseMode, DownstreamProtocol, ExecutionStage, ProxyErrorCode, RequestOperation,
-        RequestRecordStatus, RequestStreamMode, ResponseVisibility, UpstreamProtocol,
+        ActualResponseMode, DownstreamProtocol, ProxyErrorCode, RequestOperation,
+        RequestRecordStatus, ResponseVisibility,
     },
     cyder_domain::logical_model::{RequestedModelNamespace, RequestedModelVariant},
     cyder_domain::request_evidence::{
-        ARTIFACT_SCHEMA_VERSION_V4, ArtifactContentEncodingV4, ArtifactContentTypeV4,
-        ArtifactKindV4, ArtifactStorageBackendV4, EvidenceGapReason, RequestRecordId,
-        TransformAction, TransformFailureOrigin, TransformProjectionOutcome, TransformReasonCode,
-        TransformSegmentV3,
+        ArtifactContentEncoding, ArtifactContentType, ArtifactKind, ArtifactStorageBackend,
+        EvidenceGapReason, RequestRecordId,
     },
 };
 

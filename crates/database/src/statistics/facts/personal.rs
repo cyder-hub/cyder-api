@@ -13,7 +13,7 @@ use cyder_domain::{
     enums::RequestRecordStatus,
     statistics::{
         StatisticsRange, operations::*, quality::OperationsQualityTotals, self_statistics::*,
-        v22::PersonalTotalsV22 as SelfStatisticsTotals, v22::RequestUsageTotalsV22,
+        totals::PersonalTotals as SelfStatisticsTotals, totals::RequestUsageTotals,
     },
 };
 use diesel::{
@@ -34,7 +34,7 @@ pub struct FactPersonalSummary {
     pub query_complete: bool,
     pub range: StatisticsRange,
     pub requests: OperationsRequestCounts,
-    pub usage: RequestUsageTotalsV22,
+    pub usage: RequestUsageTotals,
     pub token_partial_requests: u64,
     pub wallet: SelfStatisticsWalletTotals,
 }
@@ -51,7 +51,7 @@ impl FactPersonalSummary {
             .token_partial_requests
             .checked_add(u64::from(
                 source.usage_completeness
-                    == Some(cyder_domain::usage::v2::UsageFactCompleteness::Partial),
+                    == Some(cyder_domain::usage::observation::UsageFactCompleteness::Partial),
             ))
             .ok_or_else(|| integrity("personal usage coverage overflow"))?;
         self.wallet
@@ -104,7 +104,7 @@ impl FactSnapshot {
         currency: AccountCurrency,
     ) -> Result<SelfStatisticsTotals, PersistenceError> {
         let mut value = self.personal_summary_totals(currency)?;
-        value.output_rates = cyder_domain::statistics::v22::RequestOutputRatesV22 {
+        value.output_rates = cyder_domain::statistics::totals::RequestOutputRates {
             generation: self.quality.output_rate,
             end_to_end: self.quality.end_to_end_output_rate,
         };
@@ -125,7 +125,7 @@ impl FactSnapshot {
         value.usage = self.request.totals.usage;
         value.token_partial_requests = u64::from(
             self.usage_completeness
-                == Some(cyder_domain::usage::v2::UsageFactCompleteness::Partial),
+                == Some(cyder_domain::usage::observation::UsageFactCompleteness::Partial),
         );
         value
             .wallet
@@ -253,7 +253,7 @@ impl StatisticsRepository {
                         query_complete: true,
                         range,
                         requests: OperationsRequestCounts::default(),
-                        usage: RequestUsageTotalsV22::default(),
+                        usage: RequestUsageTotals::default(),
                         token_partial_requests: 0,
                         wallet: SelfStatisticsWalletTotals { currency: Some(currency), ..Default::default() },
                     }, |totals, source| totals.fold(&source)).await

@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(
             error.response_hints().retry_after(),
             None,
-            "provider Retry-After is not a local R3.4 producer fact"
+            "provider Retry-After is not a local producer fact"
         );
 
         let response =

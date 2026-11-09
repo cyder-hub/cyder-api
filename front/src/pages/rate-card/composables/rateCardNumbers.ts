@@ -181,17 +181,11 @@ export function formatPicoAmount(value: string): string {
   return formatted;
 }
 
-export const parseFactorPpm = (raw: string): number =>
-  parseScaledNonNegativeInteger(raw, 6, 10_000_000);
+export const parseFactorPermille = (raw: string): number =>
+  parseScaledNonNegativeInteger(raw, 3, 1_000_000);
 
-export const formatFactorPpm = (value: number): string =>
-  formatScaledInteger(value, 6);
-
-export const parsePercentPpm = (raw: string): number =>
-  parseScaledNonNegativeInteger(raw, 4, 10_000_000);
-
-export const formatPercentPpm = (value: number): string =>
-  formatScaledInteger(value, 4);
+export const formatFactorPermille = (value: number): string =>
+  formatScaledInteger(value, 3);
 
 export function parseMinuteOfDay(raw: string, allowEndOfDay = false): number {
   const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());

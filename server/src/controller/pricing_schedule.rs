@@ -6,7 +6,7 @@ use axum::{
     extract::{Json, Path, Query, State, rejection::JsonRejection},
     routing::{get, post},
 };
-use cyder_domain::cost::pricing_schedule::{PricingSchedulePayloadV1, PricingSchedulePreviewV1};
+use cyder_domain::cost::pricing_schedule::{PricingSchedulePayload, PricingSchedulePreview};
 use serde::Deserialize;
 
 use crate::{
@@ -37,7 +37,7 @@ struct CreateRequest {
     name: String,
     description: Option<String>,
     effective_from: i64,
-    payload: PricingSchedulePayloadV1,
+    payload: PricingSchedulePayload,
 }
 
 #[derive(Deserialize)]
@@ -54,7 +54,7 @@ struct UpdateRequest {
 struct PublishRequest {
     expected_revision: i64,
     effective_from: i64,
-    payload: PricingSchedulePayloadV1,
+    payload: PricingSchedulePayload,
 }
 
 #[derive(Deserialize)]
@@ -68,7 +68,7 @@ struct CancelRequest {
 #[serde(deny_unknown_fields)]
 struct PreviewRequest {
     pricing_at: i64,
-    payload: Option<PricingSchedulePayloadV1>,
+    payload: Option<PricingSchedulePayload>,
     version_id: Option<i64>,
 }
 
@@ -205,7 +205,7 @@ async fn cancel(
 async fn preview(
     State(state): State<Arc<AppState>>,
     payload: Result<Json<PreviewRequest>, JsonRejection>,
-) -> Result<HttpResult<PricingSchedulePreviewV1>, ManagerApiError> {
+) -> Result<HttpResult<PricingSchedulePreview>, ManagerApiError> {
     let request = json(payload)?;
     Ok(HttpResult::new(
         state
@@ -247,7 +247,6 @@ mod tests {
     use tower::ServiceExt;
 
     use crate::service::app_state::create_test_app_state;
-    use cyder_database::TestDatabase;
 
     use super::{AppState, create_pricing_schedule_router};
 

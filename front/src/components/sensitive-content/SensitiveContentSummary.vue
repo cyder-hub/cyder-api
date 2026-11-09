@@ -2,11 +2,11 @@
 import { computed } from "vue";
 import { useAppI18n } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
-import type { SensitiveContentSummaryV1 } from "@/services/types/sensitiveContentSummary";
+import type { SensitiveContentSummary } from "@/services/types/sensitiveContentSummary";
 import { sensitiveSummaryView } from "./summaryView";
 
 const props = defineProps<{
-  summary: SensitiveContentSummaryV1 | null | undefined;
+  summary: SensitiveContentSummary | null | undefined;
 }>();
 const { t } = useAppI18n();
 const view = computed(() => sensitiveSummaryView(props.summary));

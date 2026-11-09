@@ -1,4 +1,5 @@
 //! Typed downstream Images request and bounded multipart parsing.
+use cyder_domain::usage::observation::UsageProducerProfile;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -816,7 +817,7 @@ fn multipart_output_boundary(
         .take(12)
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    format!("cyder-r102-{hex}")
+    format!("cyder-{hex}")
 }
 
 fn push_text_part(body: &mut Vec<u8>, boundary: &str, name: &str, value: &str) {
@@ -880,22 +881,22 @@ impl NativeImagesResponse {
 }
 
 pub fn observe_native_images_usage(
-    identity: cyder_domain::usage::v2::UsageComponentIdentity,
-    profile: cyder_domain::usage::v2::UsageProducerProfileV2,
+    identity: cyder_domain::usage::observation::UsageComponentIdentity,
+    profile: cyder_domain::usage::observation::UsageProducerProfile,
     response: &NativeImagesResponse,
-    image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
+    image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError> {
     observe_native_images_usage_inner(identity, profile, response, image_spec, false)
 }
 
 pub fn observe_xai_images_usage(
-    identity: cyder_domain::usage::v2::UsageComponentIdentity,
+    identity: cyder_domain::usage::observation::UsageComponentIdentity,
     response: &NativeImagesResponse,
-    image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
+    image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError> {
     observe_native_images_usage_inner(
         identity,
-        cyder_domain::usage::v2::UsageProducerProfileV2::OpenAiImages,
+        cyder_domain::usage::observation::UsageProducerProfile::OpenAiImages,
         response,
         image_spec,
         true,
@@ -903,20 +904,20 @@ pub fn observe_xai_images_usage(
 }
 
 fn observe_native_images_usage_inner(
-    identity: cyder_domain::usage::v2::UsageComponentIdentity,
-    profile: cyder_domain::usage::v2::UsageProducerProfileV2,
+    identity: cyder_domain::usage::observation::UsageComponentIdentity,
+    profile: cyder_domain::usage::observation::UsageProducerProfile,
     response: &NativeImagesResponse,
-    image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
+    image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
     xai: bool,
-) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
-    use cyder_domain::usage::v2::{
+) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError> {
+    use cyder_domain::usage::observation::{
         IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
         TOKEN_INPUT_STANDARD, UsageAccountingRole, UsageCache, UsageDirection, UsageMeasure,
         UsageModality, UsageObservationScope, UsageObservationSemantics, UsagePurpose,
         UsageQuantityKey, UsageQuantitySource,
     };
     let mut observation =
-        cyder_domain::usage::v2::UsageComponentObservation::new(identity, profile)
+        cyder_domain::usage::observation::UsageComponentObservation::new(identity, profile)
             .map_err(|_| ImagesResponseError::InvalidUsage)?;
     observation
         .observe_quantity(
@@ -1068,11 +1069,11 @@ fn observe_native_images_usage_inner(
 }
 
 fn observe_xai_output_tokens(
-    observation: &mut cyder_domain::usage::v2::UsageComponentObservation,
+    observation: &mut cyder_domain::usage::observation::UsageComponentObservation,
     usage: &serde_json::Value,
-    output_image: cyder_domain::usage::v2::UsageQuantityKey,
+    output_image: cyder_domain::usage::observation::UsageQuantityKey,
 ) -> Result<(), ImagesResponseError> {
-    use cyder_domain::usage::v2::{
+    use cyder_domain::usage::observation::{
         TOKEN_OUTPUT_STANDARD, UsageAccountingRole, UsageCache, UsageModality,
         UsageObservationSemantics, UsagePurpose, UsageQuantityKey, UsageQuantitySource,
         UsageUnknownReason,
@@ -1274,20 +1275,20 @@ impl NativeImagesStreamReducer {
 
     pub fn usage_observation(
         &self,
-        identity: cyder_domain::usage::v2::UsageComponentIdentity,
-        image_spec: Option<&cyder_domain::usage::v2::ImageSpec>,
-    ) -> Result<cyder_domain::usage::v2::UsageComponentObservation, ImagesResponseError> {
-        use cyder_domain::usage::v2::{
+        identity: cyder_domain::usage::observation::UsageComponentIdentity,
+        image_spec: Option<&cyder_domain::usage::observation::ImageSpec>,
+    ) -> Result<cyder_domain::usage::observation::UsageComponentObservation, ImagesResponseError>
+    {
+        use cyder_domain::usage::observation::{
             IMAGE_OUTPUT_FINAL, ImageResultClass, ImageResultIdentity, ImageResultSource,
-            UsageAccountingRole, UsageObservationSemantics, UsageProducerProfileV2,
-            UsageQuantitySource,
+            UsageAccountingRole, UsageObservationSemantics, UsageQuantitySource,
         };
         if !self.terminal_seen {
             return Err(ImagesResponseError::InvalidStreamEvent);
         }
-        let mut usage = cyder_domain::usage::v2::UsageComponentObservation::new(
+        let mut usage = cyder_domain::usage::observation::UsageComponentObservation::new(
             identity,
-            UsageProducerProfileV2::OpenAiImages,
+            UsageProducerProfile::OpenAiImages,
         )
         .map_err(|_| ImagesResponseError::InvalidUsage)?;
         usage
@@ -1553,9 +1554,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(response.data.len(), 2);
-        let identity = cyder_domain::usage::v2::UsageComponentIdentity::new(
+        let identity = cyder_domain::usage::observation::UsageComponentIdentity::new(
             1,
-            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::usage::observation::UsageComponentRole::Primary,
             cyder_domain::model::BillingScene::ImageGeneration,
             10,
             20,
@@ -1567,7 +1568,7 @@ mod tests {
         assert!(
             observe_native_images_usage(
                 identity.clone(),
-                cyder_domain::usage::v2::UsageProducerProfileV2::OpenAiImages,
+                cyder_domain::usage::observation::UsageProducerProfile::OpenAiImages,
                 &response,
                 None,
             )
@@ -1628,7 +1629,7 @@ mod tests {
 
     #[test]
     fn native_image_usage_preserves_text_and_image_token_modalities() {
-        use cyder_domain::usage::v2::{
+        use cyder_domain::usage::observation::{
             RequestUsageObservation, UsageAccountingRole, UsageCache, UsageDirection,
             UsageFactFinality, UsageMeasure, UsageModality, UsageObservationScope, UsagePurpose,
             UsageQuantityKey,
@@ -1637,9 +1638,9 @@ mod tests {
             br#"{"created":1,"data":[{"b64_json":"AA=="}],"usage":{"input_tokens":30,"input_tokens_details":{"text_tokens":10,"image_tokens":20},"output_tokens":40}}"#,
         )
         .unwrap();
-        let identity = cyder_domain::usage::v2::UsageComponentIdentity::new(
+        let identity = cyder_domain::usage::observation::UsageComponentIdentity::new(
             1,
-            cyder_domain::usage::v2::UsageComponentRole::Primary,
+            cyder_domain::usage::observation::UsageComponentRole::Primary,
             cyder_domain::model::BillingScene::ImageEdit,
             10,
             20,
@@ -1650,7 +1651,7 @@ mod tests {
         .unwrap();
         let component = observe_native_images_usage(
             identity,
-            cyder_domain::usage::v2::UsageProducerProfileV2::OpenAiImages,
+            cyder_domain::usage::observation::UsageProducerProfile::OpenAiImages,
             &response,
             None,
         )
@@ -1708,7 +1709,7 @@ mod tests {
 
     #[test]
     fn xai_image_usage_partitions_output_instead_of_charging_aggregate_as_image() {
-        use cyder_domain::usage::v2::{
+        use cyder_domain::usage::observation::{
             RequestUsageObservation, UsageAccountingRole, UsageCache, UsageComponentIdentity,
             UsageComponentRole, UsageDirection, UsageFactFinality, UsageMeasure, UsageModality,
             UsageObservationScope, UsagePurpose, UsageQuantityKey,
@@ -1738,7 +1739,7 @@ mod tests {
             purpose,
             scope: UsageObservationScope::Component,
         };
-        let quantity = |component: &cyder_domain::usage::v2::UsageComponent,
+        let quantity = |component: &cyder_domain::usage::observation::UsageComponent,
                         key: UsageQuantityKey,
                         role: UsageAccountingRole| {
             component

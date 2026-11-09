@@ -150,7 +150,6 @@
       "ACCESS": "当前账户无权读取这些统计。",
       "BUSY": "查询容量已满，请稍后重试此块。",
       "TIMEOUT": "查询已超时，请重试此块。",
-      "DEFINITION_CONFLICT": "统计定义已改变，请重新载入应用后再查询。",
       "UNAVAILABLE": "此块加载失败。"
     },
     "retry": "重试",
@@ -280,7 +279,6 @@
     "searchLast4": "Key 后四位",
     "searchTerm": "搜索内容",
     "search": "搜索",
-    "legacyLinkMissing": "旧链接中的 Key 不可用，请搜索所属用户。",
     "invalidUserLink": "用户链接无效。",
     "username": "用户名",
     "nickname": "昵称",
@@ -316,18 +314,14 @@
     "generatedPassword": "生成的密码",
     "passwordAcknowledge": "我已保存密码",
     "loginCredential": "登录凭据",
-    "passwordReady": "已设置密码",
-    "passwordMissing": "尚未设置密码；初始化后用户才能登录。",
     "credentialRevision": "凭据版本 {revision}",
     "resetPassword": "重置密码",
-    "initializePassword": "初始化密码",
     "resetUnknown": "重置结果不明，已重新读取当前凭据状态。需显式再次重置才能取得新密码。",
     "resetStatusUnavailable": "重置结果不明，且无法读取凭据状态。请先查询状态，再重新操作。",
     "wallet": "共享钱包",
     "consumed": "累计消费",
     "adjustWallet": "调整钱包",
     "negativeBalance": "余额为负，新计费请求可能被阻止。",
-    "unknownExposure": "有 {count} 个请求的用量暴露未知。",
     "operation": "操作",
     "add": "增加",
     "deduct": "扣减",
@@ -393,7 +387,7 @@
     "adjustmentDelta": "本次操作的实际变化",
     "adjustmentHistoricalResult": "本次操作后的历史余额"
   },
-  "rateCardV3": {
+  "rateCardSchedule": {
     "scheduleTitle": "共享周期规则",
     "scheduleImpact": "此费率卡引用周期根对象。请求时选择当时生效的周期版本；发布周期新版本会影响所有关联费率卡。",
     "manageSchedule": "管理周期",
@@ -779,43 +773,6 @@
       "confirm": "删除 Provider"
     }
   },
-  "publicNameImpact": {
-    "previewLoading": "正在加载权威公开名称影响…",
-    "previewFailed": "无法加载公开名称影响；没有有效预览时不能执行修改。",
-    "operation": "Registry 操作",
-    "owner": "所属 {base}（Logical #{id}）",
-    "suffix": "后缀 {suffix}",
-    "staleTitle": "公开名称预览已过期",
-    "staleDescription": "生成预览后 Registry 输入已变化。本次没有执行修改，请重新加载预览后再确认。",
-    "repreview": "重新加载预览",
-    "committedTitle": "数据库已提交，Registry Runtime 正在 fail closed",
-    "committedDescription": "变更已经保存，但可信 Models Catalog 发布失败。界面已刷新保存状态，并且不会自动重放操作。",
-    "refreshFailed": "变更已保存，但刷新状态失败：{error}",
-    "classification": {
-      "FAMILY_UNCHANGED": "Family 不变",
-      "PURE_ADDITION": "仅新增",
-      "DESTRUCTIVE": "移除名称"
-    },
-    "counts": {
-      "added": "新增",
-      "removed": "移除",
-      "retained": "保留",
-      "diagnostics": "诊断"
-    },
-    "sections": {
-      "added": "新增公开名称（{count}）",
-      "removed": "移除公开名称（{count}）",
-      "retained": "保留公开名称（{count}）",
-      "diagnostics": "需要修复的诊断（{count}）"
-    },
-    "diagnostic": {
-      "invalid_base_name": "Logical base 名称无效",
-      "invalid_suffix": "Request Patch 后缀无效",
-      "invalid_public_name": "派生公开名称无效",
-      "public_name_conflict": "公开名称存在多个 Logical 所有者",
-      "missing_target_model": "Logical 目标 Model 缺失"
-    }
-  },
   "dashboard": {
     "title": "首页",
     "period": {
@@ -1148,7 +1105,7 @@
   },
   "portableConfigPage": {
     "title": "可移植配置",
-    "unavailable": "渠道开发期间暂不提供导入与导出。可移植配置将在 R10.10 重建，旧配置包当前不可导入。",
+    "unavailable": "当前不提供配置导入与导出。",
     "export": "导出",
     "import": "导入"
   },
@@ -1302,9 +1259,6 @@
       "ECB": "欧洲央行（ECB）",
       "MANUAL": "人工录入"
     }
-  },
-  "costPage": {
-    "title": "成本分析"
   },
   "providerRuntimePage": {
     "title": "渠道 Runtime",
@@ -1705,7 +1659,6 @@
     "inspect": "查看账号当前状态",
     "inspectRequired": "开始新操作前请查看当前状态。不会自动重放命令。",
     "results": {
-      "passwordRequired": "请先初始化该账号的密码，再设为管理人员。",
       "changed": "变更已完成，旧浏览器会话全部失效。",
       "noop": "无需变更，没有撤销会话。",
       "conflict": "账号状态已变化。已刷新当前版本，请核对后重新操作。",
@@ -2215,7 +2168,7 @@
         "selectedProfile": "命中的价格 Profile",
         "bandOrdinal": "价格档序号",
         "bandMinimum": "最小输入 Token",
-        "adjustmentFactor": "Adjustment 因子（ppm）",
+        "adjustmentFactor": "Adjustment 因子（‰）",
         "unadjustedSubtotal": "调整前小计",
         "usageQuantity": "用量数量",
         "unitPrice": "单价",
@@ -3697,6 +3650,16 @@
         "families": "Family",
         "names": "名称",
         "diagnostics": "诊断"
+      },
+      "diagnostic": {
+        "invalid_base_name": "Logical base 名称无效",
+        "invalid_suffix": "Request Patch 后缀无效",
+        "invalid_public_name": "派生公开名称无效",
+        "public_name_conflict": "公开名称存在多个 Logical 所有者",
+        "missing_target_model": "Logical 目标 Model 缺失",
+        "missing_provider": "Provider 缺失",
+        "invalid_patch_scope": "Request Patch 作用域无效",
+        "duplicate_patch_scope": "Request Patch 作用域重复"
       }
     },
     "rename": {
@@ -3877,26 +3840,23 @@
       "details": "详情",
       "editRule": "编辑规则",
       "editVariant": "编辑 Variant",
-      "preview": "预览",
       "refresh": "刷新",
-      "restore": "恢复"
+      "reenable": "重新启用",
+      "deleteConfiguration": "删除配置"
     },
     "alert": {
       "created": "请求改写 Variant 已创建。",
       "updated": "请求改写 Variant 已更新。",
       "deleted": "请求改写 Variant 已删除。",
-      "restored": "请求改写后缀继承已恢复。",
       "saveFailed": "保存请求改写 Variant 失败：{error}",
-      "deleteFailed": "删除请求改写 Variant 失败：{error}"
+      "deleteFailed": "删除请求改写 Variant 失败：{error}",
+      "reenabled": "配置已重新启用。",
+      "committedTitle": "已保存，运行状态同步失败",
+      "committedDescription": "请检查当前配置与运行状态，不要重复提交。"
     },
     "delete": {
       "title": "删除请求改写 Variant？",
       "description": "删除 Variant {variant}？它的规则和暴露元数据将不再生效。"
-    },
-    "impact": {
-      "title": "应用 Request Patch 身份变更？",
-      "description": "应用基于 fingerprint 的变更前，请核对受影响的公开名称、Provider、请求契约、后缀和 Variant。",
-      "confirm": "应用 Variant 变更"
     },
     "editor": {
       "addTitle": "新增请求改写 Variant",
@@ -3921,15 +3881,19 @@
       "valueHelp": "请求头和查询参数接受 JSON 标量；请求体接受任意 JSON 值。",
       "valuePlaceholder": "填写合法 JSON，例如：\"Bearer token\"、true、1、null",
       "removeValuePlaceholder": "REMOVE 不接受值。",
-      "descriptionPlaceholder": "可选：给运维和后续排障留下备注。"
+      "descriptionPlaceholder": "可选：给运维和后续排障留下备注。",
+      "multipartBodyHelp": "BODY 规则可用于 JSON 编辑请求；最终采用文件上传 multipart 编码时不支持 BODY 规则，请改用 HEADER/QUERY 或独立配置。"
     },
-    "emptyRules": "这个 Variant 没有规则。",
+    "emptyRules": "尚无规则。Base 与 Provider 后缀必须有规则；模型后缀可继承同名 Provider 规则或停用以屏蔽。",
     "errors": {
       "target": "目标不能为空。",
       "required": "SET 规则必须填写 JSON 值。",
       "suffixRequired": "这个模型 Variant 必须填写后缀。",
       "invalid": "值必须是合法 JSON。",
-      "previewInvalid": "预览未生成可执行的有效 Variant。"
+      "previewInvalid": "预览未生成可执行的有效 Variant。",
+      "rulesRequired": "此层必须至少有一条规则；暂停请停用，移除此层请删除配置。",
+      "inheritanceRequired": "没有启用且非空的同名 Provider 配置可供继承。",
+      "reservedHeader": "该请求头由网关管理，不能设置或移除。"
     },
     "fields": {
       "description": "描述",
@@ -3968,20 +3932,6 @@
       "QUERY": "查询参数",
       "BODY": "请求体 JSON"
     },
-    "preview": {
-      "title": "Variant 预览",
-      "valid": "有效",
-      "invalid": "需要处理",
-      "layers": "四层结果",
-      "ruleCount": "规则数",
-      "effectiveRules": "最终规则",
-      "affectedModels": "受影响模型",
-      "conflicts": "冲突数",
-      "executable": "可执行",
-      "exposed": "公开到模型目录",
-      "yes": "是",
-      "no": "否"
-    },
     "explain": {
       "layers": "四层评估",
       "effective": "最终规则",
@@ -3995,7 +3945,6 @@
       "modelOverride": "模型覆盖",
       "metadataOverride": "元数据覆盖",
       "metadataOverrideDescription": "已启用但没有模型规则；当前继承的最终集合包含 {count} 条规则。",
-      "tombstone": "停用 tombstone",
       "tombstoneDescription": "这个停用且无规则的 Variant 会遮蔽继承的后缀；恢复操作会删除 tombstone。",
       "unboundDormant": "未绑定 / dormant",
       "contractSupported": "当前渠道支持",
@@ -4003,7 +3952,8 @@
       "contractDormantDescription": "Variant 会原样保留；切换回支持该契约的渠道后可重新适用。",
       "executable": "可执行",
       "notExecutable": "不可执行",
-      "reservedNotExposed": "该后缀仍占用公开名称身份，但当前不会暴露到模型目录。"
+      "reservedNotExposed": "该后缀仍占用公开名称身份，但当前不会暴露到模型目录。",
+      "masked": "已屏蔽"
     },
     "status": {
       "Effective": "生效",
@@ -4021,7 +3971,9 @@
       "OPENAI_EMBEDDINGS": "OpenAI Embeddings",
       "COMPATIBLE_RERANK": "兼容 Rerank",
       "SILICONFLOW_IMAGES": "硅基流动图片",
-      "OPENROUTER_IMAGES": "OpenRouter 图片"
+      "OPENROUTER_IMAGES": "OpenRouter 图片",
+      "IMAGES_GENERATIONS": "图像生成",
+      "IMAGES_EDITS": "图像编辑"
     },
     "applicability": {
       "APPLICABLE": "适用",
@@ -4038,7 +3990,9 @@
       "InvalidRuleJson": "{target}：保存的 JSON 无效",
       "RuleBudget": "{target}：规则数量超过上限",
       "KnownParameterShape": "{target}：已知参数形状无效"
-    }
+    },
+    "deleteDescription": "删除此层配置，保留历史版本。",
+    "deleteModelDescription": "删除模型自己的覆盖；若存在同名 Provider 配置，将恢复其继承。历史版本保留。"
   },
   "creditAccount": {
     "moneyHelp": "请输入非负十进制数，最多 6 位小数；系统会以精确整数微单位提交。",
@@ -4596,7 +4550,6 @@
     },
     "status": {
       "active": "Active",
-      "archived": "Archived",
       "current": "当前",
       "future": "未来"
     },
@@ -4826,7 +4779,7 @@
       "name": "名称",
       "note": "描述",
       "factor": "因子",
-      "factorHint": "输入 0 到 10，最多六位小数；1 表示不变。",
+      "factorHint": "输入 0 到 1000，最多三位小数；1 表示不变。",
       "startsAt": "开始时间",
       "endsAt": "结束时间"
     },
@@ -4894,7 +4847,7 @@
       "createFailed": "创建模型失败：{error}"
     }
   },
-  "rateCardV2": {
+  "rateCard": {
     "scene": "计费场景",
     "identityImmutable": "创建后场景和币种不可变；首个定价负载保存为版本 1。",
     "immutableIdentity": "场景、币种以及每个已保存版本均不可变；如需改价，请创建未来版本。",
@@ -4997,7 +4950,7 @@
       "sceneSaved": "计费场景已保存。"
     }
   },
-  "recordV2": {
+  "recordUsageLabels": {
     "adminDiagnostic": "管理员检测",
     "diagnosticCase": "检测用例",
     "diagnosticEntry": "检测入口",
@@ -5112,35 +5065,6 @@
     "rateCardIdentity": "价卡 / 版本 ID",
     "rateCardEffectiveFrom": "版本生效时间",
     "pricingInputs": "格式 / 价格档 / 时间表版本 ID"
-  },
-  "costV2": {
-    "description": "费用投影健康、有限范围对账和 USD 回填。逐请求原币及账户金额请在请求记录中查看。",
-    "loadFailed": "无法加载费用分析状态。",
-    "reconcileFailed": "无法执行对账。",
-    "backfillFailed": "无法启动 USD 回填。",
-    "projection": "费用分析投影",
-    "generatedAt": "生成于 {value}",
-    "schema": "Schema 版本",
-    "background": "接受后台工作",
-    "requestEvidence": "请求费用证据",
-    "openRecords": "打开请求记录",
-    "reconciliation": "对账",
-    "reconciliationHint": "在有限时间范围内修复缺失投影。",
-    "start": "开始",
-    "end": "结束",
-    "invalidRange": "请选择早于结束时间的有效开始时间。",
-    "runReconciliation": "执行对账",
-    "reconciliationResult": "待处理 {pending} · 已修复 {repaired} · 失败 {failed}",
-    "usdBackfill": "USD 回填",
-    "usdBackfillHint": "为符合条件的历史 V17 费用组成生成 USD 投影。",
-    "startBackfill": "启动 USD 回填",
-    "status": "状态",
-    "scanned": "已扫描",
-    "succeeded": "成功",
-    "skipped": "跳过",
-    "failed": "失败",
-    "finished": "完成时间",
-    "noBackfill": "尚无 USD 回填记录。"
   },
   "homeStats": {
     "loading": "正在加载今日网关统计…",
@@ -5332,7 +5256,7 @@
     "nonFinalFacts": "非终态事实",
     "noUsage": "未记录类型化用量指标。"
   },
-  "providerRuntimeV2": {
+  "providerRuntime": {
     "providers": "供应商",
     "requests": "请求",
     "success": "成功",
@@ -6080,10 +6004,10 @@
       "DIAGNOSTIC_CONSUMER_KEY": "检测消费Key",
       "FX_AUTOMATIC_ENABLED": "自动汇率来源",
       "GROUP_DEFAULT_ACTION": "分组默认规则",
-      "ADJUSTMENT_FACTOR_PPM": "调价系数",
       "STARTS_AT": "开始时间",
       "ENDS_AT": "结束时间",
-      "DESCRIPTION_EDITED": "描述"
+      "DESCRIPTION_EDITED": "描述",
+      "ADJUSTMENT_FACTOR_PERMILLE": "调价系数"
     },
     "scenes": {
       "CONVERSATION": "对话",
@@ -6099,7 +6023,6 @@
     "after": "变更后",
     "edited": "已修改",
     "changesTitle": "变化",
-    "knownChanges": "已知变化",
     "versionTitle": "准确历史版本",
     "financialTitle": "财务引用",
     "transaction": "已入账流水",
@@ -6410,8 +6333,7 @@
       "INVALID_FILE": "下载不完整或文件无效，请重试。"
     }
   },
-  "recordV22": {
-    "retiredFilters": "此链接包含已停用的筛选条件。请重置筛选后重新查询。",
+  "recordMoneyLabels": {
     "money": {
       "valuation": "计价",
       "cost": "成本",
@@ -6508,7 +6430,7 @@
     "invalidMoneyRange": "请输入有效的原币金额范围，最多12位小数，且下限不得大于上限。",
     "priceIssues": "价格原因"
   },
-  "statisticsV22": {
+  "statisticsLabels": {
     "usageDetails": "展开用量细分",
     "usageDetailsHelp": "读取保存用量，显示主模型和工具的分类数量；金额与请求总量仍读取摘要。",
     "owners": "主模型与工具贡献数",
@@ -6524,7 +6446,7 @@
       "end_to_end_output_rate": "全部合格成功主请求，含非流式：ΣN × 1000 / Σ(E−S)。S 为实际派发，工具不增加样本。"
     }
   },
-  "recordV23": {
+  "recordDiagnosticLabels": {
     "request": "请求转换",
     "response": "响应转换",
     "statuses": {
@@ -6550,13 +6472,11 @@
     "defaultMaxTokens": "目标协议要求 max_tokens。原请求未指定该参数，网关补充了 {value}。",
     "defaultMaxTokensMissing": "网关补充了目标协议要求的 Tokens 上限，但未记录具体值。",
     "availability": {
-      "HISTORICAL_NOT_COLLECTED": "历史未采集",
       "COMPLETE": "采集完整",
       "PARTIAL": "部分采集",
       "UNAVAILABLE": "详情不可用"
     },
     "availabilityHelp": {
-      "HISTORICAL_NOT_COLLECTED": "该历史请求尚未采集两侧转换证据。",
       "COMPLETE": "已记录的重要动作均可查看。",
       "PARTIAL": "采集未完成，以下保留已获得的动作。",
       "UNAVAILABLE": "转换详情不可用，仍展示已保存的转换状态。"
@@ -6564,7 +6484,6 @@
     "reasons": {
       "COLLECTION_FAILED": "动作采集未完成。",
       "OBSERVATION_FAILED": "运行观察未完成。",
-      "ENCODING_FAILED": "诊断编码未完成。",
       "MISSING_SAVED_DIAGNOSTIC": "未保存诊断详情。",
       "INVALID_SAVED_DIAGNOSTIC": "部分已保存诊断无法安全读取。"
     },

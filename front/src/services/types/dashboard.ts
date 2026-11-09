@@ -2,13 +2,11 @@ import type { RuntimeStateBackendStatus } from "./shared";
 
 export type SupervisedTaskId =
   | "request_evidence_persistence"
-  | "request_evidence_post_commit"
   | "request_artifact_writer"
   | "request_artifact_reconciler"
   | "catalog_memory_cache_cleanup"
   | "fx_rate_refresh"
   | "credit_replenishment"
-  | "credit_runtime_reconciliation"
   | "manager_session_cleanup"
   | "performance_log_writer";
 export type SupervisedTaskPolicy = "CRITICAL" | "DEGRADABLE";

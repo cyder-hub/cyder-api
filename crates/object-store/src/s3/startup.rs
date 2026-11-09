@@ -12,8 +12,8 @@ use crate::{
     StoreHealth, StoreHealthStatus,
 };
 
-const PROBE_CONTENT: &[u8] = b"cyder-artifact-probe:v1\n";
-const PROBE_PREFIX: &str = "staging/v1/probes";
+const PROBE_CONTENT: &[u8] = b"cyder-artifact-probe\n";
+const PROBE_PREFIX: &str = "staging/probes";
 static PROBE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -373,9 +373,9 @@ fn classify_namespace_key(logical_key: Option<&str>, marker_name: &str) -> Names
     if ObjectKey::parse(logical_key).is_err() {
         return NamespaceKeyKind::Unknown;
     }
-    if logical_key.starts_with("objects/v1/") {
+    if logical_key.starts_with("objects/") {
         NamespaceKeyKind::Managed
-    } else if logical_key.starts_with("staging/v1/") {
+    } else if logical_key.starts_with("staging/") {
         NamespaceKeyKind::Reserved
     } else {
         NamespaceKeyKind::Unknown
@@ -1038,7 +1038,7 @@ mod tests {
         let transport = FakeTransport::with_state(FakeState {
             namespace_keys: vec![
                 Some("owner.marker".to_string()),
-                Some("objects/v1/value.bin".to_string()),
+                Some("objects/value.bin".to_string()),
                 Some("foreign/value".to_string()),
             ],
             ..FakeState::default()
@@ -1148,16 +1148,16 @@ mod tests {
             NamespaceKeyKind::Marker
         );
         assert_eq!(
-            classify_namespace_key(Some("objects/v1/aa/value.bin"), "owner.marker"),
+            classify_namespace_key(Some("objects/aa/value.bin"), "owner.marker"),
             NamespaceKeyKind::Managed
         );
         assert_eq!(
-            classify_namespace_key(Some("staging/v1/value.tmp"), "owner.marker"),
+            classify_namespace_key(Some("staging/value.tmp"), "owner.marker"),
             NamespaceKeyKind::Reserved
         );
         assert_eq!(
             classify_namespace_key(
-                Some("staging/v1/probes/5f1cc9e5-12f7-45eb-a020-71a0b742fef5"),
+                Some("staging/probes/5f1cc9e5-12f7-45eb-a020-71a0b742fef5"),
                 "owner.marker"
             ),
             NamespaceKeyKind::Reserved

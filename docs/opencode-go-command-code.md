@@ -15,6 +15,8 @@
 
 可保存 `base_url_override` 与 `use_proxy`，override 只替换生成/目录 root。Go 目录是 root + `/v1/models`，需要一个当前启用凭据。Command 目录是 root + `/models`，公开目录匿名读取，不要求预先创建凭据；若显式选凭据则仍验证其当前归属/状态，但不会向公开目录发送 Secret。发现模型后仍需显式选择并导入，目录不代表生成权限。
 
+Command Code 的 Chat 流式思考与 [OpenRouter Chat](openrouter-opencode-zen.md) 使用相同规则。`delta.reasoning_content`、`delta.reasoning` 和 `delta.reasoning_details` 中的 `reasoning.text` 都能提供首 Token 的明文证据。Chat 下游保留上游推理字段。跨协议时，相同的明文只转换一次，互相冲突的文本、签名和加密块会返回转换诊断。
+
 ## Go 固定会话
 
 Go 的 `channel_config` 示例（Provider API 使用，不是 startup YAML）：

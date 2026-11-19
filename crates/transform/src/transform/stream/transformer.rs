@@ -21,7 +21,7 @@ use crate::transform::{
     TransformOutcomeSummary, TransformPhase, TransformReasonCode, TransformResult,
     TransformSemanticUnit, TransformSuccess,
 };
-use crate::wire_usage::{WireUsageError, WireUsageObservation};
+use crate::wire_usage::{WireUsageError, WireUsageObservation, WireUsageProfile};
 use crate::{SseEvent, TransformContext};
 use cyder_domain::enums::{DownstreamProtocol, UpstreamProtocol};
 
@@ -694,6 +694,8 @@ impl StreamTransformer {
                 self.usage_reducer.declared_channel_profile(),
                 Some(
                     crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                        | crate::wire_usage::WireUsageProfile::CommandCodeChatConversation
+                        | crate::wire_usage::WireUsageProfile::OpenrouterChatConversation
                         | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
                         | crate::wire_usage::WireUsageProfile::DeepseekResponsesConversation
                 )
@@ -746,6 +748,8 @@ impl StreamTransformer {
                     self.usage_reducer.declared_channel_profile(),
                     Some(
                         crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                            | crate::wire_usage::WireUsageProfile::CommandCodeChatConversation
+                            | crate::wire_usage::WireUsageProfile::OpenrouterChatConversation
                             | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
                             | crate::wire_usage::WireUsageProfile::DeepseekMessagesConversation
                     )
@@ -932,7 +936,7 @@ impl StreamTransformer {
         if self.session.finish_reason_cache().is_some() && !choices.is_empty() {
             return Err(invalid(TransformReasonCode::IllegalUpstreamTerminal));
         }
-        super::super::clinepass_response::prepare_stream_content(
+        super::super::chat_reasoning::prepare_stream_content(
             body,
             self.downstream_protocol != DownstreamProtocol::Openai,
         )?;
@@ -971,7 +975,7 @@ impl StreamTransformer {
             }
         }
         let source_model = self.session.stream_model_clone();
-        let first_frame = self.session.stream_id_clone().is_none();
+        let first_frame = !self.session.has_stream_id();
         let object = body
             .as_object_mut()
             .ok_or_else(|| invalid(TransformReasonCode::InvalidProtocolShape))?;
@@ -1068,10 +1072,30 @@ impl StreamTransformer {
                 None,
             ));
         }
-        if self.usage_reducer.declared_channel_profile()
-            == Some(crate::wire_usage::WireUsageProfile::ClinepassChatConversation)
-        {
-            self.prepare_clinepass_stream_frame(&mut body)?;
+        let mut native_reasoning = false;
+        match self.usage_reducer.declared_channel_profile() {
+            Some(WireUsageProfile::ClinepassChatConversation) => {
+                self.prepare_clinepass_stream_frame(&mut body)?
+            }
+            Some(
+                WireUsageProfile::OpenrouterChatConversation
+                | WireUsageProfile::CommandCodeChatConversation,
+            ) => {
+                if self.downstream_protocol == DownstreamProtocol::Openai {
+                    native_reasoning = super::super::chat_reasoning::observe_native_stream_text(
+                        &mut body,
+                        self.stream_context()
+                            .current_content_block_index()
+                            .is_some(),
+                    );
+                } else {
+                    super::super::chat_reasoning::project_stream_content(
+                        &mut body,
+                        !self.session.has_stream_id(),
+                    )?;
+                }
+            }
+            _ => {}
         }
         if self.upstream_protocol == UpstreamProtocol::Anthropic
             && self.downstream_protocol != DownstreamProtocol::Anthropic
@@ -1184,6 +1208,7 @@ impl StreamTransformer {
         let scratch = serde_json::to_string(&body).expect("JSON Value serialization");
         let mut decoded =
             (source_adapter.stream.decode_source)(&scratch, &mut self.stream_context())?;
+        self.last_meaningful_output_observed |= native_reasoning;
         let projected = self.usage_reducer.channel_projection();
         match &mut decoded.value {
             DecodedSourceStreamFrame::NativeSemantic { .. } => {}
@@ -1398,6 +1423,8 @@ impl StreamTransformer {
                         self.usage_reducer.declared_channel_profile(),
                         Some(
                             crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                                | crate::wire_usage::WireUsageProfile::CommandCodeChatConversation
+                                | crate::wire_usage::WireUsageProfile::OpenrouterChatConversation
                                 | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
                         )
                     ) =>
@@ -1476,7 +1503,7 @@ impl StreamTransformer {
             let decoded_frame = self.decode_source_frame(&event.data);
             let observation_summary = match decoded_frame {
                 Ok(success) => {
-                    self.last_meaningful_output_observed =
+                    self.last_meaningful_output_observed |=
                         success.value.meaningful_output_observed();
                     if self.usage_reducer.declared_channel_profile()
                         == Some(crate::wire_usage::WireUsageProfile::ClinepassChatConversation)

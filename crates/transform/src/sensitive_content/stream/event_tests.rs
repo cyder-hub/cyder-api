@@ -32,6 +32,24 @@ fn sensitive_content_stream_raw_wire_preserves_unmatched_encoding_and_unknown_fi
         raw.replace("PUBLIC_MARKER", "original-secret")
     );
 }
+
+#[test]
+fn native_chat_reasoning_aliases_stay_intact_when_restoring_answer_text() {
+    let raw = r#"{"id":"synthetic","choices":[{"index":0,"delta":{"content":"PUBLIC_MARKER","reasoning":"PUBLIC_MARKER","reasoning_details":[{"type":"reasoning.text","text":"PUBLIC_MARKER","index":0,"format":"unknown"}]}}]}"#;
+    let restored = stream(DownstreamProtocol::Openai)
+        .process_event(
+            SseEvent {
+                data: raw.into(),
+                ..Default::default()
+            },
+            || false,
+        )
+        .unwrap();
+    assert_eq!(
+        restored.events[0].data,
+        raw.replacen("PUBLIC_MARKER", "original-secret", 1)
+    );
+}
 #[test]
 fn sensitive_content_stream_native_and_signed_gemini_parts_keep_numeric_and_escape_lexemes() {
     let part = r#"{"functionCall":{"id":"call-a","name":"tool","args":{"text":"PUBLIC_MARKER","n":184467440737095516161,"raw":"\u0061"}}}"#;

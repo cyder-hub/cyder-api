@@ -341,7 +341,7 @@ pub(crate) fn meaningful_output_from_legacy_chunk(chunk: &UnifiedChunkResponse) 
     })
 }
 
-fn meaningful_text(text: &str) -> bool {
+pub(in crate::transform) fn meaningful_text(text: &str) -> bool {
     !text.trim().is_empty()
 }
 

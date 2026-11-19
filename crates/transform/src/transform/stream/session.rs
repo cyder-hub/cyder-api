@@ -192,6 +192,10 @@ impl SessionContext {
         *self = snapshot;
     }
 
+    pub(in crate::transform) fn has_stream_id(&self) -> bool {
+        self.stream_id.is_some()
+    }
+
     pub(in crate::transform) fn stream_id_clone(&self) -> Option<String> {
         self.stream_id.as_deref().map(str::to_owned)
     }

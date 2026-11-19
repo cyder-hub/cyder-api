@@ -17,6 +17,104 @@ use super::direct_execution_regression::images::{ImageRouterFixture, MockUpstrea
 
 mod go_command;
 
+#[tokio::test]
+async fn chat_reasoning_delivery_sets_persisted_ttft_before_the_answer() {
+    use axum::body::Body;
+    use futures::StreamExt;
+    use std::{convert::Infallible, sync::Arc, time::Duration};
+    use tokio::sync::{Notify, oneshot};
+
+    let release_answer = Arc::new(Notify::new());
+    let app = axum::Router::new().fallback({
+        let gate = release_answer.clone();
+        move || {
+            let gate = gate.clone();
+            async move {
+                let frames = async_stream::stream! {
+                    yield Ok::<_, Infallible>(Bytes::from_static(br#"data: {"id":"gen-timing","object":"chat.completion.chunk","created":1,"model":"upstream-image-model","choices":[{"index":0,"delta":{"reasoning":"thinking","reasoning_details":[{"type":"reasoning.text","text":"thinking","format":"unknown","index":0}]},"finish_reason":null}]}
+
+data: {"id":"gen-timing","object":"chat.completion.chunk","created":1,"model":"upstream-image-model","choices":[{"index":0,"delta":{},"finish_reason":null}]}
+
+"#));
+                    gate.notified().await;
+                    // Hold the answer upstream while the client keeps consuming the stream.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    yield Ok(Bytes::from_static(br#"data: {"id":"gen-timing","object":"chat.completion.chunk","created":1,"model":"upstream-image-model","choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":null}]}
+
+data: {"id":"gen-timing","object":"chat.completion.chunk","created":1,"model":"upstream-image-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":4,"total_tokens":6}}
+
+data: [DONE]
+
+"#));
+                };
+                ([("content-type","text/event-stream")], Body::from_stream(frames))
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = oneshot::channel();
+    let upstream = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+    for channel in [ChannelType::Openrouter, ChannelType::CommandCode] {
+        let fixture = ImageRouterFixture::new_for_conversation_api(
+            "chat-reasoning-ttft.db",
+            channel,
+            ChannelApiId::ChatCompletions,
+            &base,
+        )
+        .await;
+        let (response, id) =
+            dispatch_public_conversation(&fixture, DownstreamProtocol::Openai, true).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body().into_data_stream();
+        let first = tokio::time::timeout(Duration::from_secs(5), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&first)
+                .unwrap()
+                .contains("reasoning_details")
+        );
+        // Consuming the empty delta proves the worker already received the reasoning frame's ACK.
+        let empty = tokio::time::timeout(Duration::from_secs(5), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&empty)
+                .unwrap()
+                .contains("\"delta\":{}")
+        );
+        release_answer.notify_one();
+        let tail = axum::body::to_bytes(Body::from_stream(body), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(std::str::from_utf8(&tail).unwrap().contains("answer"));
+        let completed = fixture.committed_terminal(&id).await;
+        let record = completed.input();
+        let first_token = record.data.first_token_after_ms.unwrap();
+        assert!(first_token >= record.data.first_response_body_after_ms.unwrap());
+        assert!(
+            record.record.total_duration_ms - first_token >= 80,
+            "{channel:?}: first token should precede the delayed answer"
+        );
+        assert_eq!(record.data.primary_output_tokens.get(), 4);
+        fixture.close().await;
+    }
+    stop.send(()).unwrap();
+    upstream.await.unwrap();
+}
+
 const CHAT_JSON: &[u8] = br#"{
   "id":"chatcmpl-matrix","object":"chat.completion","created":1,
   "model":"upstream-image-model",

@@ -200,5 +200,7 @@ mod deepseek_cases;
 #[path = "clinepass.rs"]
 mod clinepass_cases;
 
+mod chat_reasoning;
+
 #[path = "zen_sources.rs"]
 mod zen_source_cases;

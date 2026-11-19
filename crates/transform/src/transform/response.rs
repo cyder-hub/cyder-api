@@ -300,7 +300,7 @@ fn transform_result_for_channel_api_with_observation(
     if channel_api.channel_type == ChannelType::Clinepass
         && downstream_protocol != DownstreamProtocol::Openai
     {
-        super::clinepass_response::prepare_content(&mut data, true)?;
+        super::chat_reasoning::prepare_content(&mut data, true)?;
     }
     if channel_api.channel_type == ChannelType::Deepseek
         && api.request_contract.wire_protocol() == UpstreamProtocol::Responses
@@ -786,7 +786,7 @@ fn decode_channel_response(
         return (adapter.response.decode)(data, context);
     };
     if channel_api.channel_type == ChannelType::Clinepass {
-        super::clinepass_response::prepare_content(&mut data, false)?;
+        super::chat_reasoning::prepare_content(&mut data, false)?;
     }
     if channel_api.channel_type == ChannelType::Deepseek
         && protocol == UpstreamProtocol::Anthropic

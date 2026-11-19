@@ -100,6 +100,14 @@ disabled.
 
 ## Conversation semantics
 
+For streaming OpenRouter Chat, Cyder observes plaintext in `delta.reasoning`,
+`delta.reasoning_content` and `reasoning.text` entries in `delta.reasoning_details`
+for time to first token. Native Chat clients receive the original reasoning
+fields, including reasoning that follows answer text. Cross-wire conversion
+uses the existing reasoning-before-answer lifecycle. Matching representations
+produce one reasoning delta. Conflicting representations and nonportable
+reasoning blocks return a transform diagnostic.
+
 OpenRouter keeps the tool, structured-output, reasoning, and image-input
 semantics of its three entries. Signed or opaque reasoning data is carried as
 delivered; it is never fabricated or converted into plain text, and a channel

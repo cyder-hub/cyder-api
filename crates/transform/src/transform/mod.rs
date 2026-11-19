@@ -11,6 +11,7 @@ pub(crate) mod audit;
 pub(crate) mod capability;
 pub(crate) mod channel_events;
 pub(crate) mod channel_usage;
+mod chat_reasoning;
 pub(crate) mod clinepass_response;
 #[cfg(test)]
 mod contract_fixtures;

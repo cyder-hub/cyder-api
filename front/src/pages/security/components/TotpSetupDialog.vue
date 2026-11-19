@@ -1,21 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
-import { useMediaQuery } from "@vueuse/core";
 import { encodeQR } from "qr";
-import { Check, Copy, Download, Loader2, X } from "lucide-vue-next";
+import { Check, Copy, Download, Loader2 } from "lucide-vue-next";
 import { useAppI18n } from "@/i18n";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import {
-  Drawer,
-  DrawerContent,
-  DrawerDescription,
-  DrawerFooter,
-  DrawerHeader,
-  DrawerTitle,
-} from "@/components/ui/drawer";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import TotpField from "@/pages/login/components/TotpField.vue";
 import PasswordField from "@/pages/login/components/PasswordField.vue";
 import {
@@ -41,9 +40,8 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useAppI18n();
-const isDesktop = useMediaQuery("(min-width: 768px)");
 let recoveryDownloadUrl = "";
-const { stage, currentPassword, currentTotpCode, newTotpCode, manualSecret, qrMatrix, recoveryCodes, recoveryCodesSaved, remainingSeconds, isLoading, error: errorCode, start, confirm, reset: resetSetup, finish: finishSetup, dispose: disposeSetup } = createSelfTotpSetup({
+const { stage, currentPassword, currentTotpCode, newTotpCode, manualSecret, qrMatrix, recoveryCodes, recoveryCodesSaved, remainingSeconds, isLoading, verifying, error: errorCode, start, confirm, reset: resetSetup, finish: finishSetup, dispose: disposeSetup } = createSelfTotpSetup({
   mode: () => props.mode,
   startEnrollment: startTotpEnrollment, startReplacement: startTotpReplacement,
   confirmEnrollment: confirmTotpEnrollment, confirmReplacement: confirmTotpReplacement,
@@ -120,42 +118,23 @@ defineExpose({ reset });
 </script>
 
 <template>
-  <Drawer
-    :open="open"
-    :direction="isDesktop ? 'right' : 'bottom'"
-    :dismissible="stage !== 'recovery_codes' || recoveryCodesSaved"
-    @update:open="handleOpenChange"
-  >
-    <DrawerContent
-      class="flex max-h-[92dvh] flex-col border-gray-200 bg-white p-0 outline-none md:h-full md:max-h-full md:max-w-xl md:rounded-none"
+  <Dialog v-if="!verifying" :open="open" @update:open="handleOpenChange">
+    <DialogContent
+      class="overflow-hidden"
+      :class="stage === 'credentials' && mode === 'replace' ? 'totp-prompt' : 'sm:max-w-md'"
+      v-bind="stage === 'credentials' ? { 'aria-describedby': undefined } : {}"
+      :show-close-button="!isLoading && (stage !== 'recovery_codes' || recoveryCodesSaved)"
+      @interact-outside.prevent
     >
-      <DrawerHeader class="border-b border-gray-100 px-4 py-4 text-left sm:px-6">
-        <div class="flex items-start gap-3">
-          <div class="min-w-0 flex-1">
-            <DrawerTitle class="text-lg font-semibold text-gray-900">
-              {{ title }}
-            </DrawerTitle>
-            <DrawerDescription class="mt-1 text-sm leading-6 text-gray-500">
-              {{ t(`securityPage.setup.${stage}Description`) }}
-            </DrawerDescription>
-          </div>
-          <Button
-            v-if="stage !== 'recovery_codes' || recoveryCodesSaved"
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            :aria-label="t('common.close')"
-            :disabled="isLoading"
-            @click="handleOpenChange(false)"
-          >
-            <X class="h-4 w-4" />
-          </Button>
-        </div>
-      </DrawerHeader>
+      <DialogHeader class="pr-8 text-left">
+        <DialogTitle>{{ stage === "recovery_codes" ? t("securityPage.setup.recoveryWarningTitle") : title }}</DialogTitle>
+        <DialogDescription v-if="stage !== 'credentials'">{{ t(`securityPage.setup.${stage}Description`) }}</DialogDescription>
+      </DialogHeader>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+      <div class="min-h-0 overflow-y-auto p-1">
         <form
           v-if="stage === 'credentials'"
+          id="totp-setup-credentials"
           class="space-y-5"
           @submit.prevent="start"
         >
@@ -169,13 +148,13 @@ defineExpose({ reset });
           <TotpField
             v-if="mode === 'replace'"
             v-model="currentTotpCode"
+            centered
             :disabled="isLoading"
             :label="t('securityPage.currentTotpCode')"
-            :placeholder="t('securityPage.totpPlaceholder')"
           />
         </form>
 
-        <div v-else-if="stage === 'setup'" class="space-y-5">
+        <form v-else-if="stage === 'setup'" id="totp-setup-confirm" class="space-y-5" @submit.prevent="confirm">
           <div class="mx-auto w-full max-w-[18rem] border border-gray-200 bg-white p-3">
             <TotpQrMatrix
               :matrix="qrMatrix"
@@ -202,26 +181,20 @@ defineExpose({ reset });
               </Button>
             </div>
           </div>
-          <TotpField
-            v-model="newTotpCode"
-            :disabled="isLoading"
-            :label="t('securityPage.newTotpCode')"
-            :placeholder="t('securityPage.totpPlaceholder')"
-          />
-          <p class="text-xs text-gray-500">
-            {{ t("securityPage.setup.expires", { seconds: remainingSeconds }) }}
-          </p>
-        </div>
-
-        <div v-else class="space-y-5">
-          <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
-            <p class="text-sm font-medium text-amber-900">
-              {{ t("securityPage.setup.recoveryWarningTitle") }}
-            </p>
-            <p class="mt-1 text-sm leading-6 text-amber-800">
-              {{ t("securityPage.setup.recoveryWarning") }}
+          <div class="flex flex-col items-center gap-2">
+            <TotpField
+              v-model="newTotpCode"
+              centered
+              :disabled="isLoading"
+              :label="t('securityPage.newTotpCode')"
+            />
+            <p class="text-xs text-muted-foreground">
+              {{ t("securityPage.setup.expires", { seconds: remainingSeconds }) }}
             </p>
           </div>
+        </form>
+
+        <div v-else class="space-y-5">
           <ul class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <li
               v-for="code in recoveryCodes"
@@ -257,7 +230,7 @@ defineExpose({ reset });
         </div>
       </div>
 
-      <DrawerFooter class="border-t border-gray-100 px-4 py-4 sm:flex-row sm:justify-end sm:px-6">
+      <DialogFooter>
         <Button
           v-if="stage !== 'recovery_codes'"
           type="button"
@@ -270,20 +243,20 @@ defineExpose({ reset });
         </Button>
         <Button
           v-if="stage === 'credentials'"
-          type="button"
+          type="submit"
+          form="totp-setup-credentials"
           class="w-full sm:w-auto"
           :disabled="isLoading || (mode === 'enroll' ? !currentPassword : currentTotpCode.length !== 6)"
-          @click="start"
         >
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />
           {{ t("securityPage.setup.continue") }}
         </Button>
         <Button
           v-else-if="stage === 'setup'"
-          type="button"
+          type="submit"
+          form="totp-setup-confirm"
           class="w-full sm:w-auto"
           :disabled="isLoading || newTotpCode.length !== 6"
-          @click="confirm"
         >
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />
           {{ t("securityPage.setup.confirm") }}
@@ -298,7 +271,7 @@ defineExpose({ reset });
           <Check class="h-4 w-4" />
           {{ t("securityPage.setup.finish") }}
         </Button>
-      </DrawerFooter>
-    </DrawerContent>
-  </Drawer>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 </template>

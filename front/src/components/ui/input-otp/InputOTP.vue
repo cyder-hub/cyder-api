@@ -56,6 +56,21 @@ function handleComplete(value: number[]): void {
   emit("complete", serializeSlots(value));
 }
 
+function handleAutofill(event: Event): void {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.dataset.otpIndex === undefined) return;
+  const digits = input.value.replace(/\D/g, "");
+  const index = Number(input.dataset.otpIndex);
+  // Some password managers set the whole value and send only a plain input or change event.
+  if (digits.length === props.maxlength) {
+    event.stopPropagation();
+    input.value = digits.charAt(index);
+    emitValue(toSlotValue(digits));
+  } else if (event.type === "change" && input.value !== String(slotValue.value[index] ?? "")) {
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+}
+
 watch(
   () => [props.modelValue, props.maxlength] as const,
   ([value]) => {
@@ -76,6 +91,8 @@ watch(
     :placeholder="placeholder"
     :disabled="disabled"
     :class="cn('flex items-center gap-2', props.class)"
+    @input.capture="handleAutofill"
+    @change.capture="handleAutofill"
     @update:model-value="emitValue"
     @complete="handleComplete"
   >

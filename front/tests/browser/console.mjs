@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { productionConsole, root, wait, delay, database, totp, createCurrentRateCard, initializeFx } from "./helpers/nativeConsole.mjs";
+import { productionConsole, root, wait, delay, database, createCurrentRateCard, initializeFx } from "./helpers/nativeConsole.mjs";
 import { hostedToolFixture, assertJointStatistics } from "./fixtures/hostedTool.mjs";
 
+import { authenticator } from "./flows/authenticator.mjs";
 import { passwords } from "./flows/passwords.mjs";
 import { statistics } from "./flows/statistics.mjs";
 import { catalog } from "./flows/catalog.mjs";
@@ -269,28 +270,7 @@ try {
   await tableScrolling({ app: env, page: tab, actors, provider, model, card, proxy, report });
   console.log(JSON.stringify({ flow: "tableScrolling", passed: true, checks: report.checks.length }));
 
-  async function otpFields(code) {
-    for (let index = 0; index < 6; index++) {
-      assert.equal(await tab.eval(`(() => { const node = [...document.querySelectorAll('[data-slot=drawer-content] input, [data-slot=dialog-content] input')].filter(node => node.type !== 'hidden' && node.type !== 'password')[${index}]; if (!node) return false; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(node,${JSON.stringify(code[index])}); node.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`), true, "OTP slot");
-    }
-  }
-  for (const actor of actors) {
-    await tab.viewport(actor.role === "user" ? 390 : 1440, actor.role === "user" ? 844 : 1000); await tab.login(actor.name, actor.password);
-    await tab.navigate("/app/account/profile"); await tab.wait("Boolean(document.querySelector('#security'))", "personal security");
-    await tab.click("#security button", messages.securityPage.totp.enable); await tab.wait("Boolean(document.querySelector('[data-slot=drawer-content] input[type=password]'))", "authenticator password");
-    await tab.fill("[data-slot=drawer-content] input[type=password]", actor.password); await tab.click("[data-slot=drawer-content] button", messages.securityPage.setup.continue);
-    await tab.wait("Boolean(document.querySelector('[data-slot=drawer-content] code'))", "authenticator setup");
-    const secret = await tab.eval("document.querySelector('[data-slot=drawer-content] code').textContent.trim()"); assert.match(secret, /^[A-Z2-7]+$/);
-    await otpFields(totp(secret)); await tab.click("[data-slot=drawer-content] button", messages.securityPage.setup.confirm);
-    await tab.wait("document.querySelectorAll('[data-slot=drawer-content] li').length === 10", "one-time recovery codes");
-    await tab.click("[data-slot=drawer-content] [role=checkbox]"); await tab.click("[data-slot=drawer-content] button", messages.securityPage.setup.finish);
-    await tab.wait("!document.querySelector('[data-slot=drawer-content]')", "saved recovery dismissal");
-    await tab.click("#security button", messages.securityPage.totp.disable); await tab.wait("Boolean(document.querySelector('[data-slot=dialog-content] input[name=totp]'))", "authenticator disable code");
-    await otpFields(totp(secret, 1)); await tab.click("[data-slot=dialog-content] button", messages.securityPage.disable.action);
-    await tab.wait(`!![...document.querySelectorAll('#security button')].find(node => node.textContent.trim() === ${JSON.stringify(messages.securityPage.totp.enable)})`, "authenticator disabled");
-    assert.equal(await tab.eval(`document.body.innerText.includes(${JSON.stringify(secret)})`), false); assert.equal(env.log().includes(secret), false);
-    await tab.logout();
-  }
+  await authenticator({ app: env, page: tab, actors, messages });
   assert.deepEqual(tab.errors, []); assert.deepEqual(other.errors, []);
   console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("three roles real browser TOTP enroll/recovery acknowledgement/disable");
   await passwords({ app: env, page: tab, actors, messages, report });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createPinia, setActivePinia } from "pinia";
 import { useAuthStore } from "../src/store/authStore.ts";
-import { acceptAccountSubject, clearAccountSubject, beginAccountVerification } from "../src/services/accountScope.ts";
+import { acceptAccountSubject, clearAccountSubject, beginAccountVerification, failAccountVerification } from "../src/services/accountScope.ts";
 import { createSelfTotpSetup } from "../src/pages/security/selfTotpSetupState.ts";
 import { createAuthSessionActions } from "../src/services/authSession.ts";
 
@@ -162,6 +162,28 @@ test("cross-tab verification clears displayed provisioning and rejects an in-fli
   assert.equal(h.state.manualSecret.value, ""); assert.equal(h.state.otpauthUri.value, "");
   acceptAccountSubject(actor()); pending.resolve({ recovery_codes: ["SYNTHETIC-CODE"] }); await operation;
   assert.deepEqual(h.state.recoveryCodes.value, []); assert.equal(h.calls.completed, 0); h.dispose();
+});
+
+test("an idle authenticator setup resumes only after the same account is verified", async () => {
+  const h = harness();
+  await h.state.start();
+  h.state.newTotpCode.value = "012345";
+  beginAccountVerification();
+  assert.equal(h.state.verifying.value, true);
+  await h.state.confirm();
+  assert.deepEqual(h.calls.confirms, []);
+  acceptAccountSubject(actor());
+  assert.equal(h.state.verifying.value, false);
+  assert.equal(h.state.stage.value, "setup");
+  assert.equal(h.state.newTotpCode.value, "012345");
+  assert.equal(h.calls.closed, 0);
+
+  beginAccountVerification();
+  failAccountVerification();
+  assert.equal(h.calls.closed, 1);
+  assert.equal(h.state.manualSecret.value, "");
+  assert.equal(h.state.newTotpCode.value, "");
+  h.dispose();
 });
 
 test("closing or unmounting during setup or confirmation prevents late secrets and recovery codes", async () => {

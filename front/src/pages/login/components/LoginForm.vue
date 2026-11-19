@@ -4,7 +4,7 @@
       <h1 class="text-center text-xl font-semibold tracking-tight text-gray-900 sm:text-2xl">
         {{ $t(titleKey) }}
       </h1>
-      <p class="mt-2 text-center text-sm leading-6 text-gray-500">
+      <p v-if="descriptionKey" class="mt-2 text-center text-sm leading-6 text-gray-500">
         {{ $t(descriptionKey) }}
       </p>
     </div>
@@ -31,12 +31,10 @@
       </template>
 
       <template v-else-if="stage === 'totp'">
-        <p class="text-xs text-muted-foreground">{{ $t("loginPage.passwordResetTotp") }}</p>
         <TotpField
           v-model="totpCodeModel"
           :disabled="isLoading"
           :label="$t('loginPage.totpLabel')"
-          :placeholder="$t('loginPage.totpPlaceholder')"
         />
         <p class="text-center text-xs text-gray-500">
           {{ $t("loginPage.challengeExpires", { seconds: remainingSeconds }) }}
@@ -103,7 +101,6 @@
           v-model="totpCodeModel"
           :disabled="isLoading"
           :label="$t('loginPage.newTotpLabel')"
-          :placeholder="$t('loginPage.totpPlaceholder')"
         />
         <p class="text-center text-xs text-gray-500">
           {{ $t("loginPage.challengeExpires", { seconds: remainingSeconds }) }}
@@ -111,14 +108,6 @@
       </template>
 
       <template v-else>
-        <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
-          <p class="text-sm font-medium text-amber-900">
-            {{ $t("securityPage.setup.recoveryWarningTitle") }}
-          </p>
-          <p class="mt-1 text-sm leading-6 text-amber-800">
-            {{ $t("securityPage.setup.recoveryWarning") }}
-          </p>
-        </div>
         <ul class="space-y-2">
           <li
             v-for="code in recoveryCodes"
@@ -300,7 +289,7 @@ const titleKey = computed(() => {
 
 const descriptionKey = computed(() => {
   if (props.stage === "password") return "loginPage.description";
-  if (props.stage === "totp") return "loginPage.totpDescription";
+  if (props.stage === "totp") return null;
   if (props.stage === "recovery_credentials") {
     return "loginPage.recoveryDescription";
   }

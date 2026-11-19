@@ -10,7 +10,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -25,7 +24,8 @@ import {
 } from "@/services/managerReauth";
 import { useAuthStore } from "@/store/authStore";
 import type { ManagerReauthStatus } from "@/services/types/auth";
-import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
+import { onAccountScopeChange } from "@/services/accountScope";
+import { watchCredentialDialogVerification } from "@/composables/credentialDialogVerification";
 
 const { t } = useAppI18n();
 const route = useRoute();
@@ -92,7 +92,7 @@ const errorKeyForCode = (code: number | null) => {
 };
 
 const submit = async () => {
-  if (!canSubmit.value) return;
+  if (verifying.value || !canSubmit.value) return;
   isLoading.value = true;
   error.value = null;
   const started = attemptEpoch;
@@ -145,12 +145,13 @@ onMounted(() => {
   unregisterPresenter = registerManagerReauthPresenter(present);
 });
 
-const stopScope = onAccountScopeChange(() => {
+const cancelPrompt = () => {
   if (resolvePrompt) finish(false);
-});
-const stopVerification = onAccountVerificationChange((state) => {
-  if (state.pending && resolvePrompt) finish(false);
-});
+};
+const stopScope = onAccountScopeChange(cancelPrompt);
+const { verifying, stopVerification } = watchCredentialDialogVerification(
+  () => !isLoading.value && authStore.totpState === "enabled", cancelPrompt,
+);
 
 onBeforeUnmount(() => {
   stopScope();
@@ -162,19 +163,18 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="handleOpenChange">
+  <Dialog v-if="!verifying" :open="open" @update:open="handleOpenChange">
     <DialogContent
       layer="system"
-      class="border border-gray-200 bg-white p-0 sm:max-w-lg"
+      :class="authStore.totpState === 'enabled' ? 'totp-prompt' : 'sm:max-w-sm'"
+      :aria-describedby="undefined"
+      @interact-outside="event => { if (authStore.totpState === 'enabled') event.preventDefault(); }"
     >
-      <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
-        <DialogTitle>{{ t("managerReauth.title") }}</DialogTitle>
-        <DialogDescription>
-          {{ t(`managerReauth.descriptions.${scope}`) }}
-        </DialogDescription>
+      <DialogHeader class="pr-8 text-left">
+        <DialogTitle>{{ t(`managerReauth.titles.${scope}`) }}</DialogTitle>
       </DialogHeader>
 
-      <div class="space-y-4 px-4 py-5 sm:px-6">
+      <form id="manager-reauth" class="space-y-4" @submit.prevent="submit">
         <PasswordField
           v-if="authStore.totpState === 'disabled'"
           v-model="password"
@@ -185,9 +185,9 @@ onBeforeUnmount(() => {
         <TotpField
           v-else-if="authStore.totpState === 'enabled'"
           v-model="totpCode"
+          centered
           :disabled="isLoading"
           :label="t('managerReauth.totpLabel')"
-          :placeholder="t('managerReauth.totpPlaceholder')"
         />
         <div
           v-else
@@ -201,9 +201,9 @@ onBeforeUnmount(() => {
         >
           {{ error }}
         </div>
-      </div>
+      </form>
 
-      <DialogFooter class="border-t border-gray-100 px-4 py-4 sm:px-6">
+      <DialogFooter>
         <Button
           variant="ghost"
           class="w-full text-gray-600 sm:w-auto"
@@ -216,7 +216,8 @@ onBeforeUnmount(() => {
           v-if="authStore.totpState !== 'unavailable'"
           class="w-full sm:w-auto"
           :disabled="!canSubmit"
-          @click="submit"
+          type="submit"
+          form="manager-reauth"
         >
           <Loader2 v-if="isLoading" class="h-4 w-4 animate-spin" />
           {{ t("managerReauth.confirm") }}

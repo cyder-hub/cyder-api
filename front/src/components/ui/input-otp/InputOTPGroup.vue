@@ -6,7 +6,7 @@ const props = defineProps<{ class?: HTMLAttributes["class"] }>();
 </script>
 
 <template>
-  <div :class="cn('flex items-center gap-1.5 sm:gap-2', props.class)">
+  <div :class="cn('inline-flex items-center gap-1', props.class)">
     <slot />
   </div>
 </template>

@@ -74,19 +74,19 @@ test("Security page reconciles loaded status with refreshed cross-tab auth state
   );
 });
 
-test("setup drawer renders a raw QR matrix without HTML injection and clears ephemeral material", async () => {
-  const drawer = await source(
-    "src/pages/security/components/TotpSetupDrawer.vue",
+test("setup dialog renders a raw QR matrix without HTML injection and clears ephemeral material", async () => {
+  const dialog = await source(
+    "src/pages/security/components/TotpSetupDialog.vue",
   );
   const matrix = await source(
     "src/pages/security/components/TotpQrMatrix.vue",
   );
 
   assert.match(
-    drawer,
+    dialog,
     /encodeQR\(uri, "raw", \{[\s\S]*ecc: "medium",[\s\S]*border: 4/,
   );
-  assert.doesNotMatch(drawer, /qr\/decode|qr\/dom|decodeQR|DOMParser|v-html/);
+  assert.doesNotMatch(dialog, /qr\/decode|qr\/dom|decodeQR|DOMParser|v-html/);
   assert.doesNotMatch(matrix, /v-html|DOMParser/);
   assert.match(matrix, /shape-rendering="crispEdges"/);
   const state = await source("src/pages/security/selfTotpSetupState.ts");
@@ -95,30 +95,31 @@ test("setup drawer renders a raw QR matrix without HTML injection and clears eph
   assert.match(state, /qrMatrix\.value = \[\]/);
   assert.match(state, /recoveryCodes\.value = \[\]/);
   assert.match(state, /onAccountScopeChange/);
-  assert.match(state, /onAccountVerificationChange/);
-  assert.match(drawer, /onBeforeRouteLeave\(\(\) => reset\(\)\)/);
-  assert.match(drawer, /onBeforeUnmount\([\s\S]*disposeSetup\(\)/);
-  assert.match(drawer, /isDesktop \? 'right' : 'bottom'/);
-  assert.match(drawer, /min-h-0 flex-1 overflow-y-auto/);
+  assert.match(state, /watchCredentialDialogVerification/);
+  assert.match(dialog, /onBeforeRouteLeave\(\(\) => reset\(\)\)/);
+  assert.match(dialog, /onBeforeUnmount\([\s\S]*disposeSetup\(\)/);
+  assert.match(dialog, /<DialogContent/);
+  assert.match(dialog, /@interact-outside\.prevent/);
+  assert.match(dialog, /min-h-0 overflow-y-auto/);
 });
 
 test("recovery plaintext requires saved confirmation and download URLs are promptly revoked", async () => {
-  const drawer = await source(
-    "src/pages/security/components/TotpSetupDrawer.vue",
+  const dialog = await source(
+    "src/pages/security/components/TotpSetupDialog.vue",
   );
 
-  assert.match(drawer, /<Checkbox v-model="recoveryCodesSaved"/);
-  assert.match(drawer, /:disabled="!recoveryCodesSaved"/);
+  assert.match(dialog, /<Checkbox v-model="recoveryCodesSaved"/);
+  assert.match(dialog, /:disabled="!recoveryCodesSaved"/);
   assert.match(
-    drawer,
+    dialog,
     /stage\.value === "recovery_codes" && !recoveryCodesSaved\.value/,
   );
-  assert.match(drawer, /new Blob\(/);
-  assert.match(drawer, /URL\.createObjectURL/);
-  assert.match(drawer, /URL\.revokeObjectURL/);
-  assert.match(drawer, /setTimeout\(revokeDownloadUrl, 0\)/);
+  assert.match(dialog, /new Blob\(/);
+  assert.match(dialog, /URL\.createObjectURL/);
+  assert.match(dialog, /URL\.revokeObjectURL/);
+  assert.match(dialog, /setTimeout\(revokeDownloadUrl, 0\)/);
   assert.doesNotMatch(
-    drawer,
+    dialog,
     /localStorage|sessionStorage|console\.|v-html/,
   );
 });
@@ -168,24 +169,9 @@ test("password and all-session dialogs collect TOTP only when enabled and fail c
   );
 });
 
-test("shared TOTP field preserves native autofill and paste behind six styled slots", async () => {
-  const [field, inputOtp, slot] = await Promise.all([
-    source("src/pages/login/components/TotpField.vue"),
-    source("src/components/ui/input-otp/InputOTP.vue"),
-    source("src/components/ui/input-otp/InputOTPSlot.vue"),
-  ]);
-
-  assert.match(field, /InputOTP/);
-  assert.match(field, /maxlength="CODE_LENGTH"/);
-  assert.match(field, /:name="index === 1 \? 'totp' : undefined"/);
-  assert.match(inputOtp, /type="number"/);
-  assert.match(inputOtp, /:otp="true"/);
-  assert.match(inputOtp, /maxlength/);
-  assert.match(inputOtp, /const slotValue = ref<number\[]>/);
-  assert.match(inputOtp, /slotValue\.value = value\.slice\(\)/);
-  assert.doesNotMatch(inputOtp, /computed<number\[]>/);
-  assert.match(slot, /PinInputInput/);
-  assert.match(slot, /:index="index"/);
-  assert.match(slot, /@focus="focused = true"/);
-  assert.match(slot, /@blur="focused = false"/);
+test("the six authenticator digits expose the first visible field for whole-code autofill", async () => {
+  const field = await source("src/pages/login/components/TotpField.vue");
+  for (const attr of [':for="inputId"', 'v-for="index in 6"', ":name=\"index === 1 ? 'totp' : undefined\"", ":autocomplete=\"index === 1 ? 'one-time-code' : 'off'\"", 'maxlength="6"']) {
+    assert.ok(field.includes(attr), attr);
+  }
 });

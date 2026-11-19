@@ -230,6 +230,29 @@
   }
 }
 
+/* Keep a single-code prompt on one center line on both phone and desktop. */
+.totp-prompt {
+  width: min(21rem, calc(100% - 2rem));
+  gap: 1.5rem;
+}
+
+.totp-prompt > [data-slot="dialog-header"] {
+  padding-inline: 1.25rem;
+  text-align: center;
+}
+
+.totp-prompt > [data-slot="dialog-footer"] {
+  flex-flow: row wrap;
+  justify-content: center;
+  margin-inline: 0;
+  padding: 0;
+  border: 0;
+}
+
+.totp-prompt > [data-slot="dialog-footer"] > button {
+  width: auto;
+}
+
 /* Shared consoles own the page inset and the only main vertical scroll area. */
 .console-header {
   padding-inline: calc(var(--app-page-x) + var(--app-safe-left)) calc(var(--app-page-x) + var(--app-safe-right));

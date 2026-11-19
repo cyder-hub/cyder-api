@@ -3111,6 +3111,9 @@
     }
   },
   "ui": {
+    "otp": {
+      "digit": "Digit {index} of {total}"
+    },
     "dialog": {
       "close": "Close"
     },
@@ -3164,7 +3167,6 @@
     "details": "Details"
   },
   "loginPage": {
-    "passwordResetTotp": "Password resets keep your authenticator binding. Use your new password and a current code to sign in.",
     "title": "Sign in",
     "description": "Enter your username and password.",
     "usernameLabel": "Username",
@@ -3172,9 +3174,7 @@
     "passwordLabel": "Password",
     "passwordPlaceholder": "Enter your password",
     "totpTitle": "Authenticator verification",
-    "totpDescription": "Enter the current six-digit code from your authenticator.",
     "totpLabel": "Authenticator code",
-    "totpPlaceholder": "000000",
     "verifyTotp": "Verify and sign in",
     "challengeExpires": "This step expires in {seconds} seconds.",
     "cannotUseAuthenticator": "I cannot use my authenticator",
@@ -3236,7 +3236,7 @@
   },
   "rotatePassword": {
     "title": "Change password",
-    "description": "Change your account password. All previous browser sessions will be revoked.",
+    "description": "Changing your password signs out all previous sessions.",
     "currentPassword": "Current password",
     "newPassword": "New password",
     "confirmPassword": "Confirm new password",
@@ -3267,7 +3267,6 @@
     "currentPasswordPlaceholder": "Enter the current password",
     "currentTotpCode": "Current authenticator code",
     "newTotpCode": "Code from the new authenticator",
-    "totpPlaceholder": "6-digit code",
     "states": {
       "disabled": "Disabled",
       "enabled": "Enabled",
@@ -3294,36 +3293,34 @@
       "description": "Revoke every browser session for your account, including this one.",
       "action": "Log out all sessions",
       "logoutAllTitle": "Sign out every browser session?",
-      "logoutAllDescription": "This revokes every browser session for your account. You will need to sign in again.",
+      "logoutAllDescription": "This includes your current device.",
       "logoutAllAction": "Log out all sessions",
       "logoutAllSuccess": "All browser sessions for your account have been signed out.",
       "logoutAllFailed": "All-session logout failed. The current session was kept."
     },
     "setup": {
-      "enrollTitle": "Enable authenticator verification",
+      "enrollTitle": "Enable authenticator",
       "replaceTitle": "Replace authenticator",
-      "credentialsDescription": "Verify your current account credentials before creating a new authenticator secret.",
-      "setupDescription": "Scan the QR code or enter the secret manually, then submit a code from the new authenticator.",
-      "recovery_codesDescription": "Save these one-time recovery codes now. Their plaintext cannot be retrieved again.",
+      "setupDescription": "Scan the QR code or enter the setup key in your authenticator.",
+      "recovery_codesDescription": "These codes are shown once. Each can be used once.",
       "qrLabel": "Authenticator setup QR code",
       "manualSecret": "Manual setup secret",
       "copySecret": "Copy manual setup secret",
       "copy": "Copy",
       "secretCopied": "Manual setup secret copied.",
-      "expires": "Setup expires in {seconds} seconds.",
-      "continue": "Create setup",
+      "expires": "Expires in {seconds} seconds",
+      "continue": "Continue",
       "confirm": "Confirm authenticator",
       "recoveryWarningTitle": "Save these recovery codes",
-      "recoveryWarning": "Each code can be used once if the authenticator is unavailable. Store them outside this gateway.",
       "copyRecovery": "Copy recovery codes",
       "downloadRecovery": "Download recovery codes",
-      "recoverySaved": "I saved these recovery codes in a secure location.",
+      "recoverySaved": "I’ve saved my recovery codes",
       "recoveryCopied": "Recovery codes copied.",
       "finish": "Finish"
     },
     "disable": {
-      "title": "Disable authenticator verification?",
-      "description": "Your sensitive actions will return to password verification.",
+      "title": "Disable authenticator?",
+      "description": "Sensitive actions will require your password.",
       "action": "Disable authenticator",
       "success": "Authenticator verification disabled."
     },
@@ -3345,22 +3342,19 @@
     }
   },
   "managerReauth": {
-    "title": "Verify sensitive access",
-    "description": "After verification, this session can perform key governance actions for 5 minutes.",
-    "descriptions": {
-      "user_role_change": "Verify before changing a user role.",
-      "user_totp_clear": "Verify before clearing another user's authenticator.",
-      "secret_governance": "Verify this key or provider credential action.",
-      "user_create": "Verify before creating a user and issuing a password.",
-      "user_password_reset": "Verify before issuing a new user password.",
-      "logout_all": "Verify before signing out all sessions.",
-      "change_password": "Verify before changing your password.",
-      "totp_manage": "Verify before changing your authenticator."
+    "titles": {
+      "user_role_change": "Verify to change a user’s role",
+      "user_totp_clear": "Verify to clear a user’s authenticator",
+      "secret_governance": "Verify key or credential action",
+      "user_create": "Verify to create a user",
+      "user_password_reset": "Verify to reset a user’s password",
+      "logout_all": "Verify to sign out all sessions",
+      "change_password": "Verify to change your password",
+      "totp_manage": "Verify to change your authenticator"
     },
     "passwordLabel": "Current account password",
     "passwordPlaceholder": "Enter the current password",
     "totpLabel": "Authenticator code",
-    "totpPlaceholder": "6-digit code",
     "confirm": "Verify and continue",
     "unavailable": "Authenticator status is unavailable. Sensitive actions are paused until status can be checked. Open security settings to retry.",
     "openSecurity": "Open security settings",

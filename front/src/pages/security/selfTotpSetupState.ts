@@ -1,5 +1,6 @@
 import { ref } from "vue";
-import { accountVerificationState, currentAccountGeneration, onAccountScopeChange, onAccountVerificationChange } from "../../services/accountScope.ts";
+import { accountVerificationState, currentAccountGeneration, onAccountScopeChange } from "../../services/accountScope.ts";
+import { watchCredentialDialogVerification } from "../../composables/credentialDialogVerification.ts";
 import { authErrorCode } from "../../services/authErrors.ts";
 import type { UserTotpSetup, UserTotpLifecycleResult } from "../../services/types/auth.ts";
 
@@ -133,6 +134,6 @@ export function createSelfTotpSetup(deps: Dependencies) {
   function finish(): void { if (!recoveryCodesSaved.value) return; reset(); deps.close(); }
   function dispose(): void { disposed = true; reset(); stopScope(); stopVerification(); }
   const stopScope = onAccountScopeChange(() => { dispose(); deps.close(); });
-  const stopVerification = onAccountVerificationChange((state) => { if (state.pending) { reset(); deps.close(); } });
-  return { stage, currentPassword, currentTotpCode, newTotpCode, manualSecret, otpauthUri, qrMatrix, recoveryCodes, recoveryCodesSaved, remainingSeconds, isLoading, error, reset, tick, start, confirm, finish, dispose };
+  const { verifying, stopVerification } = watchCredentialDialogVerification(() => !isLoading.value, () => { reset(); deps.close(); });
+  return { stage, currentPassword, currentTotpCode, newTotpCode, manualSecret, otpauthUri, qrMatrix, recoveryCodes, recoveryCodesSaved, remainingSeconds, isLoading, verifying, error, reset, tick, start, confirm, finish, dispose };
 }

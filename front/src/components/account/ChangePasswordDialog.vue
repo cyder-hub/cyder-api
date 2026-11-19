@@ -20,7 +20,8 @@ import type { UserTotpState } from "@/services/types";
 import { validateManagerPassword } from "@/services/managerPassword";
 import { toastController } from "@/services/uiFeedback";
 import { useAuthStore } from "@/store/authStore";
-import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
+import { onAccountScopeChange } from "@/services/accountScope";
+import { watchCredentialDialogVerification } from "@/composables/credentialDialogVerification";
 
 const props = defineProps<{
   open: boolean;
@@ -67,9 +68,9 @@ const closeForScopeChange = () => {
   emit("update:open", false);
 };
 const stopScope = onAccountScopeChange(closeForScopeChange);
-const stopVerification = onAccountVerificationChange((state) => {
-  if (state.pending) closeForScopeChange();
-});
+const { verifying, stopVerification } = watchCredentialDialogVerification(
+  () => !isLoading.value && effectiveTotpState.value === "enabled", closeForScopeChange,
+);
 onBeforeUnmount(() => {
   attemptEpoch += 1;
   stopScope();
@@ -96,7 +97,7 @@ const errorKeyForCode = (code: number | null) => {
 };
 
 const submit = async () => {
-  if (isLoading.value) return;
+  if (verifying.value || isLoading.value) return;
   if (effectiveTotpState.value === "unavailable") return;
   error.value = null;
   const validated = validateManagerPassword(newPassword.value);
@@ -132,8 +133,11 @@ const submit = async () => {
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogContent class="border border-gray-200 bg-white p-0 sm:max-w-lg">
+  <Dialog v-if="!verifying" :open="open" @update:open="handleOpenChange">
+    <DialogContent
+      class="border border-gray-200 bg-white p-0 sm:max-w-lg"
+      @interact-outside="event => { if (effectiveTotpState === 'enabled') event.preventDefault(); }"
+    >
       <DialogHeader class="border-b border-gray-100 px-4 py-4 sm:px-6">
         <DialogTitle class="text-lg font-semibold text-gray-900">
           {{ t("rotatePassword.title") }}
@@ -143,7 +147,7 @@ const submit = async () => {
         </DialogDescription>
       </DialogHeader>
 
-      <form class="space-y-4 px-4 sm:px-6" @submit.prevent="submit">
+      <form id="change-password" class="space-y-4 px-4 sm:px-6" @submit.prevent="submit">
         <div class="space-y-2">
           <Label class="text-sm font-medium text-gray-700">
             {{ t("rotatePassword.currentPassword") }}
@@ -157,13 +161,6 @@ const submit = async () => {
             class="w-full"
           />
         </div>
-        <TotpField
-          v-if="effectiveTotpState === 'enabled'"
-          v-model="totpCode"
-          :disabled="isLoading"
-          :label="t('securityPage.currentTotpCode')"
-          :placeholder="t('securityPage.totpPlaceholder')"
-        />
         <div
           v-if="effectiveTotpState === 'unavailable'"
           class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700"
@@ -210,6 +207,13 @@ const submit = async () => {
             class="w-full"
           />
         </div>
+        <TotpField
+          v-if="effectiveTotpState === 'enabled'"
+          v-model="totpCode"
+          centered
+          :disabled="isLoading"
+          :label="t('securityPage.currentTotpCode')"
+        />
         <div
           v-if="error"
           class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600"
@@ -225,7 +229,8 @@ const submit = async () => {
         <Button
           class="w-full sm:w-auto"
           :disabled="isLoading || effectiveTotpState === 'unavailable' || (effectiveTotpState === 'enabled' && totpCode.length !== 6)"
-          @click="submit"
+          type="submit"
+          form="change-password"
         >
           {{ isLoading ? t("common.saving") : t("rotatePassword.submit") }}
         </Button>

@@ -14,10 +14,10 @@ import { getTotpStatus } from "@/services/auth";
 import type { UserTotpState, UserTotpStatus } from "@/services/types";
 import { useAuthStore } from "@/store/authStore";
 import { formatTimestamp } from "@/utils/datetime";
-import { accountVerificationState, currentAccountGeneration, onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
+import { accountVerificationState, currentAccountGeneration, onAccountScopeChange } from "@/services/accountScope";
 import LogoutAllDialog from "./components/LogoutAllDialog.vue";
 import TotpDisableDialog from "./components/TotpDisableDialog.vue";
-import TotpSetupDrawer from "./components/TotpSetupDrawer.vue";
+import TotpSetupDialog from "./components/TotpSetupDialog.vue";
 import type { TotpSetupMode } from "./selfTotpSetupState";
 import {
   effectiveUserTotpState,
@@ -34,7 +34,7 @@ const setupMode = ref<TotpSetupMode>("enroll");
 const disableOpen = ref(false);
 const passwordOpen = ref(false);
 const logoutAllOpen = ref(false);
-const setupDrawer = ref<InstanceType<typeof TotpSetupDrawer> | null>(null);
+const setupDialog = ref<InstanceType<typeof TotpSetupDialog> | null>(null);
 let disposed = false;
 const generation = currentAccountGeneration();
 const current = () => !disposed && generation === currentAccountGeneration() && !accountVerificationState().pending;
@@ -104,16 +104,15 @@ watch(
 );
 onMounted(loadStatus);
 const closeSecurity = () => {
-  setupDrawer.value?.reset();
+  setupDialog.value?.reset();
   setupOpen.value = false;
   disableOpen.value = false;
   passwordOpen.value = false;
   logoutAllOpen.value = false;
 };
 const stopScope = onAccountScopeChange(() => { closeSecurity(); status.value = null; });
-const stopVerification = onAccountVerificationChange((state) => { if (state.pending) closeSecurity(); });
 onBeforeRouteLeave(closeSecurity);
-onBeforeUnmount(() => { disposed = true; closeSecurity(); stopScope(); stopVerification(); });
+onBeforeUnmount(() => { disposed = true; closeSecurity(); stopScope(); });
 withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 </script>
 
@@ -220,8 +219,8 @@ withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
         {{ t("common.loading") }}
       </div>
 
-    <TotpSetupDrawer
-      ref="setupDrawer"
+    <TotpSetupDialog
+      ref="setupDialog"
       v-model:open="setupOpen"
       :mode="setupMode"
       @completed="handleSetupCompleted"

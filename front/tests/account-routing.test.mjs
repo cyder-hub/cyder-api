@@ -64,6 +64,6 @@ test("the browser base, menu, shared shell, and personal routes keep ordinary us
   assert.match(selfHomeService, /\/api\/me\/overview/);
   assert.match(app, /:key="accountGeneration"/);
   assert.match(app, /accountVerificationState/);
-  assert.match(passwordDialog, /onAccountVerificationChange/);
-  assert.match(passwordDialog, /if \(state\.pending\) closeForScopeChange\(\)/);
+  assert.match(passwordDialog, /onAccountScopeChange\(closeForScopeChange\)/);
+  assert.match(passwordDialog, /<Dialog v-if="!verifying"/);
 });

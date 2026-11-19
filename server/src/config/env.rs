@@ -193,12 +193,12 @@ fn insert_port_env(
     let Some(raw) = read_non_empty_string(source, environment, CYDER_PORT_ENV)? else {
         return Ok(());
     };
-    let port = raw.parse::<u16>().ok().filter(|value| *value > 0).ok_or(
-        EnvironmentConfigError::InvalidValue {
+    let port = raw
+        .parse::<u16>()
+        .map_err(|_| EnvironmentConfigError::InvalidValue {
             name: CYDER_PORT_ENV,
-            expected: "an integer in 1..=65535",
-        },
-    )?;
+            expected: "an integer in 0..=65535",
+        })?;
     source.overrides.push(EnvironmentOverride {
         name: CYDER_PORT_ENV,
         path: "port",
@@ -338,6 +338,13 @@ mod tests {
             assert_eq!(source.ignored[0].name, "CYDER_BASE_PATH");
             assert_eq!(source.ignored[0].kind, IgnoredEnvironmentKind::Unknown);
         }
+    }
+
+    #[test]
+    fn port_zero_selects_an_ephemeral_listener() {
+        let source = source_from_pairs(&[(CYDER_PORT_ENV, "0")]).unwrap();
+        assert_eq!(source.overrides[0].value, serde_yaml::Value::from(0));
+        assert!(source_from_pairs(&[(CYDER_PORT_ENV, "65536")]).is_err());
     }
 
     #[test]

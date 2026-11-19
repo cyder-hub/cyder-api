@@ -279,8 +279,12 @@ async fn run_server() -> Result<ServeRunResult, DatabaseInitError> {
         .expect("failed to bind server listener");
     let target_addr = listener
         .local_addr()
-        .map(|addr| addr.to_string())
-        .unwrap_or(addr.clone());
+        .expect("bound listener has an address")
+        .to_string();
+    if CONFIG.port == 0 {
+        // Port-zero callers need the bound address regardless of the configured log level.
+        eprintln!("Listening on http://{target_addr}");
+    }
     let (shutdown_outcome_sender, shutdown_outcome_receiver) = tokio::sync::oneshot::channel();
     let shutdown_signals = ShutdownSignals::new();
     let shutdown_driver = tokio::spawn(drive_shutdown_events(

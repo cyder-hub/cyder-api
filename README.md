@@ -42,7 +42,11 @@ export CYDER_CONFIG_PATH="$PWD/config.yaml"
 (umask 077; set -o noclobber; cat config.example.yaml > "$CYDER_CONFIG_PATH")
 ```
 
-Generate the two keys with the commands in the example, replace the placeholders in `config.yaml`, then run:
+Generate the two keys with the commands in the example and replace the placeholders in `config.yaml`. For joint frontend/backend development, run `just dev` from the repository root. Open `http://localhost:8000/app/` with the default port, or use your configured browser origin.
+
+Vite listens on the effective YAML `host` and `port` (including the usual environment overrides). Rust binds a private, OS-assigned port on `127.0.0.1`. The launcher passes the bound port to Vite through the frontend-only `CYDER_DEV_BACKEND_PORT` environment variable. Vite forwards `/api` and `/ai` there. A busy public port fails startup; Ctrl-C shuts down both processes. For an HTTPS development domain, forward HTTP and WebSocket traffic to the configured Vite port and set `manager_auth.browser_origin` to the exact external origin.
+
+For a standalone Rust server, use:
 
 ```bash
 cargo run --locked -p cyder-api --bin cyder-api -- check config
@@ -51,12 +55,7 @@ cargo run --locked -p cyder-api --bin cyder-api -- serve
 
 Every YAML must set `db_url` to a SQLite path or PostgreSQL URL. The minimal example selects `./data/db/cyder.sqlite`. Local Artifacts default to `./data/artifacts`, and performance logs use `./data/logs/performance`. These paths and absolute alternatives can be set through `db_url`, `request_artifact.backend.root` and `performance_log.directory`. Choose an independent directory for each new installation. The [complete configuration reference](config.example.full.yaml) lists all startup fields, including optional Redis and S3 variants. Unknown YAML fields warn and invalid values fail. `CYDER_LOG_THIRD_PARTY_DEBUG` controls process logging.
 
-Run the frontend in another terminal. Its development proxy forwards API requests to the default backend on `127.0.0.1:8000`. For browser login set `manager_auth.browser_origin` in YAML to the exact Vite origin you open, for example `http://localhost:29528`.
-
-```bash
-npm --prefix front ci
-npm --prefix front run dev
-```
+For frontend-only work against an already running server, `just dev-front` uses Vite’s standalone port (normally 5173). Its proxy defaults to `127.0.0.1:8000`; set `CYDER_DEV_BACKEND_PORT` for a different backend. The browser origin must match the URL used for login.
 
 The fixed product command tree is:
 

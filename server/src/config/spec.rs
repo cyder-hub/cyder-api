@@ -643,7 +643,7 @@ static FIELDS: &[FieldSpec] = &[
         Optional,
         Always,
         Some("CYDER_PORT"),
-        "HTTP listener port"
+        "HTTP listener port (0 selects an OS-assigned port)"
     ),
     field!(
         "jwt_secret",

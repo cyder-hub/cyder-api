@@ -182,14 +182,23 @@ fn sigint_after_structured_startup_stops_accept_and_exits_zero() {
 #[test]
 fn native_serve_probes_eight_tasks_and_shutdown_need_no_retired_sql() {
     let root = tempfile::tempdir().unwrap();
-    let port = reserve_port();
     let paths = prepare_process_paths(root.path(), "native-probes");
     write_process_config(
         &paths.config,
-        process_config(port, &paths.database, &paths.artifact_root, 0, 1, 30),
+        process_config(0, &paths.database, &paths.artifact_root, 0, 1, 30),
     );
     let mut process = ProcessFixture::spawn(root.path(), &paths.config);
     process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
+    let listening = "Listening on http://127.0.0.1:";
+    process.wait_for_log(listening, STARTUP_WATCHDOG);
+    let port: u16 = process
+        .output_text()
+        .lines()
+        .find_map(|line| line.strip_prefix(listening))
+        .expect("port-zero startup reports its bound loopback listener")
+        .parse()
+        .unwrap();
+    assert_ne!(port, 0);
     for path in ["/api/health", "/api/ready"] {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
         socket

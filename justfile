@@ -4,72 +4,9 @@ default: list
 list:
 	@just --list
 
-# Run backend and frontend dev servers together.
-dev:
-	#!/usr/bin/env bash
-	set -euo pipefail
-
-	backend_pid=""
-	frontend_pid=""
-	started_pid=""
-
-	start_recipe() {
-	  local recipe="$1"
-	  if command -v setsid >/dev/null 2>&1; then
-	    setsid just "$recipe" &
-	  else
-	    just "$recipe" &
-	  fi
-	  started_pid="$!"
-	}
-
-	stop_process() {
-	  local pid="$1"
-	  [[ -n "$pid" ]] || return 0
-
-	  if kill -0 "-$pid" 2>/dev/null; then
-	    kill -TERM "-$pid" 2>/dev/null || true
-	  elif kill -0 "$pid" 2>/dev/null; then
-	    kill -TERM "$pid" 2>/dev/null || true
-	  fi
-	}
-
-	cleanup() {
-	  local status="$?"
-	  trap - INT TERM EXIT
-	  stop_process "$backend_pid"
-	  stop_process "$frontend_pid"
-	  wait "$backend_pid" 2>/dev/null || true
-	  wait "$frontend_pid" 2>/dev/null || true
-	  exit "$status"
-	}
-
-	trap cleanup INT TERM EXIT
-
-	start_recipe dev-backend
-	backend_pid="$started_pid"
-	start_recipe dev-front
-	frontend_pid="$started_pid"
-
-	while true; do
-	  if ! kill -0 "$backend_pid" 2>/dev/null; then
-	    set +e
-	    wait "$backend_pid"
-	    status="$?"
-	    set -e
-	    exit "$status"
-	  fi
-
-	  if ! kill -0 "$frontend_pid" 2>/dev/null; then
-	    set +e
-	    wait "$frontend_pid"
-	    status="$?"
-	    set -e
-	    exit "$status"
-	  fi
-
-	  sleep 1
-	done
+# Serve Vite on the configured public port and proxy the private backend.
+dev: install-front-deps
+	node scripts/dev.mjs
 
 # Run the backend dev server.
 dev-backend:

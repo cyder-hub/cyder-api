@@ -10,7 +10,7 @@
 
 # Field: host — HTTP listener host; environment override: CYDER_HOST
 host: 0.0.0.0
-# Field: port — HTTP listener port; environment override: CYDER_PORT
+# Field: port — HTTP listener port (0 selects an OS-assigned port); environment override: CYDER_PORT
 port: 8000
 # Field: jwt_secret — Manager JWT root secret; required before serve
 jwt_secret: REPLACE_ME

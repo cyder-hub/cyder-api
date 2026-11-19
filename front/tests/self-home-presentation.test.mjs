@@ -5,28 +5,38 @@ import { selfBaseUrls } from "../src/pages/account-home/homePresentation.ts";
 import { personalCacheRatio, personalSuccessRate, personalTokenValue, personalWalletText } from "../src/pages/personalStatisticsPresentation.ts";
 
 test("Base URLs prefer configured browser origin and keep Responses on OpenAI root", () => {
-  assert.deepEqual(selfBaseUrls("https://gateway.example.test/app", "http://localhost:29528"), [
+  assert.deepEqual(selfBaseUrls("https://gateway.example.test/app", "http://localhost:8000"), [
     { kind: "aggregate", url: "https://gateway.example.test/ai" },
     { kind: "openai", url: "https://gateway.example.test/ai/openai" },
     { kind: "anthropic", url: "https://gateway.example.test/ai/anthropic" },
     { kind: "gemini", url: "https://gateway.example.test/ai/gemini" },
   ]);
-  assert.equal(selfBaseUrls(null, "http://localhost:29528")[0].url, "http://localhost:29528/ai");
-  assert.equal(selfBaseUrls("javascript:alert(1)", "http://localhost:29528")[0].url, "http://localhost:29528/ai");
+  assert.equal(selfBaseUrls(null, "http://localhost:8000")[0].url, "http://localhost:8000/ai");
+  assert.equal(selfBaseUrls("javascript:alert(1)", "http://localhost:8000")[0].url, "http://localhost:8000/ai");
   assert.equal(selfBaseUrls(null, "invalid").length, 0);
 });
 
-test("personal home service and dev proxy stay under current routes", async () => {
-  const [service, vite] = await Promise.all([
-    readFile(new URL("../src/services/selfHome.ts", import.meta.url), "utf8"),
-    readFile(new URL("../vite.config.ts", import.meta.url), "utf8"),
-  ]);
+test("personal home service and dev proxy stay under current routes", async t => {
+  const service = await readFile(new URL("../src/services/selfHome.ts", import.meta.url), "utf8");
   assert.match(service, /\/api\/me\/overview/);
   assert.match(service, /\/api\/me\/statistics\/today/);
   assert.match(service, /\/api\/me\/statistics\/lifetime/);
   assert.doesNotMatch(service, /\/api\/admin/);
-  assert.match(vite, /'\/ai':\s*\{\s*target: 'http:\/\/127.0.0.1:8000'/);
-  assert.doesNotMatch(vite, /rewrite:|\/ai\/responses/);
+
+  const oldPort = process.env.CYDER_DEV_BACKEND_PORT;
+  t.after(() => {
+    if (oldPort === undefined) delete process.env.CYDER_DEV_BACKEND_PORT;
+    else process.env.CYDER_DEV_BACKEND_PORT = oldPort;
+  });
+  process.env.CYDER_DEV_BACKEND_PORT = "49123";
+  const { default: { server } } = await import("../vite.config.ts?dev-proxy");
+  assert.equal(server.strictPort, true);
+  for (const route of ["/api", "/ai"]) {
+    assert.equal(server.proxy[route].target, "http://127.0.0.1:49123");
+    assert.equal(server.proxy[route].rewrite, undefined);
+  }
+  process.env.CYDER_DEV_BACKEND_PORT = "65536";
+  await assert.rejects(import("../vite.config.ts?invalid-port"), /CYDER_DEV_BACKEND_PORT/);
 });
 
 test("account switching clears home data and discards an old request", async () => {

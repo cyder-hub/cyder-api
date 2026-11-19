@@ -1,45 +1,35 @@
-# Copy to <CYDER_DATA_PATH>/config/config.yaml. Before first startup, replace
-# the three initial dependency passwords here and in .env with newly generated
-# matching values, replace both Cyder Secrets, and restrict the file to 0600.
-host: 0.0.0.0
-port: 8000
-jwt_secret: REPLACE_WITH_RANDOM_JWT_SECRET
-db_url: postgres://cyder-api:4bd8ca6ed86c5b9e5e15d506f1a36c739cfc976e8d4be325@postgres:5432/cyder-api
-wallet:
-  default_currency: USD # Change to CNY only for new wallets.
-query_read:
-  timeout_seconds: 300
-performance_log:
-  enabled: true
-  slow_request_ms: 1000
-  slow_database_ms: 200
-  rotate_size_mib: 64
-  retention_days: 30
-  max_total_size_mib: 1024
-  queue_capacity: 4096
-  flush_interval_ms: 1000
+# Cyder reference configuration. Generated from ConfigSpec; do not edit this tracked copy.
+# Copy this output to the selected config.yaml, replace every REPLACE_* placeholder,
+# restrict file permissions, then run `cyder-api check config`.
+# Runtime priority: code defaults < selected config.yaml < five allowlisted CYDER_* variables.
+# This file is documentation only and is never an implicit runtime source.
+# Local paths resolve beside the selected YAML. Select the database explicitly with db_url.
+# Local Artifacts and performance logs default to ./data/artifacts and ./data/logs/performance.
+# Generate jwt_secret with `openssl rand -base64 48`.
+# Generate secret_encryption.encryption_key with `openssl rand -hex 32`.
+
+# Field: jwt_secret — Manager JWT root secret; required before serve
+jwt_secret: REPLACE_ME
+# Field: db_url — SQLite path or PostgreSQL URL; required before serve
+db_url: postgres://cyder-api:REPLACE_WITH_POSTGRES_PASSWORD@postgres:5432/cyder-api
+secret_encryption:
+  # Field: secret_encryption.encryption_key — Current 32-byte encryption key; required before serve
+  encryption_key: REPLACE_WITH_64_HEX_CHARACTERS
+
+# Compose full layout. Replace each dependency password with its value from .env.
 redis:
-  url: redis://default:f96d87fc99705ba647e3427dd5f3071e28a4f104a5603f87@redis:6379/0
-  pool_size: 10
-  key_prefix: 'cyder:'
+  url: redis://default:REPLACE_WITH_REDIS_PASSWORD@redis:6379/0
 request_artifact:
   backend:
     type: S3
     endpoint_url: http://minio:9000
     region: us-east-1
     bucket: cyder-api
-    key_prefix: null
     access_key_id: cyder-api
-    secret_access_key: a2c8d2c51e026959d2a83ea7625144e70e2a61fd46e99e46
+    secret_access_key: REPLACE_WITH_MINIO_ROOT_PASSWORD
 cache:
   catalog:
     backend: redis
-    redis:
-      key_prefix: 'cache:'
 runtime_state:
   backend: redis
-  redis:
-    key_prefix: 'runtime:'
   fallback_to_memory: false
-secret_encryption:
-  encryption_key: REPLACE_WITH_64_HEX_CHARACTERS

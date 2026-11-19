@@ -24,7 +24,10 @@ async fn seed_records() {
 #[tokio::test]
 #[ignore = "long-running native browser host; owned by front/tests/browser/console.mjs"]
 async fn serve() {
-    let data = std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap());
+    let data = cyder_api::config::paths::ConfigPaths::current()
+        .unwrap()
+        .directory()
+        .join("data");
     assert!(
         data.is_absolute(),
         "browser owns an absolute private directory"

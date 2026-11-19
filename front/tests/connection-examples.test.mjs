@@ -152,8 +152,8 @@ test("generation leaves frozen input untouched and returns independent artifacts
 });
 
 test("SDK pins match isolated lock manifests and stay outside frontend product dependencies", async () => {
-  const manifest = JSON.parse(await readFile(new URL("../../scripts/connection-examples/package.json", import.meta.url), "utf8"));
-  const requirements = await readFile(new URL("../../scripts/connection-examples/requirements.txt", import.meta.url), "utf8");
+  const manifest = JSON.parse(await readFile(new URL("../../tests/connection-examples/package.json", import.meta.url), "utf8"));
+  const requirements = await readFile(new URL("../../tests/connection-examples/requirements.txt", import.meta.url), "utf8");
   for (const [name, version] of Object.entries(CONNECTION_SDK_VERSIONS.typescript)) assert.equal(manifest.devDependencies[name], version);
   for (const [name, version] of Object.entries(CONNECTION_SDK_VERSIONS.python)) assert.ok(requirements.includes(`${name}==${version}`));
   const front = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));

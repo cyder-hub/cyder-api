@@ -128,7 +128,6 @@ async fn production_historical_options_and_component_record_scope_are_role_bound
     )).unwrap();
     fs::set_permissions(&config_path, fs::Permissions::from_mode(0o600)).unwrap();
     unsafe {
-        std::env::set_var("CYDER_DATA_DIR", &data);
         std::env::set_var("CYDER_CONFIG_PATH", &config_path);
     }
     let generator = Arc::new(IdGenerator::new(31));

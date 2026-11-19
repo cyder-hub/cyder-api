@@ -207,4 +207,4 @@ The [Prometheus contract](prometheus-metrics.md) and [Grafana/Prometheus assets]
 
 ## Persistent performance observations
 
-Default-enabled bounded JSONL files persist under `<data-dir>/logs/performance` and include server, database and authenticated browser timing. The admin settings page exposes collection/loss status and UTC-range `.jsonl.gz` export. Queue, rotation, retention and export limits are startup-only; no performance table is created. See [performance logs](performance-logs.md) for fields, loss semantics and export interpretation.
+Default-enabled bounded JSONL files persist in `performance_log.directory` (default `./data/logs/performance` beside the selected YAML) and include server, database and authenticated browser timing. The admin settings page exposes collection/loss status and UTC-range `.jsonl.gz` export. Queue, rotation, retention and export limits are startup-only; no performance table is created. See [performance logs](performance-logs.md) for fields, loss semantics and export interpretation.

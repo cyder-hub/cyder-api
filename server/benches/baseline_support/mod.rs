@@ -26,9 +26,8 @@ pub fn configuration(job: &Job) -> Configuration {
     };
     std::fs::set_permissions(private.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let data = private.path().join("data");
-    std::fs::create_dir_all(data.join("config")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
     std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::set_permissions(data.join("config"), std::fs::Permissions::from_mode(0o700)).unwrap();
     let secret = || {
         format!(
             "{}{}",
@@ -65,7 +64,7 @@ pub fn configuration(job: &Job) -> Configuration {
         config["redis"] = serde_json::json!({"url":std::env::var("CYDER_TEST_REDIS_URL").expect("isolated Redis"),"key_prefix":prefix});
         config["runtime_state"] = serde_json::json!({"backend":"redis","fallback_to_memory":false,"redis":{"key_prefix":prefix}});
     }
-    let selected = data.join("config/config.yaml");
+    let selected = private.path().join("config.yaml");
     std::fs::write(&selected, serde_yaml::to_string(&config).unwrap()).unwrap();
     std::fs::set_permissions(&selected, std::fs::Permissions::from_mode(0o600)).unwrap();
     // The benchmark owns this process and creates its runtime only after these writes.
@@ -80,7 +79,6 @@ pub fn configuration(job: &Job) -> Configuration {
         ] {
             std::env::remove_var(name);
         }
-        std::env::set_var("CYDER_DATA_DIR", &data);
         std::env::set_var("CYDER_CONFIG_PATH", &selected);
     }
     Configuration {

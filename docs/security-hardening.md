@@ -125,7 +125,7 @@ The full deployment procedure is in [Docker deployment](deployment.md).
 
 ## Local security verification
 
-Use `scripts/security-scan.py` to scan the current dependency locks, source,
+Use `scripts/security-scan.mjs` to scan the current dependency locks, source,
 reachable Git history and deployment images. Its reports retain component
 identities, counts and hashes while excluding Secret matches and source lines.
 A completed scan with findings and a failed scan tool have distinct exit codes.
@@ -134,9 +134,9 @@ they are not a Cyder acceptance gate or a security guarantee. MinIO verification
 covers availability and the gateway's S3 transport and Artifact contracts.
 
 ```bash
-python3 scripts/security-scan.py \
+node scripts/security-scan.mjs \
   --image 'locally-built-immutable-image-reference' \
-  --output-dir /tmp/cyder-security-scan
+  --output-dir .tmp/security-scan
 node front/tests/browser/console.mjs
 ```
 

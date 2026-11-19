@@ -390,8 +390,7 @@ async fn evidence_child() {
         #[diesel(sql_type=diesel::sql_types::Text)]
         billing_json: String,
     }
-    let path = std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap())
-        .join("db/test.sqlite");
+    let path = cyder_api::config::CONFIG.sqlite_path().unwrap();
     let saved=cyder_database::test_support::SqliteFixtureConnection::connect(path.to_str().unwrap()).unwrap().get_result::<SavedBody>(format!("SELECT rate_card_version_id,pricing_adjustment_id,billing_json FROM request_record_data WHERE request_record_id={}",page.items[0].record.record_id)).unwrap();
     assert_eq!(
         saved.rate_card_version_id,

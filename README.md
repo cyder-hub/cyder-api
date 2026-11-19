@@ -33,26 +33,25 @@ Use Rust 1.89+, Node.js 24+ and npm for local development and verification. Dock
 
 Configuration has exactly three layers: strongly typed defaults, one selected YAML, and five field overrides: `CYDER_HOST`, `CYDER_PORT`, `CYDER_LOG_LEVEL`, `CYDER_TIMEZONE`, `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`.
 
-`CYDER_DATA_DIR` selects the data root. `CYDER_CONFIG_PATH` selects only the YAML path. `CYDER_LOG_THIRD_PARTY_DEBUG` controls process logging. Database, Redis, proxy, S3, JWT and encryption configuration belongs in YAML. Configuration is startup-only; unknown YAML fields warn and recognized invalid values fail validation.
+A standalone binary reads `config.yaml` beside the executable. `CYDER_CONFIG_PATH` selects a different file. Docker sets it to `/data/cyder/config.yaml`. A missing selected file stops startup. Local paths in YAML resolve against the selected file's directory, including when Cargo, a service manager or Docker starts the program from another working directory. PostgreSQL and Redis URLs and S3 locators retain their protocol semantics.
 
-Debug paths derive from `.cyder/dev`; release paths derive from `/data/cyder`. The selected default file is `<data-dir>/config/config.yaml`. Choose an unused private directory for a new local installation:
+For a new development instance, create a private copy of the minimal example in the repository root.
 
 ```bash
-export CYDER_DATA_DIR="$PWD/.cyder/new-install"
-install -d -m 0700 "$CYDER_DATA_DIR/config"
-(set -o noclobber; cargo run --locked -p cyder-api --bin cyder-api -- config example > "$CYDER_DATA_DIR/config/config.yaml")
-chmod 0600 "$CYDER_DATA_DIR/config/config.yaml"
+export CYDER_CONFIG_PATH="$PWD/config.yaml"
+(umask 077; set -o noclobber; cat config.example.yaml > "$CYDER_CONFIG_PATH")
 ```
 
-Edit the generated YAML before startup. Replace all placeholders, including the required explicit `jwt_secret` and `secret_encryption.encryption_key`. The example describes release paths: remove its explicit `db_url` to derive SQLite from the selected data root, or set the intended fresh database URL. Keep data/config directories mode 0700 and Secret-bearing YAML mode 0600 under the service account.
+Generate the two keys with the commands in the example, replace the placeholders in `config.yaml`, then run:
 
 ```bash
 cargo run --locked -p cyder-api --bin cyder-api -- check config
-cargo run --locked -p cyder-api --bin cyder-api -- check config --format json
 cargo run --locked -p cyder-api --bin cyder-api -- serve
 ```
 
-Run the frontend in another terminal:
+Every YAML must set `db_url` to a SQLite path or PostgreSQL URL. The minimal example selects `./data/db/cyder.sqlite`. Local Artifacts default to `./data/artifacts`, and performance logs use `./data/logs/performance`. These paths and absolute alternatives can be set through `db_url`, `request_artifact.backend.root` and `performance_log.directory`. Choose an independent directory for each new installation. The [complete configuration reference](config.example.full.yaml) lists all startup fields, including optional Redis and S3 variants. Unknown YAML fields warn and invalid values fail. `CYDER_LOG_THIRD_PARTY_DEBUG` controls process logging.
+
+Run the frontend in another terminal. Its development proxy forwards API requests to the default backend on `127.0.0.1:8000`. For browser login set `manager_auth.browser_origin` in YAML to the exact Vite origin you open, for example `http://localhost:29528`.
 
 ```bash
 npm --prefix front ci
@@ -65,7 +64,7 @@ The fixed product command tree is:
 cyder-api
 cyder-api serve
 cyder-api check config [--format human|json]
-cyder-api config example
+cyder-api config example [--full]
 cyder-api --help
 ```
 
@@ -110,7 +109,7 @@ node front/tests/browser/console.mjs
 
 Dedicated PostgreSQL, Redis and S3 cases must be explicitly discovered and run with isolated resources; an ignored or empty selection is not a pass. See [test ownership and commands](docs/backend-architecture.md#verification). Million-scale datasets are `SKIPPED_NOT_REQUIRED`.
 
-The sole benchmark entry is `node scripts/benchmark-baseline.mjs`. Its [tracked contract](scripts/benchmark/contract.md) defines 315 scenarios across transform, pricing/evidence, reads/statistics, wallet/admission, gateway/Artifact and frontend. Check runs write under `target/`; formal runs write under `benchmarks/baseline/`. The [formal index](benchmarks/baseline/manifest.json) links raw samples, environment and outcomes. Collection completion does not imply every operation succeeded; Busy, timeout and failure observations remain separate. There is no historical comparison or performance threshold.
+The sole benchmark entry is `node scripts/benchmark/run.mjs`. Its [tracked contract](benchmarks/contract.md) defines 315 scenarios across transform, pricing/evidence, reads/statistics, wallet/admission, gateway/Artifact and frontend. Check runs write under `.tmp/benchmark-check/`; formal runs write under `.tmp/benchmark-runs/`. The repository retains the [core report](benchmarks/baseline/report.md) and [scenario summaries](benchmarks/baseline/report.json), including source identity, environment and observed failures. Raw samples, journals and intermediate files are local run outputs; the retained report explicitly states when those files are no longer available. Collection completion does not imply every operation succeeded; Busy, timeout and failure observations remain separate. There is no historical comparison or performance threshold.
 
 ## Operator references
 

@@ -7,7 +7,7 @@ use crate::config::{
     env::{EnvironmentConfigError, EnvironmentConfigSource, IgnoredEnvironmentKind},
     paths::ConfigPaths,
     report::inspect_config_paths,
-    spec::{ConfigDefaultContext, ConfigSpec, DefaultOrigin, FieldRequirement, FieldSpec},
+    spec::{ConfigSpec, DefaultOrigin, FieldRequirement, FieldSpec},
 };
 
 use super::{
@@ -20,12 +20,10 @@ pub(super) fn resolve_config(
     paths: &ConfigPaths,
     options: ConfigLoadOptions,
 ) -> Result<ConfigResolution, ConfigLoadError> {
-    let mut document = ConfigSpec::default_document(paths);
+    let mut document = ConfigSpec::default_document();
     let mut provenance = default_provenance(false, false);
     let mut diagnostics = Vec::new();
 
-    let mut artifact_s3 = false;
-    let mut redis_configured = false;
     let user = match load_user_config_document(paths) {
         Ok(user) => user,
         Err(error) => {
@@ -39,25 +37,22 @@ pub(super) fn resolve_config(
             ));
         }
     };
-    if let Some(user) = user {
-        artifact_s3 = value_at_path(&user.value, "request_artifact.backend.type")
-            .and_then(Value::as_str)
-            == Some("S3");
-        redis_configured = value_at_path(&user.value, "redis").is_some_and(Value::is_mapping);
-        apply_yaml_document(
-            &mut document,
-            &user.value,
-            &user.normalized_path.display().to_string(),
-            artifact_s3,
-            redis_configured,
-            &mut provenance,
-            &mut diagnostics,
-        );
-    }
+    let artifact_s3 = value_at_path(&user.value, "request_artifact.backend.type")
+        .and_then(Value::as_str)
+        == Some("S3");
+    let redis_configured = value_at_path(&user.value, "redis").is_some_and(Value::is_mapping);
+    apply_yaml_document(
+        &mut document,
+        &user.value,
+        &user.normalized_path.display().to_string(),
+        artifact_s3,
+        redis_configured,
+        &mut provenance,
+        &mut diagnostics,
+    );
 
     apply_conditional_defaults(
         &mut document,
-        paths,
         artifact_s3,
         redis_configured,
         &mut provenance,
@@ -185,6 +180,7 @@ fn required_message(path: &str) -> String {
 
 fn required_remediation(path: &str) -> String {
     match path {
+        "db_url" => "set db_url to the intended SQLite path or PostgreSQL URL in config.yaml".to_string(),
         "jwt_secret" => {
             "generate at least 32 random bytes and set jwt_secret in config.yaml".to_string()
         }
@@ -496,7 +492,6 @@ fn unknown_field(path: &str, source: &str) -> ConfigDiagnostic {
 
 fn apply_conditional_defaults(
     document: &mut Value,
-    paths: &ConfigPaths,
     artifact_s3: bool,
     redis_configured: bool,
     provenance: &mut BTreeMap<String, FieldSource>,
@@ -507,11 +502,7 @@ fn apply_conditional_defaults(
                 && value_at_path(document, field.path).is_none()
                 && let Some(provider) = field.default_provider
             {
-                set_value_at_path(
-                    document,
-                    field.path,
-                    provider(&ConfigDefaultContext { paths }),
-                );
+                set_value_at_path(document, field.path, provider());
                 provenance
                     .entry(field.path.to_string())
                     .or_insert_with(|| default_source(field));
@@ -562,6 +553,7 @@ fn valid_input_shape(field: &FieldSpec, value: &Value) -> bool {
     if matches!(
         field.path,
         "jwt_secret"
+            | "db_url"
             | "prometheus.secret"
             | "request_artifact.backend.endpoint_url"
             | "request_artifact.backend.root"
@@ -584,9 +576,7 @@ fn valid_input_shape(field: &FieldSpec, value: &Value) -> bool {
     let Some(provider) = field.default_provider else {
         return true;
     };
-    let expected = provider(&ConfigDefaultContext {
-        paths: &ConfigPaths::new("config.yaml"),
-    });
+    let expected = provider();
     if matches!(&expected, Value::Number(_)) && value.as_i64().is_some_and(|number| number < 0) {
         return false;
     }
@@ -752,7 +742,7 @@ mod tests {
         fs::write(
             &paths.user_config_path,
             format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n{extra}"
+                "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n{extra}"
             ),
         )
         .expect("user configuration should be written");
@@ -794,14 +784,6 @@ mod tests {
             .filter(|field| field.active_for(false, false))
             .count();
         assert_eq!(resolution.sources.len(), effective_count);
-        assert_eq!(
-            resolution
-                .sources
-                .iter()
-                .find(|source| source.field == "db_url")
-                .map(|source| source.kind),
-            Some(ProvenanceKind::DerivedDefault)
-        );
         let normalized_user_path = fs::canonicalize(&paths.user_config_path)
             .unwrap()
             .display()
@@ -811,6 +793,7 @@ mod tests {
             "timezone",
             "client_identity.trusted_proxy_cidrs",
             "cache.catalog.backend",
+            "db_url",
             "jwt_secret",
             "secret_encryption.encryption_key",
         ] {
@@ -1002,8 +985,7 @@ mod tests {
 
     #[test]
     fn environment_overrides_have_exact_names_and_ignored_facts_have_no_values() {
-        let paths = ConfigPaths::new("config.yaml");
-        let mut document = ConfigSpec::default_document(&paths);
+        let mut document = ConfigSpec::default_document();
         let mut provenance = default_provenance(false, false);
         let mut diagnostics = Vec::new();
         let source = source_from_pairs(&[

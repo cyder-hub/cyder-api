@@ -166,20 +166,26 @@ pub(crate) fn ensure_sqlite_db_file(db_url: &str) -> Result<(), DatabaseInitErro
             });
         }
         if !parent_dir.exists() {
-            std::fs::create_dir_all(parent_dir).map_err(|source| DatabaseInitError::Io {
-                operation: "create sqlite database directory",
-                path: parent_dir.to_path_buf(),
-                source,
-            })?;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder
+                .create(parent_dir)
+                .map_err(|source| DatabaseInitError::Io {
+                    operation: "create sqlite database directory",
+                    path: parent_dir.to_path_buf(),
+                    source,
+                })?;
         }
     }
 
     // Concurrent first startups must never truncate the other initializer's file.
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(db_path)
-    {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    match options.open(db_path) {
         Ok(_) => {}
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists && db_path.is_file() => {}
         Err(source) => {

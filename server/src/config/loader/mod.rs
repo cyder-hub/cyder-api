@@ -48,6 +48,7 @@ impl Default for ConfigLoadOptions {
 
 #[derive(Debug)]
 pub enum ConfigLoadError {
+    Locate(std::io::Error),
     ReadUser {
         path: PathBuf,
         source: std::io::Error,
@@ -62,6 +63,7 @@ pub enum ConfigLoadError {
 impl fmt::Display for ConfigLoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ConfigLoadError::Locate(source) => write!(f, "cannot locate config.yaml: {source}"),
             ConfigLoadError::ReadUser { path, source } => write!(
                 f,
                 "failed to read required user configuration file '{}': {source}",

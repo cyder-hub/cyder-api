@@ -2,9 +2,7 @@
 set -eu
 umask 077
 
-DATA_DIR="${CYDER_DATA_DIR:-/data/cyder}"
 BINARY=/opt/cyder/bin/cyder-api
-export CYDER_DATA_DIR="$DATA_DIR"
 
 case "${1:-}" in
   serve|check|config|-h|--help|-*)

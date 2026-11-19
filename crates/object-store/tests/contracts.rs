@@ -48,6 +48,50 @@ fn current_artifact_marker_does_not_claim_a_nonempty_old_root() {
 }
 
 #[test]
+#[cfg(unix)]
+fn missing_local_parents_are_created_privately_without_following_symlinks() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let marker =
+        NamespaceMarker::try_new(".test-marker", bytes::Bytes::from_static(b"test")).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let start = |root| {
+        runtime.block_on(async {
+            let options = LocalStoreOptions::try_new(LocalStoreOptionsInput {
+                root,
+                protected_roots: vec![],
+            })
+            .unwrap();
+            ObjectStore::construct_local(options)
+                .await
+                .unwrap()
+                .startup(&marker)
+                .await
+        })
+    };
+    start(temp.path().join("data/nested/artifacts")).unwrap();
+    for directory in ["data", "data/nested", "data/nested/artifacts"] {
+        assert_eq!(
+            temp.path()
+                .join(directory)
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    }
+    let elsewhere = tempfile::tempdir().unwrap();
+    symlink(elsewhere.path(), temp.path().join("linked")).unwrap();
+    assert!(start(temp.path().join("linked/new/artifacts")).is_err());
+    assert!(!elsewhere.path().join("new").exists());
+}
+
+#[test]
 fn local_roots_are_isolated_and_publish_exact_bytes() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();

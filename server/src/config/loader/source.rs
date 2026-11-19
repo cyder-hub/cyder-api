@@ -13,14 +13,9 @@ pub(super) struct UserConfigDocument {
 
 pub(super) fn load_user_config_document(
     paths: &ConfigPaths,
-) -> Result<Option<UserConfigDocument>, ConfigLoadError> {
+) -> Result<UserConfigDocument, ConfigLoadError> {
     let metadata = match fs::metadata(&paths.user_config_path) {
         Ok(metadata) => metadata,
-        Err(error)
-            if error.kind() == io::ErrorKind::NotFound && !paths.user_config_path_required =>
-        {
-            return Ok(None);
-        }
         Err(source) => {
             return Err(ConfigLoadError::ReadUser {
                 path: paths.user_config_path.clone(),
@@ -55,12 +50,11 @@ pub(super) fn load_user_config_document(
             field: None,
         });
     }
-    let normalized_path = fs::canonicalize(&paths.user_config_path)
-        .unwrap_or_else(|_| paths.user_config_path.clone());
-    Ok(Some(UserConfigDocument {
+    let normalized_path = paths.user_config_path.clone();
+    Ok(UserConfigDocument {
         value,
         normalized_path,
-    }))
+    })
 }
 
 fn safe_error_field(message: &str) -> Option<String> {

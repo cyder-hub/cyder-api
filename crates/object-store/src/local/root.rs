@@ -313,13 +313,7 @@ fn open_absolute_parent(path: &Path) -> Result<(OwnedFd, OsString), LocalFailure
     )
     .map_err(|_| LocalFailure::Io)?;
     for component in components {
-        current = openat(
-            &current,
-            component,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
-            Mode::empty(),
-        )
-        .map_err(|_| LocalFailure::Io)?;
+        current = open_or_create_directory(&current, &component, ManagedEntry::Root)?;
     }
     Ok((current, root_name))
 }

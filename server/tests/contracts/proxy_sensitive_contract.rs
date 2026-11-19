@@ -608,7 +608,6 @@ async fn run_production_fixture() {
     // CONFIG is process-global; this integration binary intentionally owns a
     // single scenario and never mutates the environment after CONFIG is read.
     unsafe {
-        std::env::set_var("CYDER_DATA_DIR", &data);
         std::env::set_var("CYDER_CONFIG_PATH", &config_path);
     }
     cyder_api::logging::init("error");

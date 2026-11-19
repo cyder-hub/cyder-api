@@ -7,7 +7,7 @@ use std::{
 };
 
 use cyder_api::cli::{self, Command};
-use cyder_api::config::{CONFIG, load_and_prepare_config};
+use cyder_api::config::{CONFIG, startup_config};
 use cyder_api::controller::{create_application_router, log_anonymous_access_warning};
 use cyder_api::ingress::client_identity::ClientIdentityResolver;
 use cyder_api::logging::{self, THIRD_PARTY_DEBUG_ENV};
@@ -140,7 +140,7 @@ fn emit(result: cli::OfflineResult) -> ExitCode {
 }
 
 fn run_serve() -> ExitCode {
-    if let Err(error) = load_and_prepare_config() {
+    if let Err(error) = startup_config() {
         eprintln!("configuration is invalid: {error}");
         return ExitCode::from(1);
     }

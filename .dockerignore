@@ -1,15 +1,33 @@
-config.local.yaml
-config.yaml
-config.default.yaml
-config.override.yaml
-config.override.history.jsonl
+# Only inputs used by the product Dockerfile enter the build context.
+**
+!Cargo.toml
+!Cargo.lock
+!server/
+!server/**
+!crates/
+!crates/**
+!front/
+!front/**
+!config.example.yaml
+!config.example.full.yaml
+!docker-entrypoint
 
-#.cargo
-/target
-/storage
-/.cyder
-
-#front
-front/node_modules
-front/dist
-/deploy
+# Exclude local files even when they are inside a source directory.
+**/target/
+**/node_modules/
+**/dist/
+**/dist-ssr/
+**/.cyder/
+**/.tmp/
+**/.env
+**/.env.*
+**/diesel.toml
+**/config.yaml
+**/config.local.yaml
+**/config.default.yaml
+**/config.override.yaml
+**/config.override.history.jsonl
+**/.idea/
+**/.vscode/
+**/*.swp
+**/*.log

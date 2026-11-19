@@ -1,10 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
-/// Startup-only collection settings. Paths derive solely from the data directory.
+/// Startup-only collection settings. The local directory resolves against the selected YAML.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct PerformanceLogConfig {
+    #[serde(skip_serializing)] // Exported performance settings omit filesystem locations.
+    pub directory: std::path::PathBuf,
     pub enabled: bool,
     pub slow_request_ms: u64,
     pub slow_database_ms: u64,
@@ -18,6 +20,7 @@ pub struct PerformanceLogConfig {
 impl Default for PerformanceLogConfig {
     fn default() -> Self {
         Self {
+            directory: "./data/logs/performance".into(),
             enabled: true,
             slow_request_ms: 1000,
             slow_database_ms: 200,

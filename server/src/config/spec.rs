@@ -8,7 +8,7 @@ use super::{
     DownstreamSecretMode, EvidenceWriterConfig, IdConfig, MetricsConfig, OutboundHttpConfig,
     PerformanceLogConfig, PrometheusConfig, ProxyRequestConfig, QueryReadConfig, RedisConfig,
     RequestArtifactConfig, RequestArtifactLocalBackendConfig, RequestArtifactS3BackendConfig,
-    RuntimeStateConfig, ShutdownConfig, WalletConfig, paths::ConfigPaths,
+    RuntimeStateConfig, ShutdownConfig, WalletConfig,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,11 +47,7 @@ pub enum ReferenceVisibility {
     CommentedVariant,
 }
 
-pub struct ConfigDefaultContext<'a> {
-    pub paths: &'a ConfigPaths,
-}
-
-pub type DefaultProvider = fn(&ConfigDefaultContext<'_>) -> Value;
+pub type DefaultProvider = fn() -> Value;
 
 pub struct FieldSpec {
     pub path: &'static str,
@@ -94,8 +90,7 @@ impl ConfigSpec {
         FIELDS.iter().find(|field| field.path == path)
     }
 
-    pub fn default_document(paths: &ConfigPaths) -> Value {
-        let context = ConfigDefaultContext { paths };
+    pub fn default_document() -> Value {
         let mut root = Value::Mapping(Mapping::new());
         for field in Self::fields().iter() {
             if !field.active_by_default() {
@@ -104,24 +99,24 @@ impl ConfigSpec {
             let Some(provider) = field.default_provider else {
                 continue;
             };
-            insert_path(&mut root, field.path, provider(&context));
+            insert_path(&mut root, field.path, provider());
         }
         root
     }
 
-    pub fn default_yaml(paths: &ConfigPaths) -> Result<String, serde_yaml::Error> {
-        serde_yaml::to_string(&Self::default_document(paths))
+    pub fn default_yaml() -> Result<String, serde_yaml::Error> {
+        serde_yaml::to_string(&Self::default_document())
     }
 
-    pub fn reference_yaml() -> String {
-        let paths = ConfigPaths::new("/data/cyder/config/config.yaml");
-        let context = ConfigDefaultContext { paths: &paths };
+    pub fn example(full: bool) -> String {
         let mut output = String::from(
             "# Cyder reference configuration. Generated from ConfigSpec; do not edit this tracked copy.\n\
 # Copy this output to the selected config.yaml, replace every REPLACE_* placeholder,\n\
 # restrict file permissions, then run `cyder-api check config`.\n\
 # Runtime priority: code defaults < selected config.yaml < five allowlisted CYDER_* variables.\n\
 # This file is documentation only and is never an implicit runtime source.\n\
+# Local paths resolve beside the selected YAML. Select the database explicitly with db_url.\n\
+# Local Artifacts and performance logs default to ./data/artifacts and ./data/logs/performance.\n\
 # Generate jwt_secret with `openssl rand -base64 48`.\n\
 # Generate secret_encryption.encryption_key with `openssl rand -hex 32`.\n\n",
         );
@@ -130,9 +125,14 @@ impl ConfigSpec {
             .iter()
             .filter(|field| field.reference_visibility == ReferenceVisibility::Visible)
             .filter(|field| field.active_for(false, false))
-            .map(|field| (field, reference_value(field, &context)))
+            .filter(|field| full || field.requirement == FieldRequirement::Required)
+            .map(|field| (field, reference_value(field)))
             .collect::<Vec<_>>();
         render_reference_fields(&mut output, &main_fields, false);
+
+        if !full {
+            return output;
+        }
 
         output.push_str(
             "\n# Optional Redis configuration. Replace the `redis: null` field above with this mapping.\n",
@@ -140,7 +140,7 @@ impl ConfigSpec {
         let redis_fields = Self::fields()
             .iter()
             .filter(|field| field.activity == FieldActivity::RedisConfigured)
-            .map(|field| (field, reference_value(field, &context)))
+            .map(|field| (field, reference_value(field)))
             .collect::<Vec<_>>();
         render_reference_fields(&mut output, &redis_fields, true);
 
@@ -154,16 +154,17 @@ impl ConfigSpec {
             Self::fields()
                 .iter()
                 .filter(|field| field.activity == FieldActivity::ArtifactS3)
-                .map(|field| (field, reference_value(field, &context))),
+                .map(|field| (field, reference_value(field))),
         );
         render_reference_fields(&mut output, &s3_fields, true);
         output
     }
 }
 
-fn reference_value(field: &FieldSpec, context: &ConfigDefaultContext<'_>) -> Value {
+fn reference_value(field: &FieldSpec) -> Value {
     match field.path {
         "jwt_secret" => Value::String("REPLACE_ME".to_string()),
+        "db_url" => Value::String("./data/db/cyder.sqlite".to_string()),
         "secret_encryption.encryption_key" => {
             Value::String("REPLACE_WITH_64_HEX_CHARACTERS".to_string())
         }
@@ -183,7 +184,7 @@ fn reference_value(field: &FieldSpec, context: &ConfigDefaultContext<'_>) -> Val
         }
         _ => field
             .default_provider
-            .map(|provider| provider(context))
+            .map(|provider| provider())
             .unwrap_or(Value::Null),
     }
 }
@@ -259,7 +260,7 @@ fn insert_path(root: &mut Value, path: &str, value: Value) {
 
 macro_rules! provider {
     ($name:ident, $expression:expr) => {
-        fn $name(_: &ConfigDefaultContext<'_>) -> Value {
+        fn $name() -> Value {
             yaml($expression)
         }
     };
@@ -589,16 +590,10 @@ provider!(
     Option::<String>::None
 );
 
-fn default_db_url(context: &ConfigDefaultContext<'_>) -> Value {
-    yaml(
-        context
-            .paths
-            .persistence
-            .sqlite_db_path
-            .display()
-            .to_string(),
-    )
-}
+provider!(
+    default_performance_directory,
+    PerformanceLogConfig::default().directory
+);
 
 macro_rules! field {
     ($path:literal, $default:expr, $origin:ident, $sensitivity:ident, $requirement:ident, $activity:ident, $environment:expr, $description:literal) => {
@@ -662,10 +657,10 @@ static FIELDS: &[FieldSpec] = &[
     ),
     field!(
         "db_url",
-        Some(default_db_url),
-        Derived,
+        None,
+        None,
         CredentialUrl,
-        Optional,
+        Required,
         Always,
         None,
         "SQLite path or PostgreSQL URL"
@@ -759,6 +754,16 @@ static FIELDS: &[FieldSpec] = &[
         Always,
         None,
         "Absolute interactive read budget in seconds, including admission, SQL, aggregation and response assembly; no result cache"
+    ),
+    field!(
+        "performance_log.directory",
+        Some(default_performance_directory),
+        Derived,
+        Public,
+        Optional,
+        Always,
+        None,
+        "Local performance log directory, relative to the YAML or absolute"
     ),
     field!(
         "performance_log.enabled",
@@ -928,7 +933,7 @@ static FIELDS: &[FieldSpec] = &[
         Optional,
         ArtifactLocal,
         None,
-        "Local Artifact root"
+        "Local Artifact root (default ./data/artifacts), relative to the YAML or absolute"
     ),
     field!(
         "request_artifact.backend.min_free_bytes",
@@ -1503,13 +1508,12 @@ mod tests {
 
     #[test]
     fn schema_coverage_has_one_spec_per_canonical_leaf_and_all_variants() {
-        let paths = ConfigPaths::for_test(env!("CARGO_MANIFEST_DIR"));
         let canonical = ConfigSpec::fields()
             .iter()
             .map(|field| field.path)
             .collect::<BTreeSet<_>>();
         assert_eq!(canonical.len(), ConfigSpec::fields().iter().count());
-        assert_eq!(canonical.len(), 98);
+        assert_eq!(canonical.len(), 99);
 
         for required in [
             "jwt_secret",
@@ -1528,6 +1532,7 @@ mod tests {
             "proxy_request.image_generation.sse_framing.event_limit_bytes",
             "proxy_request.image_generation.sse_framing.buffer_limit_bytes",
             "performance_log.enabled",
+            "performance_log.directory",
             "performance_log.slow_request_ms",
             "performance_log.slow_database_ms",
             "performance_log.rotate_size_mib",
@@ -1539,8 +1544,9 @@ mod tests {
             assert!(canonical.contains(required), "missing spec for {required}");
         }
 
-        let document = ConfigSpec::default_document(&paths);
+        let document = ConfigSpec::default_document();
         assert!(document.get("jwt_secret").is_none());
+        assert!(document.get("db_url").is_none());
         assert!(
             document["secret_encryption"]
                 .get("encryption_key")
@@ -1608,9 +1614,10 @@ mod tests {
     #[test]
     fn final_config_and_jwt_secret_debug_and_safe_serialization_never_echo_canary() {
         const JWT_CANARY: &str = "jwt-canary-task-one-0123456789-unique";
-        let paths = ConfigPaths::for_test(env!("CARGO_MANIFEST_DIR"));
-        let mut document = ConfigSpec::default_document(&paths);
+
+        let mut document = ConfigSpec::default_document();
         document["jwt_secret"] = Value::String(JWT_CANARY.to_string());
+        document["db_url"] = Value::String("test.sqlite".to_string());
         document["secret_encryption"]["encryption_key"] =
             Value::String(crate::config::test_support::TEST_ENCRYPTION_KEY.to_string());
         let config: crate::config::FinalConfig =
@@ -1638,8 +1645,8 @@ mod tests {
 
     #[test]
     fn tracked_reference_is_byte_identical_and_covers_every_canonical_field() {
-        let rendered = ConfigSpec::reference_yaml();
-        let tracked = include_str!("../../../config.example.yaml");
+        let rendered = ConfigSpec::example(true);
+        let tracked = include_str!("../../../config.example.full.yaml");
         assert_eq!(tracked.as_bytes(), rendered.as_bytes());
         assert!(rendered.ends_with('\n'));
         assert!(!rendered.contains('\r'));
@@ -1663,11 +1670,9 @@ mod tests {
 
     #[test]
     fn reference_main_document_matches_typed_defaults_and_uses_unusable_secret_placeholders() {
-        let reference = ConfigSpec::reference_yaml();
+        let reference = ConfigSpec::example(true);
         let document: Value = serde_yaml::from_str(&reference)
             .expect("reference YAML must have a valid main mapping");
-        let paths = ConfigPaths::new("/data/cyder/config/config.yaml");
-        let context = ConfigDefaultContext { paths: &paths };
 
         for field in ConfigSpec::fields()
             .iter()
@@ -1680,7 +1685,7 @@ mod tests {
             };
             assert_eq!(
                 reference_value_at_path(&document, field.path),
-                Some(&provider(&context)),
+                Some(&provider()),
                 "reference default drifted for {}",
                 field.path
             );

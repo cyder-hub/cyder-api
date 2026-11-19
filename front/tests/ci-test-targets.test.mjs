@@ -15,15 +15,21 @@ test("CI and image detection cover shared crates, configuration and paired test 
       [".github/workflows/ci.yml", "Detect changed paths", [
         ["crates/database/src/bootstrap/mod.rs", ["run_backend=true", "run_postgres_contracts=true", "run_docker_smoke=true"]],
         ["front/tests/connection-guide.test.mjs", ["run_backend=true", "run_frontend=true"]],
-        ["scripts/image-smoke.py", ["run_docker_smoke=true"]],
+        ["config.example.full.yaml", ["run_backend=true", "run_docker_smoke=true"]],
+        ["deploy/full/config.example.yaml", ["run_backend=true"]],
+        ["scripts/image-smoke.mjs", ["run_docker_smoke=true"]],
         ["deploy/full/compose.yaml", ["run_s3_conformance=true"]],
-        ["scripts/benchmark-baseline.mjs", ["run_backend=true"]],
+        ["scripts/benchmark/run.mjs", ["run_backend=true"]],
         ["scripts/benchmark/frontend.mjs", ["run_backend=true"]],
+        ["benchmarks/contract.md", ["run_backend=true"]],
+        ["scripts/connection-examples/check.mjs", ["run_frontend=true"]],
+        ["tests/connection-examples/package-lock.json", ["run_frontend=true"]],
       ]],
       [".github/workflows/master-image.yml", "Detect image changes", [
         ["crates/domain/src/credit/wallet.rs", ["run_build=true"]],
         ["crates/database/migrations/sqlite/20261106000000_base/up.sql", ["run_build=true"]],
         ["config.example.yaml", ["run_build=true"]],
+        ["config.example.full.yaml", ["run_build=true"]],
         ["README.md", ["run_build=false"]],
       ]],
     ]) {

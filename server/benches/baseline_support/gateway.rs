@@ -38,22 +38,17 @@ struct Mock {
 }
 
 fn retain_performance(job: &Job, round: usize) -> Value {
-    let data = cyder_api::config::CONFIG_PATHS
-        .persistence
-        .data_dir
-        .as_ref()
-        .unwrap();
+    let source = &cyder_api::config::CONFIG.performance_log.directory;
     assert!(
-        data.starts_with(
+        source.starts_with(
             job.private_root
                 .as_ref()
                 .expect("private benchmark resource owner")
         )
     );
-    let source = data.join("logs/performance");
     let target = job.output.join(format!("round-{round}-performance"));
     std::fs::create_dir_all(&target).unwrap();
-    let mut files = std::fs::read_dir(&source)
+    let mut files = std::fs::read_dir(source)
         .unwrap()
         .map(|entry| entry.unwrap())
         .collect::<Vec<_>>();
@@ -669,7 +664,7 @@ pub async fn run(job: &Job) -> Result<Value, String> {
                 if let Some(fixture)=&s3{fixture.clear().await;}else{
                     let config:Value=serde_yaml::from_slice(&std::fs::read(std::env::var_os("CYDER_CONFIG_PATH").unwrap()).unwrap()).unwrap();
                     let root=std::path::PathBuf::from(config["request_artifact"]["backend"]["root"].as_str().unwrap());
-                    let data=std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap());
+                    let data=cyder_api::config::paths::ConfigPaths::current().unwrap().directory().join("data");
                     assert!(root.is_absolute()&&root.starts_with(data.parent().unwrap()));
                     if root.exists(){std::fs::remove_dir_all(root).unwrap();}
                 }

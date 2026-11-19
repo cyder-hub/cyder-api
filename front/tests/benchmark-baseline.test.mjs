@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, mkdtemp, readFile, readdir, mkdir, symlink, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
-import { root, scenarios, jobsFor, parseArgs, run, atomicJson } from '../../scripts/benchmark-baseline.mjs';
+import { root, scenarios, jobsFor, parseArgs, run, atomicJson } from '../../scripts/benchmark/run.mjs';
 import { differences } from '../../scripts/benchmark/frontend.mjs';
 import { pathToFileURL } from 'node:url';
 
@@ -38,15 +38,20 @@ test('benchmark recipes produce the closed 315-scenario union with fixed operati
 });
 
 test('benchmark arguments reject unknown groups, repeated flags and cross-kind output paths', () => {
-  const check = relative(process.cwd(), join(root, 'target/benchmark-check'));
-  const baseline = relative(process.cwd(), join(root, 'benchmarks/baseline'));
+  const check = relative(process.cwd(), join(root, '.tmp/benchmark-check'));
+  const baseline = relative(process.cwd(), join(root, '.tmp/benchmark-runs'));
   for (const args of [[], ['--group', 'typo', '--output', check, '--check'], ['--check', '--check', '--output', check], ['--check', '--output', baseline], ['--output', check], ['--check', '--output', join(root, '..')], ['--output', baseline, '--extra'], ['--group', '--check', '--output', check]]) assert.throws(() => parseArgs(args));
   assert.equal(parseArgs(['--check', '--output', check]).check, true);
   assert.equal(parseArgs(['--group', 'transform', '--output', baseline]).group, 'transform');
+  for (const output of ['target/benchmark-check', 'benchmarks/baseline', '.tmp/connection-examples']) {
+    assert.throws(() => parseArgs(['--check', '--output', join(root, output)]));
+    assert.throws(() => parseArgs(['--output', join(root, output)]));
+  }
 });
 
 async function temporaryRun(callback) {
-  const directory = await mkdtemp(join(root, 'target/benchmark-runner-test-'));
+  await mkdir(join(root, '.tmp'), { recursive: true });
+  const directory = await mkdtemp(join(root, '.tmp/benchmark-runner-test-'));
   try { return await callback(directory); } finally { await rm(directory, { recursive: true, force: true }); }
 }
 function commandStub({ missing = false } = {}) {
@@ -160,14 +165,14 @@ test('benchmark rejects an output symlink before creating anything in its target
 }));
 
 test('benchmark source snapshot runs without ignored task documents', async () => temporaryRun(async directory => {
-  const scripts = join(directory, 'scripts');
-  await mkdir(join(scripts, 'benchmark'), { recursive: true });
-  for (const file of ['benchmark-baseline.mjs', 'benchmark/contract.md']) {
-    await writeFile(join(scripts, file), await readFile(join(root, 'scripts', file)));
+  for (const file of ['scripts/benchmark/run.mjs', 'benchmarks/contract.md']) {
+    const destination = join(directory, file);
+    await mkdir(join(destination, '..'), { recursive: true });
+    await writeFile(destination, await readFile(join(root, file)));
   }
   await assert.rejects(access(join(directory, 'task')));
-  const isolated = await import(pathToFileURL(join(scripts, 'benchmark-baseline.mjs')).href);
-  const result = await isolated.run({ group: 'transform', check: true, output: join(directory, 'target/check') }, {
+  const isolated = await import(pathToFileURL(join(directory, 'scripts/benchmark/run.mjs')).href);
+  const result = await isolated.run({ group: 'transform', check: true, output: join(directory, '.tmp/benchmark-check') }, {
     command: commandStub({ missing: true }), job: () => assert.fail('missing rustc must prevent workloads'),
   });
   assert.equal(result.manifest.failure.message, 'missing dependency: rustc');

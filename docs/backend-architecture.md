@@ -57,7 +57,7 @@ An existing database without the exact current registration/structure is rejecte
 
 SQLite enables foreign keys and uses the immediate bootstrap transaction. PostgreSQL owns public-schema advisory lock `(731702201,0)` with the bounded lock wait. Startup validates structure, connection/settings and actual startup-owned Secret/FX work; it does not replay requests, reconcile complete wallet history, or take full-table business-data locks.
 
-The synchronous CLI handles help, `config example` and `check config` before logging, Tokio, global runtime configuration, directory preparation and network clients. `serve` validates configuration, prepares private paths, initializes the database and Secrets, builds `AppState` through `create_app_state` and its initial Catalog clear/reload, starts/seals the fixed task catalog, crosses the startup barrier, binds the listener and drives the owned HTTP runtime and shutdown.
+The synchronous CLI handles help, `config example [--full]` and `check config` before logging, Tokio, global runtime configuration, directory preparation and network clients. `serve` validates configuration, initializes the database and Secrets, builds `AppState` through `create_app_state` and its initial Catalog clear/reload, starts/seals the fixed task catalog, crosses the startup barrier, binds the listener and drives the owned HTTP runtime and shutdown.
 
 ## Execution, Catalog and request identity
 
@@ -149,7 +149,7 @@ cargo run --locked -p cyder-api --bin log_lint
 cargo run --locked -p cyder-api --bin persistence_boundary_lint
 cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
 node front/tests/browser/console.mjs
-node scripts/benchmark-baseline.mjs --group all --check --output target/benchmark-check
+node scripts/benchmark/run.mjs --group all --check --output .tmp/benchmark-check
 ```
 
-PostgreSQL uses a fresh loopback test resource and validated ownership; reset-style tests serialize that resource. Redis uses an independent namespace and MinIO a dedicated bucket. Test-only connection variables are not product configuration overrides. Different global YAML configurations require separate processes; `--test-threads=1` does not reset LazyLocks. The browser driver owns native fixture processes, Chrome and cleanup. Million-scale datasets are `SKIPPED_NOT_REQUIRED`. The [benchmark contract](../scripts/benchmark/contract.md) defines formal sample counts, failure reporting and measurement limits without historical comparison or performance thresholds.
+PostgreSQL uses a fresh loopback test resource and validated ownership; reset-style tests serialize that resource. Redis uses an independent namespace and MinIO a dedicated bucket. Test-only connection variables are not product configuration overrides. Different global YAML configurations require separate processes; `--test-threads=1` does not reset LazyLocks. The browser driver owns native fixture processes, Chrome and cleanup. Million-scale datasets are `SKIPPED_NOT_REQUIRED`. The [benchmark contract](../benchmarks/contract.md) defines formal sample counts, failure reporting and measurement limits without historical comparison or performance thresholds.

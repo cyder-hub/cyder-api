@@ -686,7 +686,9 @@ mod tests {
         )
         .await;
         let log = Arc::new(log);
-        std::fs::create_dir_all(&root).unwrap();
+        crate::service::performance_log::storage::prepare_directory(&root)
+            .await
+            .unwrap();
         let source = root.join(format!("performance-0_{}_000001.jsonl", Uuid::new_v4()));
         std::fs::write(&source, b"{\"utc_ms\":2,\"source\":\"CLIENT\",\"producer_tag\":987,\"extension\":true}\n{\"tail\":").unwrap();
         let range = ExportRange {

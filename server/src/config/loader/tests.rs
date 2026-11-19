@@ -32,7 +32,7 @@ fn independent_query_read_budget_defaults_overrides_and_validation() {
     ] {
         assert!(load_user_yaml(yaml).is_err(), "{yaml}");
     }
-    let example = crate::config::spec::ConfigSpec::reference_yaml();
+    let example = crate::config::spec::ConfigSpec::example(true);
     assert!(example.contains("query_read:"));
     assert!(example.contains("timeout_seconds: 300"));
 }
@@ -56,7 +56,7 @@ fn load_user_yaml_with_encryption_key(
     } else {
         String::new()
     };
-    let user_yaml = format!("{jwt_yaml}{encryption_yaml}{yaml}");
+    let user_yaml = format!("db_url: test.sqlite\n{jwt_yaml}{encryption_yaml}{yaml}");
     fs::write(&paths.user_config_path, user_yaml).expect("user config should be written");
 
     load_effective_config(
@@ -67,8 +67,8 @@ fn load_user_yaml_with_encryption_key(
     )
 }
 
-fn code_default_yaml(paths: &ConfigPaths) -> String {
-    crate::config::spec::ConfigSpec::default_yaml(paths).expect("code defaults should serialize")
+fn code_default_yaml() -> String {
+    crate::config::spec::ConfigSpec::default_yaml().expect("code defaults should serialize")
 }
 
 fn write_valid_user_config(paths: &ConfigPaths, extra_yaml: &str) {
@@ -78,7 +78,7 @@ fn write_valid_user_config(paths: &ConfigPaths, extra_yaml: &str) {
     fs::write(
         &paths.user_config_path,
         format!(
-            "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n{extra_yaml}"
+            "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n{extra_yaml}"
         ),
     )
     .expect("valid user config should be written");
@@ -133,9 +133,7 @@ fn prometheus_config_defaults_to_disabled_and_accepts_anonymous_enablement() {
     assert!(anonymous.prometheus.enabled);
     assert!(anonymous.prometheus.secret.is_none());
 
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     assert!(generated.contains("prometheus:"));
     assert!(generated.contains("enabled: false"));
     assert!(generated.contains("secret: null"));
@@ -230,7 +228,7 @@ fn prometheus_secret_is_loaded_from_the_user_yaml_source() {
     fs::write(
         &paths.user_config_path,
         format!(
-            "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nprometheus:\n  enabled: true\n  secret: '{DEFAULT_PROMETHEUS_SECRET}'\n"
+            "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nprometheus:\n  enabled: true\n  secret: '{DEFAULT_PROMETHEUS_SECRET}'\n"
         ),
     )
     .expect("user config should be written");
@@ -254,7 +252,7 @@ fn prometheus_secret_is_loaded_from_the_user_yaml_source() {
     fs::write(
         &paths.user_config_path,
         format!(
-            "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nprometheus:\n  enabled: true\n  secret: '{USER_PROMETHEUS_SECRET}'\n"
+            "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nprometheus:\n  enabled: true\n  secret: '{USER_PROMETHEUS_SECRET}'\n"
         ),
     )
     .expect("user config should be written");
@@ -399,9 +397,7 @@ fn client_identity_config_uses_safe_programmatic_and_generated_defaults() {
     assert!(programmatic.client_identity.trusted_proxy_cidrs.is_empty());
     assert_eq!(programmatic.client_identity.max_forwarded_hops, 8);
 
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     assert!(generated.contains("client_identity:"));
     assert!(generated.contains("trusted_proxy_cidrs: []"));
     assert!(generated.contains("max_forwarded_hops: 8"));
@@ -434,16 +430,14 @@ fn shutdown_defaults_overrides_report_and_reference_match_the_typed_contract() {
     assert_eq!(serialized["shutdown"]["force_cancel_grace_seconds"], 2);
     assert_eq!(serialized["shutdown"]["total_timeout_seconds"], 30);
 
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     let generated: serde_yaml::Value =
         serde_yaml::from_str(&generated).expect("generated defaults should parse");
     assert_eq!(generated["shutdown"]["request_grace_seconds"], 60);
     assert_eq!(generated["shutdown"]["force_cancel_grace_seconds"], 15);
     assert_eq!(generated["shutdown"]["total_timeout_seconds"], 300);
 
-    let reference = include_str!("../../../../config.example.yaml");
+    let reference = include_str!("../../../../config.example.full.yaml");
     assert_eq!(reference.matches("\nshutdown:\n").count(), 1);
     let reference: serde_yaml::Value =
         serde_yaml::from_str(reference).expect("tracked config example should parse");
@@ -541,9 +535,7 @@ fn database_io_uses_generated_defaults_and_validates_all_boundaries() {
     assert_eq!(programmatic.database_io.operation_deadline_seconds, 30);
     assert_eq!(programmatic.database_io.sqlite_busy_timeout_seconds, 5);
 
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     for expected in [
         "database_io:",
         "max_waiters: 64",
@@ -554,7 +546,7 @@ fn database_io_uses_generated_defaults_and_validates_all_boundaries() {
         assert!(generated.contains(expected), "missing {expected}");
     }
 
-    let sample = include_str!("../../../../config.example.yaml");
+    let sample = include_str!("../../../../config.example.full.yaml");
     let sample: serde_yaml::Value =
         serde_yaml::from_str(sample).expect("tracked config example should parse");
     assert_eq!(sample["db_pool_size"], 5);
@@ -631,9 +623,7 @@ fn evidence_writer_block_and_fields_are_optional_with_finite_defaults() {
 
 #[test]
 fn evidence_writer_generated_default_and_sample_match_runtime_defaults() {
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     for expected in [
         "evidence_writer:",
         "queue_capacity: 256",
@@ -651,7 +641,7 @@ fn evidence_writer_generated_default_and_sample_match_runtime_defaults() {
     }
 
     let sample: serde_yaml::Value =
-        serde_yaml::from_str(include_str!("../../../../config.example.yaml"))
+        serde_yaml::from_str(include_str!("../../../../config.example.full.yaml"))
             .expect("tracked config example should parse");
     let evidence = &sample["evidence_writer"];
     assert_eq!(evidence["queue_capacity"], 256);
@@ -736,7 +726,10 @@ fn request_artifact_defaults_yaml_and_resolved_root_match_the_contract() {
     let local = artifact
         .local_backend()
         .expect("default backend must be Local");
-    assert_eq!(local.root, None);
+    assert_eq!(
+        local.root.as_deref(),
+        Some(std::path::Path::new("./data/artifacts"))
+    );
     assert_eq!(artifact.queue_capacity, 256);
     assert_eq!(artifact.worker_concurrency, 2);
     assert_eq!(artifact.max_buffered_plaintext_bytes, 536_870_912);
@@ -749,7 +742,7 @@ fn request_artifact_defaults_yaml_and_resolved_root_match_the_contract() {
     assert_eq!(local.min_free_percent, 5);
 
     let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::for_test(temp_dir.path());
+    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
     write_valid_user_config(&paths, "");
     let effective = load_effective_config(
         &paths,
@@ -763,23 +756,15 @@ fn request_artifact_defaults_yaml_and_resolved_root_match_the_contract() {
             .request_artifact
             .local_backend()
             .and_then(|local| local.root.as_deref()),
-        Some(
-            paths
-                .persistence
-                .data_dir
-                .as_deref()
-                .expect("test data dir should be resolved")
-                .join("artifacts")
-                .as_path()
-        )
+        Some(paths.directory().join("data").join("artifacts").as_path())
     );
 
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     for expected in [
         "request_artifact:",
         "backend:",
         "type: LOCAL",
-        "root: null",
+        "root: ./data/artifacts",
         "queue_capacity: 256",
         "worker_concurrency: 2",
         "max_buffered_plaintext_bytes: 536870912",
@@ -798,11 +783,14 @@ fn request_artifact_defaults_yaml_and_resolved_root_match_the_contract() {
     }
 
     let sample: serde_yaml::Value =
-        serde_yaml::from_str(include_str!("../../../../config.example.yaml"))
+        serde_yaml::from_str(include_str!("../../../../config.example.full.yaml"))
             .expect("tracked config example should parse");
     assert_eq!(sample["max_body_size"], 104_857_600);
     assert_eq!(sample["request_artifact"]["backend"]["type"], "LOCAL");
-    assert!(sample["request_artifact"]["backend"]["root"].is_null());
+    assert_eq!(
+        sample["request_artifact"]["backend"]["root"],
+        "./data/artifacts"
+    );
     assert_eq!(sample["request_artifact"]["queue_capacity"], 256);
     assert_eq!(sample["request_artifact"]["worker_concurrency"], 2);
     assert_eq!(
@@ -865,7 +853,7 @@ fn request_artifact_rejects_invalid_types_ranges_and_cross_field_values() {
         "max_body_size: 1048575\n",
         "max_body_size: 536870913\n",
         "request_artifact: null\n",
-        "request_artifact:\n  backend:\n    type: LOCAL\n    root: relative/artifacts\n",
+        "request_artifact:\n  backend:\n    type: LOCAL\n    root: ''\n",
         "request_artifact:\n  backend:\n    type: LOCAL\n    root: 123\n",
         "request_artifact:\n  queue_capacity: 0\n",
         "request_artifact:\n  queue_capacity: 65537\n",
@@ -901,14 +889,26 @@ fn request_artifact_rejects_invalid_types_ranges_and_cross_field_values() {
 
 #[test]
 fn request_artifact_old_flat_fields_are_ignored_without_migration() {
-    let baseline = load_user_yaml("").unwrap().request_artifact;
+    let temp = tempfile::tempdir().unwrap();
+    let paths = ConfigPaths::new(temp.path().join("config.yaml"));
+    let load = |extra: &str| {
+        write_valid_user_config(&paths, extra);
+        load_effective_config(
+            &paths,
+            ConfigLoadOptions {
+                include_environment: false,
+            },
+        )
+        .unwrap()
+    };
+    let baseline = load("").request_artifact;
     for field in ["local_root", "min_free_bytes", "min_free_percent"] {
         let value = if field == "local_root" {
             "/srv/artifacts"
         } else {
             "1"
         };
-        let config = load_user_yaml(&format!("request_artifact:\n  {field}: {value}\n")).unwrap();
+        let config = load(&format!("request_artifact:\n  {field}: {value}\n"));
         assert_eq!(
             serde_json::to_value(config.request_artifact).unwrap(),
             serde_json::to_value(&baseline).unwrap()
@@ -979,11 +979,11 @@ fn request_artifact_debug_and_errors_do_not_disclose_explicit_root() {
     assert!(!format!("{:?}", config.request_artifact).contains(secret_root));
 
     let secret_relative = "tenant-secret/artifacts";
-    let error = load_user_yaml(&format!(
+    let resolved = load_user_yaml(&format!(
         "request_artifact:\n  backend:\n    type: LOCAL\n    root: {secret_relative}\n"
     ))
-    .expect_err("relative request Artifact root should fail");
-    assert!(!error.to_string().contains(secret_relative));
+    .expect("relative request Artifact root should resolve");
+    assert!(!format!("{:?}", resolved.request_artifact).contains(secret_relative));
 }
 
 #[test]
@@ -994,9 +994,7 @@ fn proxy_request_upstream_error_body_limit_uses_generated_and_runtime_default() 
         65_536
     );
 
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     assert!(generated.contains("upstream_error_body_limit_bytes: 65536"));
 
     let config = load_user_yaml("").expect("omitted proxy request limit should use default");
@@ -1111,7 +1109,7 @@ fn old_timeout_fields_are_ignored_and_current_timeout_defaults_remain() {
 
 #[test]
 fn tracked_config_example_contains_the_upstream_error_disclosure_limit() {
-    let sample = include_str!("../../../../config.example.yaml");
+    let sample = include_str!("../../../../config.example.full.yaml");
     let document: serde_yaml::Value =
         serde_yaml::from_str(sample).expect("tracked config example should parse");
 
@@ -1169,9 +1167,7 @@ fn proxy_request_response_limits_use_generated_and_runtime_defaults() {
         67_108_864
     );
 
-    let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     for expected in [
         "non_stream_response:",
         "raw_body_limit_bytes: 33554432",
@@ -1252,7 +1248,7 @@ fn proxy_request_response_limits_reject_wrong_yaml_types() {
 
 #[test]
 fn tracked_config_example_contains_all_response_resource_limits() {
-    let sample = include_str!("../../../../config.example.yaml");
+    let sample = include_str!("../../../../config.example.full.yaml");
     let document: serde_yaml::Value =
         serde_yaml::from_str(sample).expect("tracked config example should parse");
     assert_eq!(
@@ -1366,7 +1362,7 @@ fn client_identity_config_rejects_out_of_range_hops_and_ignores_unknown_fields()
 
 #[test]
 fn client_identity_config_tracked_example_matches_safe_defaults() {
-    let sample = include_str!("../../../../config.example.yaml");
+    let sample = include_str!("../../../../config.example.full.yaml");
     let document: serde_yaml::Value =
         serde_yaml::from_str(sample).expect("tracked config example should parse");
     let client_identity = &document["client_identity"];
@@ -1434,7 +1430,7 @@ fn generated_default_redacts_required_key_as_null_without_bypassing_runtime_vali
     let temp_dir = tempfile::tempdir().expect("config test directory should be created");
     let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
 
-    let generated = code_default_yaml(&paths);
+    let generated = code_default_yaml();
     assert!(generated.contains("encryption_key: null"));
     assert!(!generated.contains(TEST_ENCRYPTION_KEY));
     fs::write(
@@ -1459,7 +1455,7 @@ fn generated_default_redacts_required_key_as_null_without_bypassing_runtime_vali
 
 #[test]
 fn tracked_config_example_marks_current_key_as_required_unusable_input() {
-    let sample = include_str!("../../../../config.example.yaml");
+    let sample = include_str!("../../../../config.example.full.yaml");
     let document: serde_yaml::Value =
         serde_yaml::from_str(sample).expect("tracked config example should parse");
     assert_eq!(
@@ -1564,10 +1560,10 @@ fn legacy_default_path_has_zero_effect_for_absent_file_directory_and_unreadable_
 fn root_reference_file_is_not_a_runtime_source_and_unfilled_placeholders_fail_by_field() {
     let temp_dir = tempfile::tempdir().expect("config test directory should be created");
     let paths = ConfigPaths::new(temp_dir.path().join("config").join("config.yaml"));
-    let reference_path = temp_dir.path().join("config.example.yaml");
+    let reference_path = temp_dir.path().join("config.example.full.yaml");
     fs::write(
         &reference_path,
-        crate::config::spec::ConfigSpec::reference_yaml(),
+        crate::config::spec::ConfigSpec::example(true),
     )
     .expect("reference fixture should be written");
 
@@ -1590,7 +1586,7 @@ fn root_reference_file_is_not_a_runtime_source_and_unfilled_placeholders_fail_by
         .expect("selected config parent should be created for the fixture");
     fs::write(
         &paths.user_config_path,
-        crate::config::spec::ConfigSpec::reference_yaml(),
+        crate::config::spec::ConfigSpec::example(true),
     )
     .expect("selected reference fixture should be written");
     let selected = resolve_config(
@@ -1609,13 +1605,9 @@ fn root_reference_file_is_not_a_runtime_source_and_unfilled_placeholders_fail_by
 #[test]
 fn missing_required_secrets_fail_before_runtime_directories_are_prepared() {
     let temp_dir = tempfile::tempdir().expect("config test directory should be created");
-    let paths = ConfigPaths::for_test(temp_dir.path());
-    let data_dir = paths
-        .persistence
-        .data_dir
-        .as_ref()
-        .expect("test data dir should resolve")
-        .clone();
+    let paths = ConfigPaths::new(temp_dir.path().join("config.yaml"));
+    let data_dir = paths.directory().join("data");
+    fs::write(&paths.user_config_path, "").unwrap();
 
     let jwt_error = load_effective_config(
         &paths,
@@ -1646,8 +1638,7 @@ fn missing_required_secrets_fail_before_runtime_directories_are_prepared() {
     )
     .expect_err("missing encryption key must fail resolution");
     assert!(encryption_error.to_string().contains("encryption_key"));
-    assert!(!paths.persistence.db_dir.exists());
-    assert!(!paths.persistence.tmp_dir.exists());
+    assert!(!data_dir.exists());
 }
 
 #[test]

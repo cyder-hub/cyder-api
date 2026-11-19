@@ -28,10 +28,10 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       '/api': {
-        target: 'http://localhost:29527',
+        target: 'http://127.0.0.1:8000',
       },
       '/ai': {
-        target: 'http://localhost:29527',
+        target: 'http://127.0.0.1:8000',
       },
     },
   },

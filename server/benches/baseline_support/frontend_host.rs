@@ -48,8 +48,7 @@ pub async fn run(job: &Job, listener: std::net::TcpListener) -> Result<Value, St
     app.close().await;
     signal.abort();
     fixture.close().await;
-    let log_root = std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap())
-        .join("logs/performance");
+    let log_root = &cyder_api::config::CONFIG.performance_log.directory;
     let mut events = vec![];
     for entry in std::fs::read_dir(log_root).unwrap() {
         let path = entry.unwrap().path();

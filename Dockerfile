@@ -38,10 +38,10 @@ RUN apk add --no-cache --upgrade \
 
 COPY --from=rust-builder --chmod=0755 /opt/cyder/bin/cyder-api /opt/cyder/bin/cyder-api
 COPY --from=frontend-builder /work/front/dist /opt/cyder/public/
-COPY --chmod=0444 config.example.yaml /opt/cyder/config.example.yaml
+COPY --chmod=0444 config.example.yaml config.example.full.yaml /opt/cyder/
 COPY --chmod=0755 docker-entrypoint /usr/local/bin/cyder-entrypoint
 
-ENV CYDER_DATA_DIR=/data/cyder
+ENV CYDER_CONFIG_PATH=/data/cyder/config.yaml
 WORKDIR /opt/cyder
 EXPOSE 8000
 USER 1000:1000

@@ -78,11 +78,9 @@ claim about the latest releases.
 From the repository root, prepare and run the separate gates:
 
 ```sh
-npm --prefix scripts/connection-examples ci --ignore-scripts
-python3 -m venv scripts/connection-examples/.venv
-scripts/connection-examples/.venv/bin/python -m pip install -r scripts/connection-examples/requirements.txt
-node scripts/check-connection-example-syntax.mjs
-node scripts/check-connection-examples.mjs
+node scripts/connection-examples/setup.mjs
+node scripts/connection-examples/check-syntax.mjs
+node scripts/connection-examples/check.mjs
 ```
 
 The syntax gate parses shell/Python and compiles TypeScript against actual SDK
@@ -104,7 +102,12 @@ incur another charge.
 
 The gates retain original/executed source, installation/run instructions,
 stdout/stderr, captured requests and results beneath the ignored
-`scripts/connection-examples/generated` directory. Verification used
-cURL 7.88.1, Python 3.14.7 and Node 26.10.0 on Linux. This establishes the tested
+`.tmp/connection-examples/generated` directory during a run. The retained
+[verification summary](../docs/reports/connection-examples.json) records the
+latest completed syntax and execution results and whether raw artifacts remain.
+Generated files and the isolated `.venv`/`node_modules` directories may be
+removed after verification; reinstall the dependencies above before another run.
+Verification used
+cURL 7.88.1, Python 3.15.2 and Node 26.13.1 on Linux. This establishes the tested
 SDK/mock wire contract; real Provider behavior, credentials, paid-service
 reachability, deployment and platform-specific shells remain outside that proof.

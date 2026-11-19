@@ -210,6 +210,8 @@ impl ConfigCheckReport {
 }
 
 pub(crate) fn redacted_effective_config(config: &FinalConfig) -> Value {
+    let mut performance_log = json!(config.performance_log);
+    performance_log["directory"] = Value::String(REDACTED_VALUE.into());
     json!({
         "host": config.host,
         "port": config.port,
@@ -225,7 +227,7 @@ pub(crate) fn redacted_effective_config(config: &FinalConfig) -> Value {
             "enabled": config.prometheus.enabled,
             "secret": config.prometheus.secret.as_ref().map(|_| REDACTED_VALUE),
         },
-        "performance_log": config.performance_log,
+        "performance_log": performance_log,
         "query_read":config.query_read,
         "evidence_writer": config.evidence_writer,
         "request_artifact": redacted_artifact(&config.request_artifact),
@@ -328,38 +330,35 @@ pub(crate) fn inspect_config_paths(
         false,
         &mut diagnostics,
     ));
-    if let Some(data_dir) = &paths.persistence.data_dir {
-        facts.push(inspect_path(
-            "data_root",
-            data_dir,
-            ExpectedPathType::Directory,
-            true,
-            &mut diagnostics,
-        ));
-    } else {
-        facts.push(not_applicable("data_root"));
-    }
     facts.push(inspect_path(
         "config_directory",
-        &paths.persistence.config_dir,
+        paths.directory(),
         ExpectedPathType::Directory,
-        true,
+        false,
         &mut diagnostics,
     ));
-    facts.push(inspect_path(
-        "sqlite_database",
-        &paths.persistence.sqlite_db_path,
-        ExpectedPathType::File,
-        true,
-        &mut diagnostics,
-    ));
-    facts.push(inspect_path(
-        "temporary_directory",
-        &paths.persistence.tmp_dir,
-        ExpectedPathType::Directory,
-        true,
-        &mut diagnostics,
-    ));
+    for (name, path, kind) in [
+        (
+            "sqlite_database",
+            config.and_then(FinalConfig::sqlite_path),
+            ExpectedPathType::File,
+        ),
+        (
+            "performance_log_directory",
+            config.map(|c| c.performance_log.directory.as_path()),
+            ExpectedPathType::Directory,
+        ),
+    ] {
+        facts.push(match path {
+            Some(path) => inspect_path(name, path, kind, true, &mut diagnostics),
+            None => not_applicable(name),
+        });
+    }
+    for diagnostic in &mut diagnostics {
+        if diagnostic.field.as_deref() == Some("performance_log_directory") {
+            diagnostic.severity = DiagnosticSeverity::Warning;
+        }
+    }
     if let Some(local) = config.and_then(|config| config.request_artifact.local_backend()) {
         if let Some(root) = local.root.as_deref() {
             facts.push(inspect_path(
@@ -575,14 +574,7 @@ mod tests {
     use super::*;
 
     fn paths_for(temp_dir: &tempfile::TempDir) -> ConfigPaths {
-        let root = temp_dir.path();
-        let mut paths = ConfigPaths::new(root.join("config").join("config.yaml"));
-        paths.persistence.data_dir = Some(root.join("data"));
-        paths.persistence.config_dir = root.join("config");
-        paths.persistence.db_dir = root.join("data").join("db");
-        paths.persistence.sqlite_db_path = root.join("data").join("db").join("cyder.sqlite");
-        paths.persistence.tmp_dir = root.join("tmp");
-        paths
+        ConfigPaths::new(temp_dir.path().join("config.yaml"))
     }
 
     fn write_config(paths: &ConfigPaths, extra: &str) {
@@ -593,11 +585,15 @@ mod tests {
                 .expect("config path should have a parent"),
         )
         .expect("config directory should be created for the fixture");
+        let mut document: serde_yaml::Value = serde_yaml::from_str(extra).unwrap();
+        let fields = document.as_mapping_mut().unwrap();
+        for (key, value) in [("db_url", "test.sqlite"), ("jwt_secret", TEST_JWT_SECRET)] {
+            fields.entry(key.into()).or_insert_with(|| value.into());
+        }
+        document["secret_encryption"]["encryption_key"] = TEST_ENCRYPTION_KEY.into();
         fs::write(
             &paths.user_config_path,
-            format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n{extra}"
-            ),
+            serde_yaml::to_string(&document).unwrap(),
         )
         .expect("configuration fixture should be written");
     }
@@ -607,12 +603,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("temporary directory should be created");
         let paths = paths_for(&temp_dir);
         write_config(&paths, "port: 9123\nfuture_setting: ignored\n");
-        let targets = [
-            paths.persistence.data_dir.clone().unwrap(),
-            paths.persistence.db_dir.clone(),
-            paths.persistence.sqlite_db_path.clone(),
-            paths.persistence.tmp_dir.clone(),
-        ];
+        let targets = [paths.directory().join("data")];
         assert!(targets.iter().all(|path| !path.exists()));
 
         let resolution = resolve_config(

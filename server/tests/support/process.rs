@@ -4,12 +4,12 @@ use std::{
 };
 
 /// Different startup configurations always run in different OS processes.
-pub fn isolated_command(binary: &str, root: &Path, data_dir: &Path) -> Command {
+pub fn isolated_command(binary: &str, root: &Path, config_path: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .current_dir(root)
         .env_clear()
-        .env("CYDER_DATA_DIR", data_dir)
+        .env("CYDER_CONFIG_PATH", config_path)
         .stdin(Stdio::null());
     command
 }

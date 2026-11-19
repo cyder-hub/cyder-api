@@ -29,8 +29,7 @@ async fn bootstrap(router: &Router) -> (i64, String) {
     )
 }
 fn database() -> diesel::SqliteConnection {
-    let path = std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap())
-        .join("db/test.sqlite");
+    let path = cyder_api::config::CONFIG.sqlite_path().unwrap();
     let mut connection = diesel::SqliteConnection::establish(path.to_str().unwrap()).unwrap();
     connection.batch_execute("PRAGMA foreign_keys=ON").unwrap();
     connection

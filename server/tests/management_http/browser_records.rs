@@ -124,7 +124,10 @@ fn event(index: u64) -> TransformEvent {
 }
 
 pub async fn seed() {
-    let data = std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap());
+    let data = cyder_api::config::paths::ConfigPaths::current()
+        .unwrap()
+        .directory()
+        .join("data");
     assert!(data.is_absolute());
     let input: Input =
         serde_json::from_slice(&std::fs::read(data.join("browser-record-input.json")).unwrap())

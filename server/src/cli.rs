@@ -11,7 +11,7 @@ pub const USAGE: &str = "Usage:
   cyder-api
   cyder-api serve
   cyder-api check config [--format human|json]
-  cyder-api config example
+  cyder-api config example [--full]
   cyder-api --help
 ";
 
@@ -20,7 +20,7 @@ pub enum Command {
     Serve,
     Help,
     CheckConfig { format: OutputFormat },
-    ConfigExample,
+    ConfigExample { full: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +62,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
         [] => Ok(Command::Serve),
         ["serve"] => Ok(Command::Serve),
         ["-h" | "--help"] => Ok(Command::Help),
-        ["config", "example"] => Ok(Command::ConfigExample),
+        ["config", "example"] => Ok(Command::ConfigExample { full: false }),
+        ["config", "example", "--full"] => Ok(Command::ConfigExample { full: true }),
         ["check", "config"] => Ok(Command::CheckConfig {
             format: OutputFormat::Human,
         }),
@@ -93,11 +94,15 @@ pub fn run_offline(command: Command) -> Option<OfflineResult> {
     match command {
         Command::Serve => None,
         Command::Help => Some(OfflineResult::success(USAGE.to_string())),
-        Command::ConfigExample => Some(OfflineResult::success(ConfigSpec::reference_yaml())),
-        Command::CheckConfig { format } => Some(check_config(
-            &ConfigPaths::for_current_build_quiet(),
-            format,
-        )),
+        Command::ConfigExample { full } => Some(OfflineResult::success(ConfigSpec::example(full))),
+        Command::CheckConfig { format } => Some(match ConfigPaths::current() {
+            Ok(paths) => check_config(&paths, format),
+            Err(error) => OfflineResult {
+                stdout: String::new(),
+                stderr: format!("cannot locate config.yaml: {error}\n"),
+                exit_code: 2,
+            },
+        }),
     }
 }
 
@@ -181,7 +186,10 @@ mod tests {
             (vec!["serve"], Command::Serve),
             (vec!["-h"], Command::Help),
             (vec!["--help"], Command::Help),
-            (vec!["config", "example"], Command::ConfigExample),
+            (
+                vec!["config", "example"],
+                Command::ConfigExample { full: false },
+            ),
             (
                 vec!["check", "config"],
                 Command::CheckConfig {
@@ -258,7 +266,8 @@ mod tests {
 
     #[test]
     fn example_is_exact_and_independent_from_runtime_paths() {
-        let result = run_offline(Command::ConfigExample).expect("example is offline");
+        let result =
+            run_offline(Command::ConfigExample { full: false }).expect("example is offline");
         assert_eq!(result.exit_code, 0);
         assert!(result.stderr.is_empty());
         assert_eq!(result.stdout, include_str!("../../config.example.yaml"));
@@ -271,7 +280,7 @@ mod tests {
         fs::write(
             &paths.user_config_path,
             format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
+                "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
             ),
         )
         .unwrap();
@@ -310,7 +319,7 @@ mod tests {
         fs::write(
             &paths.user_config_path,
             format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nshutdown:\n  request_grace_seconds: 20\n  force_cancel_grace_seconds: 10\n  total_timeout_seconds: 30\n"
+                "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\nshutdown:\n  request_grace_seconds: 20\n  force_cancel_grace_seconds: 10\n  total_timeout_seconds: 30\n"
             ),
         )
         .unwrap();

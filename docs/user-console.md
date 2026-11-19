@@ -343,10 +343,8 @@ The isolated verification environment uses a separate npm lock and a fully
 pinned Python requirements file. Prepare it from the repository root:
 
 ```sh
-npm --prefix scripts/connection-examples ci --ignore-scripts
-python3 -m venv scripts/connection-examples/.venv
-scripts/connection-examples/.venv/bin/python -m pip install -r scripts/connection-examples/requirements.txt
-node scripts/check-connection-example-syntax.mjs
+node scripts/connection-examples/setup.mjs
+node scripts/connection-examples/check-syntax.mjs
 ```
 
 The syntax check parses Python and POSIX shell and compiles TypeScript against
@@ -354,12 +352,12 @@ the pinned SDK types. It executes zero generated requests. Run the separate
 execution gate with the same isolated dependencies:
 
 ```sh
-node scripts/check-connection-examples.mjs
+node scripts/connection-examples/check.mjs
 ```
 
 The gate directly imports the production generator, saves its original text,
 and executes cURL, Python and compiled TypeScript against one loopback mock.
-Only the gateway origin, synthetic Key placeholder and local `input.png` are
+Only the gateway origin, synthetic `CYDER_API_KEY` environment value and local `input.png` are
 supplied. All 17 ordinary/streaming/native-image selections run in three
 languages for five base/suffix/Logical/adversarial names. It captures actual
 method, URL, authentication, JSON and multipart bytes, checks incremental
@@ -367,7 +365,9 @@ output before terminal frames and transport retention through trailing usage,
 and tests truncated SDK streams and HTTP 429 without automatic retries.
 Artifacts include original/executed source, installation/run instructions,
 stdout/stderr and request/results JSON beneath the ignored
-`scripts/connection-examples/generated` directory. These results establish the
+`.tmp/connection-examples/generated` directory during a run. The retained
+[verification summary](../docs/reports/connection-examples.json) preserves
+final counts and SDK versions after local artifacts are cleaned. These results establish the
 listed SDKs' gateway wire contract against the controlled mock; they do not
 establish a real Provider's behavior or paid-service reachability.
 

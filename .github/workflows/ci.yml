@@ -62,7 +62,7 @@ jobs:
               [[ -z "$file" ]] && continue
 
               case "$file" in
-                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml|front/tests/*|scripts/benchmark-baseline.mjs|scripts/benchmark/*)
+                Cargo.toml|Cargo.lock|server/*|crates/domain/*|crates/database/*|crates/transform/*|crates/object-store/*|config.example.yaml|config.example.full.yaml|deploy/minimal/*|deploy/full/*|scripts/config-examples.mjs|front/tests/*|scripts/benchmark/*|benchmarks/contract.md)
                   run_backend=true
                   ;;
               esac
@@ -80,7 +80,7 @@ jobs:
               esac
 
               case "$file" in
-                front/*|deploy/observability/*|docs/openapi/*|docs/operation-audit.md|docs/operations-notifications.md|docs/home-usage-accounting.md|docs/model-diagnostics.md|docs/prometheus-metrics.md)
+                front/*|scripts/connection-examples/*|tests/connection-examples/*|deploy/observability/*|docs/openapi/*|docs/operation-audit.md|docs/operations-notifications.md|docs/home-usage-accounting.md|docs/model-diagnostics.md|docs/prometheus-metrics.md)
                   run_frontend=true
                   ;;
               esac
@@ -103,7 +103,7 @@ jobs:
               esac
 
               case "$file" in
-                Dockerfile|.dockerignore|docker-entrypoint|scripts/image-smoke.py|Cargo.toml|Cargo.lock|crates/*|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
+                Dockerfile|.dockerignore|docker-entrypoint|scripts/image-smoke.mjs|Cargo.toml|Cargo.lock|crates/*|server/Cargo.toml|front/package.json|front/package-lock.json|config.example.yaml|config.example.full.yaml|server/src/main.rs|server/src/cli.rs|server/src/config.rs|server/src/config/*)
                   run_docker_smoke=true
                   ;;
               esac
@@ -115,7 +115,7 @@ jobs:
               esac
 
               case "$file" in
-                Cargo.toml|Cargo.lock|crates/object-store/*|deploy/full/compose.yaml|server/Cargo.toml|config.example.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
+                Cargo.toml|Cargo.lock|crates/object-store/*|deploy/full/compose.yaml|server/Cargo.toml|config.example.yaml|config.example.full.yaml|server/src/config.rs|server/src/config/*|server/src/service/app_state.rs|server/src/service/artifact/*|.github/workflows/ci.yml)
                   run_s3_conformance=true
                   ;;
               esac
@@ -169,8 +169,13 @@ jobs:
       - name: Run actionlint
         uses: raven-actions/actionlint@v2
 
-      - name: Check security report sanitization
-        run: python3 -m unittest discover -s scripts/tests -p test_security_scan.py
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Test repository tools
+        run: node --test scripts/tests/*.test.mjs
 
       - name: Parse workflow and action YAML
         shell: bash
@@ -237,17 +242,16 @@ jobs:
         run: |
           set -euo pipefail
 
-          ci_data_dir="$RUNNER_TEMP/cyder-backend-data"
-          ci_config_dir="$ci_data_dir/config"
+          ci_config_dir="$RUNNER_TEMP/cyder-backend-data"
           ci_jwt_secret="$(openssl rand -base64 48)"
           ci_encryption_key="$(openssl rand -hex 32)"
 
           umask 077
           mkdir -p "$ci_config_dir"
-          printf 'jwt_secret: "%s"\nsecret_encryption:\n  encryption_key: "%s"\n' \
+          printf 'db_url: ./data/db/cyder.sqlite\njwt_secret: "%s"\nsecret_encryption:\n  encryption_key: "%s"\n' \
             "$ci_jwt_secret" "$ci_encryption_key" > "$ci_config_dir/config.yaml"
           chmod 0600 "$ci_config_dir/config.yaml"
-          echo "CYDER_DATA_DIR=$ci_data_dir" >> "$GITHUB_ENV"
+          echo "CYDER_CONFIG_PATH=$ci_config_dir/config.yaml" >> "$GITHUB_ENV"
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -267,6 +271,9 @@ jobs:
 
       - name: Check protocol compatibility matrix
         run: cargo run --locked -p cyder-api --bin compatibility_matrix -- --check
+
+      - name: Check generated configuration examples
+        run: node scripts/config-examples.mjs --check
 
       - name: Run backend tests
         run: cargo test --locked --workspace
@@ -559,7 +566,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: front/package-lock.json
       - name: Install release build dependencies
@@ -601,13 +608,13 @@ jobs:
           [[ "$ready" == true ]]
           export CYDER_S3_CONFORMANCE_ENDPOINT=http://127.0.0.1:9000
           export CHROME_BIN="$(command -v google-chrome || command -v chromium)"
-          node scripts/benchmark-baseline.mjs --group all --check --output target/benchmark-check
+          node scripts/benchmark/run.mjs --group all --check --output .tmp/benchmark-check
       - name: Retain check manifests and raw correctness results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-check
-          path: target/benchmark-check/
+          path: .tmp/benchmark-check/
           if-no-files-found: warn
 
   # Previous capacity matrix: SKIPPED_NOT_REQUIRED; retired projection targets are absent.
@@ -620,6 +627,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -638,4 +650,4 @@ jobs:
           cache-to: type=gha,scope=docker-smoke-${{ github.event.pull_request.number || github.ref_name }},mode=max,version=2
 
       - name: Verify offline CLI and fresh installation lifecycle
-        run: python3 scripts/image-smoke.py --image cyder-api:ci-smoke --output-dir "$RUNNER_TEMP/image-smoke"
+        run: node scripts/image-smoke.mjs --image cyder-api:ci-smoke --output-dir .tmp/image-smoke

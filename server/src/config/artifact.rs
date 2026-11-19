@@ -93,10 +93,12 @@ pub struct RequestArtifactLocalBackendConfig {
     pub min_free_percent: u8,
 }
 
+const DEFAULT_LOCAL_ROOT: &str = "./data/artifacts";
+
 impl Default for RequestArtifactLocalBackendConfig {
     fn default() -> Self {
         Self {
-            root: None,
+            root: Some(DEFAULT_LOCAL_ROOT.into()),
             min_free_bytes: default_request_artifact_min_free_bytes(),
             min_free_percent: default_request_artifact_min_free_percent(),
         }
@@ -481,14 +483,19 @@ impl RequestArtifactConfig {
         Ok(())
     }
 
-    pub(crate) fn resolve_local_root(&mut self, data_dir: &Path) -> Result<(), String> {
-        if !data_dir.is_absolute() {
-            return Err("resolved data directory must be absolute".to_string());
-        }
-        if let RequestArtifactBackendConfig::Local(local) = &mut self.backend
-            && local.root.is_none()
-        {
-            local.root = Some(data_dir.join("artifacts"));
+    pub(crate) fn resolve_local_root(
+        &mut self,
+        paths: &super::paths::ConfigPaths,
+    ) -> Result<(), String> {
+        if let RequestArtifactBackendConfig::Local(local) = &mut self.backend {
+            let root = local
+                .root
+                .as_deref()
+                .unwrap_or(Path::new(DEFAULT_LOCAL_ROOT));
+            if root.as_os_str().is_empty() {
+                return Err("request_artifact.backend.root must be a nonempty path".into());
+            }
+            local.root = Some(paths.resolve(root));
         }
         Ok(())
     }

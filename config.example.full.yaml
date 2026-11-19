@@ -1,0 +1,244 @@
+# Cyder reference configuration. Generated from ConfigSpec; do not edit this tracked copy.
+# Copy this output to the selected config.yaml, replace every REPLACE_* placeholder,
+# restrict file permissions, then run `cyder-api check config`.
+# Runtime priority: code defaults < selected config.yaml < five allowlisted CYDER_* variables.
+# This file is documentation only and is never an implicit runtime source.
+# Local paths resolve beside the selected YAML. Select the database explicitly with db_url.
+# Local Artifacts and performance logs default to ./data/artifacts and ./data/logs/performance.
+# Generate jwt_secret with `openssl rand -base64 48`.
+# Generate secret_encryption.encryption_key with `openssl rand -hex 32`.
+
+# Field: host — HTTP listener host; environment override: CYDER_HOST
+host: 0.0.0.0
+# Field: port — HTTP listener port; environment override: CYDER_PORT
+port: 8000
+# Field: jwt_secret — Manager JWT root secret; required before serve
+jwt_secret: REPLACE_ME
+# Field: db_url — SQLite path or PostgreSQL URL; required before serve
+db_url: ./data/db/cyder.sqlite
+# Field: proxy — Optional outbound proxy URL
+proxy: null
+# Field: log_level — Application log level; environment override: CYDER_LOG_LEVEL
+log_level: info
+# Field: timezone — Optional IANA timezone; environment override: CYDER_TIMEZONE
+timezone: null
+wallet:
+  # Field: wallet.default_currency — Default currency for new User wallets (USD or CNY)
+  default_currency: USD
+# Field: max_body_size — Maximum downstream request body bytes
+max_body_size: 104857600
+metrics:
+  # Field: metrics.provider_runtime_default_window_seconds — Default provider runtime window
+  provider_runtime_default_window_seconds: 3600
+prometheus:
+  # Field: prometheus.enabled — Enable current-process OpenMetrics
+  enabled: false
+  # Field: prometheus.secret — Optional dedicated metrics bearer secret
+  secret: null
+query_read:
+  # Field: query_read.timeout_seconds — Absolute interactive read budget in seconds, including admission, SQL, aggregation and response assembly; no result cache
+  timeout_seconds: 300
+performance_log:
+  # Field: performance_log.directory — Local performance log directory, relative to the YAML or absolute
+  directory: ./data/logs/performance
+  # Field: performance_log.enabled — Enable bounded persistent performance JSONL collection
+  enabled: true
+  # Field: performance_log.slow_request_ms — Slow request threshold in monotonic milliseconds; independent of query timeout
+  slow_request_ms: 1000
+  # Field: performance_log.slow_database_ms — Slow database operation threshold in monotonic milliseconds
+  slow_database_ms: 200
+  # Field: performance_log.rotate_size_mib — File size rotation limit in MiB; also rotates at UTC day boundary
+  rotate_size_mib: 64
+  # Field: performance_log.retention_days — Delete oldest closed performance files after this many days
+  retention_days: 30
+  # Field: performance_log.max_total_size_mib — Total performance file limit in MiB; age and space limits apply independently
+  max_total_size_mib: 1024
+  # Field: performance_log.queue_capacity — Non-blocking queue capacity in 1..=65536 events; additionally bounded by bytes
+  queue_capacity: 4096
+  # Field: performance_log.flush_interval_ms — Writer flush interval in 1..=60000 milliseconds
+  flush_interval_ms: 1000
+evidence_writer:
+  # Field: evidence_writer.queue_capacity — Evidence writer queue capacity
+  queue_capacity: 256
+  # Field: evidence_writer.max_admission_waiters — Evidence admission waiter limit
+  max_admission_waiters: 64
+  # Field: evidence_writer.admission_wait_timeout_ms — Evidence admission timeout
+  admission_wait_timeout_ms: 25
+  # Field: evidence_writer.max_buffered_bytes — Evidence memory budget
+  max_buffered_bytes: 268435456
+  # Field: evidence_writer.max_persist_attempts — Evidence persistence attempt limit
+  max_persist_attempts: 3
+  # Field: evidence_writer.retry_initial_backoff_ms — Evidence initial retry backoff
+  retry_initial_backoff_ms: 100
+  # Field: evidence_writer.retry_max_backoff_ms — Evidence maximum retry backoff
+  retry_max_backoff_ms: 1000
+request_artifact:
+  backend:
+    # Field: request_artifact.backend.type — Artifact backend discriminator
+    type: LOCAL
+    # Field: request_artifact.backend.root — Local Artifact root (default ./data/artifacts), relative to the YAML or absolute
+    root: ./data/artifacts
+    # Field: request_artifact.backend.min_free_bytes — Local Artifact free-byte reserve
+    min_free_bytes: 1073741824
+    # Field: request_artifact.backend.min_free_percent — Local Artifact free-percent reserve
+    min_free_percent: 5
+  # Field: request_artifact.queue_capacity — Artifact queue capacity
+  queue_capacity: 256
+  # Field: request_artifact.worker_concurrency — Artifact worker concurrency
+  worker_concurrency: 2
+  # Field: request_artifact.max_buffered_plaintext_bytes — Artifact plaintext memory budget
+  max_buffered_plaintext_bytes: 536870912
+  # Field: request_artifact.completion_timeout_seconds — Artifact completion timeout
+  completion_timeout_seconds: 120
+  # Field: request_artifact.shutdown_drain_timeout_seconds — Artifact shutdown drain timeout
+  shutdown_drain_timeout_seconds: 120
+  # Field: request_artifact.orphan_grace_seconds — Artifact orphan grace period
+  orphan_grace_seconds: 3600
+  # Field: request_artifact.reconcile_interval_seconds — Artifact reconciliation interval
+  reconcile_interval_seconds: 300
+  # Field: request_artifact.reconcile_batch_size — Artifact reconciliation batch size
+  reconcile_batch_size: 128
+# Field: db_pool_size — Database pool size
+db_pool_size: 5
+database_io:
+  # Field: database_io.max_waiters — Database queue waiter limit
+  max_waiters: 64
+  # Field: database_io.queue_wait_timeout_seconds — Database queue wait timeout
+  queue_wait_timeout_seconds: 1
+  # Field: database_io.operation_deadline_seconds — Database operation deadline
+  operation_deadline_seconds: 30
+  # Field: database_io.sqlite_busy_timeout_seconds — SQLite busy timeout
+  sqlite_busy_timeout_seconds: 5
+# Field: redis — Optional Redis configuration
+redis: null
+deployment:
+  # Field: deployment.mode — Deployment mode
+  mode: single_instance
+manager_auth:
+  # Field: manager_auth.browser_origin — Manager browser origin; environment override: CYDER_MANAGER_AUTH_BROWSER_ORIGIN
+  browser_origin: null
+client_identity:
+  # Field: client_identity.trusted_proxy_cidrs — Trusted reverse proxy networks
+  trusted_proxy_cidrs: []
+  # Field: client_identity.max_forwarded_hops — Maximum forwarding chain length
+  max_forwarded_hops: 8
+id:
+  # Field: id.worker_id — Reserved Snowflake worker id
+  worker_id: 1
+outbound_http:
+  # Field: outbound_http.connect_timeout_seconds — Outbound connection timeout
+  connect_timeout_seconds: 10
+  # Field: outbound_http.auxiliary_total_timeout_seconds — Auxiliary request total timeout
+  auxiliary_total_timeout_seconds: 60
+shutdown:
+  # Field: shutdown.request_grace_seconds — Natural completion grace for dispatched requests
+  request_grace_seconds: 60
+  # Field: shutdown.force_cancel_grace_seconds — Forced request cancellation convergence grace
+  force_cancel_grace_seconds: 15
+  # Field: shutdown.total_timeout_seconds — Global shutdown hard timeout
+  total_timeout_seconds: 300
+proxy_request:
+  timeouts:
+    # Field: proxy_request.timeouts.request_send_seconds — Proxy request send timeout
+    request_send_seconds: 7200
+    # Field: proxy_request.timeouts.first_byte_seconds — Proxy first-byte timeout
+    first_byte_seconds: 7200
+    # Field: proxy_request.timeouts.response_idle_seconds — Proxy response idle timeout
+    response_idle_seconds: 7200
+    # Field: proxy_request.timeouts.total_seconds — Proxy total timeout
+    total_seconds: 7200
+  # Field: proxy_request.upstream_error_body_limit_bytes — Upstream error body limit
+  upstream_error_body_limit_bytes: 65536
+  non_stream_response:
+    # Field: proxy_request.non_stream_response.raw_body_limit_bytes — Non-stream raw body limit
+    raw_body_limit_bytes: 33554432
+    # Field: proxy_request.non_stream_response.decoded_body_limit_bytes — Non-stream decoded body limit
+    decoded_body_limit_bytes: 67108864
+  sse_response:
+    # Field: proxy_request.sse_response.line_limit_bytes — SSE line limit
+    line_limit_bytes: 4194304
+    # Field: proxy_request.sse_response.event_limit_bytes — SSE event limit
+    event_limit_bytes: 8388608
+    # Field: proxy_request.sse_response.buffer_limit_bytes — SSE buffer limit
+    buffer_limit_bytes: 16777216
+    # Field: proxy_request.sse_response.frame_count_limit — SSE frame count limit
+    frame_count_limit: 1000000
+    # Field: proxy_request.sse_response.upstream_body_limit_bytes — SSE upstream body limit
+    upstream_body_limit_bytes: 67108864
+    # Field: proxy_request.sse_response.downstream_body_limit_bytes — SSE downstream body limit
+    downstream_body_limit_bytes: 67108864
+  image_generation:
+    # Field: proxy_request.image_generation.max_in_flight — Process-local image generation concurrency limit
+    max_in_flight: 4
+    sse_framing:
+      # Field: proxy_request.image_generation.sse_framing.line_limit_bytes — Image SSE line limit
+      line_limit_bytes: 33554432
+      # Field: proxy_request.image_generation.sse_framing.event_limit_bytes — Image SSE event limit
+      event_limit_bytes: 33554432
+      # Field: proxy_request.image_generation.sse_framing.buffer_limit_bytes — Image SSE parser buffer limit
+      buffer_limit_bytes: 41943040
+cache:
+  catalog:
+    # Field: cache.catalog.backend — Catalog cache backend
+    backend: memory
+    # Field: cache.catalog.ttl — Catalog cache TTL
+    ttl: 3600
+    # Field: cache.catalog.negative_ttl — Catalog negative-cache TTL
+    negative_ttl: 60
+    redis:
+      # Field: cache.catalog.redis.key_prefix — Catalog Redis key prefix
+      key_prefix: 'cache:'
+runtime_state:
+  # Field: runtime_state.backend — Runtime state backend
+  backend: memory
+  redis:
+    # Field: runtime_state.redis.key_prefix — Runtime-state Redis prefix
+    key_prefix: 'runtime:'
+    # Field: runtime_state.redis.api_key_concurrency_lease_ttl_seconds — API-key concurrency lease TTL
+    api_key_concurrency_lease_ttl_seconds: 900
+    # Field: runtime_state.redis.state_ttl_seconds — Runtime-state TTL
+    state_ttl_seconds: 2592000
+  # Field: runtime_state.fallback_to_memory — Allow runtime-state memory fallback
+  fallback_to_memory: false
+secret_encryption:
+  # Field: secret_encryption.downstream_mode — Downstream secret storage mode
+  downstream_mode: one_time
+  # Field: secret_encryption.encryption_key — Current 32-byte encryption key; required before serve
+  encryption_key: REPLACE_WITH_64_HEX_CHARACTERS
+  # Field: secret_encryption.previous_encryption_key — Previous encryption key during rotation
+  previous_encryption_key: null
+
+# Optional Redis configuration. Replace the `redis: null` field above with this mapping.
+# redis:
+#   # Field: redis.url — Redis connection URL
+#   url: redis://127.0.0.1:6379/
+#   # Field: redis.pool_size — Redis pool size
+#   pool_size: 10
+#   # Field: redis.key_prefix — Redis key prefix
+#   key_prefix: 'cyder:'
+
+# Alternative S3 Artifact backend. Replace the entire request_artifact.backend mapping above.
+# request_artifact:
+#   backend:
+#     # Field: request_artifact.backend.type — Artifact backend discriminator
+#     type: S3
+#     # Field: request_artifact.backend.endpoint_url — S3 endpoint URL; required when the S3 backend is selected
+#     endpoint_url: REPLACE_WITH_S3_ENDPOINT_URL
+#     # Field: request_artifact.backend.region — S3 region; required when the S3 backend is selected
+#     region: REPLACE_WITH_S3_REGION
+#     # Field: request_artifact.backend.bucket — Dedicated S3 bucket; required when the S3 backend is selected
+#     bucket: REPLACE_WITH_DEDICATED_S3_BUCKET
+#     # Field: request_artifact.backend.key_prefix — Dedicated S3 key prefix
+#     key_prefix: null
+#     # Field: request_artifact.backend.access_key_id — S3 access key id; required when the S3 backend is selected
+#     access_key_id: REPLACE_WITH_S3_ACCESS_KEY_ID
+#     # Field: request_artifact.backend.secret_access_key — S3 secret access key; required when the S3 backend is selected
+#     secret_access_key: REPLACE_WITH_S3_SECRET_ACCESS_KEY
+#     # Field: request_artifact.backend.connect_timeout_seconds — S3 connection timeout
+#     connect_timeout_seconds: 5
+#     # Field: request_artifact.backend.operation_attempt_timeout_seconds — S3 attempt timeout
+#     operation_attempt_timeout_seconds: 30
+#     # Field: request_artifact.backend.operation_timeout_seconds — S3 operation timeout
+#     operation_timeout_seconds: 120
+#     # Field: request_artifact.backend.stream_idle_timeout_seconds — S3 stream idle timeout
+#     stream_idle_timeout_seconds: 30

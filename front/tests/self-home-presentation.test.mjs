@@ -25,7 +25,7 @@ test("personal home service and dev proxy stay under current routes", async () =
   assert.match(service, /\/api\/me\/statistics\/today/);
   assert.match(service, /\/api\/me\/statistics\/lifetime/);
   assert.doesNotMatch(service, /\/api\/admin/);
-  assert.match(vite, /'\/ai':\s*\{\s*target: 'http:\/\/localhost:29527'/);
+  assert.match(vite, /'\/ai':\s*\{\s*target: 'http:\/\/127.0.0.1:8000'/);
   assert.doesNotMatch(vite, /rewrite:|\/ai\/responses/);
 });
 

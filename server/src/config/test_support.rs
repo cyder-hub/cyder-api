@@ -7,18 +7,18 @@ pub(crate) const TEST_ENCRYPTION_KEY: &str =
     "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
 pub(crate) fn valid_config() -> FinalConfig {
-    let paths = ConfigPaths::new("config.yaml");
-    valid_config_for_paths(&paths)
+    explicit_config()
 }
 
 pub(crate) fn valid_runtime_config() -> FinalConfig {
-    let paths = ConfigPaths::new("/data/cyder/config/config.yaml");
-    super::finalize_loaded_config(valid_config_for_paths(&paths), &paths)
+    let paths = ConfigPaths::new("/data/cyder/config.yaml");
+    super::finalize_loaded_config(explicit_config(), &paths)
         .expect("explicit test runtime configuration must validate")
 }
 
-pub(crate) fn valid_config_for_paths(paths: &ConfigPaths) -> FinalConfig {
-    let mut document = ConfigSpec::default_document(paths);
+fn explicit_config() -> FinalConfig {
+    let mut document = ConfigSpec::default_document();
+    document["db_url"] = Value::String("test.sqlite".to_string());
     let root = document
         .as_mapping_mut()
         .expect("configuration defaults must be a mapping");
@@ -49,7 +49,7 @@ mod tests {
                 .unwrap()
                 .root
                 .as_deref(),
-            Some(Path::new("/data/cyder/artifacts"))
+            Some(Path::new("/data/cyder/data/artifacts"))
         );
     }
 }

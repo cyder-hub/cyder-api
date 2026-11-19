@@ -30,7 +30,11 @@ pub(crate) async fn prepare_directory(root: &Path) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    tokio::fs::create_dir_all(root).await?;
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(root).await?;
     if !tokio::fs::symlink_metadata(root).await?.is_dir() {
         return Err(io::Error::other(
             "performance directory must be a real directory",
@@ -39,10 +43,17 @@ pub(crate) async fn prepare_directory(root: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Some(parent) = logs_parent {
-            tokio::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).await?;
+        if tokio::fs::symlink_metadata(root)
+            .await?
+            .permissions()
+            .mode()
+            & 0o777
+            != 0o700
+        {
+            return Err(io::Error::other(
+                "performance directory must be private (0700)",
+            ));
         }
-        tokio::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).await?;
     }
     Ok(())
 }

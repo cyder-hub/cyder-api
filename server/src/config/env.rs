@@ -5,7 +5,7 @@ use serde_yaml::Value;
 
 use crate::logging::THIRD_PARTY_DEBUG_ENV;
 
-use super::persistence::{CYDER_CONFIG_PATH_ENV, CYDER_DATA_DIR_ENV};
+use super::paths::CYDER_CONFIG_PATH_ENV;
 
 pub const CYDER_HOST_ENV: &str = "CYDER_HOST";
 pub const CYDER_PORT_ENV: &str = "CYDER_PORT";
@@ -153,10 +153,7 @@ fn ignored_environment_variables(
 
 fn ignored_environment_variable(name: &str) -> Option<IgnoredEnvironmentVariable> {
     if ALLOWED_CONFIG_ENV_VARS.contains(&name)
-        || matches!(
-            name,
-            CYDER_DATA_DIR_ENV | CYDER_CONFIG_PATH_ENV | THIRD_PARTY_DEBUG_ENV
-        )
+        || matches!(name, CYDER_CONFIG_PATH_ENV | THIRD_PARTY_DEBUG_ENV)
     {
         return None;
     }

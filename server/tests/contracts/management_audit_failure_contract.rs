@@ -119,7 +119,6 @@ async fn logging_fault_preserves_production_grants_financial_atomicity_and_secre
         db_path.display(),artifacts.display())).unwrap();
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
     unsafe {
-        std::env::set_var("CYDER_DATA_DIR", &data);
         std::env::set_var("CYDER_CONFIG_PATH", &config);
     }
     let generator = Arc::new(IdGenerator::new(31));

@@ -155,7 +155,10 @@ impl Fixture {
         let database = if let Some(p) = &postgres {
             TestDatabase::new_postgres_with_config(p.url(), 8, DatabaseIoConfig::default()).await
         } else {
-            let data = std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap());
+            let data = cyder_api::config::paths::ConfigPaths::current()
+                .unwrap()
+                .directory()
+                .join("data");
             let directory = tempfile::Builder::new()
                 .prefix("sqlite-")
                 .tempdir_in(data)

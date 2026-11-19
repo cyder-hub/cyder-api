@@ -48,12 +48,11 @@ struct ProcessFixture {
 }
 
 impl ProcessFixture {
-    fn spawn(root: &Path, data_dir: &Path, config_path: &Path) -> Self {
+    fn spawn(root: &Path, config_path: &Path) -> Self {
         let mut child = Command::new(BINARY)
             .arg("serve")
             .current_dir(root)
             .env_clear()
-            .env("CYDER_DATA_DIR", data_dir)
             .env("CYDER_CONFIG_PATH", config_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -189,7 +188,7 @@ fn native_serve_probes_eight_tasks_and_shutdown_need_no_retired_sql() {
         &paths.config,
         process_config(port, &paths.database, &paths.artifact_root, 0, 1, 30),
     );
-    let mut process = ProcessFixture::spawn(root.path(), &paths.data, &paths.config);
+    let mut process = ProcessFixture::spawn(root.path(), &paths.config);
     process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
     for path in ["/api/health", "/api/ready"] {
         let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -252,7 +251,7 @@ fn partial_proxy_body_second_signal_forces_and_third_signal_is_audited_once() {
         &paths.config,
         process_config(port, &paths.database, &paths.artifact_root, 5, 1, 30),
     );
-    let mut process = ProcessFixture::spawn(root.path(), &paths.data, &paths.config);
+    let mut process = ProcessFixture::spawn(root.path(), &paths.config);
     process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
     let mut partial_request = open_partial_proxy_request(port, &api_key);
 
@@ -317,7 +316,6 @@ fn partial_proxy_body_second_signal_forces_and_third_signal_is_audited_once() {
 }
 
 struct ProcessPaths {
-    data: std::path::PathBuf,
     artifact_root: std::path::PathBuf,
     database: std::path::PathBuf,
     config: std::path::PathBuf,
@@ -331,7 +329,7 @@ fn assert_idle_signal_shutdown(signal: i32, signal_name: &str) {
         &paths.config,
         process_config(port, &paths.database, &paths.artifact_root, 0, 1, 30),
     );
-    let mut process = ProcessFixture::spawn(root.path(), &paths.data, &paths.config);
+    let mut process = ProcessFixture::spawn(root.path(), &paths.config);
     process.wait_for_log("event=startup.server_started", STARTUP_WATCHDOG);
 
     assert_eight_live_tasks(port);
@@ -405,12 +403,7 @@ fn assert_eight_live_tasks(port: u16) {
 }
 
 fn prepare_process_paths(root: &Path, suffix: &str) -> ProcessPaths {
-    let data = root.join(format!("data-{suffix}"));
-    fs::create_dir_all(&data).expect("data directory should create");
-    fs::set_permissions(&data, fs::Permissions::from_mode(0o700))
-        .expect("data directory permissions should set");
     let paths = ProcessPaths {
-        data,
         artifact_root: root.join(TEST_OBJECT_KEY_CANARY),
         database: root.join(format!("process-{suffix}.sqlite")),
         config: root.join(format!("config-{suffix}.yaml")),

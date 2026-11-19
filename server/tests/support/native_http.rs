@@ -13,10 +13,10 @@ fn synthetic_secret() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 pub fn password() -> String {
-    let path = std::path::PathBuf::from(
-        std::env::var_os("CYDER_DATA_DIR").expect("native HTTP child paths"),
-    )
-    .join("config/test_credentials.yaml");
+    let path = cyder_api::config::paths::ConfigPaths::current()
+        .unwrap()
+        .directory()
+        .join("test_credentials.yaml");
     let value: serde_yaml::Value =
         serde_yaml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     value["password"].as_str().unwrap().into()
@@ -26,14 +26,14 @@ pub fn password() -> String {
 pub fn run_child(case: &str) {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
-    for path in [&data, &data.join("config"), &data.join("db")] {
+    for path in [&data, &data.join("db")] {
         fs::create_dir_all(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let selected = data.join("config/config.yaml");
+    let selected = root.path().join("config.yaml");
     let jwt_root = synthetic_secret();
     let encryption_key = synthetic_secret();
-    let credentials = data.join("config/test_credentials.yaml");
+    let credentials = root.path().join("test_credentials.yaml");
     fs::write(
         &credentials,
         format!(
@@ -52,10 +52,9 @@ pub fn run_child(case: &str) {
     let mut command = super::process::isolated_command(
         binary.to_str().unwrap(),
         Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
-        &data,
+        &selected,
     );
     command
-        .env("CYDER_CONFIG_PATH", &selected)
         .args(["--exact", case, "--ignored"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -107,10 +106,7 @@ use std::{net::SocketAddr, sync::Arc};
 use tower::ServiceExt;
 
 pub async fn application() -> (Arc<DatabaseRuntime>, Arc<AppState>, Router) {
-    let data = std::path::PathBuf::from(
-        std::env::var_os("CYDER_DATA_DIR").expect("native parent sets private paths"),
-    );
-    let db_path = data.join("db/test.sqlite");
+    let db_path = CONFIG.sqlite_path().unwrap();
     let generator = Arc::new(IdGenerator::new(31));
     assert!(
         cyder_api::service::id_generator::install_process_id_generator(Arc::clone(&generator))

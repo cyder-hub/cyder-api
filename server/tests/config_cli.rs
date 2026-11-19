@@ -34,6 +34,212 @@ struct SnapshotEntry {
 }
 
 #[test]
+fn executable_default_is_independent_of_the_working_directory_and_has_no_fallback() {
+    // The hard link gives this test its own executable directory on the build filesystem.
+    let install = tempfile::tempdir_in(Path::new(BINARY).parent().unwrap()).unwrap();
+    let binary = install.path().join("cyder-api");
+    fs::hard_link(BINARY, &binary).unwrap();
+    let config = install.path().join("config.yaml");
+    let other = tempfile::tempdir().unwrap();
+    let check = |cwd: &Path| {
+        Command::new(&binary)
+            .current_dir(cwd)
+            .env_clear()
+            .args(["check", "config", "--format=json"])
+            .output()
+            .unwrap()
+    };
+    let config_text = local_config(
+        Path::new("custom/../db/site.sqlite"),
+        Path::new("objects"),
+        "performance_log:\n  directory: logs/private\n",
+    );
+    fs::write(other.path().join("config.yaml"), &config_text).unwrap();
+    let missing = check(other.path());
+    assert_exit(&missing, 1);
+    assert!(
+        parse_json(&missing)["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "config_file_missing" && d["source"] == config.to_str().unwrap())
+    );
+    fs::write(&config, config_text).unwrap();
+    let first = check(install.path());
+    let second = check(other.path());
+    assert_exit(&first, 0);
+    assert_eq!(first.stdout, second.stdout);
+    let report = parse_json(&first);
+    for (name, relative) in [
+        ("sqlite_database", "db/site.sqlite"),
+        ("local_artifact_root", "objects"),
+        ("performance_log_directory", "logs/private"),
+    ] {
+        let fact = report["paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fact| fact["name"] == name)
+            .unwrap();
+        assert_eq!(
+            fact["path"],
+            install.path().join(relative).to_str().unwrap()
+        );
+        assert!(!install.path().join(relative).exists());
+    }
+}
+
+#[test]
+fn database_selection_is_required_before_check_or_serve_creates_any_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let selected = temp.path().join("config.yaml");
+    for db_field in [
+        "",
+        "db_url: null",
+        "db_url: ''",
+        "db_url: '   '",
+        "db_url: 123",
+    ] {
+        fs::write(&selected, format!("jwt_secret: '{TEST_JWT_SECRET}'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n{db_field}\n")).unwrap();
+        let before = snapshot_tree(temp.path());
+        let check = base_command(temp.path(), &selected)
+            .args(["check", "config", "--format=json"])
+            .output()
+            .unwrap();
+        assert_exit(&check, 1);
+        let report = parse_json(&check);
+        assert!(report["effective_config"].is_null());
+        assert!(
+            report["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["severity"] == "error" && d["field"] == "db_url")
+        );
+        let serve = base_command(temp.path(), &selected)
+            .arg("serve")
+            .output()
+            .unwrap();
+        assert_exit(&serve, 1);
+        assert!(utf8(&serve.stderr).contains("db_url"));
+        assert_eq!(snapshot_tree(temp.path()), before);
+    }
+}
+
+#[test]
+fn shipped_examples_validate_with_only_their_requested_secrets() {
+    let temp = tempfile::tempdir().unwrap();
+    let selected = temp.path().join("config.yaml");
+    for (template, external) in [
+        (include_str!("../../config.example.yaml"), false),
+        (include_str!("../../config.example.full.yaml"), false),
+        (
+            include_str!("../../deploy/minimal/config.example.yaml"),
+            false,
+        ),
+        (include_str!("../../deploy/full/config.example.yaml"), true),
+    ] {
+        let text = template
+            .replace("REPLACE_ME", TEST_JWT_SECRET)
+            .replace("REPLACE_WITH_64_HEX_CHARACTERS", TEST_ENCRYPTION_KEY)
+            .replace("REPLACE_WITH_POSTGRES_PASSWORD", "test-pg")
+            .replace("REPLACE_WITH_REDIS_PASSWORD", "test-redis")
+            .replace("REPLACE_WITH_MINIO_ROOT_PASSWORD", "test-minio");
+        fs::write(&selected, text).unwrap();
+        let output = base_command(temp.path(), Path::new("config.yaml"))
+            .args(["check", "config", "--format=json"])
+            .output()
+            .unwrap();
+        assert_exit(&output, 0);
+        let report = parse_json(&output);
+        assert_eq!(report["diagnostics"], serde_json::json!([]));
+        let paths = report["paths"].as_array().unwrap();
+        for (name, default) in [
+            ("sqlite_database", "data/db/cyder.sqlite"),
+            ("local_artifact_root", "data/artifacts"),
+        ] {
+            let fact = paths.iter().find(|fact| fact["name"] == name).unwrap();
+            if external {
+                assert_eq!(fact["status"], "not_applicable");
+            } else {
+                assert_eq!(fact["path"], temp.path().join(default).to_str().unwrap());
+            }
+        }
+        assert!(!temp.path().join("data").exists());
+    }
+}
+
+#[test]
+fn full_example_matches_its_compose_dependencies() {
+    let config: serde_yaml::Value =
+        serde_yaml::from_str(include_str!("../../deploy/full/config.example.yaml")).unwrap();
+    let compose: serde_yaml::Value =
+        serde_yaml::from_str(include_str!("../../deploy/full/compose.yaml")).unwrap();
+    let dotenv = include_str!("../../deploy/full/.env");
+    let services = &compose["services"];
+    let artifact = &config["request_artifact"]["backend"];
+    let pg = url::Url::parse(config["db_url"].as_str().unwrap()).unwrap();
+    let redis = url::Url::parse(config["redis"]["url"].as_str().unwrap()).unwrap();
+    let s3 = url::Url::parse(artifact["endpoint_url"].as_str().unwrap()).unwrap();
+    let dependencies = &services["cyder-api"]["depends_on"];
+    for (url, port) in [(&pg, 5432), (&redis, 6379), (&s3, 9000)] {
+        let host = url.host_str().unwrap();
+        assert!(dependencies[host].is_mapping() && services[host].is_mapping());
+        assert_eq!(url.port(), Some(port));
+    }
+    let pg_env = &services[pg.host_str().unwrap()]["environment"];
+    let s3_env = &services[s3.host_str().unwrap()]["environment"];
+    assert_eq!(
+        pg_env["POSTGRES_USER"],
+        format!("${{POSTGRES_USER:-{}}}", pg.username())
+    );
+    assert_eq!(
+        pg_env["POSTGRES_DB"],
+        format!("${{POSTGRES_DB:-{}}}", pg.path().trim_start_matches('/'))
+    );
+    assert_eq!(
+        s3_env["MINIO_ROOT_USER"],
+        format!(
+            "${{MINIO_ROOT_USER:-{}}}",
+            artifact["access_key_id"].as_str().unwrap()
+        )
+    );
+    assert_eq!(
+        compose["x-cyder-operator"]["minio_bucket"],
+        format!(
+            "${{MINIO_BUCKET:-{}}}",
+            artifact["bucket"].as_str().unwrap()
+        )
+    );
+    for (name, secret, env) in [
+        ("POSTGRES_PASSWORD", pg.password(), pg_env),
+        (
+            "REDIS_PASSWORD",
+            redis.password(),
+            &services[redis.host_str().unwrap()]["environment"],
+        ),
+        (
+            "MINIO_ROOT_PASSWORD",
+            artifact["secret_access_key"].as_str(),
+            s3_env,
+        ),
+    ] {
+        assert_eq!(secret.unwrap(), format!("REPLACE_WITH_{name}"));
+        assert!(dotenv.lines().any(|line| line == format!("{name}=")));
+        assert!(
+            env[name]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("${{{name}:?"))
+        );
+    }
+    assert_eq!(config["cache"]["catalog"]["backend"], "redis");
+    assert_eq!(config["runtime_state"]["backend"], "redis");
+    assert_eq!(config["runtime_state"]["fallback_to_memory"], false);
+    assert_eq!(artifact["type"], "S3");
+}
+
+#[test]
 fn config_example_is_exact_without_configuration_network_or_writes() {
     let temp = tempfile::tempdir().expect("temporary directory should be created");
     let root = temp.path();
@@ -43,7 +249,7 @@ fn config_example_is_exact_without_configuration_network_or_writes() {
     let before_root = snapshot_tree(root);
     let before_tmp = snapshot_tree(Path::new("/tmp/cyder-api"));
 
-    let output = base_command(root, &data_dir, &config_path)
+    let output = base_command(root, &config_path)
         .env(
             "CYDER_PROVIDER_URL",
             format!("http://{}/PROVIDER_EXAMPLE_CANARY", provider.address),
@@ -89,7 +295,7 @@ fn query_read_budget_default_explicit_and_overflow_checks_are_read_only() {
             &local_config(&data.join("db.sqlite"), &data.join("artifacts"), extra),
         );
         let before = snapshot_tree(root);
-        let output = base_command(root, &data, &yaml)
+        let output = base_command(root, &yaml)
             .args(["check", "config", "--format=json"])
             .output()
             .unwrap();
@@ -136,7 +342,7 @@ fn wallet_currency_checker_is_read_only_and_rejects_invalid_recognized_value() {
             ),
         );
         let before = snapshot_tree(root);
-        let output = base_command(root, &data_dir, &config_path)
+        let output = base_command(root, &config_path)
             .env("CYDER_WALLET_DEFAULT_CURRENCY", "CNY")
             .args(["check", "config", "--format=json"])
             .output()
@@ -204,7 +410,7 @@ fn performance_collection_defaults_overrides_and_invalid_limits_are_offline() {
             &local_config(&data.join("db.sqlite"), &data.join("artifacts"), extra),
         );
         let before = snapshot_tree(root);
-        let output = base_command(root, &data, &yaml)
+        let output = base_command(root, &yaml)
             .args(["check", "config", "--format=json"])
             .output()
             .unwrap();
@@ -257,7 +463,7 @@ fn old_base_path_yaml_and_environment_are_unknown_warnings_without_writes() {
             ),
         );
         let before = snapshot_tree(root);
-        let mut command = base_command(root, &data_dir, &config_path);
+        let mut command = base_command(root, &config_path);
         if let Some(value) = environment {
             command.env("CYDER_BASE_PATH", value);
         }
@@ -314,15 +520,15 @@ fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remed
     );
     let before = snapshot_tree(root);
 
-    let serve = base_command(root, &data_dir, &config_path)
+    let serve = base_command(root, &config_path)
         .arg("serve")
         .output()
         .unwrap();
-    let human = base_command(root, &data_dir, &config_path)
+    let human = base_command(root, &config_path)
         .args(["check", "config", "--format=human"])
         .output()
         .unwrap();
-    let json = base_command(root, &data_dir, &config_path)
+    let json = base_command(root, &config_path)
         .args(["check", "config", "--format=json"])
         .output()
         .unwrap();
@@ -340,7 +546,7 @@ fn invalid_configuration_diagnostics_are_separated_and_have_field_specific_remed
     let startup = utf8(&serve.stderr);
     assert_eq!(
         startup.lines().next().unwrap().trim_end(),
-        "configuration is invalid: failed to load configuration:"
+        "configuration is invalid:"
     );
     let blocks = startup.split("\n\n").collect::<Vec<_>>();
     assert_eq!(blocks.len(), 3);
@@ -404,15 +610,15 @@ fn valid_human_and_json_checks_share_facts_and_leave_read_only_inputs_unchanged(
     let before_root = snapshot_tree(root);
     let before_tmp = snapshot_tree(Path::new("/tmp/cyder-api"));
 
-    let default_human = base_command(root, &data_dir, &config_path)
+    let default_human = base_command(root, &config_path)
         .args(["check", "config"])
         .output()
         .expect("default human check should run");
-    let explicit_human = base_command(root, &data_dir, &config_path)
+    let explicit_human = base_command(root, &config_path)
         .args(["check", "config", "--format=human"])
         .output()
         .expect("explicit human check should run");
-    let json = base_command(root, &data_dir, &config_path)
+    let json = base_command(root, &config_path)
         .args(["check", "config", "--format", "json"])
         .output()
         .expect("JSON check should run");
@@ -555,7 +761,7 @@ fn valid_warning_check_redacts_all_canaries_and_connects_to_no_dependency() {
         ENV_PASSWORD,
     ];
 
-    let output = base_command(root, &data_dir, &config_path)
+    let output = base_command(root, &config_path)
         .env(
             "CYDER_DB_URL",
             format!("postgres://{ENV_USER}:{ENV_PASSWORD}@ignored.invalid/cyder"),
@@ -602,13 +808,13 @@ fn invalid_secret_types_and_credential_urls_are_value_free_exit_one_reports() {
     let cases = [
         (
             format!(
-                "jwt_secret:\n  - INVALID_JWT_VALUE_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
+                "db_url: test.sqlite\njwt_secret:\n  - INVALID_JWT_VALUE_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
             ),
             vec!["INVALID_JWT_VALUE_CANARY", TEST_ENCRYPTION_KEY],
         ),
         (
             format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nproxy: 'socks5://BAD_PROXY_USER_CANARY:BAD_PROXY_PASSWORD_CANARY@127.0.0.1:9'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
+                "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nproxy: 'socks5://BAD_PROXY_USER_CANARY:BAD_PROXY_PASSWORD_CANARY@127.0.0.1:9'\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
             ),
             vec![
                 TEST_JWT_SECRET,
@@ -619,7 +825,7 @@ fn invalid_secret_types_and_credential_urls_are_value_free_exit_one_reports() {
         ),
         (
             format!(
-                "jwt_secret: '{TEST_JWT_SECRET}'\nrequest_artifact:\n  backend:\n    type: S3\n    endpoint_url: 'http://BAD_S3_USER_CANARY:BAD_S3_PASSWORD_CANARY@127.0.0.1:9/'\n    region: region\n    bucket: bucket\n    access_key_id: BAD_S3_ACCESS_CANARY\n    secret_access_key: BAD_S3_SECRET_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
+                "db_url: test.sqlite\njwt_secret: '{TEST_JWT_SECRET}'\nrequest_artifact:\n  backend:\n    type: S3\n    endpoint_url: 'http://BAD_S3_USER_CANARY:BAD_S3_PASSWORD_CANARY@127.0.0.1:9/'\n    region: region\n    bucket: bucket\n    access_key_id: BAD_S3_ACCESS_CANARY\n    secret_access_key: BAD_S3_SECRET_CANARY\nsecret_encryption:\n  encryption_key: '{TEST_ENCRYPTION_KEY}'\n"
             ),
             vec![
                 TEST_JWT_SECRET,
@@ -639,7 +845,7 @@ fn invalid_secret_types_and_credential_urls_are_value_free_exit_one_reports() {
         let config_path = root.join("input/config.yaml");
         write_read_only_config(&config_path, &document);
         let before_root = snapshot_tree(root);
-        let output = base_command(root, &data_dir, &config_path)
+        let output = base_command(root, &config_path)
             .args(["check", "config", "--format", "json"])
             .output()
             .expect("invalid JSON check should run");
@@ -674,7 +880,7 @@ fn config_default_file_and_directory_have_exactly_zero_effect() {
     let artifact_root = data_dir.join("artifacts");
     write_read_only_config(&config_path, &local_config(&db_path, &artifact_root, ""));
 
-    let baseline = base_command_without_override(root, &data_dir)
+    let baseline = base_command(root, &config_path)
         .args(["check", "config", "--format=json"])
         .output()
         .expect("baseline check should run");
@@ -685,7 +891,7 @@ fn config_default_file_and_directory_have_exactly_zero_effect() {
     fs::write(&legacy, format!("jwt_secret: '{LEGACY_CANARY}'\n"))
         .expect("legacy file fixture should be written");
     let before_file = snapshot_tree(root);
-    let with_file = base_command_without_override(root, &data_dir)
+    let with_file = base_command(root, &config_path)
         .args(["check", "config", "--format=json"])
         .output()
         .expect("legacy file check should run");
@@ -702,7 +908,7 @@ fn config_default_file_and_directory_have_exactly_zero_effect() {
     fs::write(legacy.join("nested-canary.yaml"), LEGACY_CANARY)
         .expect("legacy nested fixture should be written");
     let before_directory = snapshot_tree(root);
-    let with_directory = base_command_without_override(root, &data_dir)
+    let with_directory = base_command(root, &config_path)
         .args(["check", "config", "--format=json"])
         .output()
         .expect("legacy directory check should run");
@@ -726,7 +932,7 @@ fn usage_non_unicode_and_output_failures_are_safe_exit_two_results() {
     let config_path = root.join("config-must-not-exist.yaml");
     let before_root = snapshot_tree(root);
 
-    let usage = base_command(root, &data_dir, &config_path)
+    let usage = base_command(root, &config_path)
         .args(["check", "config", "--format", "yaml"])
         .output()
         .expect("usage error process should run");
@@ -734,7 +940,7 @@ fn usage_non_unicode_and_output_failures_are_safe_exit_two_results() {
     assert!(usage.stdout.is_empty());
     assert!(utf8(&usage.stderr).contains("Usage:\n"));
 
-    let non_unicode = base_command(root, &data_dir, &config_path)
+    let non_unicode = base_command(root, &config_path)
         .arg(OsString::from_vec(vec![0xff, b'x']))
         .output()
         .expect("non-Unicode argument process should run");
@@ -747,7 +953,7 @@ fn usage_non_unicode_and_output_failures_are_safe_exit_two_results() {
         .write(true)
         .open("/dev/full")
         .expect("Linux full device should be available");
-    let output_failure = base_command(root, &data_dir, &config_path)
+    let output_failure = base_command(root, &config_path)
         .args(["config", "example"])
         .stdout(Stdio::from(full))
         .stderr(Stdio::piped())
@@ -765,14 +971,8 @@ fn usage_non_unicode_and_output_failures_are_safe_exit_two_results() {
     assert!(!config_path.exists());
 }
 
-fn base_command(root: &Path, data_dir: &Path, config_path: &Path) -> Command {
-    let mut command = base_command_without_override(root, data_dir);
-    command.env("CYDER_CONFIG_PATH", config_path);
-    command
-}
-
-fn base_command_without_override(root: &Path, data_dir: &Path) -> Command {
-    isolated_command(BINARY, root, data_dir)
+fn base_command(root: &Path, config_path: &Path) -> Command {
+    isolated_command(BINARY, root, config_path)
 }
 
 fn local_config(db_path: &Path, artifact_root: &Path, extra: &str) -> String {

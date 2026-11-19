@@ -4,7 +4,7 @@
 
 ## 启动配置
 
-配置只在启动时读取。修改选中的 YAML 后重启容器；不提供性能日志 CLI、热配置或新增环境变量。`config.example.yaml` 从 ConfigSpec 生成，部署目录中的样例是对应部署的精简配置。
+配置只在启动时读取。修改选中的 YAML 后重启容器；不提供性能日志 CLI、热配置或新增环境变量。`config.example.full.yaml` 从 ConfigSpec 生成，部署目录中的样例是对应部署的精简配置。
 
 ```yaml
 query_read:
@@ -38,7 +38,7 @@ performance_log:
 
 ## 文件、轮转与丢失
 
-来源为 `<data-dir>/logs/performance`，发布容器默认 `/data/cyder/logs/performance`，沿用 Compose 的整个 `/data/cyder` 挂载。目录权限 0700，文件 0600，属主为服务账号。文件按 UTC 日期和大小轮转，默认保留 30 天并限制总量 1024 MiB；超过保留范围的旧来源会删除。保留期限只影响性能文件，不清理业务事实。活动文件及有限缓冲有独立边界，采集状态显示实际文件与磁盘占用。
+`performance_log.directory` 默认指向配置文件旁的 `./data/logs/performance`，发布容器内为 `/data/cyder/data/logs/performance`，沿用 Compose 的整个 `/data/cyder` 挂载。目录权限 0700，文件 0600，属主为服务账号。文件按 UTC 日期和大小轮转，默认保留 30 天并限制总量 1024 MiB；超过保留范围的旧来源会删除。保留期限只影响性能文件，不清理业务事实。活动文件及有限缓冲有独立边界，采集状态显示实际文件与磁盘占用。
 
 元数据包含产品build、instance_id、每次启动独立 boot_id、采集设置、Server/Client 来源和丢失信息。缓冲满、字节限制、非法事件、I/O 未确认和关机未确认都有可见计数。采集关闭后可导出保留文件；目录故障／磁盘写满会降级采集并保留业务运行。强制退出、前次启动尾部和已经删除的历史可能未知；刷新成功不等于掉电后已 fsync 的证据。不能根据零丢失计数推断全时期样本完整。
 

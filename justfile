@@ -75,9 +75,7 @@ dev:
 dev-backend:
 	#!/usr/bin/env bash
 	set -euo pipefail
-	if [[ -z "${CYDER_DATA_DIR:-}" && -z "${CYDER_CONFIG_PATH:-}" ]]; then
-	  export CYDER_DATA_DIR='{{justfile_directory()}}/.cyder/dev'
-	fi
+	export CYDER_CONFIG_PATH="${CYDER_CONFIG_PATH:-{{justfile_directory()}}/config.yaml}"
 	exec cargo run -p cyder-api
 
 # Ensure frontend deps and run the Vite dev server.

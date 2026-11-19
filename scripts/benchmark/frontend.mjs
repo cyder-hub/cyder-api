@@ -4,7 +4,7 @@ import { access, mkdir, readFile, symlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Cdp, freePort, wait, delay } from '../../front/tests/browser/helpers/cdp.mjs';
-import { atomicJson, root } from '../benchmark-baseline.mjs';
+import { atomicJson, root } from './run.mjs';
 
 const business = url => /\/api\/(admin|me)(?:\/|$)/.test(new URL(url).pathname) && !url.includes('/performance-events');
 const paths = { home: '/app/admin/dashboard', records: '/app/admin/record', 'admin-statistics': '/app/admin/usage-statistics', 'self-statistics': '/app/account/statistics' };

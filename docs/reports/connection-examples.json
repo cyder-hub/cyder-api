@@ -1,0 +1,64 @@
+{
+  "retention": {
+    "raw_artifacts_retained": false,
+    "scope": "Latest completed syntax and execution results; verification is orchestrated by Node.js and raw artifacts are not retained."
+  },
+  "syntax": {
+    "stage": "syntax-and-sdk-types-only",
+    "requests_executed": 0,
+    "names": 5,
+    "cases": 85,
+    "examples": {
+      "python": 85,
+      "typescript": 85,
+      "curl": 85
+    },
+    "sdk": {
+      "openai": "7.27.0",
+      "@anthropic-ai/sdk": "0.131.0",
+      "@google/genai": "2.25.0",
+      "typescript": "6.0.2",
+      "@types/node": "24.10.0"
+    },
+    "original_run_id": "syntax-adkHy1",
+    "source_results_sha256": "06c1add4efedeb2f7551dbc98d11aec9af2036f44e0f278bed9179fab08565d5",
+    "source_file_modified_at": "2026-11-18T07:36:22.040Z"
+  },
+  "execution": {
+    "passed": true,
+    "versions": {
+      "node": "v26.13.1",
+      "python": "Python 3.15.2",
+      "curl": "curl 7.88.1 (x86_64-pc-linux-gnu) libcurl/7.88.1 OpenSSL/3.0.22 zlib/1.2.13 brotli/1.0.9 zstd/1.5.4 libidn2/2.3.3 libpsl/0.21.2 (+libidn2/2.3.3) libssh2/1.10.0 nghttp2/1.52.0 librtmp/2.3 OpenLDAP/2.5.13",
+      "typescript": "Version 6.0.2",
+      "sdk": {
+        "python": {
+          "openai": "3.23.0",
+          "anthropic": "1.11.0",
+          "google-genai": "2.27.0"
+        },
+        "typescript": {
+          "openai": "7.27.0",
+          "@anthropic-ai/sdk": "0.131.0",
+          "@google/genai": "2.25.0"
+        }
+      }
+    },
+    "origin": "controlled loopback only",
+    "names": 5,
+    "selections": 85,
+    "positive_examples": 255,
+    "rejected_control_inputs": 119,
+    "truncated_sdk_examples": 14,
+    "failed_http_examples": 9,
+    "requests": 278,
+    "original_run_id": "execution-JQfAYd",
+    "source_results_sha256": "ed519b7e312b8656cddaccd6ce76fc09a104a8bbfa19017526ed88e0b900b794",
+    "source_file_modified_at": "2026-11-18T07:40:10.659Z",
+    "exit_counts": {
+      "0": 255,
+      "1": 20,
+      "22": 3
+    }
+  }
+}

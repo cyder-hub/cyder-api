@@ -8,8 +8,6 @@ use cyder_object_store::{
 };
 use thiserror::Error;
 
-#[cfg(not(test))]
-use crate::config::CONFIG_PATHS;
 use crate::config::{CONFIG, FinalConfig, RequestArtifactBackendConfig};
 use crate::service::admin::AdminServices;
 use crate::service::admin::user_group::UserGroupAdminService;
@@ -148,12 +146,7 @@ impl AppStateBuilder {
         let performance_reporter = lifecycle
             .register_task(TaskId::PerformanceLogWriter, config.performance_log.enabled)?;
         #[cfg(not(test))]
-        let performance_root = CONFIG_PATHS
-            .persistence
-            .data_dir
-            .as_ref()
-            .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?
-            .join("logs/performance");
+        let performance_root = config.performance_log.directory.clone();
         #[cfg(test)]
         let performance_root = artifact_temp_dir.path().join("logs/performance");
         let infra = Arc::new(
@@ -211,15 +204,14 @@ impl AppStateBuilder {
                     let repository_root =
                         manifest_dir.parent().unwrap_or(manifest_dir).to_path_buf();
                     let mut roots = vec![
-                        CONFIG_PATHS
-                            .persistence
-                            .data_dir
-                            .clone()
-                            .ok_or(AppStateInitializationError::DataDirectoryUnavailable)?,
-                        CONFIG_PATHS.persistence.config_dir.clone(),
-                        CONFIG_PATHS.persistence.db_dir.clone(),
+                        config.config_directory.clone(),
+                        config.config_directory.join("data"),
+                        config.performance_log.directory.clone(),
                         repository_root,
                     ];
+                    if let Some(db_dir) = config.sqlite_path().and_then(Path::parent) {
+                        roots.push(db_dir.to_path_buf());
+                    }
                     if let Some(home) = std::env::var_os("HOME") {
                         roots.push(home.into());
                     }

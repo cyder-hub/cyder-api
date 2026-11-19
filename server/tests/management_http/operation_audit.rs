@@ -23,8 +23,7 @@ struct Row {
     value: String,
 }
 fn fixture() -> SqliteFixtureConnection {
-    let path = std::path::PathBuf::from(std::env::var_os("CYDER_DATA_DIR").unwrap())
-        .join("db/test.sqlite");
+    let path = cyder_api::config::CONFIG.sqlite_path().unwrap();
     SqliteFixtureConnection::connect(path.to_str().unwrap()).unwrap()
 }
 fn rows(sql: &str) -> Vec<String> {

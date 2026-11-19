@@ -1,30 +1,17 @@
-# Copy to <CYDER_DATA_PATH>/config/config.yaml, replace both placeholders,
-# restrict it to mode 0600 owned by 1000:1000, then run `check config`.
-host: 0.0.0.0
-port: 8000
-jwt_secret: REPLACE_WITH_RANDOM_JWT_SECRET
-db_url: /data/cyder/db/cyder.sqlite
-wallet:
-  default_currency: USD # Change to CNY only for new wallets.
-query_read:
-  timeout_seconds: 300
-performance_log:
-  enabled: true
-  slow_request_ms: 1000
-  slow_database_ms: 200
-  rotate_size_mib: 64
-  retention_days: 30
-  max_total_size_mib: 1024
-  queue_capacity: 4096
-  flush_interval_ms: 1000
-request_artifact:
-  backend:
-    type: LOCAL
-    root: /data/cyder/artifacts
-cache:
-  catalog:
-    backend: memory
-runtime_state:
-  backend: memory
+# Cyder reference configuration. Generated from ConfigSpec; do not edit this tracked copy.
+# Copy this output to the selected config.yaml, replace every REPLACE_* placeholder,
+# restrict file permissions, then run `cyder-api check config`.
+# Runtime priority: code defaults < selected config.yaml < five allowlisted CYDER_* variables.
+# This file is documentation only and is never an implicit runtime source.
+# Local paths resolve beside the selected YAML. Select the database explicitly with db_url.
+# Local Artifacts and performance logs default to ./data/artifacts and ./data/logs/performance.
+# Generate jwt_secret with `openssl rand -base64 48`.
+# Generate secret_encryption.encryption_key with `openssl rand -hex 32`.
+
+# Field: jwt_secret — Manager JWT root secret; required before serve
+jwt_secret: REPLACE_ME
+# Field: db_url — SQLite path or PostgreSQL URL; required before serve
+db_url: ./data/db/cyder.sqlite
 secret_encryption:
+  # Field: secret_encryption.encryption_key — Current 32-byte encryption key; required before serve
   encryption_key: REPLACE_WITH_64_HEX_CHARACTERS

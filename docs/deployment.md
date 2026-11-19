@@ -27,8 +27,8 @@ Cyder still has exactly three application configuration layers: typed defaults,
 one selected YAML file, and the five allowlisted `CYDER_*` field overrides. The
 Compose files pass only the existing Manager Origin override. Database, Redis,
 S3, JWT, and encryption settings come from YAML.
-`CYDER_DATA_DIR` and `CYDER_CONFIG_PATH` select paths, while
-`CYDER_LOG_THIRD_PARTY_DEBUG` affects process logging; none is a config field
+The image sets `CYDER_CONFIG_PATH=/data/cyder/config.yaml`. Local paths resolve beside that YAML, and
+`CYDER_LOG_THIRD_PARTY_DEBUG` affects process logging; neither is a config field
 override. Only the five allowlisted field overrides are read. Unknown YAML keys are warnings; recognized invalid values fail. Routes are fixed at `/app`, `/api`, `/ai`, plus the independent optional `/metrics`.
 
 The image defaults to numeric uid/gid `1000:1000`, but `CYDER_USER` can override
@@ -67,6 +67,8 @@ Edit `.env` only for values that differ from Compose defaults. If
 `CYDER_MANAGER_AUTH_BROWSER_ORIGIN`. Non-loopback Manager origins must use
 HTTPS and must be the same origin that serves both UI and API.
 
+For the full layout, fill in the three required passwords in `.env` first, as described under [Complete-layout credentials](#complete-layout-credentials).
+
 Resolve the absolute host data path from Compose before preparing the bind
 mount. The following commands use Bash and `jq`; Compose applies `.env`, shell
 overrides, and the `./data` default, while the filter selects only the mount
@@ -85,7 +87,7 @@ CYDER_HOST_DATA_PATH="$(
 Run subsequent commands in the same shell from this deployment directory.
 Resolve `CYDER_HOST_DATA_PATH` again after changing `CYDER_DATA_PATH` or opening
 a new shell. This shell variable is the host path; the container still mounts
-it at `/data/cyder`.
+it at `/data/cyder`. The host instance directory contains `config.yaml` and a separate `data/` subdirectory. With the default bind source, these are `./data/config.yaml` and `./data/data/` on the host.
 
 Select the runtime identity, create the private data tree, and install the YAML
 example for a new deployment. Change these two shell values when `CYDER_USER`
@@ -95,14 +97,15 @@ is overridden:
 CYDER_RUNTIME_UID=1000
 CYDER_RUNTIME_GID=1000
 sudo install -d -m 0700 -o "$CYDER_RUNTIME_UID" -g "$CYDER_RUNTIME_GID" \
-  "$CYDER_HOST_DATA_PATH" "$CYDER_HOST_DATA_PATH/config" \
-  "$CYDER_HOST_DATA_PATH/db" "$CYDER_HOST_DATA_PATH/artifacts"
+  "$CYDER_HOST_DATA_PATH" "$CYDER_HOST_DATA_PATH/data"
 sudo install -m 0600 -o "$CYDER_RUNTIME_UID" -g "$CYDER_RUNTIME_GID" \
-  config.example.yaml "$CYDER_HOST_DATA_PATH/config/config.yaml"
+  config.example.yaml "$CYDER_HOST_DATA_PATH/config.yaml"
 ```
 
+Verify the required `db_url` in the selected YAML. The minimal layout uses `./data/db/cyder.sqlite` and the full layout selects the Compose PostgreSQL service.
+
 Generate the two required Cyder Secrets and place them in
-`$CYDER_HOST_DATA_PATH/config/config.yaml`; do not paste command output into
+`$CYDER_HOST_DATA_PATH/config.yaml`; do not paste command output into
 logs or commits:
 
 ```bash
@@ -113,16 +116,14 @@ openssl rand -hex 32
 The first value replaces `jwt_secret`; the second replaces
 `secret_encryption.encryption_key`. Changing `jwt_secret` invalidates all browser sessions. Encryption rotation uses the new current key plus
 `previous_encryption_key` for one successful startup as documented by the
-tracked [configuration reference](../config.example.yaml).
+tracked [complete configuration reference](../config.example.full.yaml).
 `wallet.default_currency` defaults to USD for new wallets; set it to CNY in
 YAML if that is the desired new-user default. Existing wallet currencies do
 not change. Neither currency nor these Secrets have environment overrides.
 
 ### Complete-layout credentials
 
-The full `.env` contains three independently generated, 48-hex-character
-initial example passwords. They are public examples, not production Secrets.
-Before the first dependency startup, replace every one using:
+Set the three required dependency passwords in the full layout’s `.env` before running any Compose command. Generate each value independently with:
 
 ```bash
 openssl rand -hex 24
@@ -165,8 +166,7 @@ root filesystem, and no data mount:
 CYDER_IMAGE_REF=cyderhub/cyder-api:latest
 docker run --rm --network none --read-only \
   --user "$CYDER_RUNTIME_UID:$CYDER_RUNTIME_GID" \
-  --mount "type=bind,src=$CYDER_HOST_DATA_PATH/config/config.yaml,dst=/input/config.yaml,readonly" \
-  --env CYDER_CONFIG_PATH=/input/config.yaml \
+  --mount "type=bind,src=$CYDER_HOST_DATA_PATH/config.yaml,dst=/data/cyder/config.yaml,readonly" \
   "$CYDER_IMAGE_REF" check config
 ```
 
@@ -366,7 +366,7 @@ container environments, `.env`, YAML, auth material, or Artifact bodies.
 docker compose --env-file .env ps
 docker compose --env-file .env logs --tail 200 cyder-api
 sudo stat -c '%a %u:%g %n' "$CYDER_HOST_DATA_PATH" \
-  "$CYDER_HOST_DATA_PATH/config" "$CYDER_HOST_DATA_PATH/config/config.yaml"
+  "$CYDER_HOST_DATA_PATH/data" "$CYDER_HOST_DATA_PATH/config.yaml"
 ```
 
 Common failure boundaries:
@@ -390,7 +390,7 @@ and do not infer authorization from Host or forwarding headers. Compose does not
 
 ## Initial inputs and independent data locations
 
-Use an unused data directory owned by the service identity. Merely selecting another YAML with `CYDER_CONFIG_PATH` does not move the data root. Set `CYDER_DATA_DIR` when changing that root and verify every explicit database/Artifact locator. Never initialize by overwriting, clearing or relabelling an existing installation.
+Use an unused data directory owned by the service identity. Relative database, Local Artifact and performance paths follow the selected YAML directory. Verify absolute paths and external service locators independently. Never initialize by overwriting, clearing or relabelling an existing installation.
 
 | Resource | New-install requirement |
 | --- | --- |
@@ -398,7 +398,7 @@ Use an unused data directory owned by the service identity. Merely selecting ano
 | Local Artifact | Independent empty private root; no adoption or cleanup of other objects |
 | S3 Artifact | Dedicated private bucket with an independent empty nonoverlapping prefix, satisfying the authoritative preflight |
 | Redis | Unused prefixes for both configured Catalog/cache and Runtime State consumers; do not scan/delete another namespace or run FLUSHDB |
-| Performance files | Empty `<data-dir>/logs/performance` under the new private data root |
+| Performance files | Dedicated private directory, default `./data/logs/performance` beside the selected YAML |
 | YAML/Secrets | Explicit current configuration and fresh intended keys; no package/migration import or generated Secret fallback |
 
 Schema initialization does not create Providers, credentials, models, prices, FX, Groups or downstream Keys. After admin bootstrap:
@@ -420,4 +420,4 @@ Restoring a snapshot cannot merge later requests, debits, adjustments, plans or 
 
 Acceptance checks liveness/readiness, actual database and both configured Redis consumer states, saved Artifact readability, one governed local test call and exact single debit, current login/role isolation, and ordered SIGTERM shutdown. Readiness observes database/Evidence ownership and is not a proof of every external service or credential. Offline configuration checks and isolated mock/MinIO tests do not establish production reachability, paid upstream behavior or image vulnerability clearance.
 
-Million-scale datasets are `SKIPPED_NOT_REQUIRED`. Use [current correctness gates](backend-architecture.md#verification) and the [fixed benchmark contract](../scripts/benchmark/contract.md); raw baseline observations are not production capacity certification.
+Million-scale datasets are `SKIPPED_NOT_REQUIRED`. Use [current correctness gates](backend-architecture.md#verification) and the [fixed benchmark contract](../benchmarks/contract.md); raw baseline observations are not production capacity certification.

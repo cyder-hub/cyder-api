@@ -21,7 +21,6 @@ pub(crate) mod test_support;
 pub mod env;
 pub mod loader;
 pub mod paths;
-pub mod persistence;
 pub mod report;
 
 pub use artifact::*;
@@ -44,6 +43,8 @@ pub struct FinalConfig {
     pub port: u16,
     pub jwt_secret: JwtSecret,
     pub db_url: String,
+    #[serde(skip)]
+    pub(crate) config_directory: std::path::PathBuf,
     pub proxy: Option<ProxyConfigUrl>,
     pub log_level: String,
     pub timezone: Option<String>,
@@ -164,10 +165,10 @@ impl FinalConfig {
 }
 
 fn validate_database_location(value: &str) -> Result<(), String> {
-    if value.is_empty() {
+    if value.trim().is_empty() {
         return Err("db_url must be a PostgreSQL URL or a non-empty SQLite path".to_string());
     }
-    if value.starts_with("postgres") {
+    if value.starts_with("postgres://") || value.starts_with("postgresql://") {
         let url = url::Url::parse(value)
             .map_err(|_| "db_url must be a valid PostgreSQL URL".to_string())?;
         if !matches!(url.scheme(), "postgres" | "postgresql") || url.host_str().is_none() {
@@ -180,52 +181,55 @@ fn validate_database_location(value: &str) -> Result<(), String> {
     }
     Ok(())
 }
-#[derive(Debug)]
-pub enum ConfigInitError {
-    Load(loader::ConfigLoadError),
-    Prepare(persistence::RuntimePathPreparationError),
+static STARTUP_CONFIG: LazyLock<Result<FinalConfig, loader::ConfigLoadError>> =
+    LazyLock::new(|| {
+        let paths = paths::ConfigPaths::current().map_err(loader::ConfigLoadError::Locate)?;
+        loader::load_effective_config(&paths, loader::ConfigLoadOptions::default())
+    });
+
+pub fn startup_config() -> Result<&'static FinalConfig, &'static loader::ConfigLoadError> {
+    STARTUP_CONFIG.as_ref()
 }
-
-impl fmt::Display for ConfigInitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Load(err) => write!(f, "failed to load configuration: {err}"),
-            Self::Prepare(err) => write!(f, "failed to prepare runtime paths: {err}"),
-        }
-    }
-}
-
-impl std::error::Error for ConfigInitError {}
-
-pub fn load_and_prepare_config() -> Result<FinalConfig, ConfigInitError> {
-    let config = loader::load_effective_config(&CONFIG_PATHS, loader::ConfigLoadOptions::default())
-        .map_err(ConfigInitError::Load)?;
-    persistence::prepare_runtime_paths(&CONFIG_PATHS).map_err(ConfigInitError::Prepare)?;
-    Ok(config)
-}
-
-pub static CONFIG_PATHS: LazyLock<paths::ConfigPaths> =
-    LazyLock::new(paths::ConfigPaths::for_current_build);
 
 #[cfg(not(test))]
 pub static CONFIG: LazyLock<FinalConfig> = LazyLock::new(|| {
-    load_and_prepare_config()
-        .unwrap_or_else(|err| panic!("Failed to initialize configuration: {err}"))
+    startup_config()
+        .expect("runtime requires valid configuration")
+        .clone()
 });
 
 #[cfg(test)]
 pub static CONFIG: LazyLock<FinalConfig> = LazyLock::new(test_support::valid_runtime_config);
 
+impl FinalConfig {
+    pub fn sqlite_path(&self) -> Option<&std::path::Path> {
+        (!self.db_url.starts_with("postgres://")
+            && !self.db_url.starts_with("postgresql://")
+            && self.db_url != ":memory:")
+            .then(|| std::path::Path::new(&self.db_url))
+    }
+}
+
 pub(crate) fn finalize_loaded_config(
-    mut final_config: FinalConfig,
+    mut config: FinalConfig,
     paths: &paths::ConfigPaths,
 ) -> Result<FinalConfig, String> {
-    let data_dir = paths
-        .persistence
-        .data_dir
-        .as_deref()
-        .ok_or_else(|| "resolved data directory is unavailable".to_string())?;
-    final_config.request_artifact.resolve_local_root(data_dir)?;
-    final_config.validate_request_artifact()?;
-    Ok(final_config)
+    config.config_directory = paths.resolve(std::path::Path::new("."));
+    if validate_database_location(&config.db_url).is_ok()
+        && let Some(sqlite) = config.sqlite_path()
+    {
+        config.db_url = paths
+            .resolve(sqlite)
+            .to_str()
+            .ok_or("db_url must resolve to a UTF-8 SQLite path")?
+            .to_owned();
+    }
+    config.request_artifact.resolve_local_root(paths)?;
+    let directory = &mut config.performance_log.directory;
+    if directory.as_os_str().is_empty() {
+        return Err("performance_log.directory must be a nonempty path".into());
+    }
+    *directory = paths.resolve(directory);
+    config.validate_request_artifact()?;
+    Ok(config)
 }

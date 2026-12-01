@@ -15,6 +15,8 @@ use cyder_domain::provider::balance::{AllowanceError, AllowanceErrorCode};
 use std::time::Duration;
 use tokio::sync::watch;
 
+pub(super) const OLLAMA_CLOUD_BALANCE_URL: &str = "https://ollama.com/api/balance";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ProviderBalanceServiceError {
     #[error("Provider allowance target was not found")]

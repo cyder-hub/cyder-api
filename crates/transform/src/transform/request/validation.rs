@@ -43,6 +43,9 @@ pub(in crate::transform) fn validate_final_generation_request_for_downstream(
             reason: "must be a JSON object",
         });
     }
+    if api.constraint_policy == cyder_domain::channel::ChannelConstraintPolicy::OllamaCloud {
+        ollama_cloud::validate_target(data, api.request_contract)?;
+    }
     let target_protocol = match upstream_protocol {
         UpstreamProtocol::Openai => DownstreamProtocol::Openai,
         UpstreamProtocol::Responses => DownstreamProtocol::Responses,

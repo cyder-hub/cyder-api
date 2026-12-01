@@ -47,8 +47,20 @@ test('A09: malicious error messages and unknown codes never become text or trans
  const ui=await readFile(new URL('../src/pages/provider/components/ProviderAllowanceMetrics.vue',import.meta.url),'utf8');assert.doesNotMatch(ui,/v-html|\.message|used|usage|spent|consumption/i);assert.match(ui,/view\.width !== null/);
 });
 
+test('Ollama Cloud names both money pools even when one balance is unknown', () => {
+ const included = { ...money('0'), metric_id: 'ollama_cloud.included.USD' };
+ const purchased = { ...money('0'), metric_id: 'ollama_cloud.purchased.USD', state: 'UNKNOWN', data: null };
+ const views = [included, purchased].map(metric => presentAllowanceMetric(metric));
+ assert.deepEqual(views.map(view => [view.labelKey, view.value, view.namedMoneyPool]), [
+  ['providerPage.balance.includedBalance', 'USD 0.000', true],
+  ['providerPage.balance.purchasedBalance', null, true],
+ ]);
+ assert.equal(views[1].stateKey, 'providerPage.balance.states.UNKNOWN');
+ assert.equal(presentAllowanceMetric(money('1')).namedMoneyPool, false);
+});
+
 test('availability and grouping distinguish no credentials, disabled, unsupported and shared pools',()=>{
- for(const channel_type of ['DEEPSEEK','OPENROUTER','CLINEPASS','NEW_API','OPENCODE_GO','COMMAND_CODE'])assert.equal(supportsAllowanceQuery({channel_type}),true);
+ for(const channel_type of ['DEEPSEEK','OPENROUTER','CLINEPASS','NEW_API','OPENCODE_GO','COMMAND_CODE','OLLAMA_CLOUD'])assert.equal(supportsAllowanceQuery({channel_type}),true);
  for(const channel_type of ['OPENAI_COMPATIBLE','RESPONSES_COMPATIBLE','ANTHROPIC_COMPATIBLE','GEMINI_COMPATIBLE','SILICONFLOW','OPENCODE_ZEN','CLIPROXYAPI','XAI','UNKNOWN']){
   for(const is_enabled of [true,false])for(const balance_query_available of [true,false])assert.equal(supportsAllowanceQuery({channel_type,is_enabled,balance_query_available}),false);
  }

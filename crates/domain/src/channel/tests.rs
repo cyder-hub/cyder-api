@@ -69,7 +69,7 @@ fn public_channel_definitions_have_exactly_the_nine_current_fields() {
 
 #[test]
 fn model_directory_capability_is_code_owned_and_separate_from_generation() {
-    assert_eq!(ChannelType::ALL.len(), 18);
+    assert_eq!(ChannelType::ALL.len(), 19);
     for channel in ChannelType::ALL {
         let definition = channel.definition();
         assert_eq!(
@@ -78,10 +78,72 @@ fn model_directory_capability_is_code_owned_and_separate_from_generation() {
         );
         assert_eq!(
             definition.model_discovery.public_catalog,
-            matches!(channel, ChannelType::Clinepass | ChannelType::CommandCode)
+            matches!(
+                channel,
+                ChannelType::Clinepass | ChannelType::CommandCode | ChannelType::OllamaCloud
+            )
         );
         assert!(!definition.apis.is_empty());
     }
+}
+
+#[test]
+fn ollama_cloud_configuration_selects_only_its_three_conversation_apis() {
+    use ApiRequestContractId as Contract;
+    use ChannelApiId as Api;
+    let channel = ChannelType::OllamaCloud;
+    let definition = channel.definition();
+    assert_eq!(definition.default_base_url, Some("https://ollama.com/v1"));
+    assert_eq!(definition.config_shape, ChannelConfigShape::KnownApiRoot);
+    assert_eq!(definition.credential_form, ChannelCredentialForm::ApiKey);
+    assert_eq!(
+        definition.generation_api_priority,
+        &[Api::ChatCompletions, Api::Responses, Api::Messages]
+    );
+    assert_eq!(definition.apis.len(), 3);
+    for (id, contract) in [
+        (Api::ChatCompletions, Contract::ChatCompletions),
+        (Api::Responses, Contract::Responses),
+        (Api::Messages, Contract::AnthropicMessages),
+    ] {
+        let api = definition.api(id).unwrap();
+        assert_eq!(api.request_contract, contract);
+        assert_eq!(
+            api.implemented_operations(),
+            &[RequestOperation::Conversation]
+        );
+        assert_eq!(api.auth, ChannelApiAuth::BearerApiKey);
+        assert!(api.supports_streaming);
+    }
+    let mut config = ChannelConfig::OllamaCloud(KnownApiRootConfig::for_channel(channel));
+    assert_eq!(
+        config.generation_api_policy().default_api(),
+        Api::ChatCompletions
+    );
+    config
+        .set_generation_api_policy(
+            GenerationApiPolicy::try_new(channel, Api::Responses, [Api::Messages]).unwrap(),
+        )
+        .unwrap();
+    let saved = config.to_json().unwrap();
+    assert_eq!(ChannelConfig::from_json(channel, &saved).unwrap(), config);
+    assert!(
+        config
+            .generation_api_policy()
+            .is_enabled(channel, Api::Responses)
+    );
+    assert!(
+        !config
+            .generation_api_policy()
+            .is_enabled(channel, Api::Messages)
+    );
+    assert!(GenerationApiPolicy::try_new(channel, Api::Responses, [Api::Responses]).is_err());
+    assert!(GenerationApiPolicy::try_new(channel, Api::GenerateContent, []).is_err());
+    assert!(GenerationApiPolicy::try_new(channel, Api::Responses, [Api::Embeddings]).is_err());
+    assert!(ChannelConfig::from_json(channel, &saved.replace("responses", "embeddings")).is_err());
+    let mut tagged = serde_json::to_value(config).unwrap();
+    tagged["config"]["balance_url"] = serde_json::json!("https://example.test/balance");
+    assert!(serde_json::from_value::<ChannelConfig>(tagged).is_err());
 }
 
 #[test]
@@ -239,7 +301,8 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
             "\"XAI\"",
             "\"NEW_API\"",
             "\"OPENCODE_GO\"",
-            "\"COMMAND_CODE\""
+            "\"COMMAND_CODE\"",
+            "\"OLLAMA_CLOUD\""
         ]
     );
     let expected = [
@@ -261,8 +324,9 @@ fn stable_channels_have_unique_apis_and_one_generation_default() {
         ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
         ChannelApiId::ChatCompletions,
+        ChannelApiId::ChatCompletions,
     ];
-    assert_eq!(ChannelType::ALL.len(), 18);
+    assert_eq!(ChannelType::ALL.len(), 19);
     assert_eq!(expected.len(), ChannelType::ALL.len());
     for (channel, default) in ChannelType::ALL.into_iter().zip(expected) {
         let definition = channel.definition();
@@ -1724,6 +1788,7 @@ fn default_config_json(channel: ChannelType) -> String {
         ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
         ChannelType::Xai => ChannelConfig::Xai(known()),
         ChannelType::CommandCode => ChannelConfig::CommandCode(known()),
+        ChannelType::OllamaCloud => ChannelConfig::OllamaCloud(known()),
         ChannelType::OpencodeGo => {
             ChannelConfig::OpencodeGo(OpencodeGoChannelConfig::for_channel())
         }

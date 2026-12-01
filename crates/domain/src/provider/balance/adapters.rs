@@ -17,6 +17,7 @@ pub enum AllowanceStrategy {
     NewApi,
     OpencodeGo,
     CommandCode,
+    OllamaCloud,
 }
 
 impl AllowanceStrategy {
@@ -28,6 +29,7 @@ impl AllowanceStrategy {
             ChannelType::NewApi => Some(Self::NewApi),
             ChannelType::OpencodeGo => Some(Self::OpencodeGo),
             ChannelType::CommandCode => Some(Self::CommandCode),
+            ChannelType::OllamaCloud => Some(Self::OllamaCloud),
             _ => None,
         }
     }
@@ -105,6 +107,45 @@ fn account(raw: &str) -> Parsed<Object> {
     } else {
         Ok(value)
     }
+}
+
+pub fn parse_ollama_cloud_allowance(raw: &str) -> Parsed<Vec<AllowanceMetric>> {
+    let balance = root(raw)?;
+    let metrics = [
+        ("included", "ollama_cloud.included.USD"),
+        ("purchased", "ollama_cloud.purchased.USD"),
+    ]
+    .map(|(pool, id)| {
+        let read_pool = || {
+            let pool = balance.get(pool).map(|raw| object(raw.get())).transpose()?;
+            let Some(amount) = pool.as_ref().and_then(|pool| pool.get("balance_usd")) else {
+                return AllowanceMetric::unavailable(
+                    id,
+                    AllowanceScope::Account,
+                    AllowanceKind::Money,
+                    AllowanceState::Unknown,
+                );
+            };
+            let remaining =
+                ProviderBalanceAmount::parse_exact(amount.get()).map_err(|_| invalid())?;
+            AllowanceMetric::available(
+                id,
+                AllowanceScope::Account,
+                AllowanceData::Money(Some(AllowanceMoney {
+                    currency: CurrencyCode::parse("USD").expect("known currency"),
+                    remaining,
+                    categories: vec![],
+                })),
+            )
+        };
+        component(
+            read_pool(),
+            id,
+            AllowanceScope::Account,
+            AllowanceKind::Money,
+        )
+    });
+    Ok(metrics.into())
 }
 
 pub fn parse_deepseek_allowance(raw: &str) -> Parsed<Vec<AllowanceMetric>> {

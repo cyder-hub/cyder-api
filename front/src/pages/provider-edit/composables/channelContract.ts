@@ -218,6 +218,7 @@ export function buildChannelConfig(
       | "SILICONFLOW"
       | "OPENCODE_ZEN"
       | "COMMAND_CODE"
+      | "OLLAMA_CLOUD"
       | "XAI",
     config: knownRootConfig,
   };

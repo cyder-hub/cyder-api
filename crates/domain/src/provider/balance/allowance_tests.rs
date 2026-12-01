@@ -1,4 +1,5 @@
 use super::*;
+use crate::provider::balance::parse_ollama_cloud_allowance;
 use serde_json::json;
 
 fn amount(value: &str) -> ProviderBalanceAmount {
@@ -79,6 +80,43 @@ fn key(
 
 fn summarize(keys: Vec<AllowanceKeyInput>) -> AllowanceItemResult {
     summarize_allowances(7, 4, keys).unwrap()
+}
+
+#[test]
+fn ollama_cloud_same_secret_aliases_deduplicate_each_pool_and_unknown_owners_never_sum() {
+    let metrics = parse_ollama_cloud_allowance(
+        r#"{"included":{"balance_usd":25},"purchased":{"balance_usd":25},"account_id":"unproven"}"#,
+    )
+    .unwrap();
+    let input = |id, secret| {
+        let mut input = key(id, None, Some(secret), metrics.clone());
+        for observation in &mut input.observations {
+            observation.identity.origin = "https://ollama.com".into();
+            observation.identity.pool = observation.metric.metric_id.clone();
+        }
+        input
+    };
+    let result = summarize(vec![
+        input(1, "first"),
+        input(2, "first"),
+        input(3, "different"),
+    ]);
+    assert_eq!(result.status, AllowanceStatus::Success);
+    assert_eq!(result.keys.len(), 3);
+    assert_eq!(result.groups.len(), 4);
+    for pool in ["ollama_cloud.included.USD", "ollama_cloud.purchased.USD"] {
+        let groups = result
+            .groups
+            .iter()
+            .filter(|group| group.metric.metric_id == pool)
+            .collect::<Vec<_>>();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].credential_ids, [1, 2]);
+        assert_eq!(groups[0].aggregation, AllowanceAggregation::Deduplicated);
+        assert_eq!(groups[1].credential_ids, [3]);
+        assert_eq!(groups[1].aggregation, AllowanceAggregation::Single);
+        assert!(groups.iter().all(|group| remaining(&group.metric) == "25"));
+    }
 }
 
 fn remaining(metric: &AllowanceMetric) -> String {

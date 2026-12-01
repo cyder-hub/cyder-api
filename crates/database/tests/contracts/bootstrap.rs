@@ -345,10 +345,10 @@ fn rejection(postgres: bool) {
     assert_rejected_without_writes(&mut fixture);
 }
 
-fn assert_rejected_without_writes(fixture: &mut Fixture) {
+fn assert_rejected_without_writes(fixture: &mut Fixture) -> String {
     let before = fixture.snapshot();
     let trace = trace(&mut fixture.db);
-    assert!(fixture.initialize(BootstrapFailure::None).is_err());
+    let error = fixture.initialize(BootstrapFailure::None).unwrap_err();
     for query in trace.lock().unwrap().iter() {
         let upper = query.trim_start().to_ascii_uppercase();
         assert!(
@@ -360,6 +360,65 @@ fn assert_rejected_without_writes(fixture: &mut Fixture) {
         );
     }
     assert_eq!(fixture.snapshot(), before);
+    error
+}
+
+both!(
+    sqlite_rejects_old_provider_channel_check,
+    postgres_rejects_old_provider_channel_check,
+    old_provider_channel_check
+);
+fn old_provider_channel_check(postgres: bool) {
+    const OLD_VALUES: &str = "'OPENAI','ANTHROPIC','GEMINI','VERTEX_AI','OPENAI_COMPATIBLE','RESPONSES_COMPATIBLE','ANTHROPIC_COMPATIBLE','GEMINI_COMPATIBLE','DEEPSEEK','CLINEPASS','CLIPROXYAPI','SILICONFLOW','OPENROUTER','OPENCODE_ZEN','XAI','NEW_API','OPENCODE_GO','COMMAND_CODE'";
+    let mut fixture = Fixture::new(postgres);
+    if postgres {
+        assert!(fixture.initialize(BootstrapFailure::None).unwrap());
+        fixture.db.execute(&format!(
+            "ALTER TABLE provider_version ADD CONSTRAINT provider_version_channel_type_check CHECK (channel_type IN ({OLD_VALUES}))"
+        ));
+    } else {
+        fixture.db.execute(&fresh::SQLITE_BASE.replace(
+            "channel_type TEXT NOT NULL,",
+            &format!("channel_type TEXT NOT NULL CHECK (channel_type IN ({OLD_VALUES})),"),
+        ));
+        fixture.marker();
+        fixture.db.execute(
+            "INSERT INTO __diesel_schema_migrations(version) VALUES ('20261106000000');
+             INSERT INTO system_setting(setting_key,value_json,revision,updated_at) VALUES
+             ('user.max_keys_per_user','5',0,1),('user.default_group_id','null',0,1),
+             ('fx.automatic_enabled','true',0,1),('diagnostic.consumer_key_id','null',0,1)",
+        );
+    }
+    fixture.db.execute(
+        "BEGIN;
+         INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
+         VALUES(100,101,'fixture','Retained provider',0,1,1);
+         INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_json)
+         VALUES(101,100,true,'QUEUE',1,'OPENAI_COMPATIBLE','{}');
+         COMMIT",
+    );
+    let read = "SELECT p.name || ':' || v.channel_type || ':' || v.config_json AS value
+                FROM provider p JOIN provider_version v ON p.current_version_id=v.id";
+    let marker = "SELECT version AS value FROM __diesel_schema_migrations";
+    assert_eq!(fixture.db.text(marker), "20261106000000");
+    assert_eq!(
+        fixture.db.text(read),
+        "Retained provider:OPENAI_COMPATIBLE:{}"
+    );
+    let catalog_field = if postgres {
+        "constraints"
+    } else {
+        "SQLite definitions"
+    };
+    assert_eq!(
+        assert_rejected_without_writes(&mut fixture),
+        format!("database catalog does not match the new base: {catalog_field}")
+    );
+    assert_eq!(fixture.db.text(marker), "20261106000000");
+    assert_eq!(
+        fixture.db.text(read),
+        "Retained provider:OPENAI_COMPATIBLE:{}"
+    );
 }
 
 both!(

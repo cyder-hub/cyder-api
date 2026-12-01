@@ -258,6 +258,7 @@ db_enum_mapping!(
         NewApi => "NEW_API",
         OpencodeGo => "OPENCODE_GO",
         CommandCode => "COMMAND_CODE",
+        OllamaCloud => "OLLAMA_CLOUD",
     ]
 );
 db_enum_mapping!(

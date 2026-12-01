@@ -30,9 +30,9 @@ const visibleRows = computed(() => {
 <template>
   <div :class="cn('flex min-w-0 flex-col whitespace-normal text-xs', compact ? 'gap-1.5' : 'gap-4')">
     <p v-if="!rows.length" class="text-muted-foreground">{{ t('providerPage.balance.unknown') }}</p>
-    <div v-for="({ metric, view, errorKey }, index) in visibleRows" :key="index" :class="cn('min-w-0', compact ? 'flex items-center gap-2' : 'flex flex-col gap-1')">
-      <div :class="cn('flex min-w-0', compact ? 'flex-1 items-center gap-1' : 'flex-wrap items-baseline justify-between gap-x-3 gap-y-1')">
-        <span v-if="!compact || metric.kind !== 'MONEY' || metric.scope === 'KEY'" :class="cn('text-muted-foreground', compact && 'min-w-0 truncate')">{{ t(view.labelKey) }}</span>
+    <div v-for="({ metric, view, errorKey }, index) in visibleRows" :key="index" :data-allowance-metric="metric.metric_id" :class="cn('min-w-0', compact ? 'flex items-center gap-2' : 'flex flex-col gap-1')">
+      <div :class="cn('flex min-w-0', compact ? 'flex-1 items-center gap-1' : 'flex-wrap items-baseline justify-between gap-x-3 gap-y-1', compact && view.namedMoneyPool && 'flex-wrap')">
+        <span v-if="!compact || view.namedMoneyPool || metric.kind !== 'MONEY' || metric.scope === 'KEY'" :class="cn('text-muted-foreground', compact && !view.namedMoneyPool && 'min-w-0 truncate')">{{ t(view.labelKey) }}</span>
         <span :class="cn('break-all font-mono tabular-nums', compact && view.width !== null && 'shrink-0 whitespace-nowrap')">{{ view.value ?? t(view.stateKey) }}<span v-if="view.unitKey && !compact" class="ml-1 font-sans">{{ t(view.unitKey) }}</span></span>
       </div>
       <div v-if="view.width !== null" role="meter" :aria-label="t(view.labelKey)" :aria-valuenow="view.width" :aria-valuemin="0" :aria-valuemax="100" :class="cn('h-1.5 overflow-hidden rounded-full bg-muted', compact && 'w-12 shrink-0')">

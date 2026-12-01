@@ -15,14 +15,20 @@ const states = { UNLIMITED: "providerPage.balance.states.UNLIMITED", NOT_SUBSCRI
 const windows: Record<string, string> = { rolling: "providerPage.balance.windows.five_hour", five_hour: "providerPage.balance.windows.five_hour", weekly: "providerPage.balance.windows.weekly", monthly: "providerPage.balance.windows.monthly" };
 const units: Record<string, string> = { CLINE_CREDITS: "providerPage.balance.units.CLINE_CREDITS", NEW_API_QUOTA: "providerPage.balance.units.NEW_API_QUOTA", COMMAND_CREDITS: "providerPage.balance.units.COMMAND_CREDITS" };
 const pools: Record<string, string> = { personal: "providerPage.balance.pools.personal", key: "providerPage.balance.pools.key", account: "providerPage.balance.pools.account", monthly: "providerPage.balance.pools.monthly", purchased: "providerPage.balance.pools.purchased", free: "providerPage.balance.pools.free" };
+const moneyPools = new Map([
+  ["ollama_cloud.included.USD", "providerPage.balance.includedBalance"],
+  ["ollama_cloud.purchased.USD", "providerPage.balance.purchasedBalance"],
+]);
 export const allowanceScopeKeys = { ACCOUNT: "providerPage.balance.scopes.ACCOUNT", KEY: "providerPage.balance.scopes.KEY", SUBSCRIPTION: "providerPage.balance.scopes.SUBSCRIPTION" };
 export function allowanceCategoryKey(category: string): string {
   return ({ granted: "providerPage.balance.categories.granted", topped_up: "providerPage.balance.categories.topped_up" } as Record<string, string>)[category] ?? "providerPage.balance.unknown";
 }
 export function presentAllowanceMetric(metric: AllowanceMetric, now = Date.now()) {
-  const base = { labelKey: "providerPage.balance.unknown", unitKey: null as string | null, value: null as string | null, stateKey: states[metric.state] ?? states.UNKNOWN, categories: [] as Array<{ labelKey: string; value: string }>, width: null as number | null, resetKey: null as string | null, resetsAt: null as number | null, expired: false, limited: false };
+  const base = { labelKey: "providerPage.balance.unknown", namedMoneyPool: false, unitKey: null as string | null, value: null as string | null, stateKey: states[metric.state] ?? states.UNKNOWN, categories: [] as Array<{ labelKey: string; value: string }>, width: null as number | null, resetKey: null as string | null, resetsAt: null as number | null, expired: false, limited: false };
   if (metric.kind === "MONEY") {
-    base.labelKey = metric.scope === "KEY" ? "providerPage.balance.keyBudget" : "providerPage.balance.accountBalance";
+    const poolLabel = moneyPools.get(metric.metric_id);
+    base.namedMoneyPool = poolLabel !== undefined;
+    base.labelKey = poolLabel ?? (metric.scope === "KEY" ? "providerPage.balance.keyBudget" : "providerPage.balance.accountBalance");
     if (metric.state === "AVAILABLE" && metric.data && /^[A-Z]{3}$/.test(metric.data.currency)) {
       const { currency, remaining, categories } = metric.data;
       base.value = formatAggregateDecimalAmount(remaining, currency);
@@ -54,7 +60,7 @@ export function presentAllowanceMetric(metric: AllowanceMetric, now = Date.now()
 }
 
 export function supportsAllowanceQuery(provider: Pick<ProviderSummaryItem, "channel_type">): boolean {
-  return ["DEEPSEEK", "OPENROUTER", "CLINEPASS", "NEW_API", "OPENCODE_GO", "COMMAND_CODE"].includes(provider.channel_type);
+  return ["DEEPSEEK", "OPENROUTER", "CLINEPASS", "NEW_API", "OPENCODE_GO", "COMMAND_CODE", "OLLAMA_CLOUD"].includes(provider.channel_type);
 }
 
 export function allowanceAvailabilityKey(provider: ProviderSummaryItem): string {

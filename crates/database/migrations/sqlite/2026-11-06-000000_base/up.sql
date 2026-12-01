@@ -172,7 +172,7 @@ CREATE TABLE provider_version (
     is_enabled BOOLEAN NOT NULL,
     credential_selection_mode TEXT NOT NULL CHECK (credential_selection_mode IN ('QUEUE','RANDOM')),
     created_at INTEGER NOT NULL CHECK (created_at >= 0),
-    channel_type TEXT NOT NULL CHECK (channel_type IN ('OPENAI','ANTHROPIC','GEMINI','VERTEX_AI','OPENAI_COMPATIBLE','RESPONSES_COMPATIBLE','ANTHROPIC_COMPATIBLE','GEMINI_COMPATIBLE','DEEPSEEK','CLINEPASS','CLIPROXYAPI','SILICONFLOW','OPENROUTER','OPENCODE_ZEN','XAI','NEW_API','OPENCODE_GO','COMMAND_CODE')),
+    channel_type TEXT NOT NULL,
     config_json TEXT NOT NULL CHECK (length(config_json) <= 8192),
     UNIQUE (provider_id, id),
     CONSTRAINT provider_version_provider_id_fkey FOREIGN KEY (provider_id) REFERENCES provider(id) ON DELETE RESTRICT ON UPDATE NO ACTION NOT DEFERRABLE

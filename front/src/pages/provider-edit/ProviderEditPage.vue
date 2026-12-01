@@ -72,6 +72,7 @@
                 v-for="tab in providerEditTabs"
                 :key="tab.id"
                 :value="tab.id"
+                :data-provider-edit-tab="tab.id"
                 class="h-8 min-h-0 gap-1.5 rounded-md px-3 text-xs font-medium sm:h-7 sm:min-h-0"
               >
                 <span>{{ $t(tab.labelKey) }}</span>

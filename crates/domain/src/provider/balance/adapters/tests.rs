@@ -310,7 +310,7 @@ fn allowance_command_window_ratio_denominator_errors_and_invalid_reset_stay_loca
 }
 
 #[test]
-fn allowance_strategy_registry_has_exactly_the_six_current_channels() {
+fn allowance_strategy_registry_has_exactly_the_seven_current_channels() {
     use crate::channel::ChannelType;
     let supported: Vec<_> = ChannelType::ALL
         .into_iter()
@@ -324,7 +324,91 @@ fn allowance_strategy_registry_has_exactly_the_six_current_channels() {
             ChannelType::Openrouter,
             ChannelType::NewApi,
             ChannelType::OpencodeGo,
-            ChannelType::CommandCode
+            ChannelType::CommandCode,
+            ChannelType::OllamaCloud,
         ]
     );
+}
+
+#[test]
+fn ollama_cloud_balance_pools_keep_exact_values_and_independent_states() {
+    for (body, states, balances, status) in [
+        (
+            r#"{"included":{"balance_usd":72.500000000000000001,"allowance_usd":100,"period":{"from":"ignored"}},"purchased":{"balance_usd":25}}"#,
+            ["AVAILABLE", "AVAILABLE"],
+            [Some("72.500000000000000001"), Some("25")],
+            AllowanceStatus::Success,
+        ),
+        (
+            r#"{"included":{"balance_usd":0},"purchased":{"balance_usd":0}}"#,
+            ["AVAILABLE", "AVAILABLE"],
+            [Some("0"), Some("0")],
+            AllowanceStatus::Success,
+        ),
+        (
+            r#"{"included":{"session":{"remaining_percent":75},"weekly":{"remaining_percent":40}},"purchased":{"balance_usd":3.125}}"#,
+            ["UNKNOWN", "AVAILABLE"],
+            [None, Some("3.125")],
+            AllowanceStatus::Partial,
+        ),
+        (
+            r#"{"included":{"balance_usd":1e-29},"purchased":{"balance_usd":18}}"#,
+            ["FAILED", "AVAILABLE"],
+            [None, Some("18")],
+            AllowanceStatus::Partial,
+        ),
+        (
+            r#"{"included":{"balance_usd":0},"purchased":{"balance_usd":null}}"#,
+            ["AVAILABLE", "FAILED"],
+            [Some("0"), None],
+            AllowanceStatus::Partial,
+        ),
+        (
+            r#"{"included":false,"purchased":{"balance_usd":"5"}}"#,
+            ["FAILED", "FAILED"],
+            [None, None],
+            AllowanceStatus::Failed,
+        ),
+        (
+            r#"{"purchased":{}}"#,
+            ["UNKNOWN", "UNKNOWN"],
+            [None, None],
+            AllowanceStatus::Failed,
+        ),
+    ] {
+        let metrics = parse_ollama_cloud_allowance(body).unwrap();
+        assert_eq!(allowance_key_status(&metrics, None), status);
+        assert_eq!(metrics.len(), 2);
+        for ((metric, id), (state, amount)) in metrics
+            .into_iter()
+            .zip(["ollama_cloud.included.USD", "ollama_cloud.purchased.USD"])
+            .zip(states.into_iter().zip(balances))
+        {
+            let value = json(metric);
+            assert_eq!(value["metric_id"], id);
+            assert_eq!(value["kind"], "MONEY");
+            assert_eq!(value["scope"], "ACCOUNT");
+            assert_eq!(value["state"], state);
+            assert_eq!(value["data"]["remaining"].as_str(), amount);
+            if amount.is_some() {
+                assert_eq!(value["data"]["currency"], "USD");
+                assert_eq!(value["data"]["categories"], serde_json::json!([]));
+            }
+            if state == "FAILED" {
+                assert_eq!(value["error"]["code"], "INVALID_RESPONSE");
+            } else {
+                assert!(value["error"].is_null());
+            }
+        }
+    }
+    for (body, code) in [
+        ("{", AllowanceErrorCode::InvalidJson),
+        ("[]", AllowanceErrorCode::InvalidResponse),
+        (
+            r#"{"error":{"message":"synthetic private body"}}"#,
+            AllowanceErrorCode::UpstreamBusinessError,
+        ),
+    ] {
+        assert_eq!(parse_ollama_cloud_allowance(body).unwrap_err().code, code);
+    }
 }

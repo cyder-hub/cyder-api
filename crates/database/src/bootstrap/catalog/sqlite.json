@@ -459,7 +459,7 @@
     "kind": "table",
     "name": "provider_version",
     "table": "provider_version",
-    "sql": "CREATE TABLE provider_version (\n    id INTEGER PRIMARY KEY CHECK (id > 0),\n    provider_id INTEGER NOT NULL CHECK (provider_id > 0),\n    is_enabled BOOLEAN NOT NULL,\n    credential_selection_mode TEXT NOT NULL CHECK (credential_selection_mode IN ('QUEUE','RANDOM')),\n    created_at INTEGER NOT NULL CHECK (created_at >= 0),\n    channel_type TEXT NOT NULL CHECK (channel_type IN ('OPENAI','ANTHROPIC','GEMINI','VERTEX_AI','OPENAI_COMPATIBLE','RESPONSES_COMPATIBLE','ANTHROPIC_COMPATIBLE','GEMINI_COMPATIBLE','DEEPSEEK','CLINEPASS','CLIPROXYAPI','SILICONFLOW','OPENROUTER','OPENCODE_ZEN','XAI','NEW_API','OPENCODE_GO','COMMAND_CODE')),\n    config_json TEXT NOT NULL CHECK (length(config_json) <= 8192),\n    UNIQUE (provider_id, id),\n    CONSTRAINT provider_version_provider_id_fkey FOREIGN KEY (provider_id) REFERENCES provider(id) ON DELETE RESTRICT ON UPDATE NO ACTION NOT DEFERRABLE\n)"
+    "sql": "CREATE TABLE provider_version (\n    id INTEGER PRIMARY KEY CHECK (id > 0),\n    provider_id INTEGER NOT NULL CHECK (provider_id > 0),\n    is_enabled BOOLEAN NOT NULL,\n    credential_selection_mode TEXT NOT NULL CHECK (credential_selection_mode IN ('QUEUE','RANDOM')),\n    created_at INTEGER NOT NULL CHECK (created_at >= 0),\n    channel_type TEXT NOT NULL,\n    config_json TEXT NOT NULL CHECK (length(config_json) <= 8192),\n    UNIQUE (provider_id, id),\n    CONSTRAINT provider_version_provider_id_fkey FOREIGN KEY (provider_id) REFERENCES provider(id) ON DELETE RESTRICT ON UPDATE NO ACTION NOT DEFERRABLE\n)"
   },
   {
     "kind": "table",

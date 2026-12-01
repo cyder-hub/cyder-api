@@ -198,7 +198,7 @@ fn path(channel: ChannelType, api: ChannelApiId, stream: bool) -> String {
     };
     format!("{root}/{suffix}")
 }
-fn assert_text_and_terminal(protocol: DownstreamProtocol, stream: bool, body: &Value) {
+pub(super) fn assert_text_and_terminal(protocol: DownstreamProtocol, stream: bool, body: &Value) {
     if stream {
         let raw = body["raw"].as_str().expect("stream body");
         let frames = raw

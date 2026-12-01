@@ -16,7 +16,7 @@ mod tests {
         assert_eq!(rendered, render_markdown(&matrix));
         assert!(rendered.contains("Every evidence reference resolves to current source"));
         assert_eq!(matrix.channels.len(), ChannelType::ALL.len());
-        assert_eq!(matrix.channels.len(), 18);
+        assert_eq!(matrix.channels.len(), 19);
         assert!(rendered.contains("| CLIPROXYAPI | `chat_completions`"));
         assert!(rendered.contains("| SILICONFLOW | `images_generations`"));
         assert!(rendered.contains("| OPENROUTER | `images_generations`"));
@@ -25,6 +25,10 @@ mod tests {
         assert!(rendered.contains("| NEW_API | `rerank`"));
         assert!(rendered.contains("| OPENCODE_GO | `generate_content`"));
         assert!(rendered.contains("| COMMAND_CODE | `messages`"));
+        assert!(rendered.contains("| OLLAMA_CLOUD | `chat_completions`"));
+        assert!(rendered.contains("| OLLAMA_CLOUD | `responses`"));
+        assert!(rendered.contains("| OLLAMA_CLOUD | `messages`"));
+        assert!(rendered.contains("| OLLAMA_CLOUD | `rejected` | `not_inferred`"));
         assert!(rendered.contains("| OPENROUTER | `openrouter_json_generation_and_edit` | `native_chat_image_output`"));
         assert!(rendered.contains("| OPENCODE_ZEN | `rejected` | `not_inferred`"));
         assert!(rendered.contains("rerank-unknown"));
@@ -45,7 +49,7 @@ mod tests {
         assert!(
             validate_matrix(&matrix, &workspace_root().unwrap())
                 .unwrap_err()
-                .contains("18 current channel types")
+                .contains("19 current channel types")
         );
 
         let mut matrix = canonical_matrix();

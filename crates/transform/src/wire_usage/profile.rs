@@ -885,3 +885,26 @@ mod tests {
         }
     }
 }
+#[test]
+fn ollama_cloud_usage_uses_the_selected_wire_without_brand_extensions() {
+    for (api_id, wire) in [
+        (
+            ChannelApiId::ChatCompletions,
+            WireUsageProfile::OpenAiConversation,
+        ),
+        (
+            ChannelApiId::Responses,
+            WireUsageProfile::ResponsesConversation,
+        ),
+        (
+            ChannelApiId::Messages,
+            WireUsageProfile::AnthropicConversation,
+        ),
+    ] {
+        let api = ChannelApiIdentity {
+            channel_type: ChannelType::OllamaCloud,
+            api_id,
+        };
+        assert_eq!(WireUsageProfile::for_channel_api(&api).unwrap(), wire);
+    }
+}

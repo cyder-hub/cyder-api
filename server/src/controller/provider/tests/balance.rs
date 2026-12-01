@@ -103,6 +103,69 @@ async fn login(fixture: &Fixture, role: UserRole, name: &str) -> String {
 }
 
 #[tokio::test]
+async fn ollama_cloud_balance_http_requires_operator_and_reports_two_pools() {
+    let fixture = Fixture::new(
+        HashMap::from([(
+            "cloud-http-secret|/api/balance".into(),
+            Reply::json(r#"{"included":{"balance_usd":4.25},"purchased":{"balance_usd":0}}"#),
+        )]),
+        None,
+        16,
+        Duration::from_secs(5),
+    )
+    .await;
+    let admin = fixture
+        .state
+        .auth()
+        .bootstrap_admin("sufficiently long test admin password 123")
+        .await
+        .unwrap()
+        .access_token;
+    let manager = login(&fixture, UserRole::Manager, "cloud_manager").await;
+    let user = login(&fixture, UserRole::User, "cloud_user").await;
+    let (id, _) = fixture
+        .seed(ChannelType::OllamaCloud, &["cloud-http-secret"], false)
+        .await;
+    for (token, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(user.as_str()), StatusCode::FORBIDDEN),
+    ] {
+        assert_eq!(
+            query(&fixture.state, token, json!({"provider_id":id}))
+                .await
+                .0,
+            status
+        );
+    }
+    assert_eq!(fixture.call_count(), 0);
+    for token in [&admin, &manager] {
+        let (status, value) = query(&fixture.state, Some(token), json!({"provider_id":id})).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!value.to_string().contains("cloud-http-secret"));
+        let item = &value["data"]["items"][0];
+        assert_eq!(item["status"], "SUCCESS");
+        let groups = item["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        let metrics = item["keys"][0]["metrics"].as_array().unwrap();
+        assert_eq!(metrics.len(), 2);
+        for (pool, remaining) in [
+            ("ollama_cloud.included.USD", "4.25"),
+            ("ollama_cloud.purchased.USD", "0"),
+        ] {
+            let metric = metrics
+                .iter()
+                .find(|metric| metric["metric_id"] == pool)
+                .unwrap();
+            assert_eq!(metric["data"]["currency"], "USD");
+            assert_eq!(metric["data"]["remaining"], remaining);
+            assert!(groups.iter().any(|group| group["metric"] == *metric));
+        }
+    }
+    assert_eq!(fixture.call_count(), 2);
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn provider_balance_http_scope_contract_and_application_guards() {
     let fixture=Fixture::new(HashMap::from([("http-deep".into(),Reply::json(r#"{"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"0.0000000000000000000000000001"}]}"#))]),None,16,Duration::from_secs(5)).await;
     let admin = fixture

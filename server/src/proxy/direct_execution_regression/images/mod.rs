@@ -778,6 +778,7 @@ impl ImageRouterFixture {
                 ChannelConfig::OpencodeZen(config) => config.generation_api_policy = policy,
                 ChannelConfig::OpencodeGo(config) => config.generation_api_policy = policy,
                 ChannelConfig::CommandCode(config) => config.generation_api_policy = policy,
+                ChannelConfig::OllamaCloud(config) => config.generation_api_policy = policy,
                 ChannelConfig::Xai(config) => config.generation_api_policy = policy,
                 ChannelConfig::NewApi(config) => config.generation_api_policy = policy,
                 ChannelConfig::OpenaiCompatible(config)
@@ -921,7 +922,10 @@ impl ImageRouterFixture {
         }
     }
 
-    async fn create_follow_target_logical(&mut self, public_name: &str) -> i64 {
+    pub(in crate::proxy) async fn create_follow_target_logical(
+        &mut self,
+        public_name: &str,
+    ) -> i64 {
         let logical = self
             .app_state
             .admin()
@@ -1684,6 +1688,11 @@ pub(in crate::proxy) fn channel_config(channel: ChannelType, base_url: &str) -> 
         ChannelType::CommandCode => ChannelConfig::CommandCode(KnownApiRootConfig {
             generation_api_policy: GenerationApiPolicy::initial(channel),
             base_url_override: Some(format!("{base_url}/provider/v1")),
+            use_proxy: false,
+        }),
+        ChannelType::OllamaCloud => ChannelConfig::OllamaCloud(KnownApiRootConfig {
+            generation_api_policy: GenerationApiPolicy::initial(channel),
+            base_url_override: Some(format!("{base_url}/v1")),
             use_proxy: false,
         }),
     }

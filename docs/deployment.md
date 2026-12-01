@@ -2,6 +2,8 @@
 
 Install into a fresh SQLite database or empty PostgreSQL public schema and independent empty Artifact, Redis and performance-log locations. The current base has 43 business tables/386 columns and one technical registration, `20261106000000`. Startup seeds four settings; the first admin is initialized through the browser. Existing schema chains are rejected without upgrade, conversion, migration import/export or data deletion.
 
+The current catalog stores `provider_version.channel_type` as `TEXT NOT NULL` in both databases. The application validates supported Source values when writing and reading them. Startup rejects a database that still has the former channel whitelist CHECK, even with registration `20261106000000`. Rejection preserves the existing database and its data. Use a separate empty database or public schema for a fresh installation.
+
 Cyder ships two Docker Compose layouts for one administrator and one gateway
 instance:
 

@@ -88,7 +88,7 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
             definition["model_discovery"]["public_catalog"],
             matches!(
                 definition["channel_type"].as_str(),
-                Some("CLINEPASS" | "COMMAND_CODE")
+                Some("CLINEPASS" | "COMMAND_CODE" | "OLLAMA_CLOUD")
             )
         );
         let fields = definition
@@ -153,11 +153,7 @@ async fn channel_definition_endpoint_is_code_owned_and_has_one_generation_defaul
             .collect::<Vec<_>>(),
         ["OPENCODE_GO"]
     );
-    assert_eq!(
-        definitions.len(),
-        18,
-        "Go and Command append two channel definitions"
-    );
+    assert_eq!(definitions.len(), 19);
 }
 
 #[test]

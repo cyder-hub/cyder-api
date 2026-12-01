@@ -234,6 +234,9 @@ pub fn assess_generation_request(
     if newapi::owns_rules(target_api.channel_type) {
         newapi::validate_source(&data, downstream_protocol)?;
     }
+    if definition.constraint_policy == cyder_domain::channel::ChannelConstraintPolicy::OllamaCloud {
+        ollama_cloud::validate_source(&data, downstream_protocol, definition.request_contract)?;
+    }
     let wire = definition.request_contract.wire_protocol();
     let strict_schema_required = match downstream_protocol {
         DownstreamProtocol::Openai => {

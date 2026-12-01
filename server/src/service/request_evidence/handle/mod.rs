@@ -99,7 +99,10 @@ struct RequestEvidenceDraft {
     target: Option<TargetSnapshot>,
     upstream: Option<UpstreamSnapshot>,
     upstream_request_url: Option<CapturedUrl>,
-    patch: Option<cyder_domain::request_evidence::facts::PatchEvidence>,
+    patch: Option<(
+        cyder_domain::channel::ApiRequestContractId,
+        cyder_domain::request_evidence::facts::PatchEvidence,
+    )>,
     upstream_outcome: UpstreamOutcome,
     actual_response_mode: ActualResponseMode,
     downstream_http_status: Option<u16>,
@@ -853,12 +856,14 @@ impl RequestEvidenceHandle {
 
     pub(crate) fn record_patch_evaluation(
         &self,
+        contract: cyder_domain::channel::ApiRequestContractId,
         patch: cyder_domain::request_evidence::facts::PatchEvidence,
     ) -> bool {
+        let captured = (contract, patch);
         self.mutate(|draft| match &draft.patch {
-            Some(existing) => existing == &patch,
+            Some(existing) => existing == &captured,
             None => {
-                draft.patch = Some(patch);
+                draft.patch = Some(captured);
                 true
             }
         })
@@ -871,7 +876,7 @@ impl RequestEvidenceHandle {
     ) -> bool {
         use cyder_domain::request_evidence::facts::PatchApplicationResult::*;
         self.mutate(|draft| {
-            let Some(patch) = draft.patch.as_mut() else {
+            let Some((_, patch)) = draft.patch.as_mut() else {
                 return false;
             };
             let Some(plan) = patch.planned_rules.as_ref() else {

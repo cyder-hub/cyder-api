@@ -80,6 +80,9 @@ fn validate_product_boundary(boundary: &ProductBoundary) -> Result<(), String> {
             "go-command-native-configuration".into(),
             "go-command-diagnostics".into(),
             "go-command-directory".into(),
+            "ollama-cloud-router".into(),
+            "ollama-cloud-constraints".into(),
+            "ollama-cloud-errors".into(),
 
         ],
     };
@@ -220,16 +223,18 @@ fn validate_generation_cells(cells: &[GenerationCell]) -> Result<(), String> {
     }
     let mut seen = HashSet::new();
     for cell in cells {
+        let expected_evidence = [
+            "transform-quality-gate",
+            "core-contracts",
+            "router-matrix",
+            "go-command-router",
+        ]
+        .into_iter()
+        .chain((cell.upstream != UpstreamProtocol::Gemini).then_some("ollama-cloud-router"));
         if !seen.insert((cell.downstream, cell.upstream))
             || cell.non_stream != CellStatus::Verified
             || cell.stream != CellStatus::Verified
-            || cell.evidence
-                != [
-                    "transform-quality-gate".to_string(),
-                    "core-contracts".to_string(),
-                    "router-matrix".to_string(),
-                    "go-command-router".to_string(),
-                ]
+            || cell.evidence.iter().map(String::as_str).ne(expected_evidence)
         {
             return Err("generation cells must be unique, verified, and use current evidence".into());
         }
@@ -311,6 +316,7 @@ fn expected_image_channels() -> Vec<ImageChannelContract> {
         cell(C::NewApi, "native_generation_and_edit", "chat_gemini_native_and_responses_image_tool", "images_and_conversation_events", &["newapi-images", "newapi-conversation-images"]),
         cell(C::OpencodeGo, "rejected", "not_inferred", "not_applicable", &["go-command-operations"]),
         cell(C::CommandCode, "rejected", "not_inferred", "not_applicable", &["go-command-operations"]),
+        cell(C::OllamaCloud, "rejected", "not_inferred", "not_applicable", &["ollama-cloud-operations"]),
     ]
 }
 

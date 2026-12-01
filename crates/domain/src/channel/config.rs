@@ -199,6 +199,7 @@ pub enum ChannelConfig {
     NewApi(DeploymentRootConfig),
     OpencodeGo(OpencodeGoChannelConfig),
     CommandCode(KnownApiRootConfig),
+    OllamaCloud(KnownApiRootConfig),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -303,6 +304,7 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::CommandCode(c)
+            | Self::OllamaCloud(c)
             | Self::OpencodeZen(c) => &c.generation_api_policy,
             Self::Xai(c) => &c.generation_api_policy,
             Self::Openrouter(c) => &c.generation_api_policy,
@@ -325,6 +327,7 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::CommandCode(c)
+            | Self::OllamaCloud(c)
             | Self::OpencodeZen(c) => c.generation_api_policy = policy,
             Self::Xai(c) => c.generation_api_policy = policy,
             Self::Openrouter(c) => c.generation_api_policy = policy,
@@ -361,6 +364,7 @@ impl ChannelConfig {
             Self::NewApi(_) => ChannelType::NewApi,
             Self::OpencodeGo(_) => ChannelType::OpencodeGo,
             Self::CommandCode(_) => ChannelType::CommandCode,
+            Self::OllamaCloud(_) => ChannelType::OllamaCloud,
             Self::VertexAi(_) => ChannelType::VertexAi,
             Self::OpenaiCompatible(_) => ChannelType::OpenaiCompatible,
             Self::ResponsesCompatible(_) => ChannelType::ResponsesCompatible,
@@ -378,6 +382,7 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::CommandCode(c)
+            | Self::OllamaCloud(c)
             | Self::OpencodeZen(c) => c.use_proxy,
             Self::Xai(c) => c.use_proxy,
             Self::Openrouter(c) => c.use_proxy,
@@ -400,6 +405,7 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::CommandCode(c)
+            | Self::OllamaCloud(c)
             | Self::OpencodeZen(c) => c.base_url_override.as_deref(),
             Self::Xai(c) => c.base_url_override.as_deref(),
             Self::Openrouter(c) => c.base_url_override.as_deref(),
@@ -472,6 +478,7 @@ impl ChannelConfig {
             ChannelType::NewApi => Self::NewApi(parse(json)?),
             ChannelType::OpencodeGo => Self::OpencodeGo(parse(json)?),
             ChannelType::CommandCode => Self::CommandCode(parse(json)?),
+            ChannelType::OllamaCloud => Self::OllamaCloud(parse(json)?),
             ChannelType::VertexAi => Self::VertexAi(parse(json)?),
             ChannelType::OpenaiCompatible => Self::OpenaiCompatible(parse(json)?),
             ChannelType::ResponsesCompatible => Self::ResponsesCompatible(parse(json)?),
@@ -492,6 +499,7 @@ impl ChannelConfig {
             | Self::Clinepass(c)
             | Self::Siliconflow(c)
             | Self::CommandCode(c)
+            | Self::OllamaCloud(c)
             | Self::OpencodeZen(c) => serde_json::to_string(c),
             Self::Xai(c) => serde_json::to_string(c),
             Self::Openrouter(c) => serde_json::to_string(c),
@@ -611,6 +619,7 @@ impl ChannelConfig {
                 ChannelType::OpencodeZen => Self::OpencodeZen(known()),
                 ChannelType::Xai => Self::Xai(known()),
                 ChannelType::CommandCode => Self::CommandCode(known()),
+                ChannelType::OllamaCloud => Self::OllamaCloud(known()),
                 ChannelType::OpencodeGo => Self::OpencodeGo(OpencodeGoChannelConfig {
                     base_url_override: root.clone(),
                     use_proxy,

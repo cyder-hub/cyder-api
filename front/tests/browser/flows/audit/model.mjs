@@ -21,7 +21,7 @@ try {
   await page.login("admin", password);
   await page.navigate(`/app/admin/provider/edit/${target.id}`);
   await page.wait("document.querySelector('#provider-key')?.value === 'browser-audited-model-provider'", "saved Provider");
-  await page.click("[role=tab]", messages.providerEditPage.tabs.models);
+  await page.click("[role=tab][data-provider-edit-tab=models]");
   await page.click("button", messages.providerEditPage.buttonAddModel);
   await page.wait("Boolean(document.querySelector('#upstream_model_name'))", "Model creation drawer");
   await page.fill("#upstream_model_name", "browser-audited-model");

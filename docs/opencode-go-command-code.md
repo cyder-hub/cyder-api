@@ -1,6 +1,6 @@
 # OpenCode Go 与 Command Code
 
-两者是现有渠道注册中的原生渠道，继续使用 OpenAI、Responses、Anthropic、Gemini 四种 wire。现有 OpenCode Zen 独立保留，不改名、不自动切换地址或配置。当前共有 18 种 Source，使用同一严格配置与能力注册合同。
+两者是现有渠道注册中的原生渠道，继续使用 OpenAI、Responses、Anthropic、Gemini 四种 wire。现有 OpenCode Zen 独立保留，不改名、不自动切换地址或配置。全部 19 种 Source 使用同一严格配置与能力注册合同。
 
 ## 生成与目录
 

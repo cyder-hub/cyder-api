@@ -4,9 +4,9 @@ use serde_json::json;
 
 mod advanced;
 mod newapi;
+mod ollama_cloud;
 mod xai;
-// Baseline matrix: 27 APIs; Go adds four and Command adds three ordinary-wire APIs.
-const REQUEST_RULE_GENERATION_APIS: usize = 27 + 4 + 3;
+const REQUEST_RULE_GENERATION_APIS: usize = 34;
 /// Cross-channel request matrices cover only the channels whose request rules
 /// exist in the current transform. This is the single place that admits a
 /// declared channel, so a channel cannot silently join the matrices
@@ -27,7 +27,10 @@ pub(super) fn request_rule_channels() -> Vec<ChannelType> {
         .into_iter()
         .filter(|channel| {
             !pending_channel_request_rules(*channel)
-                && !matches!(channel, ChannelType::Xai | ChannelType::NewApi)
+                && !matches!(
+                    channel,
+                    ChannelType::Xai | ChannelType::NewApi | ChannelType::OllamaCloud
+                )
         })
         .collect()
 }

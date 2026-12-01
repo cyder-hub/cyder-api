@@ -13,10 +13,10 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 ## 从已保存渠道读取模型
 
 1. 保存 Provider 及其凭据，再在渠道编辑页打开读取模型弹窗。读取使用已保存配置；未保存的渠道、URL 或 Secret 编辑不参与请求。
-2. 需要认证的目录选择一条启用且兼容的已保存凭据；只有一条时自动选中。ClinePass 使用所选凭据作为读取上下文，但不发送 Secret。Command Code 公开目录不要求凭据；显式选择时仍检查归属及状态，不发送 Secret。
+2. 需要认证的目录选择一条启用且兼容的已保存凭据，只有一条时自动选中。ClinePass 使用所选凭据作为读取上下文。Command Code 和 Ollama Cloud 的公开目录可匿名读取，若 API 调用显式传入凭据 ID，仍检查其归属、类型及状态。三者的公开目录请求均不发送 Secret。
 3. 等待完整读取，再搜索、勾选条目并添加。初始不选中任何条目；本页选择有明确范围，每批最多 100 个，超过上限不会默默截取。部分读取会展示失败原因及已取得条目，但不能勾选添加，需手动重新读取。
 
-固定适配支持现有 18 种 Source 中的 17 种：
+固定适配覆盖 19 种 Source 中的 18 种。
 
 | Channel | 固定名单路径（相对已解析根） | 名称与认证 |
 | --- | --- | --- |
@@ -26,10 +26,11 @@ Logical Model 是单目标快捷别名，沿用当前目标的价格和场景配
 | CLIProxyAPI、New API | deployment root + `/v1/models` | Bearer；`data[].id` |
 | OpenCode Go | API root + `/v1/models` | Bearer；`data[].id` |
 | Command Code | API root + `/models` | 公开目录，读取模型 ID；匿名；显式所选凭据仅提供读取上下文 |
+| Ollama Cloud | API root + `/models` | 公开目录，匿名读取 `data[].id`，保留冒号和标签 |
 | ClinePass | API root + `/ai/cline/recommended-models` | 公开目录，只读取 `clinePass[].id`，保留 `cline-pass/` 前缀 |
 | Vertex AI | 不支持本轮名单读取 | 手工添加模型 |
 
-读取不猜测备用 URL、不跟随重定向、不重试、不发生成请求、不导入能力或价格。ClinePass 和 Command Code 的公开目录不能证明所选凭据或套餐可调用。其他名单也不能证明生成能力；添加后按实际渠道合同检查需要的操作。
+读取不猜测备用 URL、不跟随重定向、不重试、不发生成请求、不导入能力或价格。目录条目只证明候选 ID 由配置的目录返回。凭据、套餐及所需操作的可用性由添加后的实际请求确认。Ollama Cloud 按精确 ID 导入，包括仅支持部分操作的候选。见 [Ollama Cloud](ollama-cloud.md)。
 
 读取复用 `outbound_http.auxiliary_total_timeout_seconds`，默认 60 秒；网络、解码、解析及所有分页共用一个 deadline，测试另以 10 秒验证整段超时。当前进程最多同时读取两个 Provider，同一 Provider 一个，忙时拒绝而不排队。最多 50 页、5000 个去重 ID；每页 raw/decoded 各 4 MiB，累计各 16 MiB，返回投影 16 MiB。超限、重复游标、无进展、非法结构、超时或配置版本改变均不能报告完整。关闭弹窗或切换渠道、凭据会取消请求并隔离迟到结果。
 

@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn credentials_keep_all_current_sources_cases_and_repeatable_lifetime() {
         let authority = DiagnosticExecutionAuthority::new();
-        assert_eq!(ChannelType::ALL.len(), 18);
+        assert_eq!(ChannelType::ALL.len(), 19);
         assert_eq!(DiagnosticCaseId::ALL.len(), 14);
         for channel_type in ChannelType::ALL {
             for api in channel_type.definition().apis {

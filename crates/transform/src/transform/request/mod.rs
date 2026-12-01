@@ -59,6 +59,7 @@ mod cliproxyapi;
 mod controls;
 mod deepseek;
 mod newapi;
+mod ollama_cloud;
 mod openai;
 mod opencode_zen;
 mod openrouter;

@@ -1,5 +1,5 @@
 use crate::wire_usage::WireProfileError;
-use cyder_domain::channel::ChannelApiIdentity;
+use cyder_domain::channel::{ChannelApiId, ChannelApiIdentity, ChannelType};
 use std::collections::BTreeMap;
 
 use serde_json::Value;
@@ -421,7 +421,10 @@ impl StreamTransformer {
             UpstreamProtocol::Responses => self.session.responses_source_terminal_seen(),
             UpstreamProtocol::Anthropic => self.session.anthropic_source_terminal_seen(),
             UpstreamProtocol::Gemini => self.session.gemini_source_terminal_seen(),
-            UpstreamProtocol::Openai if self.usage_reducer.declared_channel_profile().is_some() => {
+            UpstreamProtocol::Openai
+                if self.usage_reducer.declared_channel_profile().is_some()
+                    || self.is_ollama_cloud_chat() =>
+            {
                 self.channel_chat_done_seen
             }
             UpstreamProtocol::Openai => true,
@@ -448,7 +451,7 @@ impl StreamTransformer {
 
     pub fn source_termination(&self) -> Option<SourceStreamTermination> {
         if self.terminal_failure.is_some()
-            && self.usage_reducer.declared_channel_profile().is_some()
+            && (self.usage_reducer.declared_channel_profile().is_some() || self.is_ollama_cloud())
         {
             return Some(SourceStreamTermination::Failed);
         }
@@ -690,16 +693,17 @@ impl StreamTransformer {
         mut stream_events: Vec<UnifiedStreamEvent>,
     ) -> TransformResult<Vec<SseEvent>> {
         if self.downstream_protocol == DownstreamProtocol::Anthropic
-            && matches!(
-                self.usage_reducer.declared_channel_profile(),
-                Some(
-                    crate::wire_usage::WireUsageProfile::ClinepassChatConversation
-                        | crate::wire_usage::WireUsageProfile::CommandCodeChatConversation
-                        | crate::wire_usage::WireUsageProfile::OpenrouterChatConversation
-                        | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
-                        | crate::wire_usage::WireUsageProfile::DeepseekResponsesConversation
-                )
-            )
+            && (self.is_ollama_cloud_chat()
+                || matches!(
+                    self.usage_reducer.declared_channel_profile(),
+                    Some(
+                        crate::wire_usage::WireUsageProfile::ClinepassChatConversation
+                            | crate::wire_usage::WireUsageProfile::CommandCodeChatConversation
+                            | crate::wire_usage::WireUsageProfile::OpenrouterChatConversation
+                            | crate::wire_usage::WireUsageProfile::DeepseekChatConversation
+                            | crate::wire_usage::WireUsageProfile::DeepseekResponsesConversation
+                    )
+                ))
         {
             let mut context = self.stream_context();
             let state = context.anthropic_session_mut();
@@ -744,6 +748,7 @@ impl StreamTransformer {
         }
         if self.downstream_protocol == DownstreamProtocol::Responses
             && (self.upstream_protocol == UpstreamProtocol::Anthropic
+                || self.is_ollama_cloud_chat()
                 || matches!(
                     self.usage_reducer.declared_channel_profile(),
                     Some(
@@ -1029,7 +1034,8 @@ impl StreamTransformer {
 
     fn decode_source_frame(&mut self, raw: &str) -> TransformResult<DecodedSourceStreamFrame> {
         let source_adapter = self.source_adapter();
-        if self.usage_reducer.declared_channel_profile().is_none() {
+        let declared_profile = self.usage_reducer.declared_channel_profile();
+        if declared_profile.is_none() && !self.is_ollama_cloud() {
             return (source_adapter.stream.decode_source)(raw, &mut self.stream_context());
         }
         let mut body: Value = serde_json::from_str(raw).map_err(|_| {
@@ -1077,10 +1083,16 @@ impl StreamTransformer {
             Some(WireUsageProfile::ClinepassChatConversation) => {
                 self.prepare_clinepass_stream_frame(&mut body)?
             }
-            Some(
-                WireUsageProfile::OpenrouterChatConversation
-                | WireUsageProfile::CommandCodeChatConversation,
-            ) => {
+            profile
+                if self.is_ollama_cloud_chat()
+                    || matches!(
+                        profile,
+                        Some(
+                            WireUsageProfile::OpenrouterChatConversation
+                                | WireUsageProfile::CommandCodeChatConversation
+                        )
+                    ) =>
+            {
                 if self.downstream_protocol == DownstreamProtocol::Openai {
                     native_reasoning = super::super::chat_reasoning::observe_native_stream_text(
                         &mut body,
@@ -1096,6 +1108,15 @@ impl StreamTransformer {
                 }
             }
             _ => {}
+        }
+        if declared_profile.is_none() {
+            // Ollama Cloud keeps the original wire's usage fields. Only its
+            // content carrier and application-error boundary need this pass.
+            let scratch = serde_json::to_string(&body).expect("JSON Value serialization");
+            let decoded =
+                (source_adapter.stream.decode_source)(&scratch, &mut self.stream_context())?;
+            self.last_meaningful_output_observed |= native_reasoning;
+            return Ok(decoded);
         }
         if self.upstream_protocol == UpstreamProtocol::Anthropic
             && self.downstream_protocol != DownstreamProtocol::Anthropic
@@ -1227,6 +1248,20 @@ impl StreamTransformer {
             DecodedSourceStreamFrame::LegacyChunk(chunk) => chunk.usage = projected,
         }
         Ok(decoded)
+    }
+
+    fn is_ollama_cloud_chat(&self) -> bool {
+        self.session.source_channel_api()
+            == Some(ChannelApiIdentity {
+                channel_type: ChannelType::OllamaCloud,
+                api_id: ChannelApiId::ChatCompletions,
+            })
+    }
+
+    fn is_ollama_cloud(&self) -> bool {
+        self.session
+            .source_channel_api()
+            .is_some_and(|api| api.channel_type == ChannelType::OllamaCloud)
     }
 
     fn declares_platform_frames(&self) -> bool {
@@ -1402,6 +1437,7 @@ impl StreamTransformer {
         if self.upstream_protocol == UpstreamProtocol::Openai && event.data == "[DONE]" {
             if self.usage_reducer.declared_channel_profile().is_some()
                 || self.declares_platform_frames()
+                || self.is_ollama_cloud_chat()
             {
                 if self.session.finish_reason_cache().is_none() {
                     return Err(transform_failure(
@@ -1419,7 +1455,8 @@ impl StreamTransformer {
                     self.stream_events_to_target_events(vec![UnifiedStreamEvent::MessageStop])
                 }
                 DownstreamProtocol::Responses
-                    if matches!(
+                    if self.is_ollama_cloud_chat()
+                        || matches!(
                         self.usage_reducer.declared_channel_profile(),
                         Some(
                             crate::wire_usage::WireUsageProfile::ClinepassChatConversation
@@ -1536,7 +1573,8 @@ impl StreamTransformer {
                     success.summary
                 }
                 Err(failure) => {
-                    if self.usage_reducer.rejects_stream_decode_failure() {
+                    if self.usage_reducer.rejects_stream_decode_failure() || self.is_ollama_cloud()
+                    {
                         return Err(failure);
                     }
                     let preserve_gemini_core = self.upstream_protocol == UpstreamProtocol::Gemini

@@ -43,9 +43,21 @@ const { api, ok } = env;
 const report = { passed: false, browser: env.version, production_router: true, native_database: true, viewports: [[1440,1000],[390,844]], checks: [] };
 const calls = [], active = new Set();
 let directoryReads = 0;
+const ollamaDirectory = {
+  ids: ["clef:27b", "deepseek-v4-pro:0813", "new-opaque:model"],
+  reads: 0,
+};
 let mockFailure = null, testTab = null;
 const upstream = createServer(async (request, response) => {
   try {
+    if (request.url === "/ollama/v1/models") {
+      assert.equal(request.method, "GET");
+      assert.equal(request.headers.authorization, undefined);
+      ollamaDirectory.reads++;
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ data: ollamaDirectory.ids.map(id => ({ id })) }));
+      return;
+    }
     assert.equal(request.headers.authorization, "Bearer synthetic-joint-upstream-key");
     if (request.method === "GET" && request.url === "/v1/models") {
       directoryReads++;
@@ -127,7 +139,10 @@ try {
   console.log(JSON.stringify({ phase: "completed", checks_before: report.checks.length })); report.checks.push("real success/error/cancel/unknown evidence", "actual wallet debit and owned ledger association", "Bob HTTP isolation");
 
   const tab = await env.tab(); testTab = tab;
-  await management({ app: env, page: tab, actors, messages, provider, model, report });
+  await management({
+    app: env, page: tab, actors, messages, provider, model, report,
+    ollamaDirectory: { root: `http://127.0.0.1:${upstream.address().port}/ollama/v1`, fixture: ollamaDirectory },
+  });
   console.log(JSON.stringify({ flow: "management", passed: true, checks: report.checks.length }));
   await diagnostics({ app: env, page: tab, actors, messages, provider, model, consumerKey: key.key, report });
   console.log(JSON.stringify({ flow: "diagnostics", passed: true, checks: report.checks.length }));

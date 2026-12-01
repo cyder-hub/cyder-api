@@ -38,6 +38,7 @@ pub enum ChannelType {
     NewApi,
     OpencodeGo,
     CommandCode,
+    OllamaCloud,
 }
 
 impl ChannelType {
@@ -61,6 +62,7 @@ impl ChannelType {
             Self::NewApi => "NEW_API",
             Self::OpencodeGo => "OPENCODE_GO",
             Self::CommandCode => "COMMAND_CODE",
+            Self::OllamaCloud => "OLLAMA_CLOUD",
         }
     }
 }
@@ -238,6 +240,7 @@ pub enum ChannelConstraintPolicy {
     NewApiGemini,
     NewApiImages,
     NewApiUtility,
+    OllamaCloud,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -620,7 +623,7 @@ impl ChannelType {
         }
     }
 
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::Openai,
         Self::Anthropic,
         Self::Gemini,
@@ -639,6 +642,7 @@ impl ChannelType {
         Self::NewApi,
         Self::OpencodeGo,
         Self::CommandCode,
+        Self::OllamaCloud,
     ];
 
     pub const fn definition(self) -> ChannelDefinition {
@@ -1176,6 +1180,40 @@ impl ChannelType {
                     ]
                 },
             ),
+            Self::OllamaCloud => (
+                Some("https://ollama.com/v1"),
+                true,
+                ChannelCredentialForm::ApiKey,
+                ChannelConfigShape::KnownApiRoot,
+                const {
+                    &[
+                        api(
+                            I::ChatCompletions,
+                            C::ChatCompletions,
+                            true,
+                            A::BearerApiKey,
+                            E::ChatCompletions,
+                            P::OllamaCloud,
+                        ),
+                        api(
+                            I::Responses,
+                            C::Responses,
+                            false,
+                            A::BearerApiKey,
+                            E::Responses,
+                            P::OllamaCloud,
+                        ),
+                        api(
+                            I::Messages,
+                            C::AnthropicMessages,
+                            false,
+                            A::BearerApiKey,
+                            E::Messages,
+                            P::OllamaCloud,
+                        ),
+                    ]
+                },
+            ),
             Self::Anthropic => (
                 Some("https://api.anthropic.com/v1"),
                 true,
@@ -1378,7 +1416,10 @@ impl ChannelType {
             allows_base_url_override,
             model_discovery: ModelDiscoveryCapability {
                 supported: !matches!(self, ChannelType::VertexAi),
-                public_catalog: matches!(self, ChannelType::Clinepass | ChannelType::CommandCode),
+                public_catalog: matches!(
+                    self,
+                    Self::Clinepass | Self::CommandCode | Self::OllamaCloud
+                ),
             },
             apis,
             generation_api_priority: self.generation_api_priority(),

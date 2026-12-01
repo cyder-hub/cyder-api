@@ -629,6 +629,8 @@
       "counts": "{success} succeeded · {partial} partial · {failure} failed",
       "keyBudget": "Key budget remaining",
       "accountBalance": "Account balance",
+      "includedBalance": "Included balance",
+      "purchasedBalance": "Purchased balance",
       "points": "Native points",
       "window": "Window remaining",
       "resetUnknown": "Reset time not provided",
@@ -4455,6 +4457,7 @@
         "OPENCODE_ZEN": "OpenCode Zen",
         "OPENCODE_GO": "OpenCode Go",
         "COMMAND_CODE": "Command Code",
+        "OLLAMA_CLOUD": "Ollama Cloud",
         "XAI": "xAI",
         "NEW_API": "New API"
       },

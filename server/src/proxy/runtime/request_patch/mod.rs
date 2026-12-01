@@ -172,7 +172,7 @@ pub(crate) fn record_runtime_request_patch_diagnostics(
     evidence: &RequestEvidenceHandle,
 ) -> Result<bool, DiagnosticValidationError> {
     let patch = capture::capture(trace)?;
-    if !evidence.record_patch_evaluation(patch) {
+    if !evidence.record_patch_evaluation(trace.request_contract, patch) {
         return Ok(false);
     }
     let relevant_layer_count = trace

@@ -259,6 +259,7 @@ pub(crate) fn apply_channel_request_authentication(
             target.identity.channel_type,
             cyder_domain::channel::ChannelType::OpencodeGo
                 | cyder_domain::channel::ChannelType::CommandCode
+                | cyder_domain::channel::ChannelType::OllamaCloud
         ) && target.request_contract == ApiRequestContractId::AnthropicMessages)
     {
         headers.insert(
@@ -332,6 +333,7 @@ mod tests {
             }),
             ChannelType::OpencodeZen => ChannelConfig::OpencodeZen(known()),
             ChannelType::CommandCode => ChannelConfig::CommandCode(known()),
+            ChannelType::OllamaCloud => ChannelConfig::OllamaCloud(known()),
             ChannelType::OpencodeGo => {
                 ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
                     base_url_override: Some("https://gateway.example/root".into()),
@@ -995,8 +997,12 @@ mod tests {
                         .get(ANTHROPIC_VERSION_HEADER)
                         .and_then(|value| value.to_str().ok()),
                     (api.auth == ChannelApiAuth::AnthropicApiKey
-                        || (matches!(channel, ChannelType::OpencodeGo | ChannelType::CommandCode)
-                            && api.request_contract == ApiRequestContractId::AnthropicMessages))
+                        || (matches!(
+                            channel,
+                            ChannelType::OpencodeGo
+                                | ChannelType::CommandCode
+                                | ChannelType::OllamaCloud
+                        ) && api.request_contract == ApiRequestContractId::AnthropicMessages))
                         .then_some(ANTHROPIC_VERSION),
                 );
             }
@@ -1078,6 +1084,46 @@ mod tests {
                     headers.get(ANTHROPIC_VERSION_HEADER).is_some(),
                     api == I::Messages
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn ollama_cloud_targets_keep_the_exact_default_and_override_prefixes() {
+        use ChannelApiId as Api;
+        let channel = ChannelType::OllamaCloud;
+        let default = ChannelConfig::OllamaCloud(KnownApiRootConfig::for_channel(channel));
+        let override_config = ChannelConfig::OllamaCloud(KnownApiRootConfig {
+            base_url_override: Some("https://gateway.example/nested/ollama/v1/".into()),
+            use_proxy: true,
+            ..KnownApiRootConfig::for_channel(channel)
+        });
+        for (config, root, use_proxy) in [
+            (default, "https://ollama.com/v1", false),
+            (
+                override_config,
+                "https://gateway.example/nested/ollama/v1",
+                true,
+            ),
+        ] {
+            for (api, path) in [
+                (Api::ChatCompletions, "chat/completions"),
+                (Api::Responses, "responses"),
+                (Api::Messages, "messages"),
+            ] {
+                for mode in [ChannelRequestMode::NonStream, ChannelRequestMode::Stream] {
+                    let target = resolve_channel_request_target(
+                        &config,
+                        id(channel, api),
+                        "deepseek-v4-pro:0813",
+                        mode,
+                    )
+                    .unwrap();
+                    assert_eq!(target.method(), Method::POST);
+                    assert_eq!(target.url().as_str(), format!("{root}/{path}"));
+                    assert_eq!(target.use_proxy(), use_proxy);
+                    assert_eq!(target.auth(), ChannelApiAuth::BearerApiKey);
+                }
             }
         }
     }

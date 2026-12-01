@@ -1,8 +1,8 @@
-# Ollama through the OpenAI-Compatible Channel
+# Self-hosted Ollama through the OpenAI-Compatible Channel
 
-Ollama deployments that expose an OpenAI-compatible API use Cyder's ordinary
-`OPENAI_COMPATIBLE` Channel. This is not a fifth upstream wire family, an
-Ollama-branded runtime path, or a no-credential mode.
+Self-hosted Ollama deployments that expose an OpenAI-compatible API use Cyder's
+ordinary `OPENAI_COMPATIBLE` Channel with a Provider Credential. For the hosted
+service at `ollama.com`, see the [Ollama Cloud guide](ollama-cloud.md).
 
 ## Supported boundary
 
@@ -31,7 +31,7 @@ and [embeddings](https://docs.ollama.com/api/embed).
    credential or special no-auth credential type.
 5. Create Models under the Provider. Use the public name callers send to Cyder,
    set `upstream_model_name` to the exact Ollama model/tag (for example
-   `llama3.2` or `nomic-embed-text`), and choose `CHAT` or `EMBEDDING` as
+   `llama3.2` or `nomic-embed-text`), and choose `CONVERSATION` or `EMBEDDING` as
    appropriate. Do not configure Rerank unless the deployment really exposes a
    compatible rerank endpoint.
 6. Add Request Patch variants only when needed. Variants are scoped to a

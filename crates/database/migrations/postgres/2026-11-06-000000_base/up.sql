@@ -301,7 +301,6 @@ CREATE TABLE public.provider_version (
     config_json TEXT NOT NULL,
     CONSTRAINT provider_version_pkey PRIMARY KEY (id),
     CONSTRAINT provider_version_provider_id_id_key UNIQUE (provider_id, id),
-    CONSTRAINT provider_version_channel_type_check CHECK ((channel_type = ANY (ARRAY['OPENAI'::text, 'ANTHROPIC'::text, 'GEMINI'::text, 'VERTEX_AI'::text, 'OPENAI_COMPATIBLE'::text, 'RESPONSES_COMPATIBLE'::text, 'ANTHROPIC_COMPATIBLE'::text, 'GEMINI_COMPATIBLE'::text, 'DEEPSEEK'::text, 'CLINEPASS'::text, 'CLIPROXYAPI'::text, 'SILICONFLOW'::text, 'OPENROUTER'::text, 'OPENCODE_ZEN'::text, 'XAI'::text, 'NEW_API'::text, 'OPENCODE_GO'::text, 'COMMAND_CODE'::text]))),
     CONSTRAINT provider_version_config_json_check CHECK ((length(config_json) <= 8192)),
     CONSTRAINT provider_version_created_at_check CHECK ((created_at >= 0)),
     CONSTRAINT provider_version_credential_selection_mode_check CHECK ((credential_selection_mode = ANY (ARRAY['QUEUE'::text, 'RANDOM'::text]))),

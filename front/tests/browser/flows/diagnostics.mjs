@@ -18,7 +18,7 @@ export async function diagnostics({ app, page, actors, messages: m, provider, mo
   const before = page.requests.length;
   await page.navigate(`/app/admin/provider/edit/${provider.id}`);
   await page.wait("!!document.querySelector('#provider-name')", "manager diagnostic Source");
-  await page.click("[role=tab]", m.providerEditPage.tabs.models);
+  await page.click("[role=tab][data-provider-edit-tab=models]");
   const quick = `[data-model-id="${model.id}"] [data-diagnostic-status]`;
   await page.wait(`!!document.querySelector(${JSON.stringify(quick)})`, "current model diagnostic control");
   await page.click(quick);

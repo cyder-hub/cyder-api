@@ -45,7 +45,7 @@ pub(crate) struct TerminalCapture {
     pub(crate) diagnostic: Option<Diagnostic>,
     pub(crate) downstream_url: Option<CapturedUrl>,
     pub(crate) upstream_url: Option<CapturedUrl>,
-    pub(crate) patch: Option<PatchEvidence>,
+    pub(crate) patch: Option<(cyder_domain::channel::ApiRequestContractId, PatchEvidence)>,
     pub(crate) usage: NormalizedRequestUsage,
     pub(crate) producer_profile: Option<UsageProducerProfile>,
 }
@@ -253,12 +253,14 @@ pub(crate) fn build_terminal_input(
         upstream_response_headers_after_ms: facts.timing.upstream_response_headers_after_ms,
         upstream_first_body_chunk_after_ms: facts.timing.upstream_first_body_chunk_after_ms,
         max_upstream_response_idle_ms: facts.timing.max_upstream_response_idle_ms,
-        request_contract: channel.map(|c| c.identity().request_contract()),
+        request_contract: channel
+            .map(|c| c.identity().request_contract())
+            .or_else(|| capture.patch.as_ref().map(|(contract, _)| *contract)),
         selection_reason: channel.map(|c| c.selection_reason()),
         actual_upstream_method: facts.upstream.as_ref().and_then(|u| u.method.clone()),
         actual_upstream_url: capture.upstream_url,
         producer_profile: capture.producer_profile,
-        patch: capture.patch,
+        patch: capture.patch.map(|(_, patch)| patch),
     };
     let mut data = rated.request_data(
         record_id,

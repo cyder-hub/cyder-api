@@ -4,6 +4,9 @@ use serde_json::Value;
 use super::{ApiRequestContractId, ChannelType};
 use crate::enums::{RequestPatchOperation, RequestPatchPlacement};
 
+mod ollama_cloud;
+pub use ollama_cloud::validate_ollama_cloud_request;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ChannelParameterRuleId {
@@ -22,6 +25,11 @@ pub enum ChannelParameterRuleId {
     CliproxyapiControlShape,
     SiliconflowControlShape,
     SiliconflowUnsupportedControl,
+    OllamaCloudStructuredOutput,
+    OllamaCloudForcedToolChoice,
+    OllamaCloudUnsupportedTool,
+    OllamaCloudUnsupportedToolReplay,
+    OllamaCloudRemoteImage,
 }
 
 /// Bounded code-owned control names/rule IDs, never the rejected value.
@@ -87,6 +95,9 @@ pub fn validate_channel_parameter_value(
         if contract == C::AnthropicMessages && target == "/top_k" {
             return Ok(());
         }
+    }
+    if channel == ChannelType::OllamaCloud {
+        ollama_cloud::validate_patch_value(contract, target, value)?;
     }
     // Gateway policy: no declared/tested Gemini token-ID bias mapping. This is
     // not a claim that every remote compatibility implementation rejects it.
@@ -188,7 +199,12 @@ pub fn validate_channel_parameter_value(
         | R::ClinepassUnsupportedControl
         | R::CliproxyapiControlShape
         | R::SiliconflowControlShape
-        | R::SiliconflowUnsupportedControl => false,
+        | R::SiliconflowUnsupportedControl
+        | R::OllamaCloudStructuredOutput
+        | R::OllamaCloudForcedToolChoice
+        | R::OllamaCloudUnsupportedTool
+        | R::OllamaCloudUnsupportedToolReplay
+        | R::OllamaCloudRemoteImage => false,
     };
     if valid {
         Ok(())

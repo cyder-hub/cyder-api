@@ -45,6 +45,7 @@ const channelTypes = [
   "NEW_API",
   "OPENCODE_GO",
   "COMMAND_CODE",
+  "OLLAMA_CLOUD",
 ];
 
 function definition(channelType) {
@@ -63,7 +64,7 @@ function definition(channelType) {
         ? ["chat_completions", "responses", "messages", "images_generations", "embeddings", "rerank"]
         : channelType === "OPENCODE_ZEN" || channelType === "OPENCODE_GO"
           ? ["chat_completions", "responses", "messages", "generate_content"]
-      : channelType === "DEEPSEEK" || channelType === "COMMAND_CODE" ? ["chat_completions", "responses", "messages"]
+      : ["DEEPSEEK", "COMMAND_CODE", "OLLAMA_CLOUD"].includes(channelType) ? ["chat_completions", "responses", "messages"]
         : channelType === "CLINEPASS" || channelType === "OPENAI_COMPATIBLE" ? ["chat_completions"]
           : channelType.startsWith("ANTHROPIC") ? ["messages"]
             : channelType.startsWith("GEMINI") || vertex ? ["generate_content"]
@@ -105,9 +106,11 @@ function definition(channelType) {
               ? "https://opencode.ai/inference/go"
               : channelType === "COMMAND_CODE"
                 ? "https://api.commandcode.ai/provider/v1"
-            : `https://${channelType.toLowerCase()}.example/v1`,
+                : channelType === "OLLAMA_CLOUD"
+                  ? "https://ollama.com/v1"
+                  : `https://${channelType.toLowerCase()}.example/v1`,
     allows_base_url_override: !vertex,
-    model_discovery: { supported: true, public_catalog: false },
+    model_discovery: { supported: true, public_catalog: channelType === "OLLAMA_CLOUD" },
     generation_api_priority: apiIds.filter((id) => ["responses", "chat_completions", "messages", "generate_content"].includes(id)),
     apis: apiIds.map((id, index) => ({
         id,
@@ -143,7 +146,7 @@ function validDraft(item) {
   return draft;
 }
 
-test("all eighteen server definitions build their exact typed save payload", () => {
+test("all nineteen server definitions build their exact typed save payload", () => {
   assert.deepEqual(definitions.map((item) => item.channel_type), channelTypes);
   for (const item of definitions) {
     assert.deepEqual(Object.keys(item).sort(), [

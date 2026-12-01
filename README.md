@@ -7,7 +7,7 @@ The unique enabled admin owns accounts, roles, wallets, replenishment plans, sha
 ## Gateway capabilities
 
 - Four downstream and upstream wire families: OpenAI, Responses, Anthropic and Gemini, including streaming, tools, reasoning and supported multimodal paths.
-- Eighteen code-owned Sources, saved encrypted upstream credentials, explicit model capabilities and static API selection policies.
+- Nineteen code-owned Sources, saved encrypted upstream credentials, explicit model capabilities and static API selection policies.
 - Direct `provider/model` calls and single-target Logical Models with stable public names and Group authorization. A request freezes one target and dispatches once.
 - User-owned RPM/concurrency and wallet admission. Keys are subordinate credentials with their own lifecycle and expiry. Group DENY takes precedence; Logical and physical access remain separate decisions.
 - Exact pricing in USD/CNY, fixed million-Token and single-Image/Request units, shared calendars, model adjustments and rational USD/CNY facts. Requests freeze their pricing context before dispatch.
@@ -15,7 +15,7 @@ The unique enabled admin owns accounts, roles, wallets, replenishment plans, sha
 - Local or S3 request Artifacts, safe transform diagnostics, personal sensitive-content protection, formal billed model diagnostics, operation result records and bounded performance logs.
 - Dashboard/runtime views, fact-only management and personal statistics, `/api/health`, `/api/ready`, and optional current-process Prometheus/OpenMetrics at `/metrics`.
 
-Ollama connects through an ordinary `OPENAI_COMPATIBLE` Source at its compatibility API root, normally ending in `/v1`. See [Ollama configuration](docs/ollama-openai-compatible.md). The generated [protocol matrix](docs/protocol-compatibility.md) defines supported routes, operations and projection limits.
+Ollama Cloud has its own Source for conversation, anonymous model discovery and manual balance queries. Self-hosted Ollama continues to use `OPENAI_COMPATIBLE` at its compatibility root, normally ending in `/v1`. See the [Ollama Cloud guide](docs/ollama-cloud.md), [self-hosted Ollama configuration](docs/ollama-openai-compatible.md) and generated [protocol matrix](docs/protocol-compatibility.md).
 
 Cyder has one gateway instance and one administrator. Editable permissions, tenants, teams, workspaces, request retry/fallback, replay, proactive notifications and Portable Config are outside the product contract.
 

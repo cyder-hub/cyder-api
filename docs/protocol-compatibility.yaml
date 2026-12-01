@@ -9,7 +9,7 @@ product_boundary:
   settlement_schema: wallet_settlement_status + credit_transaction
   artifact_schema: request_artifact
   database_installation: fresh_database_only
-  evidence: [workspace-gate, postgres-schema, postgres-metered-image, native-postgres-bootstrap, minio-object-store, minio-artifact, native-browser-tables, native-browser-models, router-matrix, postgres-router, native-redis-catalog, native-user-authentication, provider-lifecycle, openrouter-policy, zen-entry, native-role-secret-rotation, native-key-group-dispatch, portable-boundary, native-browser-provider, xai-conversation, newapi-conversation, provider-switch, native-user-key-diagnostic-selection, diagnostics, native-browser-identity, periodic-pricing-shared-route, native-mixed-currency, native-fixed-unit-pricing, native-browser-pricing, native-owner-graph, native-browser-records, native-evidence-layout, native-independent-money, native-evidence-atomicity, go-command-router, go-command-session, go-command-errors, go-command-billing, go-command-content, go-command-native-configuration, go-command-diagnostics, go-command-directory]
+  evidence: [workspace-gate, postgres-schema, postgres-metered-image, native-postgres-bootstrap, minio-object-store, minio-artifact, native-browser-tables, native-browser-models, router-matrix, postgres-router, native-redis-catalog, native-user-authentication, provider-lifecycle, openrouter-policy, zen-entry, native-role-secret-rotation, native-key-group-dispatch, portable-boundary, native-browser-provider, xai-conversation, newapi-conversation, provider-switch, native-user-key-diagnostic-selection, diagnostics, native-browser-identity, periodic-pricing-shared-route, native-mixed-currency, native-fixed-unit-pricing, native-browser-pricing, native-owner-graph, native-browser-records, native-evidence-layout, native-independent-money, native-evidence-atomicity, go-command-router, go-command-session, go-command-errors, go-command-billing, go-command-content, go-command-native-configuration, go-command-diagnostics, go-command-directory, ollama-cloud-router, ollama-cloud-constraints, ollama-cloud-errors]
 
 downstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
 upstream_protocols: [OPENAI, RESPONSES, ANTHROPIC, GEMINI]
@@ -117,6 +117,11 @@ channels:
       - { api_id: chat_completions, operations: [CONVERSATION], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: true }
       - { api_id: responses, operations: [CONVERSATION], upstream_protocol: RESPONSES, supports_streaming: true, default_conversation: false }
       - { api_id: messages, operations: [CONVERSATION], upstream_protocol: ANTHROPIC, supports_streaming: true, default_conversation: false }
+  - channel_type: OLLAMA_CLOUD
+    apis:
+      - { api_id: chat_completions, operations: [CONVERSATION], upstream_protocol: OPENAI, supports_streaming: true, default_conversation: true }
+      - { api_id: responses, operations: [CONVERSATION], upstream_protocol: RESPONSES, supports_streaming: true, default_conversation: false }
+      - { api_id: messages, operations: [CONVERSATION], upstream_protocol: ANTHROPIC, supports_streaming: true, default_conversation: false }
 
 routes:
   - entry: OPENAI
@@ -174,21 +179,21 @@ routes:
       - { path: "/models/{id}", method: GET, operation: LOCAL_MODEL_DETAIL, policy: GEMINI }
 
 generation_cells:
-  - { downstream: OPENAI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: OPENAI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: OPENAI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
+  - { downstream: OPENAI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: OPENAI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: OPENAI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
   - { downstream: OPENAI, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: RESPONSES, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: RESPONSES, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: RESPONSES, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
+  - { downstream: RESPONSES, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: RESPONSES, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: RESPONSES, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
   - { downstream: RESPONSES, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: ANTHROPIC, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: ANTHROPIC, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: ANTHROPIC, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
+  - { downstream: ANTHROPIC, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: ANTHROPIC, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: ANTHROPIC, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
   - { downstream: ANTHROPIC, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: GEMINI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: GEMINI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
-  - { downstream: GEMINI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
+  - { downstream: GEMINI, upstream: OPENAI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: GEMINI, upstream: RESPONSES, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
+  - { downstream: GEMINI, upstream: ANTHROPIC, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router] }
   - { downstream: GEMINI, upstream: GEMINI, non_stream: verified, stream: verified, evidence: [transform-quality-gate, core-contracts, router-matrix, go-command-router] }
 
 image_generation:
@@ -214,7 +219,8 @@ image_generation:
     - { channel_type: NEW_API, independent_images: native_generation_and_edit, conversation_image_output: chat_gemini_native_and_responses_image_tool, streaming: images_and_conversation_events, evidence: [newapi-images, newapi-conversation-images] }
     - { channel_type: OPENCODE_GO, independent_images: rejected, conversation_image_output: not_inferred, streaming: not_applicable, evidence: [go-command-operations] }
     - { channel_type: COMMAND_CODE, independent_images: rejected, conversation_image_output: not_inferred, streaming: not_applicable, evidence: [go-command-operations] }
-  evidence: [native-generation, native-edit, native-aliases, logical-image-acl, independent-image-reject, gemini-bridge, gemini-stream-reject, vertex-bridge, gemini-compatible-bridge, cli-images, cli-conversation-images, siliconflow-images, openrouter-images, openrouter-image-formats, image-stream, buffered-json-stream, conversation-images, usage-ownership, zen-image-refusal, xai-images, xai-tool, newapi-images, newapi-conversation-images, image-boundaries, image-capacity, artifact-degraded, minio-object-store, minio-artifact, go-command-operations]
+    - { channel_type: OLLAMA_CLOUD, independent_images: rejected, conversation_image_output: not_inferred, streaming: not_applicable, evidence: [ollama-cloud-operations] }
+  evidence: [native-generation, native-edit, native-aliases, logical-image-acl, independent-image-reject, gemini-bridge, gemini-stream-reject, vertex-bridge, gemini-compatible-bridge, cli-images, cli-conversation-images, siliconflow-images, openrouter-images, openrouter-image-formats, image-stream, buffered-json-stream, conversation-images, usage-ownership, zen-image-refusal, xai-images, xai-tool, newapi-images, newapi-conversation-images, image-boundaries, image-capacity, artifact-degraded, minio-object-store, minio-artifact, go-command-operations, ollama-cloud-operations]
 
 utilities:
   - name: models
@@ -254,10 +260,14 @@ evidence:
   - { id: go-command-errors, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_http_and_200_error_envelopes_keep_one_dispatch_and_failed_native", summary: "All seven entries preserve HTTP and application failures without another dispatch." }
   - { id: go-command-billing, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_usage_is_rated_once_and_remote_money_metadata_never_debits_the_wallet", summary: "Seven entries in both modes persist ordinary usage and exactly one local wallet debit; remote cost, credits and allowance fields are metadata." }
   - { id: go-command-content, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_native_tools_reasoning_and_image_input_keep_existing_wire_semantics", summary: "Native tools, reasoning and image inputs reuse the existing wire semantics; no new conversion family." }
-  - { id: go-command-native-configuration, kind: test, reference: "provider::native_sources_and_go_options_round_trip_through_management_http", summary: "Exercises all eighteen Sources and Go configuration through current management CRUD." }
+  - { id: go-command-native-configuration, kind: test, reference: "provider::native_sources_and_go_options_round_trip_through_management_http", summary: "Exercises all nineteen Sources and Go configuration through current management CRUD." }
   - { id: go-command-diagnostics, kind: test, reference: "proxy::model_diagnostics::execution::tests::go_command_formal_diagnostics_share_the_fixed_session_and_native_materializer", summary: "Formal diagnostics use the same generation materializer, fixed Go session, seven entries and native persistence." }
   - { id: go-command-directory, kind: test, reference: "service::model_discovery::service::tests::go_command_saved_directory_uses_exact_auth_without_fixed_session_or_endpoint_metadata", summary: "Go directory uses Bearer; Command uses anonymous GET; fixed sessions and supplier endpoint metadata are absent." }
   - { id: go-command-operations, kind: test, reference: "proxy::channel_extension_regression::go_command::go_command_undeclared_images_and_utilities_remain_zero_dispatch_refusals", summary: "Independent images and unregistered utilities remain zero-dispatch refusals for both channels." }
+  - { id: ollama-cloud-router, kind: test, reference: "proxy::channel_extension_regression::ollama_cloud::ollama_cloud_all_24_conversation_cells_keep_wire_and_commit_one_native_debit_each", summary: "Four downstream wires, three Ollama Cloud APIs and two modes each verify one loopback dispatch, native usage and one local debit." }
+  - { id: ollama-cloud-constraints, kind: test, reference: "proxy::channel_extension_regression::ollama_cloud::ollama_cloud_request_rejections_and_contextual_patch_never_dispatch", summary: "Unsupported request constraints and an invalid contextual Patch persist failures with zero dispatches." }
+  - { id: ollama-cloud-errors, kind: test, reference: "proxy::channel_extension_regression::ollama_cloud::ollama_cloud_errors_truncated_streams_and_cancellation_leave_one_dispatch_without_success", summary: "Loopback HTTP errors, application errors, truncation and cancellation preserve the appropriate terminal state after one dispatch." }
+  - { id: ollama-cloud-operations, kind: test, reference: "proxy::channel_extension_regression::ollama_cloud::ollama_cloud_does_not_dispatch_independent_operations", summary: "Independent image generation and edit, embedding, rerank and token count requests record failures with zero Ollama Cloud dispatches." }
   - { id: native-evidence-layout, kind: test, reference: "request_evidence::facts::tests::exact_ordinary_layout_keeps_root_entities_and_owner_only_columns", summary: "Pins complete root/data/tool facts, retained entity IDs, flags and owner-only ordinary amounts; stored billing references belong to ordinary columns." }
   - { id: native-independent-money, kind: test, reference: "cost::rating::request::tests::zero_wallet_does_not_include_positive_usd_and_same_currency_tiny_debit_survives_zero_usd", summary: "Checks independent saved P/W/U: zero wallet excludes positive U, and positive W with zero U remains a real debit." }
   - { id: native-evidence-atomicity, kind: command, reference: "cargo test --locked -p cyder-database --features test-support -- --ignored --test-threads=1", summary: "Runs owned PostgreSQL native graph, wallet atomicity, lost-reply, duplicate-commit and rollback contracts." }

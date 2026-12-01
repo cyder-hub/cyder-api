@@ -103,7 +103,7 @@ async fn selection_and_revalidation(db: TestDatabase) {
         targets.iter().map(|t| t.provider_id).collect::<Vec<_>>(),
         available
     );
-    assert_eq!(targets.len(), 6);
+    assert_eq!(targets.len(), 7);
     let (id, key, strategy) = credentials[0];
     let before = ProviderBalanceQueryRepository::load_current_credential(&runtime, id, key)
         .await
@@ -190,13 +190,13 @@ async fn selection_and_revalidation(db: TestDatabase) {
 }
 
 #[tokio::test]
-async fn sqlite_six_strategy_selection_and_credential_revalidation() {
+async fn sqlite_seven_strategy_selection_and_credential_revalidation() {
     let mut fixture = crate::bootstrap::Fixture::new(false);
     selection_and_revalidation(fixture.repository().await).await;
 }
 #[tokio::test]
 #[ignore = "requires owned isolated PostgreSQL test resource; run serially"]
-async fn postgres_six_strategy_selection_and_credential_revalidation() {
+async fn postgres_seven_strategy_selection_and_credential_revalidation() {
     let mut fixture = crate::bootstrap::Fixture::new(true);
     selection_and_revalidation(fixture.repository().await).await;
 }

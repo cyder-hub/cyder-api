@@ -162,7 +162,7 @@ const removeProvider = async (provider: ProviderSummaryItem) => {
             <div class="flex items-center gap-1.5">
               <Button
                 variant="outline"
-                class="w-full sm:w-auto"
+                class="min-w-0 flex-1 sm:flex-none"
                 :disabled="balanceLoading"
                 @click="queryBalances"
               >

@@ -629,6 +629,8 @@
       "counts": "成功 {success} · 部分成功 {partial} · 失败 {failure}",
       "keyBudget": "Key 预算剩余",
       "accountBalance": "账户余额",
+      "includedBalance": "套餐余额",
+      "purchasedBalance": "购买余额",
       "points": "原生点数",
       "window": "周期剩余",
       "resetUnknown": "未提供重置时间",
@@ -4455,6 +4457,7 @@
         "OPENCODE_ZEN": "OpenCode Zen",
         "OPENCODE_GO": "OpenCode Go",
         "COMMAND_CODE": "Command Code",
+        "OLLAMA_CLOUD": "Ollama Cloud",
         "XAI": "xAI",
         "NEW_API": "New API"
       },

@@ -22,7 +22,7 @@ Application services coordinate these contracts. Controllers map authentication,
 
 | Path | Responsibility |
 | --- | --- |
-| `crates/domain/src/channel` | Eighteen current Sources, configuration shapes, API registry, constraints and generation policy |
+| `crates/domain/src/channel` | Nineteen current Sources across four wire families, configuration shapes, API registry, constraints and generation policy |
 | `crates/domain/src/cost`, `fx`, `credit` | Pricing arithmetic and coverage, frozen FX, User wallets and natural-cycle replenishment |
 | `crates/domain/src/request_evidence` | Immutable terminal, usage, pricing, transform and Artifact contracts |
 | `crates/database/src/bootstrap`, `startup` | New-base transaction, schema/connection/settings validation and Secret preparation |
@@ -103,7 +103,7 @@ Sensitive policy plaintext belongs only to the current User. The service freezes
 
 Formal diagnostics use the admin-selected real consumer Key and saved upstream target. Manager can read that selection and run cases but cannot choose another User/Key. Plans, proofs, queues, assertions and results remain in memory. Three immediate application permits bound execution; normal governance, pricing, Evidence, Artifact and cancellation remain authoritative. A saved Provider check enters this formal path; an unsaved draft connection probe has its separate non-wallet contract. See [diagnostics](model-diagnostics.md).
 
-Upstream allowance queries use six fixed code strategies and current saved credentials. They preserve money/point/window units and proven owner grouping, and never become admission, billing or historical consumption facts. `GET /ai/account/balance` independently returns only the authenticated Key owner's posted User wallet. See [allowance](provider-balance-and-usage.md) and [wallet balance](provider-balance.md).
+Upstream allowance queries use seven fixed code strategies and current saved credentials. Ollama Cloud reads included and purchased USD balances from its fixed official host. The strategies preserve money/point/window units and proven owner grouping, and never become admission, billing or historical consumption facts. `GET /ai/account/balance` independently returns only the authenticated Key owner's posted User wallet. See [allowance](provider-balance-and-usage.md) and [wallet balance](provider-balance.md).
 
 ## Supervision and shutdown
 

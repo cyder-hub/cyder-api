@@ -186,6 +186,7 @@ impl Fixture {
             ChannelType::Siliconflow => ChannelConfig::Siliconflow(config),
             ChannelType::Clinepass => ChannelConfig::Clinepass(config),
             ChannelType::CommandCode => ChannelConfig::CommandCode(config),
+            ChannelType::OllamaCloud => ChannelConfig::OllamaCloud(config),
             ChannelType::OpencodeGo => ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
                 base_url_override:config.base_url_override,use_proxy:proxy,
                 options:cyder_domain::channel::OpencodeGoOptions { fixed_session_id:Some("generation-only-fixed-session".into()) },
@@ -801,6 +802,7 @@ async fn balance_strategy_compatible_providers_never_send_http() {
 mod allowance;
 
 mod go_command;
+mod ollama_cloud;
 
 fn money_remaining(item: &ProviderBalanceItemResult, currency: &str) -> Option<String> {
     item.keys

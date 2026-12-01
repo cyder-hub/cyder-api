@@ -147,6 +147,7 @@ pub(crate) async fn fixture(
         ChannelType::Gemini => ChannelConfig::Gemini(known),
         ChannelType::Clinepass => ChannelConfig::Clinepass(known),
         ChannelType::CommandCode => ChannelConfig::CommandCode(known),
+        ChannelType::OllamaCloud => ChannelConfig::OllamaCloud(known),
         ChannelType::OpencodeGo => {
             ChannelConfig::OpencodeGo(cyder_domain::channel::OpencodeGoChannelConfig {
                 base_url_override: known.base_url_override,
@@ -295,6 +296,173 @@ async fn go_command_saved_directory_uses_exact_auth_without_fixed_session_or_end
         assert!(!requests[0].1.contains_key("x-goog-api-key"));
         db.runtime().close_and_drain().await;
     }
+}
+
+#[tokio::test]
+async fn ollama_cloud_discovers_and_imports_all_legal_ids_without_sending_saved_keys() {
+    use crate::service::admin::model::{
+        CreateModelInput,
+        import_models::{ImportModelStatus, ImportModelsRequest},
+    };
+    use cyder_domain::model::{ModelCapability, ModelCapabilitySet};
+
+    let channel = ChannelType::OllamaCloud;
+    let default = ChannelConfig::OllamaCloud(KnownApiRootConfig::for_channel(channel));
+    assert_eq!(
+        DirectoryTarget::resolve(&default)
+            .unwrap()
+            .url(None)
+            .unwrap()
+            .as_str(),
+        "https://ollama.com/v1/models"
+    );
+    let page = MockPage::json(json!({
+        "data":[
+            {"id":"clef:27b"},
+            {"id":"deepseek-v4-pro:0813"},
+            {"id":"new-opaque:model"},
+            {"id":"deepseek-v4-pro:0813"}
+        ],
+        "models":[{"slug":"clef:27b","supported_in_api":false},{"slug":"not-a-directory-entry"}]
+    }));
+    let upstream = mock(vec![page.clone(), page]).await;
+    let (db, state, provider, credential) =
+        fixture("ollama-cloud-directory.sqlite", channel, &upstream.root).await;
+    let saved = state.admin().provider.get_provider(provider).await.unwrap();
+    assert_eq!(saved.channel_type, channel);
+    assert_eq!(
+        saved.channel_config.explicit_base_url(),
+        Some(upstream.root.as_str())
+    );
+
+    let other = directory_provider(
+        &state,
+        ProviderUpsertInput {
+            name: "Other directory".into(),
+            key: "different-provider".into(),
+            is_enabled: true,
+            credential_selection_mode: ProviderApiKeyMode::Queue,
+            channel_type: channel,
+            channel_config: saved.channel_config.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        discover(
+            &state,
+            other.id,
+            ModelDiscoveryRequest {
+                credential_id: Some(credential)
+            }
+        )
+        .await,
+        Err(DiscoveryError::NotFound)
+    ));
+    let explicit = discover(
+        &state,
+        provider,
+        ModelDiscoveryRequest {
+            credential_id: Some(credential),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(explicit.public_catalog);
+    assert_eq!(explicit.credential_id, Some(credential));
+    state
+        .admin()
+        .provider
+        .delete_provider_credential(provider, credential, 1)
+        .await
+        .unwrap();
+
+    let anonymous = discover(
+        &state,
+        provider,
+        ModelDiscoveryRequest {
+            credential_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(anonymous.completeness, DirectoryCompleteness::Complete);
+    assert!(anonymous.public_catalog);
+    assert_eq!(anonymous.credential_id, None);
+    assert_eq!(anonymous.duplicates, 1);
+    assert!(
+        anonymous
+            .models
+            .iter()
+            .all(|m| m.issue.is_none() && m.existing_model_id.is_none())
+    );
+    let ids = anonymous
+        .models
+        .into_iter()
+        .map(|m| m.id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        ["clef:27b", "deepseek-v4-pro:0813", "new-opaque:model"]
+    );
+    let model = &state.admin().model;
+    let import = model
+        .import_models(
+            provider,
+            ImportModelsRequest {
+                expected_provider_revision: anonymous.provider_revision,
+                upstream_ids: ids.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(import.results.len(), ids.len());
+    for (item, expected) in import.results.into_iter().zip(ids) {
+        assert_eq!(item.status, ImportModelStatus::Created);
+        let saved = model
+            .get_model_detail(item.model_id.unwrap())
+            .await
+            .unwrap()
+            .model;
+        assert_eq!(saved.public_name, expected);
+        assert_eq!(saved.upstream_model_name, expected);
+        assert_eq!(saved.capabilities, [ModelCapability::Conversation]);
+    }
+    let created = model
+        .create_model(CreateModelInput {
+            provider_id: provider,
+            public_name: "manual-vision".into(),
+            upstream_model_name: "gemma4:31b".into(),
+            is_enabled: true,
+            direct_access_enabled: true,
+            capabilities: ModelCapabilitySet::from_array([ModelCapability::Conversation]),
+            default_image_tool_model_id: None,
+            billing_profiles: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        model
+            .get_model_detail(created.id)
+            .await
+            .unwrap()
+            .model
+            .upstream_model_name,
+        "gemma4:31b"
+    );
+    let requests = upstream.context.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    for (path, headers) in requests {
+        assert_eq!(path, "/deployment/v1/models");
+        for name in [
+            "authorization",
+            "x-api-key",
+            "x-goog-api-key",
+            "anthropic-version",
+        ] {
+            assert!(!headers.contains_key(name));
+        }
+    }
+    assert!(db.runtime().close_and_drain().await.completed);
 }
 
 // Discovery reads saved configuration; full management creation/profile publication is tested separately.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { wait } from "../helpers/cdp.mjs";
 
-export async function management({ app, page, actors, messages: m, provider, model, report }) {
+export async function management({ app, page, actors, messages: m, provider, model, report, ollamaDirectory }) {
   const admin = actors[0], manager = actors[1];
   manager.access = app.ok(await app.api("POST", "/api/auth/login/password", { username: manager.name, password: manager.password }), "current manager login").access_token;
   for (const actor of [admin, manager]) {
@@ -42,13 +42,14 @@ export async function management({ app, page, actors, messages: m, provider, mod
   await page.navigate("/app/admin/provider/new");
   await page.wait("!!document.querySelector('#bootstrap-credential')", "real Provider bootstrap");
   await page.click("#channel-type");
-  await page.wait("document.querySelectorAll('[role=option]').length === 18", "all current Source options");
+  await page.wait("document.querySelectorAll('[role=option]').length === 19", "all current Source options");
   await page.click("[role=option]", m.providerEditPage.channel.types.OPENCODE_GO);
   await page.wait("!!document.querySelector('#channel-fixed-session')", "OpenCode Go native options");
   await page.fill("#channel-fixed-session", "browser-session");
   await page.select("#channel-type", m.providerEditPage.channel.types.COMMAND_CODE);
   assert.equal(await page.eval("!!document.querySelector('#channel-fixed-session')"), false);
-  await page.select("#channel-type", m.providerEditPage.channel.types.OPENAI);
+  await page.select("#channel-type", "Ollama Cloud");
+  await page.fill("#channel-base-url", ollamaDirectory.root);
   await page.fill("#provider-name", "Browser CRUD Source");
   await page.fill("#provider-key", "browser-crud");
   await page.fill("#bootstrap-credential", "synthetic-browser-credential");
@@ -62,7 +63,20 @@ export async function management({ app, page, actors, messages: m, provider, mod
   await page.fill("#provider-name", "Browser CRUD Source Updated");
   await page.click("button", m.providerEditPage.buttonUpdateBaseInfo);
   await wait(async () => app.ok(await app.api("GET", `/api/admin/provider/${id}`, undefined, manager.access), "updated Provider read").name === "Browser CRUD Source Updated", "real Provider update persisted");
-  await page.click("[role=tab]", m.providerEditPage.tabs.models);
+  await page.click("[role=tab][data-provider-edit-tab=models]");
+  await page.click("button", m.modelDiscovery.open);
+  const discovery = "[data-model-discovery]";
+  await page.wait(`!!document.querySelector('${discovery}')`, "Ollama Cloud public directory dialog");
+  assert.equal(await page.eval(`!!document.querySelector('${discovery} #discovery-credential')`), false);
+  await page.click(`${discovery} button`, m.modelDiscovery.read);
+  const ids = ollamaDirectory.fixture.ids;
+  await page.wait(`${JSON.stringify(ids)}.every(id => document.querySelector('${discovery}')?.textContent.includes(id))`, "all Ollama Cloud directory IDs");
+  assert.equal(ollamaDirectory.fixture.reads, 1);
+  assert.equal(await page.eval(`document.querySelectorAll('${discovery} [role=checkbox][aria-checked=true]:not(#discovery-unmatched)').length`), 0);
+  await page.click(`${discovery} button`, m.modelDiscovery.selectPage);
+  await page.click(`${discovery} button`, m.modelDiscovery.addSelected.replace("{count}", String(ids.length)));
+  await page.wait("!!document.querySelector('[data-model-import-results]')", "Ollama Cloud import results");
+  await page.click(`${discovery} button`, m.common.close);
   await page.click("button", m.providerEditPage.buttonAddModel);
   await page.wait("!!document.querySelector('#upstream_model_name')", "real physical Model editor");
   await page.fill("#upstream_model_name", "browser-crud-model");
@@ -71,7 +85,12 @@ export async function management({ app, page, actors, messages: m, provider, mod
   await page.wait("!document.querySelector('[role=dialog] #upstream_model_name')", "physical Model created");
   assert.equal(page.requests.slice(modelBefore).filter(({ method, url }) => method === "POST" && new URL(url).pathname === "/api/admin/model").length, 1);
   const native = app.ok(await app.api("GET", `/api/admin/provider/${id}/detail`, undefined, manager.access), "created Source detail");
+  assert.equal(native.provider.channel_type, "OLLAMA_CLOUD");
+  assert.equal(native.provider.channel_config.config.base_url_override, ollamaDirectory.root);
   assert.ok(native.models.some(value => value.public_name === "browser-crud-model"));
+  for (const upstreamId of ids) {
+    assert.ok(native.models.some(value => value.upstream_model_name === upstreamId && value.public_name === upstreamId));
+  }
   await page.click("[role=tab]", m.providerEditPage.tabs.patch);
   const label = m.requestPatchVariant.contracts.CHAT_COMPLETIONS;
   await page.wait(`!![...document.querySelectorAll('article')].find(node => [...node.querySelectorAll('header [data-slot=badge]')].some(item => item.textContent.trim() === ${JSON.stringify(label)}))`, "native Patch contract groups");
@@ -109,5 +128,5 @@ export async function management({ app, page, actors, messages: m, provider, mod
   assert.equal(await page.eval("document.querySelector('[data-audit-detail]').textContent.includes('synthetic-browser-credential')"), false);
   await page.screenshot("management-audit-desktop");
   await page.navigate("/app/account"); await page.logout();
-  report.checks.push("real manager Provider bootstrap/update, physical Model creation, direct Patch create/delete, Source deletion and saved safe audit detail");
+  report.checks.push("19 Sources; real manager Ollama Cloud bootstrap/update, anonymous directory with all IDs, explicit import, physical Model creation, direct Patch create/delete, Source deletion and saved safe audit detail");
 }

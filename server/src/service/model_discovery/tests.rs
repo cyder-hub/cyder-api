@@ -35,8 +35,8 @@ fn target(channel: ChannelType) -> DirectoryTarget {
 }
 
 #[test]
-fn all_eighteen_channels_have_fixed_paths_auth_and_capability_projection() {
-    assert_eq!(ChannelType::ALL.len(), 18);
+fn all_nineteen_channels_have_fixed_paths_auth_and_capability_projection() {
+    assert_eq!(ChannelType::ALL.len(), 19);
     let credential = ProviderCredential::for_test(7, "directory-secret");
     for channel in ChannelType::ALL {
         let definition = channel.definition();
@@ -46,7 +46,10 @@ fn all_eighteen_channels_have_fixed_paths_auth_and_capability_projection() {
         );
         assert_eq!(
             definition.model_discovery.public_catalog,
-            matches!(channel, ChannelType::Clinepass | ChannelType::CommandCode)
+            matches!(
+                channel,
+                ChannelType::Clinepass | ChannelType::CommandCode | ChannelType::OllamaCloud
+            )
         );
         let result = DirectoryTarget::resolve(&config(channel));
         if channel == ChannelType::VertexAi {
@@ -81,7 +84,7 @@ fn all_eighteen_channels_have_fixed_paths_auth_and_capability_projection() {
             .authenticate(&mut headers, Some(&credential))
             .unwrap();
         match channel {
-            ChannelType::Clinepass | ChannelType::CommandCode => {
+            ChannelType::Clinepass | ChannelType::CommandCode | ChannelType::OllamaCloud => {
                 assert!(target.public_catalog());
                 assert!(headers.is_empty());
                 target.authenticate(&mut headers, None).unwrap();

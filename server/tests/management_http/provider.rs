@@ -52,7 +52,7 @@ async fn sources_child() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let definitions = definitions["data"].as_array().unwrap();
-    assert_eq!(definitions.len(), 18);
+    assert_eq!(definitions.len(), 19);
     for definition in definitions {
         assert_eq!(
             definition
@@ -111,7 +111,7 @@ async fn sources_child() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["data"].as_array().unwrap().len(), 18);
+    assert_eq!(list["data"].as_array().unwrap().len(), 19);
 
     for invalid in [
         json!(null),
@@ -161,5 +161,5 @@ async fn sources_child() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["data"].as_array().unwrap().len(), 17);
+    assert_eq!(list["data"].as_array().unwrap().len(), 18);
 }

@@ -38,7 +38,7 @@ async fn manager_channel_definitions_and_invalid_roots_are_code_owned() {
     let response = list_channel_definitions().await.unwrap();
     let definitions = serde_json::to_value(response.data).unwrap();
     let items = definitions.as_array().unwrap();
-    assert_eq!(items.len(), 18);
+    assert_eq!(items.len(), 19);
     let xai = items
         .iter()
         .find(|item| item["channel_type"] == "XAI")

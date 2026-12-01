@@ -84,7 +84,8 @@ export type ChannelType =
   | "XAI"
   | "NEW_API"
   | "OPENCODE_GO"
-  | "COMMAND_CODE";
+  | "COMMAND_CODE"
+  | "OLLAMA_CLOUD";
 
 export type ChannelOptionsShape =
   | "NONE"
@@ -197,6 +198,7 @@ export type ChannelConfig =
   | { channel_type: "NEW_API"; config: DeploymentRootConfig }
   | { channel_type: "OPENCODE_GO"; config: OpencodeGoChannelConfig }
   | { channel_type: "COMMAND_CODE"; config: KnownApiRootConfig }
+  | { channel_type: "OLLAMA_CLOUD"; config: KnownApiRootConfig }
   | { channel_type: "OPENAI"; config: KnownApiRootConfig }
   | { channel_type: "ANTHROPIC"; config: KnownApiRootConfig }
   | { channel_type: "GEMINI"; config: KnownApiRootConfig }

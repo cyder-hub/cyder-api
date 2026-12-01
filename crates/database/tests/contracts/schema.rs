@@ -153,6 +153,67 @@ fn catalog(db: &mut Database) {
     db.check_foreign_keys();
 }
 
+#[tokio::test]
+async fn sqlite_provider_channel_text_requires_known_application_value() {
+    provider_channel_text(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
+async fn postgres_provider_channel_text_requires_known_application_value() {
+    provider_channel_text(true).await;
+}
+
+async fn provider_channel_text(postgres: bool) {
+    use cyder_database::{
+        error::PersistenceError,
+        provider::{ProviderVersionedRepository, ProviderVersionedRepositoryError},
+    };
+    let mut fixture = super::bootstrap::Fixture::new(postgres);
+    let runtime = fixture.runtime().await;
+    fixture.db.execute(
+        "BEGIN;
+         INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
+         VALUES(100,101,'fixture','Provider',0,1,1);
+         INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_json)
+         VALUES(101,100,true,'QUEUE',1,'UNKNOWN_CHANNEL_FIXTURE','{}');
+         COMMIT",
+    );
+    assert_eq!(
+        fixture
+            .db
+            .text("SELECT channel_type AS value FROM provider_version WHERE id=101"),
+        "UNKNOWN_CHANNEL_FIXTURE"
+    );
+    let null_error = fixture
+        .db
+        .try_execute(
+            "INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_json)
+             VALUES(102,100,true,'QUEUE',1,NULL,'{}')",
+        )
+        .unwrap_err();
+    assert!(matches!(
+        null_error,
+        diesel::result::Error::DatabaseError(
+            diesel::result::DatabaseErrorKind::NotNullViolation,
+            _
+        )
+    ));
+    assert!(null_error.to_string().contains("channel_type"));
+    let error = ProviderVersionedRepository::get(&runtime, 100)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ProviderVersionedRepositoryError::Persistence(PersistenceError::DatabaseFatal(Some(ref message)))
+                if message.contains("Unrecognized enum variant: 'UNKNOWN_CHANNEL_FIXTURE'")
+        ),
+        "{error:?}"
+    );
+    assert!(runtime.close_and_drain().await.completed);
+}
+
 fn user(db: &mut Database, id: i64, enabled: bool, role: &str) {
     db.execute(&format!("INSERT INTO users(id,username,nickname,is_enabled,revision,created_at,updated_at,role,password_verifier,credential_epoch) VALUES({id},'user{id}','User',{enabled},0,1,1,'{role}','$argon2id$synthetic-verifier','11111111-1111-1111-1111-111111111111')"));
 }

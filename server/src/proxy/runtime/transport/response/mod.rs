@@ -75,6 +75,7 @@ pub(super) fn process_success_response_body_for_channel_api(
             | cyder_domain::channel::ChannelType::OpencodeZen
             | cyder_domain::channel::ChannelType::OpencodeGo
             | cyder_domain::channel::ChannelType::CommandCode
+            | cyder_domain::channel::ChannelType::OllamaCloud
     ) {
         let protocol = cyder_transform::wire_usage::WireUsageProfile::for_channel_api(channel_api)
             .expect("materialized generation API has a validated usage profile")

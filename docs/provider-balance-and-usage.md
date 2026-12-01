@@ -14,6 +14,9 @@ Provider 不接受 `balance_query_config`。策略由渠道代码固定；界面
 | `NEW_API` | 保存的部署根地址 + `api/usage/token/` | 原生 Key quota；独立账户 quota，绝不换算成货币 |
 | `OPENCODE_GO` | `https://opencode.ai/zen/go/v1/usage` | 5 小时/周/月窗口剩余；精确 EntitlementError 表示未订阅 |
 | `COMMAND_CODE` | `https://api.commandcode.ai/alpha/billing/credits` | 月度/购买/赠送原生点数独立池，以及启用的窗口剩余 |
+| `OLLAMA_CLOUD` | `https://ollama.com/api/balance` | `included.balance_usd` 套餐余额和 `purchased.balance_usd` 购买余额，各自为 ACCOUNT/MONEY/USD |
+
+Ollama Cloud 的两池分别显示并保留已知零。缺值按未知处理，非法值按分项失败处理，另一项可用时仍显示。两个池不合计，归属不明的不同 Key 独立展示。同一 Key 的别名按既有 HMAC 规则分别在各池去重。生成地址覆盖只作用于生成和目录。余额请求使用启用且已保存的 Bearer Key 和 Provider 的代理配置。旧 `session`、`weekly` 和套餐上限不产生指标。见 [Ollama 余额接口](https://docs.ollama.com/api/balance)。
 
 OpenRouter 的 Key 预算与账户余额不同。[官方账户余额文档](https://openrouter.ai/docs/api/api-reference/credits/get-remaining-credits)仍标注Management Key要求，但2026-11-03用户实测现有Key可返回total_credits和total_usage。当前实现使用已保存的同一Key分别尝试两个只读接口，以各项实际响应判断可用性，不按Key类型预先拒绝、不新增管理Key配置，也不由余额读取成功反推Key类型。任一接口失败只使该分项失败，另一项成功事实仍保留。账户接口没有归属ID，不同Key的相同余额不会被猜测为同账户或直接加总；同密钥别名仍按现有HMAC证明去重。Key预算无限仅指该Key未设预算上限。
 
@@ -57,6 +60,6 @@ Pinia 仅在当前登录会话内缓存。全量/定向分范围单飞，按请�
 
 2026-11-02 核对：[DeepSeek](https://api-docs.deepseek.com/api/get-user-balance/)、[OpenRouter 当前 Key](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key)、[Cline SDK](https://github.com/cline/cline/blob/main/sdk/packages/core/src/account/cline-account-service.ts)、[Cline 点数格式](https://github.com/cline/cline/blob/main/apps/vscode/webview-ui/src/utils/format.ts)、[New API Token 源码](https://github.com/QuantumNous/new-api/blob/main/controller/token.go)、[OpenCode 用量读取](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/usage-limits.ts)。Cline Pass 和 Command alpha 返回形状还参考供应商仓库的[一手调用记录](https://github.com/cline/cline/issues/13707)、[Command 记录](https://github.com/CommandCodeAI/command-code/issues/1081)，不将这些记录描述为稳定正式 schema。
 
-测试覆盖精确十进制、按身份归并、六个 transport、超时/取消/配置变更、同源和角色、旧快照保留及移动端。固定官方 host 的浏览器展示验证通过 CDP 注入管理响应；真实 transport 由 service 假上游验证，不提供产品测试 host 开关。真实账号权限、远端可达性及付费调用未实测。百万级验证按用户要求 SKIPPED_NOT_REQUIRED。
+测试覆盖精确十进制、按身份归并、七种策略的传输、超时/取消/配置变更、同源和角色、旧快照保留及移动端。固定官方 host 的浏览器展示通过 CDP 注入管理响应，服务层用回环上游验证请求目标和鉴权。Ollama Cloud 真实账号的权限、余额和付费调用未实测。百万级验证按用户要求 SKIPPED_NOT_REQUIRED。
 
-接口见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml)，新渠道生成/目录和固定会话见 [OpenCode Go 与 Command Code](opencode-go-command-code.md)，安装与存储要求见[部署说明](deployment.md)。
+见 [Manager Provider OpenAPI](openapi/manager-provider.openapi.yaml)、[Ollama Cloud](ollama-cloud.md)、[OpenCode Go 与 Command Code](opencode-go-command-code.md) 和[部署说明](deployment.md)。

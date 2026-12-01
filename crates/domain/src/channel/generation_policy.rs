@@ -202,7 +202,9 @@ impl ChannelType {
             Self::VertexAi | Self::GeminiCompatible => &[I::GenerateContent],
             Self::OpenaiCompatible | Self::Clinepass => &[I::ChatCompletions],
             Self::ResponsesCompatible => &[I::Responses],
-            Self::Deepseek | Self::CommandCode => &[I::ChatCompletions, I::Responses, I::Messages],
+            Self::Deepseek | Self::CommandCode | Self::OllamaCloud => {
+                &[I::ChatCompletions, I::Responses, I::Messages]
+            }
             Self::Cliproxyapi => &[
                 I::ChatCompletions,
                 I::Responses,

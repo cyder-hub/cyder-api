@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::direct_execution_regression::images::{ImageRouterFixture, MockUpstream, consume};
 
 mod go_command;
+mod ollama_cloud;
 
 #[tokio::test]
 async fn chat_reasoning_delivery_sets_persisted_ttft_before_the_answer() {

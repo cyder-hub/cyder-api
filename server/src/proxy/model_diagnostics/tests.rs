@@ -177,6 +177,108 @@ async fn go_command_formal_diagnostics_share_the_fixed_session_and_native_materi
 }
 
 #[tokio::test]
+async fn ollama_cloud_formal_diagnostics_use_the_selected_consumer_and_post_its_debit() {
+    use cyder_database::user::self_credit::UserSelfCreditRepository;
+    use cyder_domain::{model::BillingScene, usage::observation::TOKEN_INPUT_STANDARD};
+    let channel = ChannelType::OllamaCloud;
+    for api in [
+        ChannelApiId::ChatCompletions,
+        ChannelApiId::Responses,
+        ChannelApiId::Messages,
+    ] {
+        let (content_type, raw) =
+            crate::proxy::channel_extension_regression::upstream_response(api, false);
+        let mut body: serde_json::Value = serde_json::from_slice(raw).unwrap();
+        let text = match api {
+            ChannelApiId::ChatCompletions => {
+                body["usage"]["prompt_tokens_details"] = json!({"cached_tokens":0});
+                "/choices/0/message/content"
+            }
+            ChannelApiId::Responses => {
+                body["usage"]["input_tokens_details"] = json!({"cached_tokens":0});
+                "/output/0/content/0/text"
+            }
+            ChannelApiId::Messages => {
+                body["usage"]["cache_read_input_tokens"] = json!(0);
+                body["usage"]["cache_creation_input_tokens"] = json!(0);
+                "/content/0/text"
+            }
+            _ => unreachable!(),
+        };
+        *body.pointer_mut(text).unwrap() = json!("DIAGNOSTIC_OK");
+        let upstream =
+            MockUpstream::spawn_raw(content_type, axum::body::Bytes::from(body.to_string())).await;
+        let fixture = ImageRouterFixture::new_for_conversation_api(
+            "ollama-cloud-diagnostics.sqlite",
+            channel,
+            api,
+            &upstream.base_url,
+        )
+        .await;
+        fixture
+            .make_scenes_metered(&[(BillingScene::Conversation, TOKEN_INPUT_STANDARD, 3_000_000)])
+            .await;
+        let target = configure_diagnostic_target(&fixture).await;
+        let credential = prepare_disconnect_case(
+            &fixture,
+            target,
+            api,
+            DiagnosticCaseId::ConversationTextNonStreaming,
+        )
+        .await;
+        let result = crate::proxy::model_diagnostics::runner::execute_prepared_case(
+            Arc::clone(fixture.app_state()),
+            credential,
+            DiagnosticRequestCancellation::new(),
+        )
+        .await;
+        assert_eq!(
+            result.status,
+            cyder_domain::model_diagnostics::DiagnosticExecutionStatus::Succeeded,
+            "{api:?}: {result:?}"
+        );
+        assert!(result.billing_confirmed);
+        assert_eq!(result.request_ids.len(), 1);
+        let id = &result.request_ids[0];
+        let terminal = fixture.committed_terminal(id).await;
+        let saved = terminal.input();
+        assert_eq!(saved.record.api_id, Some(api));
+        assert_eq!(saved.record.user_id.get(), fixture.downstream_user_id());
+        assert_eq!(saved.record.api_key_id.get(), fixture.downstream_key_id());
+        assert_eq!(
+            saved.record.provider_credential_id.unwrap().get(),
+            target.credential_id
+        );
+        assert_eq!(
+            saved.record.request_source,
+            cyder_domain::request_evidence::facts::RequestSource::AdminDiagnostic
+        );
+        assert_eq!(saved.data.primary_wallet_amount_picos.get(), 6_000_000);
+        let ledger = UserSelfCreditRepository::transactions(
+            fixture.database(),
+            fixture.downstream_user_id(),
+            i64::MAX,
+            None,
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ledger
+                .items
+                .iter()
+                .filter(|row| row.request_id.as_deref() == Some(id.as_str()))
+                .map(|row| row.amount_picos)
+                .collect::<Vec<_>>(),
+            [-6_000_000],
+        );
+        assert_eq!(upstream.requests().await.len(), 1);
+        upstream.stop().await;
+        fixture.close().await;
+    }
+}
+
+#[tokio::test]
 async fn preview_prepare_and_signed_single_case_execution_are_stateless_and_exact() {
     let upstream = MockUpstream::spawn(json!({
         "id":"resp-plan","object":"response","created_at":1,"status":"completed",

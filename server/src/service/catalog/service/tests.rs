@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn native_catalog_retains_all_eighteen_sources_without_generic_mirrors() {
+async fn native_catalog_retains_all_nineteen_sources_without_generic_mirrors() {
     use cyder_database::provider::{NewProvider, ProviderRepository};
     use cyder_domain::{
         channel::{ChannelConfig, ChannelConfigShape, ChannelType, GenerationApiPolicy},
@@ -44,7 +44,7 @@ async fn native_catalog_retains_all_eighteen_sources_without_generic_mirrors() {
     }
     let catalog = CatalogService::new(runtime.clone(), true).await;
     let snapshot = catalog.get_models_catalog().await.unwrap();
-    assert_eq!(snapshot.providers.len(), 18);
+    assert_eq!(snapshot.providers.len(), 19);
     for channel in ChannelType::ALL {
         let provider = snapshot
             .providers
@@ -60,12 +60,12 @@ async fn native_catalog_retains_all_eighteen_sources_without_generic_mirrors() {
     catalog.reload().await;
     assert_eq!(
         catalog.get_models_catalog().await.unwrap().providers.len(),
-        18
+        19
     );
     catalog.clear_cache().await;
     assert_eq!(
         catalog.get_models_catalog().await.unwrap().providers.len(),
-        18
+        19
     );
     runtime.close_and_drain().await;
 }

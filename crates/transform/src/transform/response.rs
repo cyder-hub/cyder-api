@@ -297,7 +297,9 @@ fn transform_result_for_channel_api_with_observation(
     } else {
         data
     };
-    if channel_api.channel_type == ChannelType::Clinepass
+    if (channel_api.channel_type == ChannelType::Clinepass
+        || channel_api.channel_type == ChannelType::OllamaCloud
+            && api.request_contract.wire_protocol() == UpstreamProtocol::Openai)
         && downstream_protocol != DownstreamProtocol::Openai
     {
         super::chat_reasoning::prepare_content(&mut data, true)?;
@@ -381,6 +383,7 @@ fn transform_result_with_usage_profile(
                 | ChannelType::OpencodeZen
                 | ChannelType::OpencodeGo
                 | ChannelType::CommandCode
+                | ChannelType::OllamaCloud
         )
     });
     let has_platform_error = data.get("error").is_some_and(|error| !error.is_null())

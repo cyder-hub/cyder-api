@@ -210,6 +210,7 @@ impl ProviderBalanceService {
             AllowanceStrategy::Clinepass => "https://api.cline.bot".into(),
             AllowanceStrategy::OpencodeGo => "https://opencode.ai".into(),
             AllowanceStrategy::CommandCode => "https://api.commandcode.ai".into(),
+            AllowanceStrategy::OllamaCloud => "https://ollama.com".into(),
             AllowanceStrategy::NewApi => target
                 .channel_config
                 .resolved_api_root()
@@ -339,6 +340,7 @@ impl ProviderBalanceService {
                 AllowanceStrategy::CommandCode => {
                     fixed_url("https://api.commandcode.ai/alpha/billing/credits")
                 }
+                AllowanceStrategy::OllamaCloud => fixed_url(query::OLLAMA_CLOUD_BALANCE_URL),
                 AllowanceStrategy::NewApi => {
                     let mut url = target
                         .channel_config
@@ -362,6 +364,7 @@ impl ProviderBalanceService {
                 AllowanceStrategy::NewApi => parse_new_api_allowance(&body),
                 AllowanceStrategy::OpencodeGo => parse_opencode_go_allowance(&body, status),
                 AllowanceStrategy::CommandCode => parse_command_allowance(&body),
+                AllowanceStrategy::OllamaCloud => parse_ollama_cloud_allowance(&body),
                 AllowanceStrategy::Clinepass | AllowanceStrategy::Openrouter => {
                     unreachable!("handled multi-step flow")
                 }

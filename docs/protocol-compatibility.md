@@ -10,7 +10,7 @@ This document describes the current 1.0 executable contract. Every evidence refe
 - Maximum business dispatches per request: `1`.
 - Evidence `request_record + request_record_data + request_record_tool`, normalized usage keys `native_owner_quantities`, saved cost `request_record_data + request_record_tool`, wallet settlement `wallet_settlement_status + credit_transaction`, Artifact manifest `request_artifact`.
 - Database installation: `fresh_database_only`.
-- Evidence: workspace-gate, postgres-schema, postgres-metered-image, native-postgres-bootstrap, minio-object-store, minio-artifact, native-browser-tables, native-browser-models, router-matrix, postgres-router, native-redis-catalog, native-user-authentication, provider-lifecycle, openrouter-policy, zen-entry, native-role-secret-rotation, native-key-group-dispatch, portable-boundary, native-browser-provider, xai-conversation, newapi-conversation, provider-switch, native-user-key-diagnostic-selection, diagnostics, native-browser-identity, periodic-pricing-shared-route, native-mixed-currency, native-fixed-unit-pricing, native-browser-pricing, native-owner-graph, native-browser-records, native-evidence-layout, native-independent-money, native-evidence-atomicity, go-command-router, go-command-session, go-command-errors, go-command-billing, go-command-content, go-command-native-configuration, go-command-diagnostics, go-command-directory.
+- Evidence: workspace-gate, postgres-schema, postgres-metered-image, native-postgres-bootstrap, minio-object-store, minio-artifact, native-browser-tables, native-browser-models, router-matrix, postgres-router, native-redis-catalog, native-user-authentication, provider-lifecycle, openrouter-policy, zen-entry, native-role-secret-rotation, native-key-group-dispatch, portable-boundary, native-browser-provider, xai-conversation, newapi-conversation, provider-switch, native-user-key-diagnostic-selection, diagnostics, native-browser-identity, periodic-pricing-shared-route, native-mixed-currency, native-fixed-unit-pricing, native-browser-pricing, native-owner-graph, native-browser-records, native-evidence-layout, native-independent-money, native-evidence-atomicity, go-command-router, go-command-session, go-command-errors, go-command-billing, go-command-content, go-command-native-configuration, go-command-diagnostics, go-command-directory, ollama-cloud-router, ollama-cloud-constraints, ollama-cloud-errors.
 
 ## Public routes
 
@@ -153,26 +153,29 @@ Prefix `/ai`; versions `v1beta`.
 | COMMAND_CODE | `chat_completions` | CONVERSATION | OpenAI | yes | yes |
 | COMMAND_CODE | `responses` | CONVERSATION | Responses | yes | no |
 | COMMAND_CODE | `messages` | CONVERSATION | Anthropic | yes | no |
+| OLLAMA_CLOUD | `chat_completions` | CONVERSATION | OpenAI | yes | yes |
+| OLLAMA_CLOUD | `responses` | CONVERSATION | Responses | yes | no |
+| OLLAMA_CLOUD | `messages` | CONVERSATION | Anthropic | yes | no |
 
 ## Conversation generation cells
 
 | Downstream | Upstream | Non-stream | Stream | Evidence |
 | --- | --- | --- | --- | --- |
-| OpenAI | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| OpenAI | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| OpenAI | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
+| OpenAI | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| OpenAI | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| OpenAI | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
 | OpenAI | Gemini | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Responses | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Responses | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Responses | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
+| Responses | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| Responses | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| Responses | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
 | Responses | Gemini | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Anthropic | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Anthropic | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Anthropic | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
+| Anthropic | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| Anthropic | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| Anthropic | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
 | Anthropic | Gemini | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Gemini | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Gemini | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
-| Gemini | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
+| Gemini | OpenAI | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| Gemini | Responses | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
+| Gemini | Anthropic | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router, ollama-cloud-router |
 | Gemini | Gemini | verified | verified | transform-quality-gate, core-contracts, router-matrix, go-command-router |
 
 ## Image generation and editing
@@ -199,8 +202,9 @@ Public routes: `/ai/openai/images/generations`, `/ai/openai/v1/images/generation
 | NEW_API | `native_generation_and_edit` | `chat_gemini_native_and_responses_image_tool` | `images_and_conversation_events` | newapi-images, newapi-conversation-images |
 | OPENCODE_GO | `rejected` | `not_inferred` | `not_applicable` | go-command-operations |
 | COMMAND_CODE | `rejected` | `not_inferred` | `not_applicable` | go-command-operations |
+| OLLAMA_CLOUD | `rejected` | `not_inferred` | `not_applicable` | ollama-cloud-operations |
 
-Resource and aggregate evidence: native-generation, native-edit, native-aliases, logical-image-acl, independent-image-reject, gemini-bridge, gemini-stream-reject, vertex-bridge, gemini-compatible-bridge, cli-images, cli-conversation-images, siliconflow-images, openrouter-images, openrouter-image-formats, image-stream, buffered-json-stream, conversation-images, usage-ownership, zen-image-refusal, xai-images, xai-tool, newapi-images, newapi-conversation-images, image-boundaries, image-capacity, artifact-degraded, minio-object-store, minio-artifact, go-command-operations.
+Resource and aggregate evidence: native-generation, native-edit, native-aliases, logical-image-acl, independent-image-reject, gemini-bridge, gemini-stream-reject, vertex-bridge, gemini-compatible-bridge, cli-images, cli-conversation-images, siliconflow-images, openrouter-images, openrouter-image-formats, image-stream, buffered-json-stream, conversation-images, usage-ownership, zen-image-refusal, xai-images, xai-tool, newapi-images, newapi-conversation-images, image-boundaries, image-capacity, artifact-degraded, minio-object-store, minio-artifact, go-command-operations, ollama-cloud-operations.
 
 ## Utilities
 
@@ -236,10 +240,14 @@ Every `test` reference is resolved to exactly one Rust test by the generator. Co
 | `go-command-errors` | `test` | `proxy::channel_extension_regression::go_command::go_command_http_and_200_error_envelopes_keep_one_dispatch_and_failed_native` | All seven entries preserve HTTP and application failures without another dispatch. |
 | `go-command-billing` | `test` | `proxy::channel_extension_regression::go_command::go_command_usage_is_rated_once_and_remote_money_metadata_never_debits_the_wallet` | Seven entries in both modes persist ordinary usage and exactly one local wallet debit; remote cost, credits and allowance fields are metadata. |
 | `go-command-content` | `test` | `proxy::channel_extension_regression::go_command::go_command_native_tools_reasoning_and_image_input_keep_existing_wire_semantics` | Native tools, reasoning and image inputs reuse the existing wire semantics; no new conversion family. |
-| `go-command-native-configuration` | `test` | `provider::native_sources_and_go_options_round_trip_through_management_http` | Exercises all eighteen Sources and Go configuration through current management CRUD. |
+| `go-command-native-configuration` | `test` | `provider::native_sources_and_go_options_round_trip_through_management_http` | Exercises all nineteen Sources and Go configuration through current management CRUD. |
 | `go-command-diagnostics` | `test` | `proxy::model_diagnostics::execution::tests::go_command_formal_diagnostics_share_the_fixed_session_and_native_materializer` | Formal diagnostics use the same generation materializer, fixed Go session, seven entries and native persistence. |
 | `go-command-directory` | `test` | `service::model_discovery::service::tests::go_command_saved_directory_uses_exact_auth_without_fixed_session_or_endpoint_metadata` | Go directory uses Bearer; Command uses anonymous GET; fixed sessions and supplier endpoint metadata are absent. |
 | `go-command-operations` | `test` | `proxy::channel_extension_regression::go_command::go_command_undeclared_images_and_utilities_remain_zero_dispatch_refusals` | Independent images and unregistered utilities remain zero-dispatch refusals for both channels. |
+| `ollama-cloud-router` | `test` | `proxy::channel_extension_regression::ollama_cloud::ollama_cloud_all_24_conversation_cells_keep_wire_and_commit_one_native_debit_each` | Four downstream wires, three Ollama Cloud APIs and two modes each verify one loopback dispatch, native usage and one local debit. |
+| `ollama-cloud-constraints` | `test` | `proxy::channel_extension_regression::ollama_cloud::ollama_cloud_request_rejections_and_contextual_patch_never_dispatch` | Unsupported request constraints and an invalid contextual Patch persist failures with zero dispatches. |
+| `ollama-cloud-errors` | `test` | `proxy::channel_extension_regression::ollama_cloud::ollama_cloud_errors_truncated_streams_and_cancellation_leave_one_dispatch_without_success` | Loopback HTTP errors, application errors, truncation and cancellation preserve the appropriate terminal state after one dispatch. |
+| `ollama-cloud-operations` | `test` | `proxy::channel_extension_regression::ollama_cloud::ollama_cloud_does_not_dispatch_independent_operations` | Independent image generation and edit, embedding, rerank and token count requests record failures with zero Ollama Cloud dispatches. |
 | `native-evidence-layout` | `test` | `request_evidence::facts::tests::exact_ordinary_layout_keeps_root_entities_and_owner_only_columns` | Pins complete root/data/tool facts, retained entity IDs, flags and owner-only ordinary amounts; stored billing references belong to ordinary columns. |
 | `native-independent-money` | `test` | `cost::rating::request::tests::zero_wallet_does_not_include_positive_usd_and_same_currency_tiny_debit_survives_zero_usd` | Checks independent saved P/W/U: zero wallet excludes positive U, and positive W with zero U remains a real debit. |
 | `native-evidence-atomicity` | `command` | `cargo test --locked -p cyder-database --features test-support -- --ignored --test-threads=1` | Runs owned PostgreSQL native graph, wallet atomicity, lost-reply, duplicate-commit and rollback contracts. |

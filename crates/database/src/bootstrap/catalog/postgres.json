@@ -6107,15 +6107,6 @@
       "definition": "CHECK ((revision >= 1))"
     },
     {
-      "name": "provider_version_channel_type_check",
-      "type": "c",
-      "table": "provider_version",
-      "deferred": false,
-      "validated": true,
-      "deferrable": false,
-      "definition": "CHECK ((channel_type = ANY (ARRAY['OPENAI'::text, 'ANTHROPIC'::text, 'GEMINI'::text, 'VERTEX_AI'::text, 'OPENAI_COMPATIBLE'::text, 'RESPONSES_COMPATIBLE'::text, 'ANTHROPIC_COMPATIBLE'::text, 'GEMINI_COMPATIBLE'::text, 'DEEPSEEK'::text, 'CLINEPASS'::text, 'CLIPROXYAPI'::text, 'SILICONFLOW'::text, 'OPENROUTER'::text, 'OPENCODE_ZEN'::text, 'XAI'::text, 'NEW_API'::text, 'OPENCODE_GO'::text, 'COMMAND_CODE'::text])))"
-    },
-    {
       "name": "provider_version_config_json_check",
       "type": "c",
       "table": "provider_version",

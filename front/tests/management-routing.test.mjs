@@ -40,7 +40,7 @@ test("every registered management destination has a fixed permission; unknown ro
   for (const name of names) {
     assert.equal(mayEnterManagementRoute(subject("admin"), true, name), true);
     assert.equal(mayEnterManagementRoute(subject("user"), true, name), false);
-    assert.equal(mayEnterManagementRoute(subject("manager"), true, name), ![RouteName.User, RouteName.UserDetail, RouteName.PortableConfig, RouteName.Security].includes(name));
+    assert.equal(mayEnterManagementRoute(subject("manager"), true, name), ![RouteName.UserDetail, RouteName.PortableConfig, RouteName.Security].includes(name));
   }
   for (const name of [undefined, "Unregistered", "toString", Symbol("route")]) assert.equal(mayEnterManagementRoute(subject("admin"), true, name), false);
   assert.equal(mayEnterManagementRoute(subject("user"), false, RouteName.Account), true);
@@ -48,8 +48,8 @@ test("every registered management destination has a fixed permission; unknown ro
 
 test("manager navigation includes its groups and excludes account management, wallet and Keys", () => {
   const names = permittedManagementItems(navItems, subject("manager")).map((x) => x.name);
-  assert.deepEqual(names, [RouteName.Dashboard, RouteName.ProviderRuntime, RouteName.OperationAudit, RouteName.Record, RouteName.UsageStatistics, RouteName.Provider, RouteName.UserGroups, RouteName.RateCard]);
-  assert.equal(permittedManagementItems(navItems, subject("admin")).length, 9);
+  assert.deepEqual(names, [RouteName.Dashboard, RouteName.ProviderRuntime, RouteName.OperationAudit, RouteName.Record, RouteName.UsageStatistics, RouteName.Provider, RouteName.User, RouteName.RateCard]);
+  assert.equal(permittedManagementItems(navItems, subject("admin")).length, 8);
   assert.deepEqual(permittedManagementItems(navItems, subject("user")), []);
   assert.deepEqual(permittedManagementItems(navItems, null), []);
 });

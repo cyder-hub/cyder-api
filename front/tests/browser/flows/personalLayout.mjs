@@ -120,7 +120,11 @@ try {
     assert.ok(guideHeight<=608,'the connection guide is shorter');
     assert.equal(await tab.eval("getComputedStyle(document.querySelector('[data-connection-code]')).whiteSpace"),'pre-wrap');
     assert.equal(await tab.eval("document.querySelector('[data-connection-code]').scrollWidth<=document.querySelector('[data-connection-code]').clientWidth+1"),true,'long code wraps without horizontal scrolling');
-    assert.ok(await tab.eval("(()=>{const languages=document.querySelector('[data-connection-language]').getBoundingClientRect(),mode=document.querySelector('[data-connection-mode]').getBoundingClientRect();return languages.top>=mode.bottom && Math.abs(languages.left-mode.left)<2;})()"),'language selection is on the next row below response mode, aligned left');
+    if (width >= 1024) {
+      assert.ok(await tab.eval("(()=>{const languages=document.querySelector('[data-connection-language]').getBoundingClientRect(),mode=document.querySelector('[data-connection-mode]').getBoundingClientRect();return languages.left>=mode.right;})()"),'desktop uses side-by-side parameters and code workbench');
+    } else {
+      assert.ok(await tab.eval("(()=>{const languages=document.querySelector('[data-connection-language]').getBoundingClientRect(),mode=document.querySelector('[data-connection-mode]').getBoundingClientRect();return languages.top>=mode.bottom;})()"),'mobile stacks parameters above code workbench');
+    }
     assert.equal(await tab.eval("document.documentElement.scrollWidth <= innerWidth + 1"), true, "connection dialog fits viewport");
     await tab.screenshot(`model-guide-${width}`);
     await tab.click("[data-self-connection-guide] [data-slot=dialog-close]");
@@ -157,10 +161,12 @@ try {
     assert.equal(await tab.eval("Boolean(document.querySelector('[data-self-error-context=query]'))"),false);
     assert.equal(await tab.eval("document.querySelector('[data-open-preview]').disabled"),false,'policy becomes interactive');
     const before=tab.requests.filter(({url,method})=>url.endsWith('/api/me/sensitive-content')&&method==='GET').length;
+    const accessBefore=tab.requests.filter(({url,method})=>url.endsWith('/api/auth/access')&&method==='POST').length;
     await tab.eval("window.dispatchEvent(new Event('focus'))");
-    await wait(()=>tab.requests.filter(({url,method})=>url.endsWith('/api/me/sensitive-content')&&method==='GET').length>before,'policy reload after identity verification');
-    await tab.wait("Boolean(document.querySelector('[data-self-sensitive-content] [data-sensitive-preset-list]')) && !document.querySelector('[data-open-preview]').disabled",'policy recovers after identity verification');
-    assert.ok(tab.requests.filter(({url,method})=>url.endsWith('/api/me/sensitive-content')&&method==='GET').length>=before);
+    await delay(250);
+    assert.equal(tab.requests.filter(({url,method})=>url.endsWith('/api/auth/access')&&method==='POST').length,accessBefore,'focus within cooldown avoids redundant access calls');
+    assert.equal(tab.requests.filter(({url,method})=>url.endsWith('/api/me/sensitive-content')&&method==='GET').length,before,'focus within cooldown keeps sensitive policy without flashing reload');
+    await tab.wait("Boolean(document.querySelector('[data-self-sensitive-content] [data-sensitive-preset-list]')) && !document.querySelector('[data-open-preview]').disabled",'policy stays interactive after focus');
     assert.equal(await tab.eval('document.documentElement.scrollWidth<=innerWidth+1'),true);
     assert.equal(await tab.eval("document.querySelectorAll('[data-self-sensitive-content] [role=tablist], [data-policy-revision]').length"),0,'one shared configuration page hides internal revisions');
     const policyBefore=ok(await api('GET','/api/me/sensitive-content',undefined,userAccess),'saved policy before editing');

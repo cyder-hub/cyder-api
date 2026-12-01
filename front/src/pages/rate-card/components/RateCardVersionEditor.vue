@@ -152,11 +152,11 @@ function toggleSpec(selectorId: string): void {
 <template>
   <section
     data-rate-card-editor
-    class="space-y-6 border-b border-gray-100 pb-5"
+    class="space-y-5 rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5"
   >
     <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div>
-        <Label for="rate-card-effective-from">
+        <Label for="rate-card-effective-from" class="text-gray-700">
           {{ $t("rateCardEditPage.editor.effectiveFrom") }}
         </Label>
         <Input
@@ -164,12 +164,12 @@ function toggleSpec(selectorId: string): void {
           v-model="effectiveFromLocal"
           type="datetime-local"
           step="60"
-          class="mt-1.5"
+          class="mt-1.5 font-mono text-sm"
           :disabled="disabled"
         />
       </div>
       <div>
-        <Label for="rate-card-pricing-mode">
+        <Label for="rate-card-pricing-mode" class="text-gray-700">
           {{ $t("rateCardEditPage.editor.mode") }}
         </Label>
         <Select v-model="editor.mode" :disabled="disabled">
@@ -188,13 +188,13 @@ function toggleSpec(selectorId: string): void {
       </div>
     </div>
 
-    <p class="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-600">
+    <p class="rounded-lg border border-gray-200/70 bg-gray-50/80 px-3 py-2 text-xs text-gray-600">
       {{ $t("rateCard.currencyAlways", { currency }) }}
     </p>
 
     <div class="space-y-4 border-t border-gray-100 pt-5">
       <div class="flex flex-col gap-3 lg:flex-row lg:items-end">
-        <div class="mr-auto">
+        <div class="mr-auto flex items-center gap-1.5">
           <h3 class="text-sm font-semibold text-gray-900">
             {{ $t("rateCard.selectorTitle") }}
           </h3>
@@ -205,7 +205,7 @@ function toggleSpec(selectorId: string): void {
             v-model="selectorToAdd"
             :disabled="disabled || !availableSelectors.length"
           >
-            <SelectTrigger class="min-w-0 flex-1 sm:w-64">
+            <SelectTrigger class="min-w-0 flex-1 sm:w-60">
               <SelectValue :placeholder="$t('rateCard.addSelector')" />
             </SelectTrigger>
             <SelectContent>
@@ -240,21 +240,23 @@ function toggleSpec(selectorId: string): void {
       </div>
 
       <div v-if="editor.tiers.length" class="lg:max-w-lg">
-        <Label for="rate-card-tier-basis">
-          {{ $t("rateCard.tierBasis") }}
-        </Label>
+        <div class="flex items-center gap-1.5">
+          <Label for="rate-card-tier-basis" class="text-gray-700">
+            {{ $t("rateCard.tierBasis") }}
+          </Label>
+          <HelpHint :label="$t('common.details')" :content="$t('rateCard.tierBasisAllInputHint')" />
+        </div>
         <Input
           id="rate-card-tier-basis"
           :model-value="$t('rateCard.tierBasisAllInput')"
-          class="mt-1.5"
+          class="mt-1.5 bg-gray-50/70"
           readonly
         />
-        <HelpHint :label="$t('common.details')" :content="$t('rateCard.tierBasisAllInputHint')" />
       </div>
 
       <div
         v-if="editor.tiers.length"
-        class="grid grid-cols-1 gap-3 rounded-lg border border-gray-200 p-3 sm:grid-cols-2 lg:hidden"
+        class="grid grid-cols-1 gap-3 rounded-xl border border-gray-200/80 bg-gray-50/50 p-3 sm:grid-cols-2 lg:hidden"
       >
         <div
           v-for="(tier, index) in editor.tiers"
@@ -269,7 +271,7 @@ function toggleSpec(selectorId: string): void {
               :id="`mobile-tier-threshold-${index}`"
               v-model="tier.threshold"
               inputmode="numeric"
-              class="mt-1.5"
+              class="mt-1.5 bg-white font-mono"
               :disabled="disabled"
             />
           </div>
@@ -290,12 +292,12 @@ function toggleSpec(selectorId: string): void {
 
     <div
       data-rate-card-matrix
-      class="hidden overflow-hidden border border-gray-200 lg:block"
+      class="hidden overflow-hidden rounded-xl border border-gray-200/80 lg:block"
     >
       <Table class="text-xs">
         <TableHeader>
-          <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
-            <TableHead class="min-w-56">
+          <TableRow class="border-b border-gray-200/80 bg-gray-50/80 hover:bg-gray-50/80">
+            <TableHead class="min-w-56 text-[11px] font-medium uppercase tracking-wider text-gray-500">
               {{ $t("rateCardEditPage.editor.meter") }}
             </TableHead>
             <TableHead
@@ -304,7 +306,7 @@ function toggleSpec(selectorId: string): void {
               class="min-w-48 align-top"
             >
               <div class="py-2">
-                <p class="font-medium text-gray-700">
+                <p class="text-[11px] font-medium uppercase tracking-wider text-gray-500">
                   {{
                     bandIndex === 0
                       ? $t(bandLabel(bandIndex))
@@ -315,6 +317,7 @@ function toggleSpec(selectorId: string): void {
                   <Input
                     v-model="band.threshold"
                     inputmode="numeric"
+                    class="h-8 bg-white font-mono text-xs"
                     :aria-label="$t('rateCard.minimumBasis')"
                     :disabled="disabled"
                   />
@@ -322,7 +325,7 @@ function toggleSpec(selectorId: string): void {
                     type="button"
                     size="icon-sm"
                     variant="ghost"
-                    class="text-gray-400 hover:text-red-600"
+                    class="h-8 w-8 text-gray-400 hover:text-red-600"
                     :aria-label="$t('common.delete')"
                     :disabled="disabled"
                     @click="removeTier(bandIndex - 1)"
@@ -332,7 +335,7 @@ function toggleSpec(selectorId: string): void {
                 </div>
               </div>
             </TableHead>
-            <TableHead class="min-w-64 align-top">
+            <TableHead class="min-w-64 align-top text-[11px] font-medium uppercase tracking-wider text-gray-500">
               <span class="block py-2">{{ $t("rateCard.otherSettings") }}</span>
             </TableHead>
           </TableRow>
@@ -342,13 +345,13 @@ function toggleSpec(selectorId: string): void {
             v-for="baseItem in editor.base.items"
             :key="baseItem.selectorId"
           >
-            <TableRow>
+            <TableRow class="border-b border-gray-100">
               <TableCell class="whitespace-normal align-top">
                 <div class="pt-1.5">
                   <p class="font-medium text-gray-900">
                     {{ $t(`rateCard.selectors.${baseItem.selectorId}`) }}
                   </p>
-                  <p class="mt-1 text-[11px] text-gray-500">
+                  <p class="mt-0.5 text-[11px] text-gray-500">
                     {{ quantityLabel(baseItem) }}
                   </p>
                 </div>
@@ -364,6 +367,7 @@ function toggleSpec(selectorId: string): void {
                     itemFor(band, baseItem.selectorId)?.flatPrimaryAmount
                   "
                   inputmode="decimal"
+                  class="font-mono text-xs"
                   :aria-label="
                     $t('rateCard.amountForBand', {
                       band:
@@ -400,54 +404,54 @@ function toggleSpec(selectorId: string): void {
                 </Button>
               </TableCell>
               <TableCell class="whitespace-normal align-top">
-                <div class="space-y-2">
-                  <div
-                    v-if="selectorOption(baseItem.selectorId)?.specTableAllowed"
-                  >
-                    <span class="mb-1 block text-[11px] text-gray-500">
-                      {{ $t("rateCard.unitMode") }}
-                    </span>
-                    <Select
-                      :model-value="baseItem.mode"
-                      :disabled="disabled"
-                      @update:model-value="
-                        setSharedMode(baseItem.selectorId, $event)
-                      "
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1 space-y-2">
+                    <div
+                      v-if="selectorOption(baseItem.selectorId)?.specTableAllowed"
                     >
-                      <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="FLAT">
-                          {{ $t("rateCard.flat") }}
-                        </SelectItem>
-                        <SelectItem value="SPEC_TABLE">
-                          {{ $t("rateCard.specTable") }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div v-if="baseItem.selectorId === 'request'">
-                    <span class="mb-1 block text-[11px] text-gray-500">
-                      {{ $t("rateCardEditPage.editor.trigger") }}
-                    </span>
-                    <Select
-                      :model-value="baseItem.chargeTrigger ?? 'UPSTREAM_SUCCESS'"
-                      :disabled="disabled"
-                      @update:model-value="
-                        setSharedTrigger(baseItem.selectorId, $event)
-                      "
-                    >
-                      <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="UPSTREAM_SUCCESS">
-                          {{ $t("rateCardEditPage.editor.triggerSuccess") }}
-                        </SelectItem>
-                        <SelectItem value="UPSTREAM_DISPATCHED">
-                          {{ $t("rateCardEditPage.editor.triggerDispatched") }}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div class="flex items-center justify-between gap-2">
+                      <span class="mb-1 block text-[11px] text-gray-500">
+                        {{ $t("rateCard.unitMode") }}
+                      </span>
+                      <Select
+                        :model-value="baseItem.mode"
+                        :disabled="disabled"
+                        @update:model-value="
+                          setSharedMode(baseItem.selectorId, $event)
+                        "
+                      >
+                        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="FLAT">
+                            {{ $t("rateCard.flat") }}
+                          </SelectItem>
+                          <SelectItem value="SPEC_TABLE">
+                            {{ $t("rateCard.specTable") }}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div v-if="baseItem.selectorId === 'request'">
+                      <span class="mb-1 block text-[11px] text-gray-500">
+                        {{ $t("rateCardEditPage.editor.trigger") }}
+                      </span>
+                      <Select
+                        :model-value="baseItem.chargeTrigger ?? 'UPSTREAM_SUCCESS'"
+                        :disabled="disabled"
+                        @update:model-value="
+                          setSharedTrigger(baseItem.selectorId, $event)
+                        "
+                      >
+                        <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="UPSTREAM_SUCCESS">
+                            {{ $t("rateCardEditPage.editor.triggerSuccess") }}
+                          </SelectItem>
+                          <SelectItem value="UPSTREAM_DISPATCHED">
+                            {{ $t("rateCardEditPage.editor.triggerDispatched") }}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
                     <Button
                       v-if="baseItem.mode === 'SPEC_TABLE'"
                       type="button"
@@ -462,25 +466,24 @@ function toggleSpec(selectorId: string): void {
                       <ChevronRight v-else class="h-4 w-4" />
                       {{ $t("rateCard.editSpecifications") }}
                     </Button>
-                    <span v-else />
-                    <Button
-                      type="button"
-                      size="icon-sm"
-                      variant="ghost"
-                      class="text-gray-400 hover:text-red-600"
-                      :aria-label="
-                        $t('rateCardEditPage.editor.removeMeter', {
-                          meter: $t(
-                            `rateCard.selectors.${baseItem.selectorId}`,
-                          ),
-                        })
-                      "
-                      :disabled="disabled || editor.base.items.length <= 1"
-                      @click="removeSharedSelector(baseItem.selectorId)"
-                    >
-                      <Trash2 />
-                    </Button>
                   </div>
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    class="shrink-0 text-gray-400 hover:text-red-600"
+                    :aria-label="
+                      $t('rateCardEditPage.editor.removeMeter', {
+                        meter: $t(
+                          `rateCard.selectors.${baseItem.selectorId}`,
+                        ),
+                      })
+                    "
+                    :disabled="disabled || editor.base.items.length <= 1"
+                    @click="removeSharedSelector(baseItem.selectorId)"
+                  >
+                    <Trash2 />
+                  </Button>
                 </div>
               </TableCell>
             </TableRow>

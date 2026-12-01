@@ -912,13 +912,17 @@ components:
     RecordSummary:
       type: object
       additionalProperties: false
-      required: [request_id, received_at, key_name, key_mask, requested_model_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, upstream_request_sent_after_ms, actual_response_mode, usage, consumption]
+      required: [request_id, received_at, key_name, key_mask, requested_model_name, provider_name, model_id, physical_model_name, logical_model_id, logical_model_name, operation, downstream_protocol, request_source, status, error, total_duration_ms, first_token_after_ms, upstream_request_sent_after_ms, actual_response_mode, usage, consumption]
       properties:
         request_id: { type: string, format: uuid }
         received_at: { type: integer }
         key_name: { type: string }
         key_mask: { type: string }
         requested_model_name:
+          anyOf:
+            - { type: "null" }
+            - { type: string }
+        provider_name:
           anyOf:
             - { type: "null" }
             - { type: string }

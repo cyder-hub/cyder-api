@@ -102,18 +102,25 @@ async function submit(): Promise<void> {
 <template>
   <CrudPageLayout
     :title="$t('rateCardNewPage.title')"
-    content-class="space-y-5"
+    content-class="space-y-4"
   >
-    <template #actions
-      ><Button variant="outline" @click="router.push({ name: RouteName.RateCard })"
-        ><ArrowLeft />{{ $t("rateCardNewPage.back") }}</Button
-      ></template
-    >
-    <section class="border-b border-gray-100 pb-5">
+    <template #actions>
+      <Button variant="outline" @click="router.push({ name: RouteName.RateCard })">
+        <ArrowLeft class="h-4 w-4" />{{ $t("rateCardNewPage.back") }}
+      </Button>
+    </template>
+
+    <section class="space-y-4 rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5">
+      <div class="flex items-center gap-1.5">
+        <h2 class="text-sm font-semibold text-gray-900">{{ $t("common.basicInfo") }}</h2>
+        <HelpHint :label="$t('common.details')" :content="$t('rateCard.identityImmutable')" />
+      </div>
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
-          <Label for="rate-card-name">{{ $t("rateCardNewPage.name") }}</Label
-          ><Input
+          <Label for="rate-card-name" class="text-gray-700">
+            {{ $t("rateCardNewPage.name") }}<span class="ml-0.5 text-red-500">*</span>
+          </Label>
+          <Input
             id="rate-card-name"
             v-model="form.name"
             class="mt-1.5"
@@ -121,38 +128,41 @@ async function submit(): Promise<void> {
           />
         </div>
         <div>
-          <Label for="rate-card-currency">{{
-            $t("rateCardNewPage.currency")
-          }}</Label
-          ><Select v-model="form.currency"
-            ><SelectTrigger id="rate-card-currency" class="mt-1.5 w-full"
-              ><SelectValue /></SelectTrigger
-            ><SelectContent
-              ><SelectItem value="USD">USD</SelectItem
-              ><SelectItem value="CNY">CNY</SelectItem></SelectContent
-            ></Select
-          >
+          <Label for="rate-card-currency" class="text-gray-700">
+            {{ $t("rateCardNewPage.currency") }}
+          </Label>
+          <Select v-model="form.currency">
+            <SelectTrigger id="rate-card-currency" class="mt-1.5 w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="USD">USD</SelectItem>
+              <SelectItem value="CNY">CNY</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div>
-          <Label for="rate-card-scene">{{ $t("rateCard.scene") }}</Label
-          ><Select :model-value="form.scene" @update:model-value="changeScene"
-            ><SelectTrigger id="rate-card-scene" class="mt-1.5 w-full"
-              ><SelectValue /></SelectTrigger
-            ><SelectContent
-              ><SelectItem
+          <Label for="rate-card-scene" class="text-gray-700">{{ $t("rateCard.scene") }}</Label>
+          <Select :model-value="form.scene" @update:model-value="changeScene">
+            <SelectTrigger id="rate-card-scene" class="mt-1.5 w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem
                 v-for="scene in scenes"
                 :key="scene"
                 :value="scene"
-                >{{ $t(`modelCapabilities.items.${scene}.label`) }}</SelectItem
-              ></SelectContent
-            ></Select
-          >
+              >
+                {{ $t(`modelCapabilities.items.${scene}.label`) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div>
-          <Label for="rate-card-description">{{
-            $t("rateCardNewPage.description")
-          }}</Label
-          ><Input
+          <Label for="rate-card-description" class="text-gray-700">
+            {{ $t("rateCardNewPage.description") }}
+          </Label>
+          <Input
             id="rate-card-description"
             v-model="form.description"
             class="mt-1.5"
@@ -160,7 +170,6 @@ async function submit(): Promise<void> {
           />
         </div>
       </div>
-      <HelpHint :label="$t('common.details')" :content="$t('rateCard.identityImmutable')" />
     </section>
 
     <RateCardVersionEditor
@@ -172,42 +181,47 @@ async function submit(): Promise<void> {
     <div
       v-if="issues.length"
       role="alert"
-      class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+      class="rounded-xl border border-red-200 bg-red-50/80 p-4 text-sm text-red-700"
     >
       <p class="font-semibold">
         {{ $t("rateCardEditPage.editor.validationTitle") }}
       </p>
-      <ul class="mt-2 space-y-1">
+      <ul class="mt-2 space-y-1 text-xs">
         <li v-for="issue in issues" :key="`${issue.path}:${issue.code}`">
-          <span class="font-mono">{{ issue.path }}</span
-          >: {{ issue.code === "schedule_required" ? $t("rateCardSchedule.scheduleRequired") : issue.message }}
+          <span class="font-mono">{{ issue.path }}</span>: {{ issue.code === "schedule_required" ? $t("rateCardSchedule.scheduleRequired") : issue.message }}
         </li>
       </ul>
     </div>
     <p
       v-if="error"
       role="alert"
-      class="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+      class="rounded-xl border border-red-200 bg-red-50/80 p-4 text-sm text-red-700"
     >
       {{ error }}
     </p>
-    <div class="flex flex-col gap-2 sm:flex-row sm:justify-end">
-      <Button variant="outline" @click="simulationOpen = true"><Calculator />{{ $t("priceSimulation.run") }}</Button>
-      <Button variant="outline" @click="preview"
-        ><Eye />{{ $t("rateCardNewPage.review") }}</Button
-      ><Button :disabled="submitting || !validation.valid" @click="submit"
-        ><Loader2 v-if="submitting" class="animate-spin" /><Save v-else />{{
-          $t("rateCardNewPage.create")
-        }}</Button
-      >
+    <div class="flex flex-col gap-2 rounded-xl border border-gray-200/80 bg-white p-4 sm:flex-row sm:items-center sm:justify-end">
+      <Button variant="outline" @click="simulationOpen = true">
+        <Calculator class="h-4 w-4" />{{ $t("priceSimulation.run") }}
+      </Button>
+      <Button variant="outline" @click="preview">
+        <Eye class="h-4 w-4" />{{ $t("rateCardNewPage.review") }}
+      </Button>
+      <Button :disabled="submitting || !validation.valid" @click="submit">
+        <Loader2 v-if="submitting" class="h-4 w-4 animate-spin" />
+        <Save v-else class="h-4 w-4" />{{ $t("rateCardNewPage.create") }}
+      </Button>
     </div>
-    <RateCardVersionPreview
+    <div
       v-if="previewOpen && previewPricing?.ok"
-      data-rate-card-preview
-      :pricing="previewPricing.pricing"
-      :schedule-id="previewPricing.scheduleId"
-      :currency="form.currency"
-    />
+      class="rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5"
+    >
+      <RateCardVersionPreview
+        data-rate-card-preview
+        :pricing="previewPricing.pricing"
+        :schedule-id="previewPricing.scheduleId"
+        :currency="form.currency"
+      />
+    </div>
     <PriceSimulationDialog v-model:open="simulationOpen" :target="simulationTarget" />
   </CrudPageLayout>
 </template>

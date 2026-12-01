@@ -12,8 +12,8 @@ export function statisticsTimestamp(value: number, timezone: string, dateOnly = 
 
 export function statisticsTrendTooltip(time: string, rows: Array<{ label: string; value: string; color: string }>, note = ""): string {
   const escape = (text: string) => text.replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
-  return `<div data-self-trend-tooltip><div data-self-trend-time class="mb-2 whitespace-nowrap text-xs text-gray-500">${escape(time)}</div>${rows.map(row => {
+  return `<div data-self-trend-tooltip class="min-w-40"><div data-self-trend-time class="mb-1.5 border-b border-gray-100 pb-1.5 whitespace-nowrap font-mono text-[11px] font-medium text-gray-500">${escape(time)}</div><div class="space-y-1">${rows.map(row => {
     const color = /^#[\da-f]{6}$/i.test(row.color) ? row.color : "#6b7280";
-    return `<div data-self-trend-row class="flex items-center justify-between gap-6 py-1 text-sm"><span class="flex items-center gap-2 text-gray-600"><span aria-hidden="true" data-self-trend-color="${color}" class="size-2 shrink-0 rounded-full" style="background-color:${color}"></span>${escape(row.label)}</span><span class="text-right font-medium tabular-nums">${escape(row.value)}</span></div>`;
-  }).join("")}${note ? `<div class="mt-2 text-xs text-gray-500">${escape(note)}</div>` : ""}</div>`;
+    return `<div data-self-trend-row class="flex items-center justify-between gap-5 text-xs leading-5"><span class="flex items-center gap-1.5 text-gray-600"><span aria-hidden="true" data-self-trend-color="${color}" class="size-2 shrink-0 rounded-full" style="background-color:${color}"></span>${escape(row.label)}</span><span class="text-right font-semibold text-gray-900 tabular-nums">${escape(row.value)}</span></div>`;
+  }).join("")}</div>${note ? `<div class="mt-1.5 border-t border-gray-100 pt-1.5 font-mono text-[11px] text-gray-400">${escape(note)}</div>` : ""}</div>`;
 }

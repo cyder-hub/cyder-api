@@ -18,8 +18,8 @@ const forwardedProps = useForwardProps(delegatedProps)
   <CalendarNext
     data-slot="calendar-next-button"
     :class="cn(
-      buttonVariants({ variant: 'outline' }),
-      'pointer-events-auto size-7 bg-transparent p-0 opacity-50 hover:opacity-100',
+      buttonVariants({ variant: 'outline', size: 'icon' }),
+      'pointer-events-auto size-7 min-h-0 sm:size-7 sm:min-h-0 bg-white p-0 text-gray-600 shadow-none hover:bg-gray-50 hover:text-gray-900',
       props.class,
     )"
     v-bind="forwardedProps"

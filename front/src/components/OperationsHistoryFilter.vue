@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { ChevronDown } from "lucide-vue-next";
+import { Check, ChevronsUpDown, Search } from "lucide-vue-next";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import AdminReadNotice from "@/components/AdminReadNotice.vue";
 import type { AdminOptionKind } from "@/services/types/adminStatistics";
 import type { AdminOptionPage } from "@/composables/adminStatisticsBlocks";
 import type { AdminReadValue } from "@/composables/adminStatisticsRead";
-const props=defineProps<{kind:AdminOptionKind;selected?:string|null;selectedName?:string;block:AdminReadValue<AdminOptionPage>;disabled?:boolean}>();
+const props=defineProps<{kind:AdminOptionKind;selected?:string|null;selectedName?:string;block:AdminReadValue<AdminOptionPage>;disabled?:boolean;compact?:boolean}>();
 const emit=defineEmits<{select:[id:string|undefined,name?:string|null];open:[];close:[];search:[value:string];more:[];retry:[]}>();
 const {t}=useI18n();
 const open=ref(false),draft=ref("");
@@ -22,22 +22,108 @@ watch(open,value=>{if(value){draft.value=props.block.data?.search??"";emit("open
 function choose(id?:string,name?:string|null){emit("select",id,name);open.value=false;}
 </script>
 <template>
-  <Field class="min-w-0" :data-history-kind="kind">
-    <FieldLabel :for="`admin-history-${kind}`">{{title}}</FieldLabel>
+  <Field class="min-w-0" :class="compact && 'gap-0'" :data-history-kind="kind">
+    <FieldLabel
+      v-if="!compact"
+      :for="`admin-history-${kind}`"
+      class="text-xs font-medium text-gray-700"
+    >{{ title }}</FieldLabel>
     <Popover v-model:open="open">
-      <PopoverTrigger as-child><Button :id="`admin-history-${kind}`" variant="outline" class="w-full min-w-0 justify-between font-normal" :disabled="disabled" :aria-label="title" :data-history-trigger="kind"><span class="min-w-0 truncate">{{selectedLabel}}</span><ChevronDown aria-hidden="true" /></Button></PopoverTrigger>
-      <PopoverContent align="start" :collision-padding="12" class="w-80 max-w-[calc(100vw-2rem)]">
-        <form class="flex min-w-0 gap-2" @submit.prevent="emit('search',draft)"><Input v-model="draft" class="min-w-0" :aria-label="t('adminStatistics.searchOptions',{name:title})" :maxlength="128" /><Button type="submit" variant="outline" size="sm" :disabled="disabled">{{t('adminStatistics.search')}}</Button></form>
-        <AdminReadNotice v-if="block.status==='failure'" :issue="block.issue" @retry="emit('retry')" />
-        <div class="mt-3 flex max-h-64 min-w-0 flex-col gap-1 overflow-y-auto" :aria-label="title">
-          <Button variant="ghost" class="justify-start" @click="choose()">{{t('adminStatistics.all')}}</Button>
-          <Button v-for="item in block.data?.items??[]" :key="item.id" variant="ghost" class="h-auto min-w-0 justify-start whitespace-normal py-2 text-left font-normal" :data-history-id="item.id" @click="choose(item.id,item.name)">
-            <span class="min-w-0 break-words">{{item.name??`#${item.id}`}}<span v-if="item.name&&(duplicates.get(item.name)??0)>1" class="ml-1 text-xs text-muted-foreground">#{{item.id}}</span></span>
+      <PopoverTrigger as-child>
+        <Button
+          :id="`admin-history-${kind}`"
+          variant="outline"
+          class="h-9 min-h-0 sm:h-9 sm:min-h-0 w-full min-w-0 justify-between gap-2 rounded-lg border-gray-200 px-3 text-xs font-normal shadow-none transition-colors hover:bg-gray-50"
+          :class="selected ? 'border-gray-300 bg-gray-50/80 text-gray-900' : 'bg-white text-gray-700'"
+          :disabled="disabled"
+          :aria-label="title"
+          :data-history-trigger="kind"
+        >
+          <span class="flex min-w-0 items-center gap-1.5">
+            <span v-if="compact" class="shrink-0 text-xs text-gray-400">{{ title }}</span>
+            <span class="min-w-0 truncate" :class="selected && 'font-medium text-gray-900'">{{ selectedLabel }}</span>
+          </span>
+          <ChevronsUpDown class="size-3.5 shrink-0 text-gray-400" aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        :collision-padding="12"
+        class="w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border-gray-200/90 bg-white p-0 shadow-md"
+      >
+        <form
+          class="flex min-w-0 items-center gap-1.5 border-b border-gray-100 bg-gray-50/60 p-2"
+          @submit.prevent="emit('search', draft)"
+        >
+          <Input
+            v-model="draft"
+            class="h-8 min-w-0 bg-white text-xs"
+            :placeholder="t('adminStatistics.searchOptions', { name: title })"
+            :aria-label="t('adminStatistics.searchOptions', { name: title })"
+            :maxlength="128"
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            size="icon"
+            class="size-8 min-h-0 sm:size-8 sm:min-h-0 shrink-0 rounded-md border-gray-200 bg-white text-gray-600 shadow-none hover:bg-gray-50 hover:text-gray-900"
+            :disabled="disabled"
+            :aria-label="t('adminStatistics.search')"
+          >
+            <Search class="size-3.5" aria-hidden="true" />
           </Button>
-          <Skeleton v-if="['loading','idle','interrupted'].includes(block.status)" class="my-2 h-8 w-full" />
-          <span v-else-if="block.status==='success'&&!block.data?.items.length" class="p-2 text-sm text-muted-foreground">{{t('adminStatistics.noOptions')}}</span>
+        </form>
+
+        <div v-if="block.status === 'failure'" class="px-2 pt-2">
+          <AdminReadNotice :issue="block.issue" class="my-0" @retry="emit('retry')" />
         </div>
-        <Button v-if="block.data&&BigInt(block.data.nextOffset)<BigInt(block.data.total)" class="mt-2" variant="ghost" size="sm" :disabled="block.status==='loading'" @click="emit('more')">{{t('adminStatistics.moreOptions')}}</Button>
+
+        <div class="flex max-h-64 min-w-0 flex-col gap-0.5 overflow-y-auto p-1.5" :aria-label="title">
+          <Button
+            variant="ghost"
+            class="h-8 min-h-0 sm:h-8 sm:min-h-0 justify-between rounded-md px-2.5 text-xs font-normal"
+            :class="!selected ? 'bg-gray-100/90 font-medium text-gray-900' : 'text-gray-700 hover:bg-gray-50'"
+            @click="choose()"
+          >
+            <span>{{ t('adminStatistics.all') }}</span>
+            <Check v-if="!selected" class="size-3.5 shrink-0 text-gray-700" aria-hidden="true" />
+          </Button>
+          <Button
+            v-for="item in block.data?.items ?? []"
+            :key="item.id"
+            variant="ghost"
+            class="h-auto min-h-8 sm:min-h-8 min-w-0 justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs whitespace-normal font-normal"
+            :class="selected === item.id ? 'bg-gray-100/90 font-medium text-gray-900' : 'text-gray-700 hover:bg-gray-50'"
+            :data-history-id="item.id"
+            @click="choose(item.id, item.name)"
+          >
+            <span class="min-w-0 break-words">
+              {{ item.name ?? `#${item.id}` }}<span v-if="item.name && (duplicates.get(item.name) ?? 0) > 1" class="ml-1 font-mono text-[11px] text-gray-400">#{{ item.id }}</span>
+            </span>
+            <Check v-if="selected === item.id" class="size-3.5 shrink-0 text-gray-700" aria-hidden="true" />
+          </Button>
+          <div v-if="['loading', 'idle', 'interrupted'].includes(block.status)" class="space-y-1.5 p-1">
+            <Skeleton class="h-7 w-full rounded-md" />
+            <Skeleton class="h-7 w-4/5 rounded-md" />
+          </div>
+          <span
+            v-else-if="block.status === 'success' && !block.data?.items.length"
+            class="py-4 text-center text-xs text-gray-400"
+          >{{ t('adminStatistics.noOptions') }}</span>
+        </div>
+
+        <div
+          v-if="block.data && BigInt(block.data.nextOffset) < BigInt(block.data.total)"
+          class="border-t border-gray-100 p-1.5"
+        >
+          <Button
+            class="h-8 min-h-0 sm:h-8 sm:min-h-0 w-full text-xs text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+            variant="ghost"
+            size="sm"
+            :disabled="block.status === 'loading'"
+            @click="emit('more')"
+          >{{ t('adminStatistics.moreOptions') }}</Button>
+        </div>
       </PopoverContent>
     </Popover>
   </Field>

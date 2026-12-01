@@ -26,7 +26,7 @@ import {
 import { navSectionOrder, type NavItem, type NavSection } from "@/router/nav-items";
 import { onAccountScopeChange, onAccountVerificationChange } from "@/services/accountScope";
 import { useAuthStore } from "@/store/authStore";
-import { mayEnterManagementRoute } from "@/router/management-permissions";
+import { mayEnterManagementRoute, mayPerformUserOperation } from "@/router/management-permissions";
 import { RouteName } from "@/router/route-names";
 
 const props = withDefaults(defineProps<{
@@ -80,6 +80,12 @@ const isLinkActive = (item: NavItem) =>
     : route.name === item.name;
 
 const currentPageTitle = computed(() => {
+  if (
+    route.name === RouteName.User &&
+    !mayPerformUserOperation(auth.subject, "USER_MANAGEMENT")
+  ) {
+    return t("userGroups.title");
+  }
   if (currentRouteMeta.value.titleKey) return t(currentRouteMeta.value.titleKey);
   const item = props.items.find((entry) => isLinkActive(entry));
   return item ? translateNavItem(item) : t("app.header");

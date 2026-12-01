@@ -219,6 +219,7 @@ const authSession = createAuthSessionActions({
   onSessionRevoked: navigateToManagerLogin,
   onPerformanceSettings: configurePerformanceClient,
   onSubjectInstalled: (subject, changed) => {
+    coordination?.markVerified();
     if (changed) navigateForSubject(subject);
   },
 });

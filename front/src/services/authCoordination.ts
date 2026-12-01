@@ -1,12 +1,12 @@
 import {
   accountVerificationState,
-  beginAccountVerification,
   currentAccountSubject,
   failAccountVerification,
   invalidateAccountData,
 } from "./accountScope.ts";
 
 export const MANAGER_AUTH_CHANNEL_NAME = "cyder-web-auth";
+export const DEFAULT_FOCUS_VERIFICATION_COOLDOWN_MS = 30_000;
 
 export type ManagerAuthCoordinationEvent =
   | { type: "session_changed"; user_id: number }
@@ -58,6 +58,8 @@ export interface AuthCoordinationEnvironment {
   createChannel?: () => BroadcastChannelLike | null;
   windowTarget?: WindowLifecycleTarget | null;
   documentTarget?: DocumentLifecycleTarget | null;
+  focusCooldownMs?: number;
+  now?: () => number;
 }
 
 function defaultChannel(): BroadcastChannelLike | null {
@@ -74,11 +76,16 @@ function isCoordinationEvent(
   const event = value as Record<string, unknown>;
   const keys = Object.keys(event).sort();
   if (event.type === "session_changed") {
-    return keys.join(",") === "type,user_id" &&
-      Number.isSafeInteger(event.user_id) && Number(event.user_id) > 0;
+    return (
+      keys.join(",") === "type,user_id" &&
+      Number.isSafeInteger(event.user_id) &&
+      Number(event.user_id) > 0
+    );
   }
-  return keys.join(",") === "type" &&
-    (event.type === "session_revoked" || event.type === "authorization_changed");
+  return (
+    keys.join(",") === "type" &&
+    (event.type === "session_revoked" || event.type === "authorization_changed")
+  );
 }
 
 export function createAuthCoordination(
@@ -104,36 +111,71 @@ export function createAuthCoordination(
         ? null
         : document
       : environment.documentTarget;
+  const focusCooldownMs =
+    environment.focusCooldownMs ?? DEFAULT_FOCUS_VERIFICATION_COOLDOWN_MS;
+  const now = environment.now ?? (() => Date.now());
 
-  const converge = (verifyVisibleTab = false): void => {
-    if (documentTarget?.visibilityState === "hidden") return;
+  let lastVerifiedAt = currentAccountSubject() !== null ? now() : 0;
+  let inFlight = false;
+  let disposed = false;
+
+  const converge = (options: {
+    verifyVisibleTab?: boolean;
+    respectCooldown?: boolean;
+  } = {}): void => {
+    const { verifyVisibleTab = false, respectCooldown = false } = options;
+    if (disposed || documentTarget?.visibilityState === "hidden") return;
+    if (respectCooldown && inFlight) return;
+    if (
+      respectCooldown &&
+      currentAccountSubject() !== null &&
+      !accountVerificationState().failed &&
+      now() - lastVerifiedAt < focusCooldownMs
+    ) {
+      return;
+    }
     if (verifyVisibleTab && currentAccountSubject() !== null) {
       if (!accountVerificationState().pending) deps.invalidateAccessRecovery();
-      beginAccountVerification();
     }
-    void deps.recoverAccess().catch(() => {
-      if (accountVerificationState().pending) failAccountVerification();
-    });
+    inFlight = true;
+    void deps
+      .recoverAccess()
+      .then(() => {
+        if (!disposed) lastVerifiedAt = now();
+      })
+      .catch(() => {
+        if (accountVerificationState().pending) failAccountVerification();
+      })
+      .finally(() => {
+        inFlight = false;
+      });
   };
 
   const onMessage = (message: MessageEventLike): void => {
     if (!isCoordinationEvent(message.data)) return;
     if (message.data.type === "session_revoked") {
+      lastVerifiedAt = 0;
       deps.revokeLocalSession();
       return;
     }
+    lastVerifiedAt = 0;
     deps.invalidateAccessRecovery();
-    if (message.data.type === "session_changed" &&
-        currentAccountSubject()?.user_id !== message.data.user_id) {
+    if (
+      message.data.type === "session_changed" &&
+      currentAccountSubject()?.user_id !== message.data.user_id
+    ) {
       (deps.clearForPeerSessionChange ?? deps.revokeLocalSession)();
     } else if (message.data.type === "authorization_changed") {
       invalidateAccountData();
     }
     converge();
   };
-  const onFocus = (): void => converge(true);
+  const onFocus = (): void =>
+    converge({ verifyVisibleTab: true, respectCooldown: true });
   const onVisibilityChange = (): void => {
-    if (documentTarget?.visibilityState === "visible") converge(true);
+    if (documentTarget?.visibilityState === "visible") {
+      converge({ verifyVisibleTab: true, respectCooldown: true });
+    }
   };
 
   channel?.addEventListener("message", onMessage);
@@ -154,8 +196,12 @@ export function createAuthCoordination(
     announceSessionChanged: () => announce("session_changed"),
     announceSessionRevoked: () => announce("session_revoked"),
     announceAuthorizationChanged: () => announce("authorization_changed"),
-    recheck: () => converge(true),
+    markVerified: () => {
+      if (!disposed) lastVerifiedAt = now();
+    },
+    recheck: () => converge({ verifyVisibleTab: true, respectCooldown: false }),
     dispose: () => {
+      disposed = true;
       channel?.removeEventListener("message", onMessage);
       channel?.close();
       windowTarget?.removeEventListener("focus", onFocus);

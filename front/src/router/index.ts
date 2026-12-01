@@ -116,7 +116,6 @@ const router = createRouter({
           name: RouteName.User,
           component: () => import("@/pages/user/UserPage.vue"),
           meta: {
-            requiresAdmin: true,
             titleKey: "userPage.title",
             navKey: "user",
             navGroup: "resources",
@@ -139,10 +138,13 @@ const router = createRouter({
         {
           path: "user-groups",
           name: RouteName.UserGroups,
-          component: () => import("@/pages/user-group/UserGroupPage.vue"),
+          redirect: (to) => ({
+            name: RouteName.User,
+            query: { ...to.query, tab: "groups" },
+          }),
           meta: {
             titleKey: "userGroups.title",
-            navKey: "userGroups",
+            navKey: "user",
             navGroup: "resources",
             operatorPriority: "secondary",
           },

@@ -1,8 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { recordConsumptionText, recordOptionLabel, recordTimeBounds, recordModelGroups, recordModelSelection, recordDateTimePart, recordDateTimeChange, recordDecimalText, recordTokenText, recordKeyText, recordSecondsText, recordSpeedText, recordCacheText } from "../src/pages/account-record/recordState.ts";
+import { recordConsumptionText, recordDisplayModelName, recordOptionLabel, recordTimeBounds, recordModelGroups, recordModelSelection, recordDateTimePart, recordDateTimeChange, recordDecimalText, recordTokenText, recordKeyText, recordSecondsText, recordSpeedText, recordCacheText } from "../src/pages/account-record/recordState.ts";
 import { personalBillingRows, walletPrice, hasPricingAdjustment } from "../src/pages/account-record/billingPresentation.ts";
+
+test("recordDisplayModelName separates direct provider prefixes while preserving logical names and derived suffixes", () => {
+  assert.equal(recordDisplayModelName({ provider_name: "OpenAI", requested_model_name: "openai/gpt-4o", physical_model_name: "gpt-4o", logical_model_name: null }), "gpt-4o");
+  assert.equal(recordDisplayModelName({ provider_name: "OpenRouter", requested_model_name: "openrouter/anthropic/claude-3.5-sonnet", physical_model_name: "anthropic/claude-3.5-sonnet", logical_model_name: null }), "anthropic/claude-3.5-sonnet");
+  assert.equal(recordDisplayModelName({ provider_name: "OpenAI", requested_model_name: "openai/gpt-4o-fast", physical_model_name: "gpt-4o", logical_model_name: null }), "gpt-4o-fast");
+  assert.equal(recordDisplayModelName({ provider_name: "OpenAI", requested_model_name: "smart-chat", physical_model_name: "gpt-4o", logical_model_name: "smart-chat" }), "smart-chat");
+  assert.equal(recordDisplayModelName({ provider_name: null, requested_model_name: "missing/model", physical_model_name: null, logical_model_name: null }), "missing/model");
+  assert.equal(recordDisplayModelName({ provider_name: null, requested_model_name: null, physical_model_name: null, logical_model_name: null }), "/");
+});
 
 test("historical model filters identify the retained provider and model", () => {
   assert.equal(recordOptionLabel({ kind: "PHYSICAL", name: "old-public", provider_name: "Old channel" }), "Old channel / old-public");

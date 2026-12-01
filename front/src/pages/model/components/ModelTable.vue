@@ -35,53 +35,82 @@ const billing = (model: ModelSummaryItem) =>
 </script>
 
 <template>
-  <div class="app-table-region overflow-hidden border border-border bg-background">
+  <div class="app-table-region overflow-hidden rounded-xl border border-gray-200/80 bg-white">
     <Table scroll>
       <TableHeader sticky>
-        <TableRow class="bg-muted/50 hover:bg-muted/50">
-          <TableHead class="w-12">{{ t("modelBatch.select") }}</TableHead>
-          <TableHead>{{ t("modelPage.table.model") }}</TableHead>
-          <TableHead>{{ t("modelPage.table.realModel") }}</TableHead>
-          <TableHead>{{ t("modelPage.table.capabilities") }}</TableHead>
-          <TableHead>{{ t("modelPage.table.operations") }}</TableHead>
-          <TableHead>{{ t("modelPage.table.billing") }}</TableHead>
-          <TableHead>{{ t("modelPage.logicalNames") }}</TableHead>
-          <TableHead class="text-right">{{ t("common.actions") }}</TableHead>
+        <TableRow class="border-b border-gray-200/80 bg-gray-50/80 hover:bg-gray-50/80">
+          <TableHead class="w-10 px-2.5 text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ t("modelBatch.select") }}</TableHead>
+          <TableHead class="px-2.5 text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ t("modelPage.table.model") }}</TableHead>
+          <TableHead class="px-2.5 text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ t("modelPage.table.capabilities") }}</TableHead>
+          <TableHead class="px-2.5 text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ t("modelPage.table.operations") }}</TableHead>
+          <TableHead class="px-2.5 text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ t("modelPage.table.billing") }}</TableHead>
+          <TableHead class="px-2.5 text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ t("modelPage.logicalNames") }}</TableHead>
+          <TableHead class="px-2.5 text-right text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ t("common.actions") }}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="model in models" :key="model.id" :data-model-id="model.id">
-          <TableCell><Checkbox :model-value="selectedIds?.has(model.id) ?? false" :aria-label="t('modelBatch.selectModel', {name:model.public_name})" @update:model-value="$emit('toggle',model.id,$event===true)" /></TableCell>
-          <TableCell class="font-mono text-sm font-medium">{{ model.public_name }}</TableCell>
-          <TableCell class="font-mono text-xs text-muted-foreground">
-            {{ model.upstream_model_name || t("common.notAvailable") }}
+        <TableRow
+          v-for="model in models"
+          :key="model.id"
+          :data-model-id="model.id"
+          class="border-b border-gray-100 transition-colors hover:bg-gray-50/70"
+        >
+          <TableCell class="px-2.5">
+            <Checkbox :model-value="selectedIds?.has(model.id) ?? false" :aria-label="t('modelBatch.selectModel', {name:model.public_name})" @update:model-value="$emit('toggle',model.id,$event===true)" />
           </TableCell>
-          <TableCell>
-            <div class="flex max-w-md flex-wrap gap-1.5">
-              <Badge v-for="capability in model.capabilities" :key="capability" variant="outline" class="text-[11px]">
+          <TableCell class="max-w-52 px-2.5 whitespace-normal">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex items-center gap-1.5">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full"
+                  :class="model.is_enabled && model.provider_enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+                />
+                <Button
+                  variant="link"
+                  class="h-auto max-w-full truncate p-0 text-left font-mono text-sm font-semibold text-gray-900 hover:text-gray-700 sm:h-auto"
+                  @click="$emit('open', model.id)"
+                >
+                  {{ model.public_name }}
+                </Button>
+              </div>
+              <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-gray-500">
+                <span class="truncate font-medium text-gray-600">{{ model.provider_name }}</span>
+                <span v-if="!model.is_enabled" class="rounded bg-gray-100 px-1.5 py-0.2 text-[10px] text-gray-600">
+                  {{ t("common.disabled") }}
+                </span>
+              </div>
+              <p
+                v-if="model.upstream_model_name && model.upstream_model_name !== model.public_name"
+                class="truncate font-mono text-[11px] text-gray-400"
+              >
+                {{ model.upstream_model_name }}
+              </p>
+            </div>
+          </TableCell>
+          <TableCell class="px-2.5 whitespace-normal">
+            <div class="flex max-w-44 flex-wrap gap-1">
+              <Badge v-for="capability in model.capabilities" :key="capability" variant="outline" class="border-gray-200/80 bg-gray-50/80 text-[11px] font-normal text-gray-700">
                 {{ t(`modelCapabilities.items.${capability}.label`) }}
               </Badge>
             </div>
           </TableCell>
-          <TableCell>
-            <div class="flex flex-wrap gap-1.5">
+          <TableCell class="px-2.5 whitespace-normal">
+            <div class="flex max-w-32 flex-wrap gap-1">
               <Badge
                 v-for="operation in model.channel_operations.filter((item) => item.executable)"
                 :key="operation.operation"
                 variant="secondary"
-                class="text-[11px]"
+                class="bg-gray-100 text-[11px] font-normal text-gray-700"
               >
                 {{ t(`modelOperations.${operation.operation}`) }}
               </Badge>
             </div>
           </TableCell>
-          <TableCell>
-            <div class="flex flex-wrap items-center gap-1.5">
+          <TableCell class="px-2.5 whitespace-normal">
+            <div class="flex max-w-48 flex-wrap items-center gap-1">
               <Badge
-                :variant="
-                  billing(model).mode === 'METERED' ? 'secondary' : 'outline'
-                "
-                class="text-[11px]"
+                :variant="billing(model).mode === 'METERED' ? 'secondary' : 'outline'"
+                class="text-[11px] font-medium"
               >
                 {{
                   t(
@@ -91,18 +120,18 @@ const billing = (model: ModelSummaryItem) =>
                   )
                 }}
               </Badge>
-              <Badge v-if="billing(model).costPolicy !== 'NONE'" variant="outline" class="text-[11px]">
+              <Badge v-if="billing(model).costPolicy !== 'NONE'" variant="outline" class="border-gray-200/80 text-[11px] font-normal text-gray-600">
                 {{ t(`modelPage.table.costPolicy.${billing(model).costPolicy}`) }}
               </Badge>
               <span
                 v-if="billing(model).rateCardNames.length"
-                class="max-w-40 truncate text-xs text-muted-foreground"
+                class="max-w-32 truncate text-xs text-gray-500"
               >
                 {{ billing(model).rateCardNames[0] }}
               </span>
               <Popover v-if="billing(model).rateCardNames.length > 1">
                 <PopoverTrigger as-child>
-                  <Button variant="outline" size="sm">
+                  <Button variant="outline" size="sm" class="h-6 min-h-0 px-1.5 text-[11px] sm:h-6 sm:min-h-0">
                     +{{ billing(model).rateCardNames.length - 1 }}
                   </Button>
                 </PopoverTrigger>
@@ -125,19 +154,19 @@ const billing = (model: ModelSummaryItem) =>
               </Popover>
               <span
                 v-if="billing(model).unboundScenes.length"
-                class="text-[11px] text-destructive"
+                class="text-[11px] font-medium text-red-600"
               >
                 {{ t("modelPage.table.billingUnbound") }}
               </span>
             </div>
           </TableCell>
-          <TableCell>
+          <TableCell class="px-2.5">
             <template v-if="logicalNamesByModelId.get(model.id)?.length">
               <div class="flex items-center gap-1.5">
-                <span class="max-w-48 truncate text-sm">{{ logicalNamesByModelId.get(model.id)?.[0] }}</span>
+                <span class="max-w-36 truncate font-mono text-xs text-gray-700">{{ logicalNamesByModelId.get(model.id)?.[0] }}</span>
                 <Popover v-if="(logicalNamesByModelId.get(model.id)?.length ?? 0) > 1">
                   <PopoverTrigger as-child>
-                    <Button variant="outline" size="sm">+{{ (logicalNamesByModelId.get(model.id)?.length ?? 1) - 1 }}</Button>
+                    <Button variant="outline" size="sm" class="h-6 min-h-0 px-1.5 text-[11px] sm:h-6 sm:min-h-0">+{{ (logicalNamesByModelId.get(model.id)?.length ?? 1) - 1 }}</Button>
                   </PopoverTrigger>
                   <PopoverContent class="w-64">
                     <ul class="flex flex-col gap-2 text-sm">
@@ -150,8 +179,8 @@ const billing = (model: ModelSummaryItem) =>
               </div>
             </template>
           </TableCell>
-          <TableCell>
-            <div class="flex items-center justify-end gap-1">
+          <TableCell class="px-2.5">
+            <div class="flex items-center justify-end gap-0.5">
               <DiagnosticStatusButton
                 :state="diagnosticStates[model.id]?.status ?? 'unchecked'"
                 :details="diagnosticStates[model.id]"
@@ -159,8 +188,15 @@ const billing = (model: ModelSummaryItem) =>
                 :label="t('providerEditPage.diagnostics.modelQuickLabel', { name: model.public_name })"
                 @run="$emit('quick', model)"
               />
+              <Button variant="ghost" size="sm" class="h-8 px-2 text-xs text-gray-700 hover:text-gray-950" @click="$emit('open', model.id)">
+                {{ t("common.edit") }}
+              </Button>
               <DropdownMenu>
-                <DropdownMenuTrigger as-child><Button variant="ghost" size="icon-sm" :aria-label="t('common.more')"><MoreHorizontal class="h-4 w-4" /></Button></DropdownMenuTrigger>
+                <DropdownMenuTrigger as-child>
+                  <Button variant="ghost" size="icon-sm" class="h-8 w-8 text-gray-500 hover:text-gray-900" :aria-label="t('common.more')">
+                    <MoreHorizontal class="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
                   <DropdownMenuItem @select="$emit('open', model.id)">{{ t("common.edit") }}</DropdownMenuItem>
                   <DropdownMenuItem @select="$emit('advanced', model)">{{ t("providerEditPage.diagnostics.advancedAction") }}</DropdownMenuItem>

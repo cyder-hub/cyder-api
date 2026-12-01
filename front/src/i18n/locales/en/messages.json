@@ -561,6 +561,14 @@
     "loading": "Loading providers...",
     "error": "Error loading providers: {error}",
     "noData": "No providers found. Click 'Add New Provider' to get started.",
+    "noSearchResults": "No matching providers found.",
+    "searchPlaceholder": "Search by name, provider key, or channel",
+    "summaryCount": "{shown} of {total} providers",
+    "filters": {
+      "status": "Status",
+      "allStatuses": "All statuses",
+      "reset": "Reset filters"
+    },
     "subtitle": "Default start page for new integrations.",
     "deleteSuccess": "Provider '{name}' deleted.",
     "balance": {
@@ -1392,6 +1400,14 @@
     "description": "Description",
     "expiresAt": "Expires",
     "expiryHelp": "Leave empty for no expiry. A selected date expires at 23:59:59 in your local time.",
+    "namePlaceholder": "e.g. Production CLI",
+    "descriptionPlaceholder": "Optional note for this Key",
+    "expiryPresets": {
+      "days7": "7d",
+      "days30": "30d",
+      "days90": "90d",
+      "year1": "1y"
+    },
     "capacity": "{count} of {max} Keys in use",
     "atLimit": "At the limit: creation is unavailable, but existing Keys can still be rotated.",
     "overLimit": "Above the current limit: creation and rotation are unavailable until the Key count falls within it.",
@@ -1511,7 +1527,12 @@
     "apiKey": "API Key",
     "timeOfDay": "Time",
     "all": "All",
+    "provider": "Provider",
     "model": "Model",
+    "performance": "Latency / TPS",
+    "copyRequestId": "Copy request ID",
+    "requestIdCopied": "Request ID copied.",
+    "copyFailed": "Could not copy the request ID.",
     "logical": "Logical model",
     "status": "Status",
     "source": "Request source",
@@ -1519,6 +1540,20 @@
     "protocol": "Downstream protocol",
     "from": "From",
     "toExclusive": "Before (exclusive)",
+    "timeRange": "Time range",
+    "anyTime": "Any",
+    "startShort": "Start",
+    "endShort": "End",
+    "hour": "Hour",
+    "minute": "Minute",
+    "second": "Second",
+    "timePresets": {
+      "last1h": "1h",
+      "last24h": "24h",
+      "today": "Today",
+      "last7d": "7d",
+      "last30d": "30d"
+    },
     "advanced": "Advanced filters",
     "apply": "Apply filters",
     "reset": "Reset",
@@ -2861,7 +2896,28 @@
           "range": "bytes {start}–{end}",
           "retry": "retry {milliseconds} ms"
         },
-        "analysisUnavailable": "Analyzer result is unavailable"
+        "analysisUnavailable": "Analyzer result is unavailable",
+        "viewer": {
+          "treeView": "Tree",
+          "rawView": "Source",
+          "expandAll": "Expand all",
+          "collapseAll": "Collapse all",
+          "filterPlaceholder": "Filter keys or values...",
+          "wrapLines": "Wrap",
+          "noFilterMatch": "No JSON entries match this filter.",
+          "size": "Size",
+          "contentType": "Content-Type",
+          "sha256": "SHA-256",
+          "formatted": "Formatted",
+          "raw": "Raw",
+          "copyFormatted": "Copy JSON",
+          "copyAllEvents": "Copy all data",
+          "moreFilters": "Filters",
+          "eventDataPlaceholder": "Filter event data (Enter to parse)...",
+          "bothResponses": "Both sides",
+          "clickStageHint": "Select a stage above, then click below (or click the selected stage again) to load its content.",
+          "allStagesHint": "Searching across all readable stages in this request."
+        }
       },
       "output": {
         "download": "Download selected stage",
@@ -3451,8 +3507,13 @@
       "billing": "Billing",
       "channel": "Channel",
       "capability": "Capability",
-      "enabled": "Enabled"
+      "enabled": "Enabled",
+      "allProviders": "All providers",
+      "allCapabilities": "All capabilities",
+      "allStatuses": "All statuses",
+      "reset": "Reset filters"
     },
+    "summaryCount": "{shown} of {total} models",
     "billingStatus": {
       "noRateCard": "Metered · No Rate Card",
       "tiers": "{count} additional pricing tiers"
@@ -3522,6 +3583,12 @@
     "noSearchResults": "No Logical Models match this search.",
     "noDescription": "No operator description",
     "searchPlaceholder": "Search logical name, target model, or provider",
+    "summaryCount": "{shown} of {total} logical models",
+    "filters": {
+      "allStatuses": "All statuses",
+      "allPolicies": "All policies",
+      "reset": "Reset filters"
+    },
     "targetInactive": "Target inactive",
     "actions": {
       "create": "Create Logical Model",
@@ -4060,6 +4127,8 @@
     "confirmDelete": "Are you sure you want to delete policy '{name}'?"
   },
   "providerEditPage": {
+    "viewDetail": "View details",
+    "modelSearchPlaceholder": "Search models in this provider...",
     "tabs": {
       "base": "Basic",
       "models": "Models",
@@ -6544,6 +6613,12 @@
     "providerScope": "Provider scope",
     "modelScope": "Model #{id}",
     "directoryExposure": "Expose suffix in model directory",
-    "createdAt": "Created: {time}"
+    "createdAt": "Created: {time}",
+    "manageModels": "Manage models",
+    "manageCredentials": "Manage credentials",
+    "managePatches": "Manage patches",
+    "viewRecords": "View records",
+    "sectionNav": "Section navigation",
+    "copiedKey": "Copied provider key"
   }
 }

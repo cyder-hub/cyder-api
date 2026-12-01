@@ -30,8 +30,11 @@ const confirmationModel = computed({
 </script>
 
 <template>
-  <div class="rounded-lg border border-gray-200 bg-white p-5 sm:p-8">
-    <div class="mb-6 sm:mb-8">
+  <div class="rounded-2xl border border-gray-200/80 bg-white p-6 shadow-xs sm:p-8">
+    <div class="mb-6 flex flex-col items-center sm:mb-8">
+      <div class="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-gray-900 text-sm font-semibold text-white">
+        C
+      </div>
       <h1 class="text-center text-xl font-semibold tracking-tight text-gray-900 sm:text-2xl">
         {{ $t("bootstrapPage.title") }}
       </h1>

@@ -55,11 +55,28 @@ async function requestPreview(pricingAt: number): Promise<void> {
 </script>
 
 <template>
-  <CrudPageLayout :title="$t('pricingSchedulePage.newTitle')" content-class="space-y-5">
-    <template #actions><Button variant="outline" @click="router.push({ name: RouteName.PricingSchedule })"><ArrowLeft />{{ $t("common.back") }}</Button></template>
-    <section class="border-b border-gray-100 pb-5"><div class="max-w-sm"><div><Label for="schedule-effective-from">{{ $t("pricingSchedulePage.effectiveFrom") }}</Label><Input id="schedule-effective-from" v-model="effectiveFrom" type="datetime-local" class="mt-1.5" /></div></div><p v-if="metadataError" role="alert" class="mt-2 text-sm text-red-700">{{ metadataError }}</p></section>
-    <PricingScheduleEditor ref="editor" v-model="draft" :preview="preview" :preview-loading="previewLoading" :preview-error="previewError" @preview-requested="requestPreview" />
-    <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{{ error }}</p>
-    <div class="flex justify-end"><Button :disabled="saving" @click="save"><Loader2 v-if="saving" class="animate-spin" /><Save v-else />{{ $t("pricingSchedulePage.create") }}</Button></div>
+  <CrudPageLayout :title="$t('pricingSchedulePage.newTitle')" content-class="space-y-4">
+    <template #actions>
+      <Button variant="outline" @click="router.push({ name: RouteName.PricingSchedule })">
+        <ArrowLeft class="h-4 w-4" />{{ $t("common.back") }}
+      </Button>
+    </template>
+    <section class="rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5">
+      <div class="max-w-sm">
+        <Label for="schedule-effective-from" class="text-gray-700">{{ $t("pricingSchedulePage.effectiveFrom") }}</Label>
+        <Input id="schedule-effective-from" v-model="effectiveFrom" type="datetime-local" class="mt-1.5 font-mono text-sm" />
+      </div>
+      <p v-if="metadataError" role="alert" class="mt-2 text-sm text-red-700">{{ metadataError }}</p>
+    </section>
+    <div class="rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5">
+      <PricingScheduleEditor ref="editor" v-model="draft" :preview="preview" :preview-loading="previewLoading" :preview-error="previewError" @preview-requested="requestPreview" />
+    </div>
+    <p v-if="error" role="alert" class="rounded-xl border border-red-200 bg-red-50/80 p-3.5 text-sm text-red-700">{{ error }}</p>
+    <div class="flex justify-end rounded-xl border border-gray-200/80 bg-white p-4">
+      <Button :disabled="saving" @click="save">
+        <Loader2 v-if="saving" class="h-4 w-4 animate-spin" />
+        <Save v-else class="h-4 w-4" />{{ $t("pricingSchedulePage.create") }}
+      </Button>
+    </div>
   </CrudPageLayout>
 </template>

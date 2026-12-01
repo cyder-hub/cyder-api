@@ -35,6 +35,7 @@ const props = defineProps<EChartsProps>();
 <template>
   <v-chart
     :option="props.option"
+    :update-options="{ notMerge: true }"
     :class="props.class"
     :style="props.style"
     autoresize

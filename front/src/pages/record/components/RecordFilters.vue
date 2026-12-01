@@ -1,6 +1,6 @@
 <template>
-  <section class="shrink-0 border-b border-border pb-3" data-record-filters>
-    <FieldGroup class="grid grid-cols-2 gap-3 lg:grid-cols-4 2xl:grid-cols-[repeat(5,minmax(0,1fr))_repeat(2,minmax(12rem,1.25fr))] [&_[data-history-trigger]_svg]:text-muted-foreground [&_[data-history-trigger]_svg]:opacity-50">
+  <section class="shrink-0 rounded-xl border border-gray-200/80 bg-white p-3.5 shadow-2xs" data-record-filters>
+    <FieldGroup class="grid grid-cols-2 gap-2.5 lg:grid-cols-3 2xl:grid-cols-[repeat(5,minmax(0,1fr))_minmax(15rem,1.45fr)] [&_[data-history-trigger]_svg]:text-gray-400">
       <ProviderModelFilter
         data-record-filter="model_id"
         :provider-id="filters.provider_id"
@@ -31,43 +31,71 @@
         :options="requestSourceOptions"
         @update:model-value="select('request_source', $event)"
       />
-      <SelfRecordDateTimePicker id="record-from" class="col-span-2 min-w-0 lg:col-span-1" :label="t('recordPage.filter.startTimeLabel')" :invalid="timeError" :model-value="formatRecordDatetimeLocalValue(filters.received_at_from)" @update:model-value="update('received_at_from', $event)" />
-      <SelfRecordDateTimePicker id="record-to" class="col-span-2 min-w-0 lg:col-span-1" :label="t('recordPage.filter.endTimeLabel')" :invalid="timeError" :model-value="formatRecordDatetimeLocalValue(filters.received_at_to)" @update:model-value="update('received_at_to', $event)" />
+      <Field class="col-span-2 min-w-0 gap-1 lg:col-span-1">
+        <FieldLabel class="text-xs font-normal text-gray-500">{{ t("selfRecords.timeRange") }}</FieldLabel>
+        <SelfRecordDateTimeRangePicker
+          :from="formatRecordDatetimeLocalValue(filters.received_at_from)"
+          :to="formatRecordDatetimeLocalValue(filters.received_at_to)"
+          :invalid="timeError"
+          @apply="applyTimeRange"
+        />
+      </Field>
     </FieldGroup>
 
-    <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
-      <div v-if="appliedChips.length" class="flex min-w-0 flex-wrap gap-1.5">
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-2.5">
+      <div v-if="appliedChips.length" class="flex min-w-0 flex-wrap items-center gap-1.5">
         <Button
           v-for="chip in appliedChips"
           :key="chip.key"
           variant="secondary"
           size="sm"
-          class="h-7 max-w-64 gap-1 px-2 font-normal"
+          class="h-6 max-w-64 gap-1 rounded-full border border-gray-200/80 bg-gray-50 px-2.5 text-[11px] font-normal text-gray-700 hover:bg-gray-100 hover:text-gray-900"
           @click="$emit('removeFilter', chip.key)"
         >
           <span class="truncate">{{ chip.label }}: {{ chip.value }}</span>
-          <X class="size-3" />
+          <X class="size-3 shrink-0 text-gray-400" />
         </Button>
       </div>
-      <span v-else />
-      <div class="flex gap-2">
-        <HelpHint v-if="timeError" class="self-center text-destructive" :label="t('selfRecords.invalidTime')" :content="t('selfRecords.invalidTime')" />
-        <Button size="sm" :disabled="timeError" @click="$emit('apply')">{{ t("recordPage.filter.applyButton") }}</Button>
-        <Button variant="outline" size="sm" :disabled="!activeFilterCount" @click="$emit('reset')">
+      <span v-else class="text-xs text-gray-400" />
+
+      <div class="flex items-center gap-1.5">
+        <HelpHint v-if="timeError" class="self-center text-red-600" :label="t('selfRecords.invalidTime')" :content="t('selfRecords.invalidTime')" />
+        <Button
+          size="sm"
+          class="h-8 rounded-md bg-gray-900 px-3 text-xs font-medium text-white shadow-none hover:bg-gray-800"
+          :disabled="timeError"
+          @click="$emit('apply')"
+        >
+          {{ t("recordPage.filter.applyButton") }}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-8 rounded-md border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-600 shadow-none hover:bg-gray-50 hover:text-gray-900"
+          :disabled="!activeFilterCount"
+          @click="$emit('reset')"
+        >
           {{ t("recordPage.filter.resetButton") }}
         </Button>
-        <Button variant="outline" size="sm" @click="$emit('toggleAdvanced')">
-          <SlidersHorizontal class="size-4" />
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-8 gap-1.5 rounded-md border-gray-200 bg-white px-2.5 text-xs font-medium text-gray-700 shadow-none hover:bg-gray-50 hover:text-gray-900"
+          @click="$emit('toggleAdvanced')"
+        >
+          <SlidersHorizontal class="size-3.5 text-gray-500" />
           {{ t("recordPage.filter.advancedFilters") }}
-          <Badge v-if="advancedActiveFilterCount" variant="secondary">{{ advancedActiveFilterCount }}</Badge>
+          <Badge v-if="advancedActiveFilterCount" variant="secondary" class="h-4 rounded-full bg-gray-900 px-1.5 text-[10px] text-white">
+            {{ advancedActiveFilterCount }}
+          </Badge>
         </Button>
       </div>
     </div>
 
     <Sheet :open="advancedOpen" @update:open="syncAdvanced">
-      <SheetContent side="right" class="w-full gap-0 overflow-hidden p-0 sm:max-w-2xl">
-        <SheetHeader class="border-b border-border px-4 py-4 sm:px-6">
-          <SheetTitle>{{ t("recordPage.filter.advancedFilters") }}</SheetTitle>
+      <SheetContent side="right" class="w-full gap-0 overflow-hidden bg-white p-0 sm:max-w-2xl">
+        <SheetHeader class="border-b border-gray-100 px-4 py-3.5 sm:px-6">
+          <SheetTitle class="text-sm font-semibold text-gray-900">{{ t("recordPage.filter.advancedFilters") }}</SheetTitle>
         </SheetHeader>
         <div class="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
           <FieldGroup class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -91,9 +119,13 @@
             <FilterSelect :label="t('recordPage.filter.adjustmentLabel')" :model-value="filters.has_pricing_adjustment" :options="adjustmentOptions" @update:model-value="select('has_pricing_adjustment', $event)" />
           </FieldGroup>
         </div>
-        <SheetFooter class="border-t border-border px-4 py-4 sm:flex-row sm:justify-between sm:px-6">
-          <Button variant="outline" :disabled="!activeFilterCount" @click="$emit('reset')">{{ t("recordPage.filter.resetButton") }}</Button>
-          <Button :disabled="timeError" @click="$emit('apply')">{{ t("recordPage.filter.applyButton") }}</Button>
+        <SheetFooter class="border-t border-gray-100 bg-gray-50/40 px-4 py-3 sm:flex-row sm:justify-between sm:px-6">
+          <Button variant="outline" size="sm" class="h-8 border-gray-200 bg-white text-xs shadow-none" :disabled="!activeFilterCount" @click="$emit('reset')">
+            {{ t("recordPage.filter.resetButton") }}
+          </Button>
+          <Button size="sm" class="h-8 bg-gray-900 px-4 text-xs text-white shadow-none hover:bg-gray-800" :disabled="timeError" @click="$emit('apply')">
+            {{ t("recordPage.filter.applyButton") }}
+          </Button>
         </SheetFooter>
       </SheetContent>
     </Sheet>
@@ -118,7 +150,7 @@ import {
   RECORD_ERROR_CODES,
   formatRecordDatetimeLocalValue,
 } from "../composables/useRecordQuery";
-import SelfRecordDateTimePicker from "@/pages/account-record/SelfRecordDateTimePicker.vue";
+import SelfRecordDateTimeRangePicker from "@/pages/account-record/SelfRecordDateTimeRangePicker.vue";
 import { recordTimeBounds } from "@/pages/account-record/recordState";
 import HelpHint from "@/components/HelpHint.vue";
 import ProviderModelFilter from "@/components/ProviderModelFilter.vue";
@@ -148,6 +180,9 @@ const timeError = computed(() => recordTimeBounds(
 ) === null);
 const update = (key: keyof RecordFilters, value: string) => emit("updateFilter", key, value);
 const select = (key: keyof RecordFilters, value: string) => emit("selectFilter", { [key]: value } as Partial<RecordFilters>);
+const applyTimeRange = (from: string, to: string) => {
+  emit("selectFilter", { received_at_from: from, received_at_to: to });
+};
 const all = (): FilterOption => ({ value: "ALL", label: t("recordPage.filter.all") });
 const withAll = (options: FilterOption[]) => [all(), ...options];
 const enumLabel = (value: string): string => {
@@ -241,9 +276,9 @@ const FilterSelect = defineComponent({
   emits: ["update:modelValue"],
   setup(childProps, { emit: childEmit }) {
     return () => h(Field, { class: "min-w-0 gap-1" }, () => [
-      h(FieldLabel, { class: "text-xs font-normal text-muted-foreground" }, () => childProps.label),
+      h(FieldLabel, { class: "text-xs font-normal text-gray-500" }, () => childProps.label),
       h(Select, { modelValue: childProps.modelValue, "onUpdate:modelValue": (value: unknown) => childEmit("update:modelValue", String(value)) }, () => [
-        h(SelectTrigger, { class: "w-full", "aria-label": childProps.label }, () => h(SelectValue)),
+        h(SelectTrigger, { class: "h-9 min-h-0 sm:h-9 sm:min-h-0 w-full border-gray-200 bg-white text-xs shadow-none", "aria-label": childProps.label }, () => h(SelectValue)),
         h(SelectContent, { bodyLock: false }, () => h(SelectGroup, {}, () => childProps.options.map((option) =>
           h(SelectItem, { key: option.value, value: option.value }, () => option.label),
         ))),
@@ -263,16 +298,16 @@ const FilterInput = defineComponent({
   emits: ["update:modelValue"],
   setup(childProps, { emit: childEmit }) {
     return () => h(Field, { class: "min-w-0 gap-1" }, () => [
-      h(FieldLabel, { class: "text-xs font-normal text-muted-foreground" }, () => childProps.label),
+      h(FieldLabel, { class: "text-xs font-normal text-gray-500" }, () => childProps.label),
       h("div", { class: "relative" }, [
         h(Input, {
           modelValue: childProps.modelValue,
           "aria-label": childProps.label,
           inputmode: childProps.inputmode,
-          class: ["w-full", childProps.mono && "font-mono text-xs", childProps.suffix && "pr-12"],
+          class: ["h-9 w-full border-gray-200 bg-white shadow-none", childProps.mono && "font-mono text-xs", childProps.suffix && "pr-12"],
           "onUpdate:modelValue": (value: unknown) => childEmit("update:modelValue", String(value)),
         }),
-        childProps.suffix ? h("span", { class: "pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground" }, childProps.suffix) : null,
+        childProps.suffix ? h("span", { class: "pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-gray-400" }, childProps.suffix) : null,
       ]),
     ]);
   },

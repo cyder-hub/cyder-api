@@ -26,6 +26,7 @@ export interface SelfRecordSummary {
   key_name: string;
   key_mask: string;
   requested_model_name: string | null;
+  provider_name: string | null;
   model_id: string | null;
   physical_model_name: string | null;
   logical_model_id: string | null;

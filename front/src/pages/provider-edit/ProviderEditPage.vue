@@ -3,34 +3,84 @@
     <div class="app-page-shell">
       <PageHeader :title="pageTitle">
         <template #actions>
-          <Button variant="outline" @click="router.push(returnLocation)">
-            <ArrowLeft class="h-4 w-4 mr-1.5" />
-            {{ $t(returnLocation.name === RouteName.ProviderDetail ? "providerDetail.backToDetail" : "providerEditPage.buttonBackToList") }}
-          </Button>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button
+              v-if="editingData?.id && returnLocation.name !== RouteName.ProviderDetail"
+              variant="outline"
+              as-child
+            >
+              <RouterLink :to="{ name: RouteName.ProviderDetail, params: { id: editingData.id } }">
+                <Eye class="mr-1.5 h-4 w-4" />
+                {{ $t("providerEditPage.viewDetail") }}
+              </RouterLink>
+            </Button>
+            <Button variant="outline" @click="router.push(returnLocation)">
+              <ArrowLeft class="mr-1.5 h-4 w-4" />
+              {{ $t(returnLocation.name === RouteName.ProviderDetail ? "providerDetail.backToDetail" : "providerEditPage.buttonBackToList") }}
+            </Button>
+          </div>
         </template>
       </PageHeader>
 
-      <div v-if="isLoading" class="flex items-center justify-center py-16">
-        <Loader2 class="h-5 w-5 animate-spin text-gray-400 mr-2" />
-        <span class="text-sm font-medium text-gray-500">{{
-          $t("providerEditPage.loadingData")
-        }}</span>
+      <div v-if="isLoading" class="space-y-4">
+        <div class="flex flex-wrap gap-2">
+          <Skeleton v-for="i in 4" :key="i" class="h-8 w-24 rounded-md" />
+        </div>
+        <div class="rounded-xl border border-gray-200/80 bg-white p-5 space-y-4">
+          <Skeleton class="h-5 w-40" />
+          <div class="grid gap-4 sm:grid-cols-2">
+            <Skeleton v-for="i in 4" :key="i" class="h-10 w-full rounded-md" />
+          </div>
+        </div>
       </div>
 
       <div
         v-else-if="errorMsg"
-        class="flex flex-col items-center justify-center py-20"
+        class="flex flex-col items-center justify-center rounded-xl border border-red-200 bg-red-50/70 py-16"
       >
-        <AlertCircle class="h-10 w-10 stroke-1 text-red-500 mb-2" />
-        <span class="text-sm font-medium text-red-500">{{ errorMsg }}</span>
+        <AlertCircle class="mb-2 h-9 w-9 stroke-1 text-red-500" />
+        <span class="text-sm font-medium text-red-600">{{ errorMsg }}</span>
       </div>
 
       <template v-else-if="editingData">
-        <div class="space-y-5 sm:space-y-6">
+        <div class="space-y-4">
+          <div
+            v-if="editingData.id"
+            class="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200/80 bg-white px-4 py-3"
+          >
+            <Badge
+              :class="editingData.is_enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-gray-200 bg-gray-100 text-gray-500'"
+              class="gap-1.5 font-medium"
+            >
+              <span
+                class="h-1.5 w-1.5 shrink-0 rounded-full"
+                :class="editingData.is_enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+              />
+              {{ $t(editingData.is_enabled ? "common.enabled" : "common.disabled") }}
+            </Badge>
+            <Badge variant="outline" class="border-gray-200/80 bg-gray-50/80 font-medium text-gray-700">
+              {{ $t(`providerEditPage.channel.types.${editingData.channel_type}`) }}
+            </Badge>
+            <span class="rounded-md border border-gray-200/80 bg-gray-50/60 px-2 py-0.5 font-mono text-xs text-gray-600">
+              {{ editingData.provider_key }}
+            </span>
+          </div>
+
           <Tabs v-model="activeTab">
-            <TabsList class="w-full justify-start overflow-x-auto">
-              <TabsTrigger v-for="tab in providerEditTabs" :key="tab.id" :value="tab.id">
-                {{ $t(tab.labelKey) }}
+            <TabsList class="h-auto w-full flex-wrap justify-start overflow-visible rounded-lg border border-gray-200/80 bg-gray-100/85 p-0.5 sm:w-auto sm:self-start">
+              <TabsTrigger
+                v-for="tab in providerEditTabs"
+                :key="tab.id"
+                :value="tab.id"
+                class="h-8 min-h-0 gap-1.5 rounded-md px-3 text-xs font-medium sm:h-7 sm:min-h-0"
+              >
+                <span>{{ $t(tab.labelKey) }}</span>
+                <span
+                  v-if="tab.count !== undefined"
+                  class="rounded-full bg-gray-200/80 px-1.5 py-0.2 text-[10px] font-medium tabular-nums text-gray-700"
+                >
+                  {{ tab.count }}
+                </span>
               </TabsTrigger>
             </TabsList>
           </Tabs>
@@ -64,12 +114,13 @@
           </template>
 
           <template v-else-if="activeTab === 'patch' && editingData.id">
-            <ProviderRequestPatchPanel
-              :provider-id="editingData.id"
-              :channel-type="editingData.channel_type"
-            />
+            <div class="rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5">
+              <ProviderRequestPatchPanel
+                :provider-id="editingData.id"
+                :channel-type="editingData.channel_type"
+              />
+            </div>
           </template>
-
         </div>
 
         <ProviderQuickDiagnosticDialog
@@ -100,7 +151,6 @@
           :models="editingData.models"
           :controller="diagnostics"
         />
-
       </template>
     </div>
   </div>
@@ -112,12 +162,14 @@ import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import PageHeader from "@/components/PageHeader.vue";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   ArrowLeft,
-  Loader2,
   AlertCircle,
+  Eye,
 } from "lucide-vue-next";
 
 import { useProviderEdit } from "./composables/useProviderEdit";
@@ -152,10 +204,18 @@ const activeTab = ref<ProviderEditTab>(
     ? routeTab
     : "base",
 );
-const providerEditTabs = computed(() => [
+const providerEditTabs = computed<Array<{ id: ProviderEditTab; labelKey: string; count?: number }>>(() => [
   { id: "base" as const, labelKey: "providerEditPage.tabs.base" },
-  { id: "models" as const, labelKey: "providerEditPage.tabs.models" },
-  { id: "credentials" as const, labelKey: "providerEditPage.tabs.credentials" },
+  {
+    id: "models" as const,
+    labelKey: "providerEditPage.tabs.models",
+    count: editingData.value?.id ? editingData.value.models.length : undefined,
+  },
+  {
+    id: "credentials" as const,
+    labelKey: "providerEditPage.tabs.credentials",
+    count: editingData.value?.id ? editingData.value.provider_credentials.length : undefined,
+  },
   ...(editingData.value?.id
     ? [{ id: "patch" as const, labelKey: "providerEditPage.tabs.patch" }]
     : []),

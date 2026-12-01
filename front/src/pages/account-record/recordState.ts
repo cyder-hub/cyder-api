@@ -14,6 +14,28 @@ export function recordKeyText(record: { key_name: string; key_mask: string }): s
   return `${record.key_name} ${record.key_mask}`;
 }
 
+export function recordDisplayModelName(record: {
+  provider_name?: string | null;
+  requested_model_name: string | null;
+  physical_model_name: string | null;
+  logical_model_name: string | null;
+}): string {
+  if (record.logical_model_name) {
+    return record.requested_model_name || record.logical_model_name;
+  }
+  if (record.provider_name && record.requested_model_name) {
+    if (record.physical_model_name && record.requested_model_name.endsWith(`/${record.physical_model_name}`)) {
+      return record.physical_model_name;
+    }
+    const slash = record.requested_model_name.indexOf("/");
+    if (slash > 0 && slash < record.requested_model_name.length - 1) {
+      return record.requested_model_name.slice(slash + 1);
+    }
+    return record.requested_model_name;
+  }
+  return record.requested_model_name ?? record.physical_model_name ?? "/";
+}
+
 export function recordSecondsText(value: number | null | undefined): string | null {
   if (value == null || !Number.isSafeInteger(value) || value < 0) return null;
   const milliseconds = BigInt(value);

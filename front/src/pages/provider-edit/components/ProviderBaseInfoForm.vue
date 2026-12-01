@@ -416,50 +416,52 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="space-y-5 border-b border-gray-100 pb-5">
-    <SectionHeader
-      :title="editingData.id ? t('providerEditPage.sections.provider.title') : t('providerEditPage.sections.quickStart.title')"
-      :help="editingData.id ? t('providerEditPage.sections.provider.description') : t('providerEditPage.sections.quickStart.description')"
-      :help-label="t('providerEditPage.sections.provider.title')"
-    />
+  <section class="space-y-4">
+    <div class="rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5 space-y-5">
+      <SectionHeader
+        :title="editingData.id ? t('providerEditPage.sections.provider.title') : t('providerEditPage.sections.quickStart.title')"
+        :help="editingData.id ? t('providerEditPage.sections.provider.description') : t('providerEditPage.sections.quickStart.description')"
+        :help-label="t('providerEditPage.sections.provider.title')"
+      />
 
-    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-      <div class="space-y-1.5">
-        <Label for="provider-name" class="text-gray-700">
-          {{ t("providerEditPage.labelName") }}<span class="ml-0.5 text-red-500">*</span>
-        </Label>
-        <Input id="provider-name" v-model="quickStart.provider_name" />
-      </div>
-      <div class="space-y-1.5">
-        <Label for="provider-key" class="text-gray-700">
-          {{ t("providerEditPage.labelProviderKey") }}<span v-if="!editingData.id" class="ml-0.5 text-red-500">*</span>
-        </Label>
-        <Input
-          id="provider-key"
-          v-model="quickStart.provider_key"
-          class="font-mono text-sm"
-          :disabled="!!editingData.id"
-          autocomplete="off"
-        />
-      </div>
-      <div v-if="editingData.id" class="flex items-center justify-between rounded-lg border border-gray-200 p-3.5">
-        <Label for="provider-enabled" class="cursor-pointer text-gray-700">{{ t("providerEditPage.labelEnabled") }}</Label>
-        <Switch id="provider-enabled" v-model="editingData.is_enabled" />
-      </div>
-      <div v-if="editingData.id" class="space-y-1.5">
-        <Label class="text-gray-700">{{ t("providerEditPage.labelApiKeyMode") }}</Label>
-        <Select v-model="editingData.credential_selection_mode">
-          <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem v-for="mode in providerApiKeyModes" :key="mode" :value="mode">
-              {{ t(`providerEditPage.apiKeyModes.${mode}`) }}
-            </SelectItem>
-          </SelectContent>
-        </Select>
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div class="space-y-1.5">
+          <Label for="provider-name" class="text-gray-700">
+            {{ t("providerEditPage.labelName") }}<span class="ml-0.5 text-red-500">*</span>
+          </Label>
+          <Input id="provider-name" v-model="quickStart.provider_name" />
+        </div>
+        <div class="space-y-1.5">
+          <Label for="provider-key" class="text-gray-700">
+            {{ t("providerEditPage.labelProviderKey") }}<span v-if="!editingData.id" class="ml-0.5 text-red-500">*</span>
+          </Label>
+          <Input
+            id="provider-key"
+            v-model="quickStart.provider_key"
+            class="font-mono text-sm"
+            :disabled="!!editingData.id"
+            autocomplete="off"
+          />
+        </div>
+        <div v-if="editingData.id" class="flex items-center justify-between rounded-lg border border-gray-200/80 bg-gray-50/50 px-3.5 py-2.5">
+          <Label for="provider-enabled" class="cursor-pointer text-sm font-medium text-gray-800">{{ t("providerEditPage.labelEnabled") }}</Label>
+          <Switch id="provider-enabled" v-model="editingData.is_enabled" />
+        </div>
+        <div v-if="editingData.id" class="space-y-1.5">
+          <Label class="text-gray-700">{{ t("providerEditPage.labelApiKeyMode") }}</Label>
+          <Select v-model="editingData.credential_selection_mode">
+            <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="mode in providerApiKeyModes" :key="mode" :value="mode">
+                {{ t(`providerEditPage.apiKeyModes.${mode}`) }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
       </div>
     </div>
 
-    <div class="space-y-4 border-t border-gray-100 pt-5">
+    <div class="rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5 space-y-4">
       <h3 class="text-sm font-semibold text-gray-900">{{ t("providerEditPage.channel.title") }}</h3>
       <ProviderChannelConfigFields
         v-model="quickStart"
@@ -467,77 +469,77 @@ onBeforeUnmount(() => {
         :validation-issue="channelValidationIssue"
         @channel-change="handleChannelChange"
       />
-      <p v-if="channelConflictNotice" role="alert" class="text-sm text-amber-700">
+      <p v-if="channelConflictNotice" role="alert" class="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm text-amber-800">
         {{ channelConflictNotice }}
       </p>
-    </div>
 
-    <div v-if="isChannelTypeChange" class="space-y-3 border-t border-gray-100 pt-5">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h3 class="text-sm font-semibold text-gray-900">{{ t("providerEditPage.channel.switchTitle") }}</h3>
-          <p class="mt-1 text-xs leading-5 text-gray-500">{{ t("providerEditPage.channel.switchPreserves") }}</p>
+      <div v-if="isChannelTypeChange" class="space-y-3 rounded-lg border border-amber-200/80 bg-amber-50/40 p-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h4 class="text-sm font-semibold text-gray-900">{{ t("providerEditPage.channel.switchTitle") }}</h4>
+            <p class="mt-0.5 text-xs leading-5 text-gray-600">{{ t("providerEditPage.channel.switchPreserves") }}</p>
+          </div>
+          <Button variant="outline" size="sm" class="bg-white" :disabled="channelSwitchPreviewLoading" @click="previewChannelSwitch">
+            <Loader2 v-if="channelSwitchPreviewLoading" class="mr-1.5 h-4 w-4 animate-spin" />
+            {{ t("providerEditPage.channel.previewSwitch") }}
+          </Button>
         </div>
-        <Button variant="outline" size="sm" :disabled="channelSwitchPreviewLoading" @click="previewChannelSwitch">
-          <Loader2 v-if="channelSwitchPreviewLoading" class="mr-1.5 h-4 w-4 animate-spin" />
-          {{ t("providerEditPage.channel.previewSwitch") }}
-        </Button>
-      </div>
-      <p v-if="channelSwitchPreviewError" class="text-sm text-red-600">
-        {{ t("providerEditPage.channel.previewFailed", { error: channelSwitchPreviewError }) }}
-      </p>
-      <div v-if="channelSwitchPreviewCurrent && channelSwitchPreview" class="space-y-3 border-t border-gray-100 pt-3">
-        <p v-if="channelSwitchPreview.generation_policy_switch.issues.length && validateChannelConfigDraft(quickStart, selectedDefinition)" role="status" class="text-sm text-gray-700">
-          {{ t("providerEditPage.channel.policyConflict") }}
+        <p v-if="channelSwitchPreviewError" class="text-sm text-red-600">
+          {{ t("providerEditPage.channel.previewFailed", { error: channelSwitchPreviewError }) }}
         </p>
-        <p v-if="channelSwitchPreview.generation_policy_switch.default_reset" class="text-xs text-gray-600">{{ t("providerEditPage.channel.defaultReset") }}</p>
-        <p v-if="channelSwitchPreview.generation_policy_switch.cleared_apis.length" class="text-xs text-gray-600">
-          {{ t("providerEditPage.channel.clearedApis", { apis: channelSwitchPreview.generation_policy_switch.cleared_apis.map((id) => t(`providerEditPage.channel.apis.${id}`)).join(", ") }) }}
-        </p>
-        <div class="flex flex-wrap gap-2">
-          <Badge variant="secondary">{{ t("providerEditPage.channel.modelsPreserved", { count: channelSwitchPreview.models.length }) }}</Badge>
-          <Badge variant="secondary">{{ t("providerEditPage.channel.credentialsPreserved", { count: editingData.provider_credentials.length }) }}</Badge>
-          <Badge v-if="channelSwitchPreview.incompatible_credential_ids.length" variant="outline" class="text-amber-700">
-            {{ t("providerEditPage.channel.credentialsIncompatible", { count: channelSwitchPreview.incompatible_credential_ids.length }) }}
-          </Badge>
-        </div>
-        <p v-if="channelSwitchPreview.cleared_fields.length" class="text-xs text-gray-600">
-          {{ t("providerEditPage.channel.clearedFields", { fields: channelSwitchPreview.cleared_fields.map((field) => t(`providerEditPage.channel.fields.${field}`)).join(", ") }) }}
-        </p>
-        <ul v-if="incompatibleModelImpacts.length" class="divide-y divide-gray-100 text-sm">
-          <li v-for="impact in incompatibleModelImpacts" :key="impact.model_id" class="py-2">
-            <span class="font-mono text-xs text-gray-700">#{{ impact.model_id }}</span>
-            <span class="ml-2 text-gray-600">{{ impact.operations.find((operation) => !operation.executable)?.failure_reason || t("providerEditPage.channel.notExecutable") }}</span>
-          </li>
-        </ul>
-        <div v-if="changedPatchImpacts.length" class="space-y-2 border-t border-gray-100 pt-3">
-          <p class="text-xs font-medium text-gray-700">
-            {{ t("providerEditPage.channel.patchImpacts", { count: changedPatchImpacts.length }) }}
+        <div v-if="channelSwitchPreviewCurrent && channelSwitchPreview" class="space-y-3 border-t border-amber-200/70 pt-3">
+          <p v-if="channelSwitchPreview.generation_policy_switch.issues.length && validateChannelConfigDraft(quickStart, selectedDefinition)" role="status" class="text-sm text-gray-700">
+            {{ t("providerEditPage.channel.policyConflict") }}
           </p>
-          <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 px-3 text-sm">
-            <li
-              v-for="patch in changedPatchImpacts"
-              :key="patch.variant_id"
-              class="flex min-h-11 flex-col justify-center gap-1 py-2 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <span class="font-mono text-xs text-gray-700">
-                #{{ patch.variant_id }} · {{ t(`requestPatchVariant.contracts.${patch.request_contract}`) }}
-              </span>
-              <span class="text-xs text-gray-600">
-                {{ patch.current_applicability }} → {{ patch.applicability }}
-                <span v-if="!patch.api_enabled"> · {{ t("providerEditPage.channel.patchApiDisabled") }}</span>
-              </span>
+          <p v-if="channelSwitchPreview.generation_policy_switch.default_reset" class="text-xs text-gray-600">{{ t("providerEditPage.channel.defaultReset") }}</p>
+          <p v-if="channelSwitchPreview.generation_policy_switch.cleared_apis.length" class="text-xs text-gray-600">
+            {{ t("providerEditPage.channel.clearedApis", { apis: channelSwitchPreview.generation_policy_switch.cleared_apis.map((id) => t(`providerEditPage.channel.apis.${id}`)).join(", ") }) }}
+          </p>
+          <div class="flex flex-wrap gap-2">
+            <Badge variant="secondary">{{ t("providerEditPage.channel.modelsPreserved", { count: channelSwitchPreview.models.length }) }}</Badge>
+            <Badge variant="secondary">{{ t("providerEditPage.channel.credentialsPreserved", { count: editingData.provider_credentials.length }) }}</Badge>
+            <Badge v-if="channelSwitchPreview.incompatible_credential_ids.length" variant="outline" class="border-amber-300 bg-white text-amber-800">
+              {{ t("providerEditPage.channel.credentialsIncompatible", { count: channelSwitchPreview.incompatible_credential_ids.length }) }}
+            </Badge>
+          </div>
+          <p v-if="channelSwitchPreview.cleared_fields.length" class="text-xs text-gray-600">
+            {{ t("providerEditPage.channel.clearedFields", { fields: channelSwitchPreview.cleared_fields.map((field) => t(`providerEditPage.channel.fields.${field}`)).join(", ") }) }}
+          </p>
+          <ul v-if="incompatibleModelImpacts.length" class="divide-y divide-gray-100 rounded-lg border border-gray-200/80 bg-white px-3 text-sm">
+            <li v-for="impact in incompatibleModelImpacts" :key="impact.model_id" class="py-2">
+              <span class="font-mono text-xs text-gray-700">#{{ impact.model_id }}</span>
+              <span class="ml-2 text-gray-600">{{ impact.operations.find((operation) => !operation.executable)?.failure_reason || t("providerEditPage.channel.notExecutable") }}</span>
             </li>
           </ul>
-          <p class="text-xs leading-5 text-gray-500">
-            {{ t("providerEditPage.channel.patchPreserved") }}
-          </p>
+          <div v-if="changedPatchImpacts.length" class="space-y-2 border-t border-amber-200/60 pt-3">
+            <p class="text-xs font-medium text-gray-700">
+              {{ t("providerEditPage.channel.patchImpacts", { count: changedPatchImpacts.length }) }}
+            </p>
+            <ul class="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white px-3 text-sm">
+              <li
+                v-for="patch in changedPatchImpacts"
+                :key="patch.variant_id"
+                class="flex min-h-11 flex-col justify-center gap-1 py-2 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <span class="font-mono text-xs text-gray-700">
+                  #{{ patch.variant_id }} · {{ t(`requestPatchVariant.contracts.${patch.request_contract}`) }}
+                </span>
+                <span class="text-xs text-gray-600">
+                  {{ patch.current_applicability }} → {{ patch.applicability }}
+                  <span v-if="!patch.api_enabled"> · {{ t("providerEditPage.channel.patchApiDisabled") }}</span>
+                </span>
+              </li>
+            </ul>
+            <p class="text-xs leading-5 text-gray-500">
+              {{ t("providerEditPage.channel.patchPreserved") }}
+            </p>
+          </div>
         </div>
       </div>
     </div>
 
-    <template v-if="!editingData.id">
-      <div class="grid grid-cols-1 gap-4 border-t border-gray-100 pt-5 sm:grid-cols-2">
+    <div v-if="!editingData.id" class="rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5 space-y-4">
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div class="space-y-1.5 sm:col-span-2">
           <Label for="bootstrap-credential" class="text-gray-700">
             {{ expectedCredentialLabel }}<span class="ml-0.5 text-red-500">*</span>
@@ -556,30 +558,38 @@ onBeforeUnmount(() => {
           <Input id="bootstrap-credential-description" v-model="quickStart.api_key_description" />
         </div>
       </div>
-    </template>
+    </div>
 
-    <dl class="grid grid-cols-1 gap-3 border-t border-gray-100 pt-4 sm:grid-cols-2">
-      <div><dt class="text-xs text-gray-500">{{ t("providerEditPage.preview.providerName") }}</dt><dd class="mt-1 break-all font-mono text-sm">{{ preview.provider_name }}</dd></div>
-      <div><dt class="text-xs text-gray-500">{{ t("providerEditPage.preview.providerKey") }}</dt><dd class="mt-1 break-all font-mono text-sm">{{ preview.provider_key }}</dd></div>
-    </dl>
+    <div class="flex flex-col gap-4 rounded-xl border border-gray-200/80 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+      <dl class="grid flex-1 grid-cols-1 gap-3 sm:grid-cols-2">
+        <div class="min-w-0">
+          <dt class="text-[11px] font-medium text-gray-500">{{ t("providerEditPage.preview.providerName") }}</dt>
+          <dd class="mt-0.5 break-all font-mono text-xs text-gray-800">{{ preview.provider_name }}</dd>
+        </div>
+        <div class="min-w-0">
+          <dt class="text-[11px] font-medium text-gray-500">{{ t("providerEditPage.preview.providerKey") }}</dt>
+          <dd class="mt-0.5 break-all font-mono text-xs text-gray-800">{{ preview.provider_key }}</dd>
+        </div>
+      </dl>
 
-    <div class="flex flex-col gap-2 border-t border-gray-100 pt-4 sm:flex-row sm:justify-end">
-      <Button v-if="editingData.id" variant="ghost" class="w-full sm:w-auto" :disabled="isSubmitting" @click="resetChannelDraft">{{ t("common.cancel") }}</Button>
-      <Button
-        v-if="editingData.id"
-        class="w-full sm:w-auto"
-        :disabled="isSubmitting"
-        @click="handleUpdateProvider"
-      >
-        <Loader2 v-if="pendingAction === 'save'" class="mr-1.5 h-4 w-4 animate-spin" />
-        {{ t(pendingAction === "save" ? "common.saving" : "providerEditPage.buttonUpdateBaseInfo") }}
-      </Button>
-      <template v-else>
-        <Button class="w-full sm:w-auto" :disabled="isSubmitting" @click="handleBootstrap">
+      <div class="flex flex-col gap-2 sm:flex-row sm:justify-end">
+        <Button v-if="editingData.id" variant="outline" class="w-full sm:w-auto" :disabled="isSubmitting" @click="resetChannelDraft">{{ t("common.cancel") }}</Button>
+        <Button
+          v-if="editingData.id"
+          class="w-full sm:w-auto"
+          :disabled="isSubmitting"
+          @click="handleUpdateProvider"
+        >
           <Loader2 v-if="pendingAction === 'save'" class="mr-1.5 h-4 w-4 animate-spin" />
-          {{ t(pendingAction === "save" ? "common.saving" : "providerEditPage.buttonSaveOnly") }}
+          {{ t(pendingAction === "save" ? "common.saving" : "providerEditPage.buttonUpdateBaseInfo") }}
         </Button>
-      </template>
+        <template v-else>
+          <Button class="w-full sm:w-auto" :disabled="isSubmitting" @click="handleBootstrap">
+            <Loader2 v-if="pendingAction === 'save'" class="mr-1.5 h-4 w-4 animate-spin" />
+            {{ t(pendingAction === "save" ? "common.saving" : "providerEditPage.buttonSaveOnly") }}
+          </Button>
+        </template>
+      </div>
     </div>
   </section>
 </template>

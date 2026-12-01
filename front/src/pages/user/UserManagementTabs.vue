@@ -1,29 +1,58 @@
 <script setup lang="ts">
-import { useRouter } from "vue-router";
+import { computed } from "vue";
+import { Shield, UsersRound } from "lucide-vue-next";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { RouteName } from "@/router/route-names";
 import { useAuthStore } from "@/store/authStore";
-import { mayEnterManagementRoute } from "@/router/management-permissions";
+import { mayPerformUserOperation } from "@/router/management-permissions";
 
-type UserManagementView = "users" | "groups";
+export type UserManagementView = "users" | "groups";
 
-const props = defineProps<{ modelValue: UserManagementView }>();
-const router = useRouter();
+const props = defineProps<{
+  modelValue: UserManagementView;
+  canManageUsers?: boolean;
+}>();
+const emit = defineEmits<{
+  "update:modelValue": [value: UserManagementView];
+}>();
+
 const auth = useAuthStore();
+const showUsersTab = computed(
+  () => props.canManageUsers ?? mayPerformUserOperation(auth.subject, "USER_MANAGEMENT"),
+);
 
-function navigate(value: string | number): void {
+function select(value: string | number): void {
   const target = String(value) as UserManagementView;
   if (target === props.modelValue) return;
-  const name = target === "groups" ? RouteName.UserGroups : RouteName.User;
-  if (mayEnterManagementRoute(auth.subject, true, name)) void router.push({ name });
+  if (target === "users" && !showUsersTab.value) return;
+  emit("update:modelValue", target);
 }
 </script>
 
 <template>
-  <Tabs :model-value="modelValue" @update:model-value="navigate">
-    <TabsList class="w-full justify-start sm:w-auto">
-      <TabsTrigger v-if="mayEnterManagementRoute(auth.subject, true, RouteName.User)" value="users">{{ $t("userPage.title") }}</TabsTrigger>
-      <TabsTrigger value="groups">{{ $t("userGroups.title") }}</TabsTrigger>
-    </TabsList>
-  </Tabs>
+  <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <Tabs :model-value="modelValue" @update:model-value="select">
+      <TabsList
+        class="h-auto w-full justify-start overflow-visible rounded-lg border border-gray-200/80 bg-gray-100/85 p-0.5 sm:w-auto sm:self-start"
+      >
+        <TabsTrigger
+          v-if="showUsersTab"
+          value="users"
+          class="h-8 min-h-0 flex-1 gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium sm:h-7 sm:min-h-0 sm:flex-initial sm:px-3"
+        >
+          <UsersRound class="hidden h-3.5 w-3.5 shrink-0 opacity-75 sm:inline-block" />
+          <span>{{ $t("userPage.title") }}</span>
+        </TabsTrigger>
+        <TabsTrigger
+          value="groups"
+          class="h-8 min-h-0 flex-1 gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium sm:h-7 sm:min-h-0 sm:flex-initial sm:px-3"
+        >
+          <Shield class="hidden h-3.5 w-3.5 shrink-0 opacity-75 sm:inline-block" />
+          <span>{{ $t("userGroups.title") }}</span>
+        </TabsTrigger>
+      </TabsList>
+    </Tabs>
+    <div v-if="$slots.actions" class="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
+      <slot name="actions" />
+    </div>
+  </div>
 </template>

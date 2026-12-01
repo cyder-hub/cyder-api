@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4 border-b border-gray-100 pb-5">
+  <section class="space-y-4 rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5">
     <SectionHeader
       :title="$t('providerEditPage.sectionApiKeys')"
       :help="$t('providerEditPage.credentials.providerOwnership')"
@@ -35,20 +35,20 @@
     </div>
 
     <template v-else>
-      <div class="hidden overflow-hidden rounded-lg border border-gray-200 md:block">
+      <div class="hidden overflow-hidden rounded-xl border border-gray-200/80 md:block">
         <Table scroll container-class="h-auto max-h-[32rem]">
           <TableHeader sticky>
-            <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
-              <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+            <TableRow class="border-b border-gray-200/80 bg-gray-50/80 hover:bg-gray-50/80">
+              <TableHead class="text-[11px] font-medium uppercase tracking-wider text-gray-500">
                 {{ $t("providerEditPage.tableHeaderApiKey") }}
               </TableHead>
-              <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+              <TableHead class="text-[11px] font-medium uppercase tracking-wider text-gray-500">
                 {{ $t("providerEditPage.tableHeaderDescription") }}
               </TableHead>
-              <TableHead class="text-xs font-medium uppercase tracking-wider text-gray-500">
+              <TableHead class="text-[11px] font-medium uppercase tracking-wider text-gray-500">
                 {{ $t("providerEditPage.credentials.status") }}
               </TableHead>
-              <TableHead class="text-right text-xs font-medium uppercase tracking-wider text-gray-500">
+              <TableHead class="text-right text-[11px] font-medium uppercase tracking-wider text-gray-500">
                 {{ $t("common.actions") }}
               </TableHead>
             </TableRow>
@@ -58,27 +58,34 @@
               v-for="keyItem in editingData.provider_credentials"
               :key="keyItem.id"
               :data-provider-credential-id="keyItem.id"
+              class="border-b border-gray-100 transition-colors hover:bg-gray-50/70"
             >
               <TableCell>
-                <code class="rounded bg-gray-100 px-2 py-1 font-mono text-xs text-gray-800">
+                <code class="rounded-md border border-gray-200/80 bg-gray-50 px-2 py-1 font-mono text-xs text-gray-800">
                   {{ keyMask(keyItem) }}
                 </code>
               </TableCell>
               <TableCell class="max-w-[20rem]">
-                <p class="truncate text-sm text-gray-700" :title="keyItem.description ?? undefined">
+                <p class="break-words text-sm text-gray-800">
                   {{ keyItem.description || $t("common.notAvailable") }}
                 </p>
                 <p
                   v-if="keyItem.checkMessage"
-                  class="mt-1 truncate text-xs"
+                  class="mt-1 break-words text-xs"
                   :class="keyItem.checkStatus === 'error' ? 'text-red-600' : 'font-mono text-gray-500'"
-                  :title="keyItem.checkMessage"
                 >
                   {{ keyItem.checkMessage }}
                 </p>
               </TableCell>
               <TableCell>
-                <Badge :variant="keyItem.is_enabled ? 'secondary' : 'outline'">
+                <Badge
+                  :class="keyItem.is_enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-gray-200 bg-gray-100 text-gray-500'"
+                  class="gap-1.5 font-medium"
+                >
+                  <span
+                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                    :class="keyItem.is_enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+                  />
                   {{
                     $t(
                       keyItem.is_enabled
@@ -100,20 +107,21 @@
                   <Button
                     variant="ghost"
                     size="sm"
+                    class="h-8 px-2.5 text-xs text-gray-700 hover:text-gray-950"
                     :disabled="busyKeyId === keyItem.id"
                     @click="openRevealDialog(keyItem)"
                   >
-                    <Eye class="mr-1.5 h-4 w-4" />
+                    <Eye class="mr-1 h-3.5 w-3.5" />
                     {{ $t("providerEditPage.credentials.reveal") }}
                   </Button>
-                  <Button variant="ghost" size="sm" @click="openMetadataDialog(keyItem)">
-                    <Pencil class="mr-1.5 h-4 w-4" />
+                  <Button variant="ghost" size="sm" class="h-8 px-2.5 text-xs text-gray-700 hover:text-gray-950" @click="openMetadataDialog(keyItem)">
+                    <Pencil class="mr-1 h-3.5 w-3.5" />
                     {{ $t("common.edit") }}
                   </Button>
                   <DropdownMenu>
                     <DropdownMenuTrigger as-child>
-                      <Button variant="ghost" size="icon-sm" :aria-label="$t('common.more')">
-                        <MoreHorizontal />
+                      <Button variant="ghost" size="icon-sm" class="h-8 w-8 text-gray-500 hover:text-gray-900" :aria-label="$t('common.more')">
+                        <MoreHorizontal class="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
@@ -154,7 +162,14 @@
           :description="keyItem.description"
         >
           <template #header>
-            <Badge :variant="keyItem.is_enabled ? 'secondary' : 'outline'">
+            <Badge
+              :class="keyItem.is_enabled ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-gray-200 bg-gray-100 text-gray-500'"
+              class="gap-1.5 font-medium"
+            >
+              <span
+                class="h-1.5 w-1.5 shrink-0 rounded-full"
+                :class="keyItem.is_enabled ? 'bg-emerald-500' : 'bg-gray-400'"
+              />
               {{
                 $t(
                   keyItem.is_enabled

@@ -36,7 +36,7 @@ test("navigation starts with Dashboard and uses operator workflow groups", () =>
   assert.equal(byName.has(RouteName.LogicalModel), false);
   assert.equal(byName.get(RouteName.User)?.section, "resources");
   assert.equal(byName.get(RouteName.RateCard)?.section, "governance");
-  assert.equal(byName.has(RouteName.UserGroups), true);
+  assert.equal(byName.has(RouteName.UserGroups), false);
   assert.equal(byName.has(RouteName.PortableConfig), false);
   assert.equal(navItems.some((item) => item.section === "start"), false);
   assert.equal(navItems.some((item) => item.section === "overview"), false);
@@ -69,8 +69,8 @@ test("router defaults to Account while administration keeps workflow metadata", 
   assert.match(routerSource, /path: "\/"[\s\S]*redirect: \{ name: RouteName.Account \}/);
   assert.match(routerSource, /path: "\/admin"[\s\S]*requiresManagement: true/);
   assert.match(routerSource, /name: RouteName.Forbidden/);
-  assert.match(routerSource, /path: "user-groups"[\s\S]*name: RouteName.UserGroups/);
-  assert.match(routerSource, /path: "user-groups"[\s\S]*?titleKey: "userGroups.title"[\s\S]*?navKey: "userGroups"/);
+  assert.match(routerSource, /path: "user-groups"[\s\S]*name: RouteName.UserGroups[\s\S]*redirect:/);
+  assert.match(routerSource, /path: "user-groups"[\s\S]*?titleKey: "userGroups.title"[\s\S]*?navKey: "user"/);
 
   for (const navGroup of ["operations", "traffic", "resources", "governance"]) {
     assert.match(routerSource, new RegExp(`navGroup: "${navGroup}"`));

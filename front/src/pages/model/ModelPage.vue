@@ -2,7 +2,7 @@
 import { RouteName } from "@/router/route-names";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
-import { ArrowLeftRight, Loader2, Plus, Search } from "lucide-vue-next";
+import { ArrowLeftRight, Plus, RotateCcw, Search, X } from "lucide-vue-next";
 
 import CatalogViewTabs from "@/components/catalog/CatalogViewTabs.vue";
 import CrudPageLayout from "@/components/CrudPageLayout.vue";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import ModelBatchDialog from "@/components/model/ModelBatchDialog.vue";
 import ModelBatchSelectionBar from "@/components/model/ModelBatchSelectionBar.vue";
 import { useModelBatchSelection } from "@/components/model/useModelBatchSelection";
@@ -21,7 +22,6 @@ import ModelEditSheet from "@/pages/model-edit/components/ModelEditSheet.vue";
 import ModelCreateSheet from "@/pages/model-edit/components/ModelCreateSheet.vue";
 import { useProviderStore } from "@/store/providerStore";
 import { MODEL_CAPABILITIES } from "@/pages/model-edit/composables/modelCapabilities";
-import type { ModelSummaryItem } from "@/services/types";
 import { confirm } from "@/services/uiFeedback";
 import ProviderQuickDiagnosticDialog from "@/pages/provider-edit/components/ProviderQuickDiagnosticDialog.vue";
 import ProviderDiagnosticDialog from "@/pages/provider-edit/components/ProviderDiagnosticDialog.vue";
@@ -34,7 +34,6 @@ const editorOpen = ref(false);
 const editingModelId = ref<number | null>(null);
 const creatorOpen = ref(false);
 const providerStore = useProviderStore();
-const createProviderId = ref("NONE");
 const {
   controller: diagnostics,
   states: diagnosticStates,
@@ -63,6 +62,29 @@ const {
   modelStore,
   modelPageState,
 } = useModelList();
+
+const isInitialLoading = computed(() => modelStore.loading && !modelStore.models.length);
+
+const hasActiveFilters = computed(
+  () =>
+    query.value.trim().length > 0 ||
+    providerFilter.value !== "ALL" ||
+    capabilityFilter.value !== "ALL" ||
+    enabledFilter.value !== "ALL",
+);
+
+const defaultCreateProviderId = computed(() =>
+  providerFilter.value !== "ALL" && /^\d+$/.test(providerFilter.value)
+    ? Number(providerFilter.value)
+    : null,
+);
+
+const resetFilters = () => {
+  query.value = "";
+  providerFilter.value = "ALL";
+  capabilityFilter.value = "ALL";
+  enabledFilter.value = "ALL";
+};
 
 const batchPage = ref(1);
 const batchPageSize = ref(50);
@@ -116,36 +138,54 @@ watch(editorOpen, (open) => {
 <template>
   <CrudPageLayout
     :title="$t('modelPage.title')"
-    :loading="modelStore.loading"
+    :loading="isInitialLoading"
     :error="modelStore.error"
-    :empty="modelPageState.isPageEmpty"
+    :empty="!isInitialLoading && modelPageState.isPageEmpty"
     state-mode="inline"
     page-class="app-page--fill"
     shell-class="app-page-shell--fill"
     content-class="app-section--fill"
   >
     <template #navigation>
-      <CatalogViewTabs model-value="models" />
-    </template>
-    <template #actions>
-      <div class="flex w-full gap-2 sm:w-auto">
-        <Select v-model="createProviderId">
-          <SelectTrigger class="min-w-44 flex-1 sm:flex-none"><SelectValue :placeholder="t('modelPage.filters.provider')" /></SelectTrigger>
-          <SelectContent><SelectGroup>
-            <SelectItem value="NONE">{{ t('modelPage.selectProvider') }}</SelectItem>
-            <SelectItem v-for="provider in providerStore.providers" :key="provider.id" :value="String(provider.id)">{{ provider.name }}</SelectItem>
-          </SelectGroup></SelectContent>
-        </Select>
-        <Button variant="outline" :disabled="createProviderId === 'NONE'" @click="creatorOpen = true">
-          <Plus class="mr-1.5 h-4 w-4" />{{ t('modelPage.create') }}
-        </Button>
-      </div>
+      <CatalogViewTabs model-value="models">
+        <template #actions>
+          <Button
+            variant="default"
+            class="w-full sm:w-auto"
+            @click="creatorOpen = true"
+          >
+            <Plus class="h-4 w-4" />
+            {{ t("modelPage.create") }}
+          </Button>
+        </template>
+      </CatalogViewTabs>
     </template>
 
     <template #loading>
-      <div class="flex items-center justify-center py-16 text-gray-400">
-        <Loader2 class="mr-2 h-5 w-5 animate-spin" />
-        <span class="text-sm">{{ $t("modelPage.loading") }}</span>
+      <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white">
+        <div class="grid grid-cols-7 gap-4 border-b border-gray-200/80 bg-gray-50/80 px-4 py-3">
+          <Skeleton class="h-3.5 w-10" />
+          <Skeleton class="h-3.5 w-24" />
+          <Skeleton class="h-3.5 w-24" />
+          <Skeleton class="h-3.5 w-20" />
+          <Skeleton class="h-3.5 w-20" />
+          <Skeleton class="h-3.5 w-20" />
+          <Skeleton class="ml-auto h-3.5 w-16" />
+        </div>
+        <div class="divide-y divide-gray-100">
+          <div v-for="i in 6" :key="i" class="grid grid-cols-7 items-center gap-4 px-4 py-3.5">
+            <Skeleton class="h-4 w-4 rounded" />
+            <div class="space-y-1.5">
+              <Skeleton class="h-4 w-32" />
+              <Skeleton class="h-3 w-20" />
+            </div>
+            <Skeleton class="h-3.5 w-28" />
+            <Skeleton class="h-5 w-20 rounded-md" />
+            <Skeleton class="h-5 w-20 rounded-md" />
+            <Skeleton class="h-5 w-24 rounded-md" />
+            <Skeleton class="ml-auto h-7 w-20" />
+          </div>
+        </div>
       </div>
     </template>
 
@@ -156,58 +196,108 @@ watch(editorOpen, (open) => {
     </template>
 
     <template #empty>
-      <div class="flex flex-col items-center justify-center py-20 text-gray-500">
+      <div class="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-white py-20 text-gray-500">
         <ArrowLeftRight class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
         <p class="text-sm font-medium">{{ $t("modelPage.noData") }}</p>
       </div>
     </template>
 
-    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      <Input
-        v-model="query"
-        :placeholder="$t('modelPage.searchPlaceholder')"
-        class="sm:col-span-2 xl:col-span-1"
-      />
-      <div class="flex flex-col gap-1">
-        <Label class="sr-only">{{ t("modelPage.filters.provider") }}</Label>
-        <Select v-model="providerFilter">
-          <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.provider')" /></SelectTrigger>
+    <div
+      v-if="!modelPageState.isPageEmpty"
+      class="rounded-xl border border-gray-200/80 bg-white p-3"
+    >
+      <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))]">
+        <div class="relative sm:col-span-2 lg:col-span-1">
+          <Search class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+          <Input
+            v-model="query"
+            :placeholder="$t('modelPage.searchPlaceholder')"
+            class="h-9 bg-gray-50/50 pl-8.5 pr-8 text-sm focus-visible:bg-white"
+          />
+          <Button
+            v-if="query"
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="absolute top-1/2 right-1 h-7 w-7 min-h-0 -translate-y-1/2 text-gray-400 hover:text-gray-700 sm:h-7 sm:w-7"
+            :aria-label="$t('common.clear')"
+            @click="query = ''"
+          >
+            <X class="h-3.5 w-3.5" />
+          </Button>
+        </div>
+        <div class="flex flex-col gap-1">
+          <Label class="sr-only">{{ t("modelPage.filters.provider") }}</Label>
+          <Select v-model="providerFilter">
+            <SelectTrigger class="h-9 w-full bg-gray-50/50 text-sm"><SelectValue :placeholder="t('modelPage.filters.provider')" /></SelectTrigger>
+            <SelectContent><SelectGroup>
+              <SelectItem value="ALL">{{ t("modelPage.filters.allProviders") }}</SelectItem>
+              <SelectItem v-for="option in providerOptions" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+            </SelectGroup></SelectContent>
+          </Select>
+        </div>
+        <Select v-model="capabilityFilter">
+          <SelectTrigger class="h-9 w-full bg-gray-50/50 text-sm"><SelectValue :placeholder="t('modelPage.filters.capability')" /></SelectTrigger>
           <SelectContent><SelectGroup>
-            <SelectItem value="ALL">{{ t("common.all") }}</SelectItem>
-            <SelectItem v-for="option in providerOptions" :key="option.value" :value="option.value">{{ option.label }}</SelectItem>
+            <SelectItem value="ALL">{{ t("modelPage.filters.allCapabilities") }}</SelectItem>
+            <SelectItem v-for="capability in MODEL_CAPABILITIES" :key="capability" :value="capability">{{ t(`modelCapabilities.items.${capability}.label`) }}</SelectItem>
+          </SelectGroup></SelectContent>
+        </Select>
+        <Select v-model="enabledFilter">
+          <SelectTrigger class="h-9 w-full bg-gray-50/50 text-sm"><SelectValue :placeholder="t('modelPage.filters.enabled')" /></SelectTrigger>
+          <SelectContent><SelectGroup>
+            <SelectItem value="ALL">{{ t("modelPage.filters.allStatuses") }}</SelectItem>
+            <SelectItem value="ENABLED">{{ t("common.enabled") }}</SelectItem>
+            <SelectItem value="DISABLED">{{ t("common.disabled") }}</SelectItem>
           </SelectGroup></SelectContent>
         </Select>
       </div>
-      <Select v-model="capabilityFilter">
-        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.capability')" /></SelectTrigger>
-        <SelectContent><SelectGroup>
-          <SelectItem value="ALL">{{ t("common.all") }}</SelectItem>
-          <SelectItem v-for="capability in MODEL_CAPABILITIES" :key="capability" :value="capability">{{ t(`modelCapabilities.items.${capability}.label`) }}</SelectItem>
-        </SelectGroup></SelectContent>
-      </Select>
-      <Select v-model="enabledFilter">
-        <SelectTrigger class="w-full"><SelectValue :placeholder="t('modelPage.filters.enabled')" /></SelectTrigger>
-        <SelectContent><SelectGroup>
-          <SelectItem value="ALL">{{ t("common.all") }}</SelectItem>
-          <SelectItem value="ENABLED">{{ t("common.enabled") }}</SelectItem>
-          <SelectItem value="DISABLED">{{ t("common.disabled") }}</SelectItem>
-        </SelectGroup></SelectContent>
-      </Select>
+      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 pt-2.5">
+        <span class="text-xs tabular-nums text-gray-500">
+          {{ t("modelPage.summaryCount", { shown: modelPageState.filteredItems.length, total: modelStore.models.length }) }}
+        </span>
+        <Button
+          v-if="hasActiveFilters"
+          type="button"
+          variant="ghost"
+          size="sm"
+          class="h-7 min-h-0 gap-1.5 px-2 text-xs text-gray-600 hover:text-gray-900 sm:h-7 sm:min-h-0"
+          @click="resetFilters"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+          {{ t("modelPage.filters.reset") }}
+        </Button>
+      </div>
     </div>
 
-    <template v-if="!modelStore.loading && !modelStore.error && !modelPageState.isPageEmpty">
+    <template v-if="!isInitialLoading && !modelStore.error && !modelPageState.isPageEmpty">
       <div
         v-if="modelPageState.isSearchEmpty"
-        class="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-white py-16 text-center text-gray-500"
+        class="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-gray-200 bg-white py-16 text-center text-gray-500"
       >
-        <Search class="mb-3 h-10 w-10 stroke-1 text-gray-400" />
+        <Search class="h-9 w-9 stroke-1 text-gray-400" />
         <p class="text-sm font-medium">{{ $t("modelPage.noSearchResults") }}</p>
+        <Button variant="outline" size="sm" @click="resetFilters">
+          <RotateCcw class="h-3.5 w-3.5" />
+          {{ t("modelPage.filters.reset") }}
+        </Button>
       </div>
 
       <template v-else>
-        <ModelBatchSelectionBar v-model:page="batchPage" v-model:page-size="batchPageSize" :selected="batchSelected.size" :all="batchAll" :total="modelPageState.filteredItems.length" :limit="batchLimit" prefix="model-library" @select-page="batchSelectPage" @open="batchOpen=true" />
+        <ModelBatchSelectionBar
+          v-model:page="batchPage"
+          v-model:page-size="batchPageSize"
+          :selected="batchSelected.size"
+          :all="batchAll"
+          :total="modelPageState.filteredItems.length"
+          :limit="batchLimit"
+          prefix="model-library"
+          @select-page="batchSelectPage"
+          @open="batchOpen = true"
+        />
         <ModelCards
           class="md:hidden"
+          :class="{ 'opacity-60 transition-opacity': modelStore.loading }"
           :models="shownModels"
           :selected-ids="batchSelected"
           @toggle="batchToggle"
@@ -220,6 +310,7 @@ watch(editorOpen, (open) => {
         />
         <ModelTable
           class="hidden md:block"
+          :class="{ 'opacity-60 transition-opacity': modelStore.loading }"
           :models="shownModels"
           :selected-ids="batchSelected"
           @toggle="batchToggle"
@@ -238,9 +329,10 @@ watch(editorOpen, (open) => {
   <ModelEditSheet v-model:open="editorOpen" :model-id="editingModelId" />
   <ModelCreateSheet
     v-model:open="creatorOpen"
-    :provider-id="createProviderId === 'NONE' ? null : Number(createProviderId)"
-    :provider-key="providerStore.getProviderById(createProviderId)?.provider_key ?? ''"
-    :channel-type="providerStore.getProviderById(createProviderId)?.channel_type"
+    :provider-id="null"
+    :provider-key="''"
+    :providers="providerStore.providers"
+    :default-provider-id="defaultCreateProviderId"
   />
   <ProviderQuickDiagnosticDialog
     v-if="quickTarget"

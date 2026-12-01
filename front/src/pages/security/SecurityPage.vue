@@ -43,6 +43,12 @@ const totpState = computed<UserTotpState>(
   () => effectiveUserTotpState(authStore.totpState, status.value),
 );
 
+const stateDotClass = computed(() => {
+  if (totpState.value === "enabled") return "bg-emerald-500";
+  if (totpState.value === "disabled") return "bg-amber-500";
+  return "bg-red-500";
+});
+
 const stateBadgeClass = computed(() => {
   if (totpState.value === "enabled") {
     return "border-emerald-200 bg-emerald-50 text-emerald-700";
@@ -117,107 +123,109 @@ withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false });
 </script>
 
 <template>
-  <section id="security" class="flex flex-col gap-4 scroll-mt-6">
+  <section id="security" class="flex scroll-mt-6 flex-col gap-3 rounded-xl border border-gray-200/80 bg-white p-5 sm:p-6">
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <h2 class="text-base font-semibold text-foreground">{{ t("securityPage.title") }}</h2>
+      <h2 class="text-sm font-semibold text-gray-900">{{ t("securityPage.title") }}</h2>
       <Button v-if="!embedded" variant="outline" size="sm" :disabled="isLoading" @click="loadStatus">{{ t("common.refresh") }}</Button>
     </div>
-      <div
-        v-if="loadError"
-        class="text-sm text-destructive"
-      >
-        {{ t("securityPage.loadFailed") }}
-      </div>
 
-      <div :class="embedded ? 'border-b border-border' : 'overflow-hidden rounded-lg border border-border bg-background'">
-        <section :class="embedded ? 'py-5' : 'px-4 py-5 sm:px-6'">
-          <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-2">
-                  <h3 class="text-sm font-medium text-foreground">
-                    {{ t("securityPage.totp.title") }}
-                  </h3>
-                  <Badge variant="outline" :class="stateBadgeClass">
-                    {{ t(`securityPage.states.${totpState}`) }}
-                  </Badge>
-                </div>
-                <p v-if="totpState === 'enabled' && enabledAt" class="mt-1 text-xs text-gray-500">
-                  {{ t("securityPage.totp.enabledAt", { date: enabledAt }) }}
-                </p>
-                <p v-if="totpState === 'unavailable'" class="mt-2 text-sm font-medium text-red-700">
-                  {{ t("securityPage.totp.recoveryGuidance") }}
-                </p>
+    <div
+      v-if="loadError"
+      role="alert"
+      class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+    >
+      {{ t("securityPage.loadFailed") }}
+    </div>
+
+    <div class="divide-y divide-gray-100 border-t border-gray-100">
+      <section class="py-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-medium text-gray-900">
+                {{ t("securityPage.totp.title") }}
+              </h3>
+              <Badge variant="outline" :class="['gap-1.5 font-medium', stateBadgeClass]">
+                <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="stateDotClass" />
+                {{ t(`securityPage.states.${totpState}`) }}
+              </Badge>
             </div>
-            <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-              <Button
-                v-if="totpState === 'disabled'"
-                class="w-full sm:w-auto"
-                @click="openSetup('enroll')"
-              >
-                {{ t("securityPage.totp.enable") }}
-              </Button>
-              <template v-else-if="totpState === 'enabled'">
-                <Button variant="outline" class="w-full sm:w-auto" @click="openSetup('replace')">
-                  {{ t("securityPage.totp.replace") }}
-                </Button>
-                <Button variant="ghost" class="w-full text-red-700 hover:text-red-800 sm:w-auto" @click="disableOpen = true">
-                  {{ t("securityPage.totp.disable") }}
-                </Button>
-              </template>
-              <Button v-else variant="outline" class="w-full sm:w-auto" disabled>
-                {{ t("securityPage.unavailableAction") }}
-              </Button>
-            </div>
+            <p v-if="totpState === 'enabled' && enabledAt" class="mt-1 font-mono text-xs text-gray-500">
+              {{ t("securityPage.totp.enabledAt", { date: enabledAt }) }}
+            </p>
+            <p v-if="totpState === 'unavailable'" class="mt-1.5 text-xs font-medium text-red-700">
+              {{ t("securityPage.totp.recoveryGuidance") }}
+            </p>
           </div>
-        </section>
-
-        <section class="border-t border-border px-4 py-5 sm:px-6">
-          <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div class="flex min-w-0 items-center gap-3">
-              <KeyRound class="size-4 text-muted-foreground" />
-              <div class="min-w-0">
-                <h3 class="text-sm font-medium text-foreground">
-                  {{ t("securityPage.password.title") }}
-                </h3>
-              </div>
-            </div>
+          <div class="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
             <Button
-              variant="outline"
+              v-if="totpState === 'disabled'"
+              size="sm"
               class="w-full sm:w-auto"
-              :disabled="totpState === 'unavailable'"
-              @click="passwordOpen = true"
+              @click="openSetup('enroll')"
             >
-              {{ t("securityPage.password.action") }}
+              {{ t("securityPage.totp.enable") }}
+            </Button>
+            <template v-else-if="totpState === 'enabled'">
+              <Button variant="outline" size="sm" class="w-full sm:w-auto" @click="openSetup('replace')">
+                {{ t("securityPage.totp.replace") }}
+              </Button>
+              <Button variant="ghost" size="sm" class="w-full text-red-600 hover:text-red-700 sm:w-auto" @click="disableOpen = true">
+                {{ t("securityPage.totp.disable") }}
+              </Button>
+            </template>
+            <Button v-else variant="outline" size="sm" class="w-full sm:w-auto" disabled>
+              {{ t("securityPage.unavailableAction") }}
             </Button>
           </div>
-        </section>
+        </div>
+      </section>
 
-        <section class="border-t border-border px-4 py-5 sm:px-6">
-          <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <div class="flex min-w-0 items-center gap-3">
-              <LogOut class="size-4 text-muted-foreground" />
-              <div class="min-w-0">
-                <h3 class="text-sm font-medium text-foreground">
-                  {{ t("securityPage.sessions.title") }}
-                </h3>
-              </div>
-            </div>
-            <Button
-              variant="outline"
-              class="w-full sm:w-auto"
-              :disabled="totpState === 'unavailable'"
-              @click="logoutAllOpen = true"
-            >
-              {{ t("securityPage.sessions.action") }}
-            </Button>
+      <section class="py-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <KeyRound class="h-4 w-4 shrink-0 text-gray-400" />
+            <h3 class="text-sm font-medium text-gray-900">
+              {{ t("securityPage.password.title") }}
+            </h3>
           </div>
-        </section>
-      </div>
+          <Button
+            variant="outline"
+            size="sm"
+            class="w-full sm:w-auto"
+            :disabled="totpState === 'unavailable'"
+            @click="passwordOpen = true"
+          >
+            {{ t("securityPage.password.action") }}
+          </Button>
+        </div>
+      </section>
 
-      <div v-if="isLoading && !status" class="flex items-center justify-center py-4 text-sm text-muted-foreground">
-        <Loader2 class="size-4 animate-spin" />
-        {{ t("common.loading") }}
-      </div>
+      <section class="pt-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex min-w-0 items-center gap-2.5">
+            <LogOut class="h-4 w-4 shrink-0 text-gray-400" />
+            <h3 class="text-sm font-medium text-gray-900">
+              {{ t("securityPage.sessions.title") }}
+            </h3>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            class="w-full sm:w-auto"
+            :disabled="totpState === 'unavailable'"
+            @click="logoutAllOpen = true"
+          >
+            {{ t("securityPage.sessions.action") }}
+          </Button>
+        </div>
+      </section>
+    </div>
+
+    <div v-if="isLoading && !status" class="flex items-center justify-center gap-2 py-2 text-xs text-gray-500">
+      <Loader2 class="size-3.5 animate-spin" />
+      {{ t("common.loading") }}
+    </div>
 
     <TotpSetupDialog
       ref="setupDialog"

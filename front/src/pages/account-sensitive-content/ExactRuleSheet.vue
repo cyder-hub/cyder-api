@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { useAppI18n } from "@/i18n";
+import { AlertCircle, AlertTriangle } from "lucide-vue-next";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import HelpHint from "@/components/HelpHint.vue";
@@ -140,32 +141,35 @@ watch(
     @update:open="emit('update:open', $event)"
   >
     <DrawerContent
-      class="max-h-[92dvh] md:h-full md:max-h-none md:max-w-xl"
+      class="max-h-[92dvh] bg-white md:h-full md:max-h-none md:max-w-lg"
       data-exact-rule-sheet
     >
-      <DrawerHeader
-        ><DrawerTitle>{{
+      <DrawerHeader class="border-b border-gray-100 px-5 py-4 text-left">
+        <DrawerTitle class="text-base font-semibold text-gray-900">{{
           t(
             index === null
               ? "sensitiveContent.addExact"
               : "sensitiveContent.editExact",
           )
-        }}</DrawerTitle></DrawerHeader
-      >
+        }}</DrawerTitle>
+      </DrawerHeader>
       <form
         v-if="rule"
         class="flex min-h-0 flex-1 flex-col"
         @submit.prevent="apply"
       >
         <div
-          class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-3 sm:px-6"
+          class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4"
         >
           <div class="flex flex-col gap-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <Label for="sensitive-original">{{
-                t("sensitiveContent.original")
-              }}</Label
-              ><span class="text-xs text-muted-foreground">{{
+              <Label
+                for="sensitive-original"
+                class="text-xs font-medium text-gray-700"
+              >{{ t("sensitiveContent.original") }}</Label>
+              <span
+                class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-gray-500"
+              >{{
                 t("sensitiveContent.bytes", {
                   count: utf8Bytes(rule.original),
                   max: limits.exact_text_bytes,
@@ -178,79 +182,102 @@ watch(
               autocomplete="off"
               spellcheck="false"
               :aria-invalid="Boolean(rule.original) && error !== null"
-              class="min-h-20 font-mono"
+              class="min-h-24 resize-y bg-white font-mono text-xs leading-relaxed"
             />
           </div>
-          <div class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-4">
+
+          <div
+            class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-4 rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5"
+          >
             <div class="flex flex-col gap-1.5">
-              <Label for="sensitive-exact-action">{{
-                t("sensitiveContent.action")
-              }}</Label
-              ><Select
+              <Label
+                for="sensitive-exact-action"
+                class="text-xs font-medium text-gray-700"
+              >{{ t("sensitiveContent.action") }}</Label>
+              <Select
                 :model-value="rule.action"
                 @update:model-value="rule.action = $event as SensitiveAction"
-                ><SelectTrigger id="sensitive-exact-action" class="w-full"
-                  ><SelectValue /></SelectTrigger
-                ><SelectContent
-                  ><SelectGroup
-                    ><SelectItem value="REPLACE">{{
-                      t("sensitiveContent.actions.REPLACE")
-                    }}</SelectItem
-                    ><SelectItem value="BLOCK">{{
-                      t("sensitiveContent.actions.BLOCK")
-                    }}</SelectItem></SelectGroup
-                  ></SelectContent
-                ></Select
               >
+                <SelectTrigger
+                  id="sensitive-exact-action"
+                  class="h-9 min-h-0 sm:h-9 sm:min-h-0 w-full rounded-lg border-gray-200 bg-white text-xs shadow-none"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectItem value="REPLACE">{{
+                      t("sensitiveContent.actions.REPLACE")
+                    }}</SelectItem>
+                    <SelectItem value="BLOCK">{{
+                      t("sensitiveContent.actions.BLOCK")
+                    }}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </div>
-            <div class="flex h-10 items-center gap-2 sm:h-9">
+            <div class="flex h-9 items-center gap-2">
               <Switch
                 id="sensitive-exact-enabled"
                 :model-value="rule.enabled"
                 @update:model-value="rule.enabled = $event"
-              /><Label for="sensitive-exact-enabled">{{
-                t("sensitiveContent.enabled")
-              }}</Label>
+              />
+              <Label
+                for="sensitive-exact-enabled"
+                class="cursor-pointer text-xs font-medium text-gray-700"
+              >{{ t("sensitiveContent.enabled") }}</Label>
             </div>
           </div>
+
           <div v-if="rule.action === 'REPLACE'" class="flex flex-col gap-4">
             <div class="flex flex-col gap-2">
-              <Label id="sensitive-exact-mode">{{
-                t("sensitiveContent.mode")
-              }}</Label
-              ><RadioGroup
+              <Label
+                id="sensitive-exact-mode"
+                class="text-xs font-medium text-gray-700"
+              >{{ t("sensitiveContent.mode") }}</Label>
+              <RadioGroup
                 :model-value="rule.replacement.mode"
                 orientation="horizontal"
-                class="flex flex-wrap gap-x-5 gap-y-2"
+                class="grid grid-cols-1 gap-2 sm:grid-cols-2"
                 aria-labelledby="sensitive-exact-mode"
                 data-sensitive-replacement-mode
                 @update:model-value="changeMode"
-                ><label
+              >
+                <label
                   v-for="mode in ['HASH', 'CUSTOM'] as const"
                   :key="mode"
-                  class="flex cursor-pointer items-center gap-2 text-sm"
-                  ><RadioGroupItem :value="mode" />{{
-                    t(`sensitiveContent.modes.${mode}`)
-                  }}</label
-                ></RadioGroup
-              >
+                  class="flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors"
+                  :class="
+                    rule.replacement.mode === mode
+                      ? 'border-gray-900 bg-gray-50/90 text-gray-900'
+                      : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:text-gray-900'
+                  "
+                >
+                  <RadioGroupItem :value="mode" />
+                  <span>{{ t(`sensitiveContent.modes.${mode}`) }}</span>
+                </label>
+              </RadioGroup>
             </div>
+
             <div
               v-if="rule.replacement.mode === 'CUSTOM'"
               class="flex flex-col gap-1.5"
             >
               <div class="flex flex-wrap items-center justify-between gap-1">
                 <div class="flex items-center gap-1">
-                  <Label for="sensitive-custom">{{
-                    t("sensitiveContent.customText")
-                  }}</Label
-                  ><HelpHint
+                  <Label
+                    for="sensitive-custom"
+                    class="text-xs font-medium text-gray-700"
+                  >{{ t("sensitiveContent.customText") }}</Label>
+                  <HelpHint
                     :label="t('sensitiveContent.customText')"
                     :content="t('sensitiveContent.customAmbiguity')"
                     class="size-5"
                   />
                 </div>
-                <span class="text-xs text-muted-foreground">{{
+                <span
+                  class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-gray-500"
+                >{{
                   t("sensitiveContent.bytes", {
                     count: utf8Bytes(rule.replacement.text),
                     max: limits.target_bytes,
@@ -267,55 +294,83 @@ watch(
                   error === 'SHORT_ASCII' ||
                   error === 'EMPTY'
                 "
-                class="min-h-20 font-mono"
+                class="min-h-24 resize-y bg-white font-mono text-xs leading-relaxed"
               />
             </div>
-            <HashConfigEditor
+
+            <div
               v-else
-              :model-value="rule.replacement"
-              :limits="limits"
-              :default-prefix="limits.exact_default_prefix"
-              :default-suffix="limits.default_suffix"
-              id-prefix="sensitive-exact"
-              @update:model-value="
-                rule.replacement = { mode: 'HASH', ...$event }
-              "
-            />
+              class="rounded-xl border border-gray-200/80 bg-gray-50/40 p-3.5"
+            >
+              <HashConfigEditor
+                :model-value="rule.replacement"
+                :limits="limits"
+                :default-prefix="limits.exact_default_prefix"
+                :default-suffix="limits.default_suffix"
+                id-prefix="sensitive-exact"
+                @update:model-value="
+                  rule.replacement = { mode: 'HASH', ...$event }
+                "
+              />
+            </div>
           </div>
-          <HelpHint
+
+          <div
             v-if="warnings.length"
-            :label="t('sensitiveContent.ruleWarnings')"
+            class="flex items-start gap-2.5 rounded-lg border border-amber-200/80 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-900"
             data-sensitive-warnings
-            ><ul class="flex flex-col gap-1 text-xs">
+          >
+            <AlertTriangle
+              class="mt-0.5 size-3.5 shrink-0 text-amber-600"
+              aria-hidden="true"
+            />
+            <ul class="flex flex-col gap-1 leading-relaxed">
               <li v-for="(warning, at) in warnings" :key="at">
-                {{ t(`sensitiveContent.${warning.field}`) }}:
+                <span class="font-medium">{{
+                  t(`sensitiveContent.${warning.field}`)
+                }}:</span>
                 {{ t(`sensitiveContent.warnings.${warning.code}`) }}
               </li>
-            </ul></HelpHint
-          >
-          <p
+            </ul>
+          </div>
+
+          <div
             v-if="error && (rule.original || index !== null)"
             role="alert"
-            class="text-sm text-destructive"
+            class="flex items-start gap-2 rounded-lg border border-red-200/80 bg-red-50/80 px-3 py-2.5 text-xs text-red-700"
           >
-            {{ t(`sensitiveContent.validation.${error}`) }}
-          </p>
+            <AlertCircle
+              class="mt-0.5 size-3.5 shrink-0 text-red-600"
+              aria-hidden="true"
+            />
+            <span>{{ t(`sensitiveContent.validation.${error}`) }}</span>
+          </div>
         </div>
+
         <DrawerFooter
-          class="shrink-0 flex-row justify-end border-t border-border"
-          ><Button
+          class="shrink-0 flex-row justify-end gap-2 border-t border-gray-100 bg-gray-50/60 px-5 py-3.5"
+        >
+          <Button
             type="button"
             variant="ghost"
+            size="sm"
+            class="h-9 min-h-0 sm:h-9 sm:min-h-0 px-3 text-xs text-gray-600 hover:bg-gray-100 hover:text-gray-900"
             @click="emit('update:open', false)"
-            >{{ t("common.cancel") }}</Button
-          ><Button type="submit" data-apply-exact :disabled="error !== null">{{
+          >{{ t("common.cancel") }}</Button>
+          <Button
+            type="submit"
+            size="sm"
+            data-apply-exact
+            class="h-9 min-h-0 sm:h-9 sm:min-h-0 rounded-lg bg-gray-900 px-4 text-xs font-medium text-white shadow-none hover:bg-gray-800"
+            :disabled="error !== null"
+          >{{
             t(
               index === null
                 ? "sensitiveContent.addToList"
                 : "sensitiveContent.confirmEdit",
             )
-          }}</Button></DrawerFooter
-        >
+          }}</Button>
+        </DrawerFooter>
       </form>
     </DrawerContent>
   </Drawer>

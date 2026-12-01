@@ -21,10 +21,13 @@ export async function statistics({ app, page, actors, messages: m, report }) {
   }
   const analysisBefore = page.requests.filter(item => new URL(item.url).pathname === "/api/admin/statistics/analysis").length;
   assert.equal(analysisBefore, 0, "quality histograms remain lazy before expansion");
-  await page.click("[data-usage-performance] button", m.adminStatistics.performance.expand);
+  await page.click("[data-usage-performance-value=duration] button");
   await page.wait("!!document.querySelector('[data-usage-analysis]') && !document.querySelector('[data-usage-analysis] [data-slot=skeleton]')", "native histogram analysis");
   assert.equal(page.requests.filter(item => new URL(item.url).pathname === "/api/admin/statistics/analysis").length, 1);
   assert.ok(await page.eval("document.querySelector('[data-usage-analysis]').textContent.includes('P95') && document.querySelector('[data-usage-analysis]').textContent.includes('P99')"));
+  await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape" });
+  await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape" });
+  await page.wait("!document.querySelector('[data-state=open] [data-usage-analysis]')", "histogram popover dismissed");
   await page.select("[data-statistics-time-select]", m.adminStatistics.presets.LAST_SEVEN_DAYS);
   await page.wait("!!document.querySelector('[data-usage-summary-value=requests]')", "new management time preset facts");
   await page.click("[data-usage-filters] button", m.adminStatistics.views.COMPONENT);

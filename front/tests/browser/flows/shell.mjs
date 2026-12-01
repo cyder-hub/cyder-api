@@ -16,7 +16,7 @@ try {
   app.ok(await app.api('POST', `/api/admin/user/${manager.user.id}/role`, { role: 'manager', expected_revision: manager.user.revision, expected_credential_revision: manager.user.credential_revision, approval_ticket: await approve('user_role_change') }, access), 'manager role');
   page = await app.tab();
   await page.viewport(1440, 900); await page.login('admin', password);
-  const paths = ['/account', '/account/statistics', '/account/records', '/account/models', '/account/keys', '/account/sensitive-content', '/account/profile', '/admin/dashboard', '/admin/operation-records', '/admin/record', '/admin/usage-statistics', '/admin/provider', '/admin/user', '/admin/user-groups', '/admin/rate-card', '/admin/model', '/admin/logical-model', '/admin/pricing-adjustment', '/admin/pricing-schedule', '/admin/provider/runtime'];
+  const paths = ['/account', '/account/statistics', '/account/records', '/account/models', '/account/keys', '/account/sensitive-content', '/account/profile', '/admin/dashboard', '/admin/operation-records', '/admin/record', '/admin/usage-statistics', '/admin/provider', '/admin/user', '/admin/rate-card', '/admin/model', '/admin/logical-model', '/admin/pricing-adjustment', '/admin/pricing-schedule', '/admin/provider/runtime'];
   async function inspect(path, width = 1440) {
     await page.viewport(width, width < 768 ? 844 : 900);
     await page.navigate('/app' + path);
@@ -61,7 +61,9 @@ try {
   await page.click('aside [data-console-switch] a');
   await page.wait("location.pathname==='/app/account'", 'management to personal switch');
   for (const path of paths.filter(p=>p!='/admin/provider/runtime')) await inspect(path,390);
-  await inspect('/admin/user-groups',390);
+  await page.viewport(390, 844);
+  await page.navigate('/app/admin/user?tab=groups');
+  await page.wait("location.pathname === '/app/admin/user' && Boolean(document.querySelector('main [data-help-hint]'))", 'user groups tab mobile');
   const hint='main [data-help-hint]';
   await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab'});
   await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab'});
@@ -83,7 +85,8 @@ try {
   await page.viewport(1440,900); await page.logout(); await page.login('shellmanager',manager.password);
   assert.equal(await page.eval("Boolean(document.querySelector('aside [data-console-switch]'))"),true);
   await page.click('aside [data-console-switch] a'); await page.wait("location.pathname==='/app/admin/dashboard'",'manager switch');
-  assert.equal(await page.eval("Boolean(document.querySelector('aside nav a[href=\"/app/admin/user\"]'))"),false);
+  assert.equal(await page.eval("Boolean(document.querySelector('aside nav a[href=\"/app/admin/user\"]'))"),true);
+  assert.equal(await page.eval("Boolean(document.querySelector('aside nav a[href=\"/app/admin/user-groups\"]'))"),false);
   await page.logout(); await page.login('shelluser',user.password);
   assert.equal(await page.eval("document.querySelectorAll('[data-console-switch]').length"),0);
   assert.equal(await page.eval("document.querySelectorAll('aside nav a').length"),6);

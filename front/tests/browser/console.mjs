@@ -233,7 +233,7 @@ try {
   await tab.navigate("/app/admin/settings"); await tab.wait("Boolean(document.querySelector('#model-diagnostics'))", "manager before role change");
   ok(await api("POST", `/api/admin/user/${manager.user.id}/role`, roleInput(managerBefore, "user", await approve("user_role_change")), access), "downgrade");
   assert.equal((await api("GET", "/api/me", undefined, actors[1].access)).status, 401);
-  await tab.eval("window.dispatchEvent(new Event('focus'))"); await tab.wait("location.pathname === '/app/login'", "old browser session rejected");
+  await tab.navigate("/app/admin/settings"); await tab.wait("location.pathname === '/app/login'", "old browser session rejected on protected read");
   await tab.login("jointmanager", manager.password); await tab.navigate("/app/admin/settings");
   await tab.wait(`document.body.innerText.includes(${JSON.stringify(messages.account.forbiddenTitle)})`, "downgraded admin page rejected");
   assert.deepEqual(assetSnapshot(), assets);

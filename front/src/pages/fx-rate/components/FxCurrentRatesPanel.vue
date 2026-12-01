@@ -13,8 +13,8 @@ const { t, locale } = useI18n();
 </script>
 
 <template>
-  <section data-fx-current-rates class="min-w-0 bg-background" :class="compact ? 'py-4' : 'rounded-lg border border-border p-4 sm:p-6'">
-    <h2 class="text-sm font-semibold">{{ t("fxRatePage.current.title") }}</h2>
+  <section data-fx-current-rates class="min-w-0 bg-white" :class="compact ? 'py-4' : 'rounded-xl border border-gray-200/80 p-4 sm:p-5'">
+    <h2 class="text-sm font-semibold text-gray-900">{{ t("fxRatePage.current.title") }}</h2>
     <Skeleton v-if="loading && !rates" class="mt-3 h-20 w-full" />
     <div v-else-if="error && !rates" class="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
       <p class="text-sm text-destructive">{{ t("fxRatePage.current.loadFailed") }}</p>

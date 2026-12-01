@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { HTMLAttributes } from "vue";
-import { computed, nextTick, onUnmounted, ref } from "vue";
+import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { Info } from "lucide-vue-next";
 
 import {
@@ -33,7 +33,16 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  open: [];
+  close: [];
+}>();
+
 const open = ref(false);
+watch(open, (value) => {
+  if (value) emit("open");
+  else emit("close");
+});
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
 onUnmounted(() => clearTimeout(closeTimer));
 const hasFinePointer = computed(() => {
@@ -85,8 +94,8 @@ function handleKeydown(event: KeyboardEvent) {
         :style="props.text ? { font: 'inherit' } : undefined"
         :class="
           cn(
-            'size-5 shrink-0 align-middle text-gray-400 hover:text-gray-700',
-            props.text && 'h-auto w-auto align-baseline',
+            'size-5 shrink-0 rounded-full align-middle text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700',
+            props.text && 'h-auto w-auto rounded-sm align-baseline hover:bg-transparent',
             props.class,
           )
         "
@@ -96,7 +105,7 @@ function handleKeydown(event: KeyboardEvent) {
         @mouseleave="hideOnHover"
         @keydown.stop="handleKeydown"
       >
-        <slot name="icon"><Info class="h-4 w-4" aria-hidden="true" /></slot>
+        <slot name="icon"><Info class="size-3.5" aria-hidden="true" /></slot>
       </Button>
     </PopoverTrigger>
     <PopoverContent
@@ -104,7 +113,7 @@ function handleKeydown(event: KeyboardEvent) {
       :align="props.align"
       :class="
         cn(
-          'w-72 rounded-lg border-gray-200 bg-white p-3 text-sm leading-6 text-gray-600 shadow-sm',
+          'w-72 max-w-[calc(100vw-2rem)] rounded-lg border-gray-200/90 bg-white px-3 py-2.5 text-xs leading-5 whitespace-pre-line text-gray-600 shadow-sm',
           props.contentClass,
         )
       "

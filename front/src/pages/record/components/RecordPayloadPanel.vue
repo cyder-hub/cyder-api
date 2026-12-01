@@ -1,49 +1,41 @@
 <template>
   <div
     data-payload-panel
-    class="flex h-full min-h-0 flex-col gap-5 p-4 sm:p-6"
+    class="flex h-full min-h-0 flex-col p-4 sm:px-6 sm:py-4"
   >
-    <div class="flex flex-none flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div class="min-w-0">
-        <h2 class="text-base font-semibold text-gray-900">{{ t("recordPage.payload.title") }}</h2>
-      </div>
-      <div v-if="actualMode" class="flex shrink-0 flex-wrap items-center gap-2">
-        <Badge variant="outline" class="font-mono text-[10px]">
-          {{ t(`recordPage.payload.actual.modes.${actualMode}`) }}
-        </Badge>
-        <Badge v-if="actualStatus !== null" variant="secondary" class="font-mono text-[10px]">
-          HTTP {{ actualStatus }}
-        </Badge>
-      </div>
-    </div>
-
     <div v-if="detailLoading && record === null" class="flex min-h-0 flex-1 items-center justify-center" role="status">
-      <Loader2 class="h-5 w-5 animate-spin text-gray-500" aria-hidden="true" />
-      <span class="ml-2 text-sm text-gray-500">{{ t("recordPage.detail.loading") }}</span>
+      <Loader2 class="size-5 animate-spin text-gray-400" aria-hidden="true" />
+      <span class="ml-2 text-xs text-gray-500">{{ t("recordPage.detail.loading") }}</span>
     </div>
-    <div v-else-if="detailError && record === null" class="flex min-h-0 flex-1 flex-col items-center justify-center border-y border-gray-100 text-center" role="alert">
-      <p class="text-sm font-medium text-gray-700">{{ t("recordPage.detail.errorTitle") }}</p>
-      <p class="mt-1 text-sm text-gray-500">{{ detailError }}</p>
+    <div v-else-if="detailError && record === null" class="flex min-h-0 flex-1 flex-col items-center justify-center text-center" role="alert">
+      <p class="text-sm font-medium text-gray-800">{{ t("recordPage.detail.errorTitle") }}</p>
+      <p class="mt-1 max-w-md text-xs text-gray-500">{{ detailError }}</p>
       <Button variant="outline" size="sm" class="mt-4" @click="$emit('retry-detail')">
         {{ t("common.retry") }}
       </Button>
     </div>
     <div v-else-if="record === null || (metadataLoading && !metadataLoaded)" class="flex min-h-0 flex-1 items-center justify-center" role="status">
-      <Loader2 class="h-5 w-5 animate-spin text-gray-500" aria-hidden="true" />
-      <span class="ml-2 text-sm text-gray-500">{{ t("recordPage.payload.loading") }}</span>
+      <Loader2 class="size-5 animate-spin text-gray-400" aria-hidden="true" />
+      <span class="ml-2 text-xs text-gray-500">{{ t("recordPage.payload.loading") }}</span>
     </div>
-    <div v-else-if="metadataError && !metadata" class="flex min-h-0 flex-1 flex-col items-center justify-center border-y border-gray-100 text-center" role="alert">
-      <p class="text-sm font-medium text-gray-700">{{ t("recordPage.payload.metadataErrorTitle") }}</p>
-      <p class="mt-1 text-sm text-gray-500">{{ metadataError }}</p>
+    <div v-else-if="metadataError && !metadata" class="flex min-h-0 flex-1 flex-col items-center justify-center text-center" role="alert">
+      <p class="text-sm font-medium text-gray-800">{{ t("recordPage.payload.metadataErrorTitle") }}</p>
+      <p class="mt-1 max-w-md text-xs text-gray-500">{{ metadataError }}</p>
       <Button variant="outline" size="sm" class="mt-4" @click="$emit('retry-metadata')">
         {{ t("common.retry") }}
       </Button>
     </div>
 
-    <div v-else class="flex min-h-0 flex-1 flex-col gap-4">
-      <div v-if="metadataError" class="flex flex-none flex-col gap-2 border-y border-red-100 bg-red-50/40 py-3 sm:flex-row sm:items-center sm:justify-between" role="alert">
-        <p class="text-xs text-red-600">{{ metadataError }}</p>
-        <Button variant="ghost" size="sm" @click="$emit('retry-metadata')">{{ t("common.retry") }}</Button>
+    <div v-else class="flex min-h-0 flex-1 flex-col gap-3">
+      <div
+        v-if="metadataError"
+        class="flex flex-none flex-col gap-2 rounded-lg border border-red-200/80 bg-red-50/70 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
+        role="alert"
+      >
+        <p class="text-xs text-red-700">{{ metadataError }}</p>
+        <Button variant="ghost" size="sm" class="h-7 min-h-0 sm:h-7 sm:min-h-0 text-xs text-red-700 hover:bg-red-100" @click="$emit('retry-metadata')">
+          {{ t("common.retry") }}
+        </Button>
       </div>
 
       <PayloadAnalysisWorkbench
@@ -73,10 +65,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
 import { Loader2 } from "lucide-vue-next";
 import { useI18n } from "vue-i18n";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RequestArtifactList, RequestRecordDetail } from "@/services/types";
 import type {
@@ -92,7 +82,7 @@ import type {
 import type { PayloadAnalysisActionOutcome } from "../payload-analysis/workerClient";
 import PayloadAnalysisWorkbench from "./payload/PayloadAnalysisWorkbench.vue";
 
-const props = defineProps<{
+defineProps<{
   record: RequestRecordDetail | null;
   detailLoading: boolean;
   detailError: string | null;
@@ -126,6 +116,4 @@ defineEmits<{
 }>();
 
 const { t } = useI18n();
-const actualMode = computed(() => props.metadata?.actual_response_mode ?? null);
-const actualStatus = computed(() => props.metadata?.downstream_http_status ?? null);
 </script>

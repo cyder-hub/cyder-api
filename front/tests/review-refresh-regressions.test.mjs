@@ -123,6 +123,18 @@ test("reapplying record filters rebuilds the cursor series and never serves page
   assert.deepEqual(component.requests.map(request => request.cursor), [null, "81", "61", null, "82", "62"]);
 });
 
+test("switching record filters retains previous rows while reloading without flashing empty skeletons", async () => {
+  const { view } = await records();
+  const initial = view.result.value;
+  assert.ok(initial && initial.items.length === 20);
+  view.changeFilters({ status: "SUCCESS" });
+  assert.equal(view.loading.value, true);
+  assert.equal(view.result.value, initial, "previous rows stay visible until the new filter response arrives");
+  await settled();
+  assert.equal(view.loading.value, false);
+  assert.notEqual(view.result.value, initial);
+});
+
 test("applying record filters from a later page starts at page one and retains filters", async () => {
   const component = await records(), { view } = component;
   view.changeFilters({ status: "ERROR", model_id: "7" }); await settled();
@@ -480,8 +492,8 @@ test("home frame renders today and lifetime independently, hides verification da
   }, { visibilityState: "visible" });
   assert.equal(view.lifetimeRows.value.length, 6);
   assert.doesNotMatch(template.content, /ECharts|data-self-trend|data-self-change|data-self-daily-metric|visible_provider_count/);
-  assert.match(template.content, /order-2[^\"]*lg:order-3[^\"]*" data-self-today/);
-  assert.match(template.content, /order-3[^\"]*lg:order-2" data-self-bases/);
+  assert.match(template.content, /order-2[\s\S]*?lg:order-3[\s\S]*?data-self-usage-group[\s\S]*?data-self-today[\s\S]*?data-self-lifetime/);
+  assert.match(template.content, /order-3[\s\S]*?lg:order-2[\s\S]*?data-self-bases/);
   view.controller.resume();
   assert.equal(reads.overview.length, 1); assert.equal(reads.today.length, 1); assert.equal(reads.lifetime.length, 0);
   reads.overview[0].resolve({ balance_picos: "1000000000000", currency: "USD", credit_plan: { enabled: false } }); await settled();

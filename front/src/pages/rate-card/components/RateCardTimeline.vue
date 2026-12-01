@@ -44,60 +44,62 @@ const capabilities = computed(() =>
 <template>
   <section
     data-rate-card-version-timeline
-    class="space-y-4 border-b border-gray-100 pb-5"
+    class="space-y-4 rounded-xl border border-gray-200/80 bg-white p-4 sm:p-5"
   >
     <div>
-      <h2 class="text-base font-semibold text-gray-900">
+      <h2 class="text-sm font-semibold text-gray-900">
         {{ $t("rateCardEditPage.timeline.title") }}
       </h2>
-      <p class="mt-1 text-sm text-gray-500">
+      <p class="mt-1 text-xs text-gray-500">
         {{ $t("rateCardEditPage.timeline.hint") }}
       </p>
     </div>
-    <div v-if="future.length" data-rate-card-future class="space-y-3">
-      <h3 class="text-sm font-semibold text-gray-800">
-        {{ $t("rateCardEditPage.timeline.futureTitle") }}
+    <div v-if="future.length" data-rate-card-future class="space-y-2.5">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-500">
+        {{ $t("rateCardEditPage.timeline.futureTitle") }} ({{ future.length }})
       </h3>
       <article
         v-for="entry in future"
         :key="entry.version.id"
-        class="rounded-lg border border-amber-200 bg-amber-50/40 p-4"
+        class="rounded-xl border border-amber-200/80 bg-amber-50/40 p-3.5"
       >
         <div
-          class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+          class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
         >
-          <div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-mono font-semibold"
-                >{{ new Date(entry.version.effective_from).toLocaleString() }}</span
-              ><Badge variant="outline">{{
-                $t(`rateCardVersion.phase.${entry.phase}`)
-              }}</Badge
-              ><Popover
-                ><PopoverTrigger as-child
-                  ><Button variant="ghost" size="sm"
-                    ><Eye />{{
-                      $t("rateCardEditPage.timeline.preview")
-                    }}</Button
-                  ></PopoverTrigger
-                ><PopoverContent
-                  class="max-h-[80vh] w-[min(52rem,calc(100vw-2rem))] overflow-y-auto"
-                  ><RateCardVersionPreview
-                    :version="entry.version"
-                    :currency="detail.currency_code" /></PopoverContent
-              ></Popover>
-            </div>
-            <p class="mt-2 text-xs text-gray-600">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-mono text-sm font-semibold text-gray-900">
               {{ formatTimestamp(entry.version.effective_from) }}
-            </p>
+            </span>
+            <Badge class="gap-1.5 border-amber-200 bg-amber-50 font-medium text-amber-800">
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+              {{ $t(`rateCardVersion.phase.${entry.phase}`) }}
+            </Badge>
+            <Popover>
+              <PopoverTrigger as-child>
+                <Button variant="ghost" size="sm" class="h-7 min-h-0 px-2 text-xs text-gray-700 sm:h-7 sm:min-h-0">
+                  <Eye class="h-3.5 w-3.5" />{{ $t("rateCardEditPage.timeline.preview") }}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent
+                class="max-h-[80vh] w-[min(52rem,calc(100vw-2rem))] overflow-y-auto"
+              >
+                <RateCardVersionPreview
+                  :version="entry.version"
+                  :currency="detail.currency_code"
+                />
+              </PopoverContent>
+            </Popover>
           </div>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <Button
               size="sm"
               variant="outline"
+              class="bg-white"
               @click="emit('reuseVersion', entry.version.id)"
-              ><Copy />{{ $t("rateCardEditPage.timeline.reuse") }}</Button
-            ><Button
+            >
+              <Copy class="h-3.5 w-3.5" />{{ $t("rateCardEditPage.timeline.reuse") }}
+            </Button>
+            <Button
               v-if="
                 capabilities.cancellableVersionIds.includes(entry.version.id)
               "
@@ -105,8 +107,9 @@ const capabilities = computed(() =>
               variant="destructive"
               :disabled="busy"
               @click="emit('cancelVersion', entry.version.id)"
-              ><Ban />{{ $t("rateCardEditPage.timeline.cancelFuture") }}</Button
             >
+              <Ban class="h-3.5 w-3.5" />{{ $t("rateCardEditPage.timeline.cancelFuture") }}
+            </Button>
           </div>
         </div>
       </article>
@@ -115,33 +118,43 @@ const capabilities = computed(() =>
       v-if="history.length"
       v-model:open="historyOpen"
       data-rate-card-history
-      class="rounded-lg border border-gray-200"
-      ><CollapsibleTrigger
-        class="w-full px-3 py-2 text-left text-sm font-medium"
-        >{{ $t("rateCardEditPage.timeline.history") }} ({{
-          history.length
-        }})</CollapsibleTrigger
-      ><CollapsibleContent
-        ><div class="space-y-3 border-t border-gray-100 p-3">
+      class="rounded-xl border border-gray-200/80 bg-gray-50/40"
+    >
+      <CollapsibleTrigger
+        class="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-gray-700 hover:text-gray-950"
+      >
+        {{ $t("rateCardEditPage.timeline.history") }} ({{ history.length }})
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div class="space-y-2.5 border-t border-gray-200/70 p-3">
           <article
             v-for="entry in history"
             :key="entry.version.id"
-            class="rounded-lg bg-gray-50 p-3"
+            class="rounded-lg border border-gray-200/80 bg-white p-3"
           >
             <div
               class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
             >
               <div>
-                <div class="flex items-center gap-2">
-                  <span class="font-mono font-semibold"
-                    >{{ new Date(entry.version.effective_from).toLocaleString() }}</span
-                  ><Badge variant="outline">{{
-                    $t(`rateCardVersion.phase.${entry.phase}`)
-                  }}</Badge>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-mono text-sm font-semibold text-gray-900">
+                    {{ formatTimestamp(entry.version.effective_from) }}
+                  </span>
+                  <Badge
+                    :class="
+                      entry.phase === 'CANCELLED'
+                        ? 'border-red-200 bg-red-50 text-red-700'
+                        : 'border-gray-200 bg-gray-100 text-gray-600'
+                    "
+                    class="gap-1.5 font-medium"
+                  >
+                    <span
+                      class="h-1.5 w-1.5 shrink-0 rounded-full"
+                      :class="entry.phase === 'CANCELLED' ? 'bg-red-500' : 'bg-gray-400'"
+                    />
+                    {{ $t(`rateCardVersion.phase.${entry.phase}`) }}
+                  </Badge>
                 </div>
-                <p class="mt-1 text-xs text-gray-500">
-                  {{ formatTimestamp(entry.version.effective_from) }}
-                </p>
                 <p
                   v-if="entry.version.cancellation_reason"
                   class="mt-1 text-xs text-gray-500"
@@ -149,32 +162,34 @@ const capabilities = computed(() =>
                   {{ entry.version.cancellation_reason }}
                 </p>
               </div>
-              <div class="flex gap-2">
-                <Popover
-                  ><PopoverTrigger as-child
-                    ><Button variant="ghost" size="sm"
-                      ><Eye />{{
-                        $t("rateCardEditPage.timeline.preview")
-                      }}</Button
-                    ></PopoverTrigger
-                  ><PopoverContent
+              <div class="flex flex-wrap gap-2">
+                <Popover>
+                  <PopoverTrigger as-child>
+                    <Button variant="ghost" size="sm" class="h-8 px-2.5 text-xs text-gray-700">
+                      <Eye class="h-3.5 w-3.5" />{{ $t("rateCardEditPage.timeline.preview") }}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent
                     class="max-h-[80vh] w-[min(52rem,calc(100vw-2rem))] overflow-y-auto"
-                    ><RateCardVersionPreview
+                  >
+                    <RateCardVersionPreview
                       :version="entry.version"
-                      :currency="
-                        detail.currency_code
-                      " /></PopoverContent></Popover
-                ><Button
+                      :currency="detail.currency_code"
+                    />
+                  </PopoverContent>
+                </Popover>
+                <Button
                   size="sm"
                   variant="outline"
                   @click="emit('reuseVersion', entry.version.id)"
-                  ><Copy />{{ $t("rateCardEditPage.timeline.reuse") }}</Button
                 >
+                  <Copy class="h-3.5 w-3.5" />{{ $t("rateCardEditPage.timeline.reuse") }}
+                </Button>
               </div>
             </div>
           </article>
-        </div></CollapsibleContent
-      ></Collapsible
-    >
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
   </section>
 </template>

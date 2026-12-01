@@ -90,13 +90,6 @@ export const navItems: NavItem[] = [
     section: "resources",
   },
   {
-    name: RouteName.UserGroups,
-    navKey: "userGroups",
-    i18nKey: "userGroups.title",
-    icon: UsersRound,
-    section: "resources",
-  },
-  {
     name: RouteName.RateCard,
     navKey: "rateCard",
     i18nKey: "sidebar.rateCard",

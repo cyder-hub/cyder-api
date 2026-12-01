@@ -18,7 +18,10 @@ import { normalizeError } from "@/utils/error";
 import { applyPreset, buildSimulationUsage, canAcceptSimulation, emptyUsageDraft, labelToken, presetsForScene, selectorLabelId, simulationPricingAt, simulationSignature, specLabels, totalInputQuantity, type SimulationPreset } from "./priceSimulationState";
 
 const quantityText = usePricingQuantityText();
-const props = withDefaults(defineProps<{ target: PriceSimulationTarget | null; layer?: "base" | "nested" }>(), { layer: "base" });
+const props = withDefaults(
+  defineProps<{ target: PriceSimulationTarget | null; layer?: "base" | "nested"; subtitle?: string }>(),
+  { layer: "base", subtitle: undefined },
+);
 const open = defineModel<boolean>("open", { required: true });
 const { t } = useI18n();
 const scene = computed(() => props.target?.scene ?? "CONVERSATION");
@@ -89,82 +92,84 @@ onBeforeUnmount(() => { invalidate(); result.value = null; });
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent :layer="layer" class="sm:max-w-3xl" data-price-simulation>
-      <DialogHeader>
+    <DialogContent :layer="layer" class="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl" data-price-simulation>
+      <DialogHeader class="shrink-0 border-b border-gray-100 px-6 py-4">
         <DialogTitle>{{ $t("priceSimulation.title") }}</DialogTitle>
-        <DialogDescription>{{ $t(target?.kind === "MODEL_BINDING" ? "priceSimulation.savedContext" : "priceSimulation.draftContext") }}</DialogDescription>
+        <DialogDescription>{{ props.subtitle || $t(target?.kind === "MODEL_BINDING" ? "priceSimulation.savedContext" : "priceSimulation.draftContext") }}</DialogDescription>
       </DialogHeader>
-      <div class="space-y-5">
-        <div class="grid gap-3 sm:grid-cols-2">
+      <div class="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+        <div class="grid gap-3 rounded-xl border border-gray-200/80 bg-gray-50/50 p-3.5 sm:grid-cols-2">
           <div class="space-y-1.5">
-            <Label for="simulation-preset">{{ $t("priceSimulation.preset") }}</Label>
-            <Select :model-value="preset" @update:model-value="choosePreset"><SelectTrigger id="simulation-preset" class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="item in presetsForScene(scene)" :key="item" :value="item">{{ $t(`priceSimulation.presets.${item}`) }}</SelectItem></SelectContent></Select>
+            <Label for="simulation-preset" class="text-xs text-gray-700">{{ $t("priceSimulation.preset") }}</Label>
+            <Select :model-value="preset" @update:model-value="choosePreset"><SelectTrigger id="simulation-preset" class="w-full bg-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem v-for="item in presetsForScene(scene)" :key="item" :value="item">{{ $t(`priceSimulation.presets.${item}`) }}</SelectItem></SelectContent></Select>
           </div>
           <div class="space-y-1.5">
-            <Label for="simulation-time">{{ $t("priceSimulation.time") }}</Label>
-            <Input id="simulation-time" v-model="localTime" type="datetime-local" step="60" />
+            <Label for="simulation-time" class="text-xs text-gray-700">{{ $t("priceSimulation.time") }}</Label>
+            <Input id="simulation-time" v-model="localTime" type="datetime-local" step="60" class="bg-white font-mono text-sm" />
           </div>
         </div>
-        <p class="text-xs leading-5 text-gray-500">{{ $t("priceSimulation.usageHint") }}</p>
-        <div class="grid gap-x-5 gap-y-3 sm:grid-cols-2">
-          <div v-for="quantity in draft.quantities" :key="quantity.id" class="space-y-1.5">
-            <Label :for="`simulation-${quantity.id}`">{{ $t(`rateCard.selectors.${quantity.id}`) }}</Label>
-            <div class="flex items-center gap-3">
-              <Input :id="`simulation-${quantity.id}`" v-model="quantity.quantity" inputmode="numeric" :disabled="quantity.unknown" class="min-w-0 flex-1" />
-              <div class="flex shrink-0 items-center gap-1.5"><Checkbox :id="`simulation-unknown-${quantity.id}`" :model-value="quantity.unknown" @update:model-value="quantity.unknown = $event === true" /><Label :for="`simulation-unknown-${quantity.id}`" class="text-xs">{{ $t("priceSimulation.unknown") }}</Label></div>
+        <div class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4">
+          <p class="text-xs leading-5 text-gray-500">{{ $t("priceSimulation.usageHint") }}</p>
+          <div class="grid gap-x-5 gap-y-3 sm:grid-cols-2">
+            <div v-for="quantity in draft.quantities" :key="quantity.id" class="space-y-1.5">
+              <Label :for="`simulation-${quantity.id}`" class="text-xs text-gray-700">{{ $t(`rateCard.selectors.${quantity.id}`) }}</Label>
+              <div class="flex items-center gap-3">
+                <Input :id="`simulation-${quantity.id}`" v-model="quantity.quantity" inputmode="numeric" :disabled="quantity.unknown" class="min-w-0 flex-1 font-mono text-sm" />
+                <div class="flex shrink-0 items-center gap-1.5"><Checkbox :id="`simulation-unknown-${quantity.id}`" :model-value="quantity.unknown" @update:model-value="quantity.unknown = $event === true" /><Label :for="`simulation-unknown-${quantity.id}`" class="cursor-pointer text-xs text-gray-600">{{ $t("priceSimulation.unknown") }}</Label></div>
+              </div>
             </div>
           </div>
+          <p v-if="draft.quantities.some(value => value.id === 'token_input_uncached')" class="rounded-md bg-gray-50 px-2.5 py-1.5 font-mono text-xs text-gray-600">{{ $t("priceSimulation.totalInput") }}: {{ totalInput ?? $t("priceSimulation.unknown") }}</p>
         </div>
-        <p v-if="draft.quantities.some(value => value.id === 'token_input_uncached')" class="text-xs text-gray-600">{{ $t("priceSimulation.totalInput") }}: {{ totalInput ?? $t("priceSimulation.unknown") }}</p>
-        <div v-if="imageScene" class="space-y-3 border-t border-gray-100 pt-4">
+        <div v-if="imageScene" class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-medium">{{ $t("priceSimulation.images") }}</h3>
-            <Button variant="outline" size="sm" :disabled="draft.images.length >= 32" @click="addImage"><Plus />{{ $t("priceSimulation.addImage") }}</Button>
+            <h3 class="text-sm font-semibold text-gray-900">{{ $t("priceSimulation.images") }}</h3>
+            <Button variant="outline" size="sm" :disabled="draft.images.length >= 32" @click="addImage"><Plus class="h-3.5 w-3.5" />{{ $t("priceSimulation.addImage") }}</Button>
           </div>
           <div v-if="preset === 'oneImage' || preset === 'fourImages'" class="space-y-1.5">
-            <Label for="simulation-size">{{ $t("priceSimulation.sizePreset") }}</Label>
+            <Label for="simulation-size" class="text-xs text-gray-700">{{ $t("priceSimulation.sizePreset") }}</Label>
             <Select :model-value="size" @update:model-value="chooseSize"><SelectTrigger id="simulation-size" class="w-full sm:w-52"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="1024x1024">1024 × 1024</SelectItem><SelectItem value="1024x1536">1024 × 1536</SelectItem><SelectItem value="1536x1024">1536 × 1024</SelectItem></SelectContent></Select>
           </div>
           <p class="text-xs leading-5 text-gray-500">{{ $t("priceSimulation.imageHint") }}</p>
-          <div v-for="(image, index) in draft.images" :key="index" class="space-y-3 border-b border-gray-100 pb-3">
+          <div v-for="(image, index) in draft.images" :key="index" class="space-y-3 rounded-lg border border-gray-100 bg-gray-50/50 p-3">
             <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2"><span class="text-xs text-gray-600">{{ $t("priceSimulation.imageNumber", { number: index + 1 }) }}</span><Checkbox :id="`simulation-image-unknown-${index}`" :model-value="image.unknown" @update:model-value="image.unknown = $event === true" /><Label :for="`simulation-image-unknown-${index}`" class="text-xs">{{ $t("priceSimulation.unknown") }}</Label></div>
-              <Button variant="ghost" size="icon" :aria-label="$t('priceSimulation.removeImage')" @click="draft.images.splice(index, 1)"><Trash2 class="size-4" /></Button>
+              <div class="flex items-center gap-2"><span class="text-xs font-medium text-gray-700">{{ $t("priceSimulation.imageNumber", { number: index + 1 }) }}</span><Checkbox :id="`simulation-image-unknown-${index}`" :model-value="image.unknown" @update:model-value="image.unknown = $event === true" /><Label :for="`simulation-image-unknown-${index}`" class="cursor-pointer text-xs text-gray-600">{{ $t("priceSimulation.unknown") }}</Label></div>
+              <Button variant="ghost" size="icon" :aria-label="$t('priceSimulation.removeImage')" @click="draft.images.splice(index, 1)"><Trash2 class="size-4 text-gray-400 hover:text-red-600" /></Button>
             </div>
             <div v-if="!image.unknown" class="grid grid-cols-2 gap-3">
-              <div class="space-y-1"><Label :for="`simulation-width-${index}`">{{ $t("priceSimulation.width") }}</Label><Input :id="`simulation-width-${index}`" v-model="image.width" inputmode="numeric" /></div>
-              <div class="space-y-1"><Label :for="`simulation-height-${index}`">{{ $t("priceSimulation.height") }}</Label><Input :id="`simulation-height-${index}`" v-model="image.height" inputmode="numeric" /></div>
+              <div class="space-y-1"><Label :for="`simulation-width-${index}`" class="text-xs">{{ $t("priceSimulation.width") }}</Label><Input :id="`simulation-width-${index}`" v-model="image.width" inputmode="numeric" class="bg-white font-mono text-sm" /></div>
+              <div class="space-y-1"><Label :for="`simulation-height-${index}`" class="text-xs">{{ $t("priceSimulation.height") }}</Label><Input :id="`simulation-height-${index}`" v-model="image.height" inputmode="numeric" class="bg-white font-mono text-sm" /></div>
               <div v-for="field in (['resolution', 'quality'] as const)" :key="field" class="space-y-1">
-                <Label :for="`simulation-${field}-${index}`">{{ $t(`priceSimulation.${field}`) }}</Label>
-                <Select :model-value="image[field] || 'NONE'" @update:model-value="image[field] = $event === 'NONE' ? '' : String($event)"><SelectTrigger :id="`simulation-${field}-${index}`" class="w-full"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="NONE">{{ $t("priceSimulation.notSpecified") }}</SelectItem><SelectItem v-for="label in field === 'resolution' ? resolutions : qualities" :key="labelToken(label)" :value="labelToken(label)">{{ label.namespace }} / {{ label.value }}</SelectItem></SelectContent></Select>
+                <Label :for="`simulation-${field}-${index}`" class="text-xs">{{ $t(`priceSimulation.${field}`) }}</Label>
+                <Select :model-value="image[field] || 'NONE'" @update:model-value="image[field] = $event === 'NONE' ? '' : String($event)"><SelectTrigger :id="`simulation-${field}-${index}`" class="w-full bg-white"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="NONE">{{ $t("priceSimulation.notSpecified") }}</SelectItem><SelectItem v-for="label in field === 'resolution' ? resolutions : qualities" :key="labelToken(label)" :value="labelToken(label)">{{ label.namespace }} / {{ label.value }}</SelectItem></SelectContent></Select>
               </div>
             </div>
           </div>
         </div>
-        <p v-if="!built.ok" role="alert" class="text-sm text-red-700">{{ $t(`priceSimulation.errors.${built.error}`) }}</p>
-        <p v-if="target?.kind === 'DRAFT' && !target.pricing" role="alert" class="text-sm text-red-700">{{ $t("priceSimulation.invalidDraft") }}</p>
-        <p v-if="error" role="alert" class="text-sm text-red-700">{{ error }}</p>
-        <section v-if="result" class="space-y-3 border-t border-gray-200 pt-4" aria-live="polite" data-simulation-result>
-          <div class="flex flex-wrap items-center gap-2"><h3 class="text-sm font-semibold">{{ $t("priceSimulation.result") }}</h3><Badge variant="outline">{{ $t(`priceSimulation.coverage.${result.coverage}`) }}</Badge><Badge v-if="stale" variant="outline">{{ $t("priceSimulation.stale") }}</Badge></div>
-          <p v-if="stale" class="text-sm text-gray-600">{{ $t("priceSimulation.staleHint") }}</p>
+        <p v-if="!built.ok" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ $t(`priceSimulation.errors.${built.error}`) }}</p>
+        <p v-if="target?.kind === 'DRAFT' && !target.pricing" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ $t("priceSimulation.invalidDraft") }}</p>
+        <p v-if="error" role="alert" class="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{{ error }}</p>
+        <section v-if="result" class="space-y-3 rounded-xl border border-gray-200/80 bg-gray-50/50 p-4" aria-live="polite" data-simulation-result>
+          <div class="flex flex-wrap items-center gap-2"><h3 class="text-sm font-semibold text-gray-900">{{ $t("priceSimulation.result") }}</h3><Badge variant="outline" class="bg-white font-medium">{{ $t(`priceSimulation.coverage.${result.coverage}`) }}</Badge><Badge v-if="stale" variant="outline" class="border-amber-200 bg-amber-50 text-amber-800">{{ $t("priceSimulation.stale") }}</Badge></div>
+          <p v-if="stale" class="text-xs text-amber-800">{{ $t("priceSimulation.staleHint") }}</p>
           <p v-if="result.unavailable_reason" class="text-sm text-gray-600">{{ $t(`priceSimulation.unavailable.${result.unavailable_reason}`) }}</p>
-          <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2" :class="{ 'opacity-60': stale }">
-            <div v-if="result.subtotal_before_adjustment_picos !== null"><dt class="text-xs text-gray-500">{{ $t("priceSimulation.before") }}</dt><dd class="font-mono">{{ formatPicoAmountString(result.subtotal_before_adjustment_picos, result.currency) }}</dd></div>
-            <div v-if="result.subtotal_after_adjustment_picos !== null"><dt class="text-xs text-gray-500">{{ $t("priceSimulation.after") }}</dt><dd class="font-mono">{{ formatPicoAmountString(result.subtotal_after_adjustment_picos, result.currency) }}</dd></div>
-            <div v-if="result.adjustment_factor_permille !== null"><dt class="text-xs text-gray-500">{{ $t("priceSimulation.adjustment") }}</dt><dd>{{ formatRatioPercent(String(result.adjustment_factor_permille), '1000', 3) }}</dd></div>
-            <div v-if="result.context.selected_profile"><dt class="text-xs text-gray-500">{{ $t("priceSimulation.priceProfile") }}</dt><dd>{{ $t(`priceSimulation.profiles.${result.context.selected_profile}`) }}</dd></div>
-            <div v-if="result.tier_basis_quantity !== null"><dt class="text-xs text-gray-500">{{ $t("priceSimulation.tierBasis") }}</dt><dd class="font-mono">{{ result.tier_basis_quantity }}</dd></div>
-            <div v-if="result.selected_tier_min_quantity !== null"><dt class="text-xs text-gray-500">{{ $t("priceSimulation.tierStart") }}</dt><dd class="font-mono">{{ result.selected_tier_min_quantity }}</dd></div>
+          <dl class="grid gap-2.5 text-sm sm:grid-cols-2" :class="{ 'opacity-60': stale }">
+            <div v-if="result.subtotal_before_adjustment_picos !== null" class="rounded-lg border border-gray-200/70 bg-white px-3 py-2"><dt class="text-[11px] text-gray-500">{{ $t("priceSimulation.before") }}</dt><dd class="mt-0.5 font-mono font-semibold text-gray-900">{{ formatPicoAmountString(result.subtotal_before_adjustment_picos, result.currency) }}</dd></div>
+            <div v-if="result.subtotal_after_adjustment_picos !== null" class="rounded-lg border border-gray-200/70 bg-white px-3 py-2"><dt class="text-[11px] text-gray-500">{{ $t("priceSimulation.after") }}</dt><dd class="mt-0.5 font-mono font-semibold text-gray-900">{{ formatPicoAmountString(result.subtotal_after_adjustment_picos, result.currency) }}</dd></div>
+            <div v-if="result.adjustment_factor_permille !== null" class="rounded-lg border border-gray-200/70 bg-white px-3 py-2"><dt class="text-[11px] text-gray-500">{{ $t("priceSimulation.adjustment") }}</dt><dd class="mt-0.5 font-mono text-gray-900">{{ formatRatioPercent(String(result.adjustment_factor_permille), '1000', 3) }}</dd></div>
+            <div v-if="result.context.selected_profile" class="rounded-lg border border-gray-200/70 bg-white px-3 py-2"><dt class="text-[11px] text-gray-500">{{ $t("priceSimulation.priceProfile") }}</dt><dd class="mt-0.5 font-medium text-gray-900">{{ $t(`priceSimulation.profiles.${result.context.selected_profile}`) }}</dd></div>
+            <div v-if="result.tier_basis_quantity !== null" class="rounded-lg border border-gray-200/70 bg-white px-3 py-2"><dt class="text-[11px] text-gray-500">{{ $t("priceSimulation.tierBasis") }}</dt><dd class="mt-0.5 font-mono text-gray-900">{{ result.tier_basis_quantity }}</dd></div>
+            <div v-if="result.selected_tier_min_quantity !== null" class="rounded-lg border border-gray-200/70 bg-white px-3 py-2"><dt class="text-[11px] text-gray-500">{{ $t("priceSimulation.tierStart") }}</dt><dd class="mt-0.5 font-mono text-gray-900">{{ result.selected_tier_min_quantity }}</dd></div>
           </dl>
           <p v-if="result.context.schedule" class="text-xs text-gray-600">{{ $t("priceSimulation.scheduleResult") }}: {{ $t(`priceSimulation.scheduleReasons.${result.context.schedule.reason}`) }}</p>
-          <div v-if="result.lines.length" class="app-scroll-x rounded-lg border border-gray-200">
-            <Table><TableHeader><TableRow><TableHead>{{ $t("priceSimulation.quantity") }}</TableHead><TableHead>{{ $t("priceSimulation.count") }}</TableHead><TableHead>{{ $t("priceSimulation.unit") }}</TableHead><TableHead>{{ $t("priceSimulation.rule") }}</TableHead><TableHead class="text-right">{{ $t("priceSimulation.amount") }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="line in result.lines" :key="line.ordinal"><TableCell>{{ selectorLabelId(line.selector) ? $t(`rateCard.selectors.${selectorLabelId(line.selector)}`) : $t('priceSimulation.quantity') }}</TableCell><TableCell class="font-mono">{{ line.quantity }}</TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ formatPicoAmountString(line.unit_amount_picos, result.currency) }}<span v-if="selectorLabelId(line.selector)"> / {{ quantityText(selectorLabelId(line.selector)!) }}</span></TableCell><TableCell>{{ $t(`priceSimulation.sources.${line.price_source}`) }}</TableCell><TableCell class="whitespace-nowrap text-right font-mono">{{ formatPicoAmountString(line.amount_picos, result.currency) }}</TableCell></TableRow></TableBody></Table>
+          <div v-if="result.lines.length" class="app-scroll-x overflow-hidden rounded-lg border border-gray-200/80 bg-white">
+            <Table><TableHeader><TableRow class="bg-gray-50/80 hover:bg-gray-50/80"><TableHead class="text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ $t("priceSimulation.quantity") }}</TableHead><TableHead class="text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ $t("priceSimulation.count") }}</TableHead><TableHead class="text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ $t("priceSimulation.unit") }}</TableHead><TableHead class="text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ $t("priceSimulation.rule") }}</TableHead><TableHead class="text-right text-[11px] font-medium uppercase tracking-wider text-gray-500">{{ $t("priceSimulation.amount") }}</TableHead></TableRow></TableHeader><TableBody><TableRow v-for="line in result.lines" :key="line.ordinal"><TableCell>{{ selectorLabelId(line.selector) ? $t(`rateCard.selectors.${selectorLabelId(line.selector)}`) : $t('priceSimulation.quantity') }}</TableCell><TableCell class="font-mono text-xs">{{ line.quantity }}</TableCell><TableCell class="whitespace-nowrap font-mono text-xs">{{ formatPicoAmountString(line.unit_amount_picos, result.currency) }}<span v-if="selectorLabelId(line.selector)"> / {{ quantityText(selectorLabelId(line.selector)!) }}</span></TableCell><TableCell class="text-xs text-gray-600">{{ $t(`priceSimulation.sources.${line.price_source}`) }}</TableCell><TableCell class="whitespace-nowrap text-right font-mono text-xs font-medium">{{ formatPicoAmountString(line.amount_picos, result.currency) }}</TableCell></TableRow></TableBody></Table>
           </div>
-          <ul v-if="result.issues.length" class="space-y-1 text-sm text-gray-600"><li v-for="(issue, index) in result.issues" :key="index"><span v-if="issue.selector && selectorLabelId(issue.selector)">{{ $t(`rateCard.selectors.${selectorLabelId(issue.selector)}`) }}: </span>{{ $t(`priceSimulation.issues.${issue.code}`) }}</li></ul>
+          <ul v-if="result.issues.length" class="space-y-1 text-xs text-gray-600"><li v-for="(issue, index) in result.issues" :key="index"><span v-if="issue.selector && selectorLabelId(issue.selector)">{{ $t(`rateCard.selectors.${selectorLabelId(issue.selector)}`) }}: </span>{{ $t(`priceSimulation.issues.${issue.code}`) }}</li></ul>
           <p class="text-xs text-gray-500">{{ $t("priceSimulation.resultHint") }}</p>
         </section>
       </div>
-      <DialogFooter class="sticky -bottom-4 border-t border-gray-100 bg-white pt-3 sm:-bottom-6">
+      <DialogFooter class="shrink-0 border-t border-gray-100 bg-gray-50/40 px-6 py-3.5">
         <Button variant="outline" @click="open = false">{{ $t("common.close") }}</Button>
         <Button :disabled="!canRun || busy" @click="run"><Loader2 v-if="busy" class="animate-spin" /><Calculator v-else />{{ $t("priceSimulation.run") }}</Button>
       </DialogFooter>

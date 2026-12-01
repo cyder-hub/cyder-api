@@ -151,21 +151,29 @@ function triggerLabel(item: PriceItem): string | null {
 
 <template>
   <div data-rate-card-price-matrix class="space-y-3">
-    <div v-if="sharedScheduleId !== null" class="text-xs text-gray-500"><RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: sharedScheduleId } }">{{ $t("rateCardSchedule.scheduleReference", { id: sharedScheduleId }) }}</RouterLink><p class="mt-1">{{ $t("rateCardSchedule.currentVsRequest") }}</p></div>
+    <div
+      v-if="sharedScheduleId !== null"
+      class="rounded-lg border border-gray-200/80 bg-gray-50/70 px-3 py-2 text-xs text-gray-600"
+    >
+      <RouterLink class="font-medium text-gray-900 underline underline-offset-2" :to="{ name: RouteName.PricingScheduleEdit, params: { id: sharedScheduleId } }">
+        {{ $t("rateCardSchedule.scheduleReference", { id: sharedScheduleId }) }}
+      </RouterLink>
+      <p class="mt-0.5 text-gray-500">{{ $t("rateCardSchedule.currentVsRequest") }}</p>
+    </div>
 
     <div
-      class="hidden overflow-hidden border border-gray-200 md:block"
+      class="hidden overflow-hidden rounded-xl border border-gray-200/80 bg-white md:block"
     >
       <Table class="text-xs">
         <TableHeader>
-          <TableRow class="bg-gray-50/80 hover:bg-gray-50/80">
-            <TableHead class="min-w-56">
+          <TableRow class="border-b border-gray-200/80 bg-gray-50/80 hover:bg-gray-50/80">
+            <TableHead class="min-w-56 text-[11px] font-medium uppercase tracking-wider text-gray-500">
               {{ $t("rateCardEditPage.editor.meter") }}
             </TableHead>
             <TableHead
               v-for="(band, bandIndex) in bands"
               :key="bandIndex"
-              class="min-w-40"
+              class="min-w-40 text-[11px] font-medium uppercase tracking-wider text-gray-500"
             >
               {{ bandTitle(band, bandIndex) }}
             </TableHead>

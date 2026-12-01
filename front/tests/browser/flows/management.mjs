@@ -24,8 +24,10 @@ export async function management({ app, page, actors, messages: m, provider, mod
     }
     if (actor.role === "manager") {
       const before = page.requests.length;
-      await page.navigate("/app/admin/user");
+      await page.navigate("/app/admin/user/1");
       await page.wait("location.pathname === '/app/forbidden'", "manager account management denied before dispatch");
+      await page.navigate("/app/admin/user");
+      await page.wait("location.pathname === '/app/admin/user' && document.body.textContent.includes('User groups')", "manager unified route lands on user groups");
       assert.equal(page.requests.slice(before).some(({ url }) => /^\/api\/admin\/user(?:[/?]|$)/.test(new URL(url).pathname)), false);
       for (const [method, path, body] of [["GET", "/api/admin/user/"], ["GET", "/api/admin/user/defaults"], ["GET", "/api/admin/performance-logs/status"], ["PUT", "/api/admin/model-diagnostics/settings", { consumer_key_id: null, expected_revision: 0 }]]) {
         assert.equal((await app.api(method, path, body, manager.access)).status, 403, `closed manager permission ${path}`);

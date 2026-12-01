@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
-import { Loader2 } from "lucide-vue-next";
+import { Loader2, X } from "lucide-vue-next";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -111,10 +111,23 @@ watch(() => props.open, (open) => {
 </script>
 
 <template>
-  <Drawer v-model:open="isOpen" :direction="isDesktop ? 'right' : 'bottom'">
-    <DrawerContent class="flex max-h-[92dvh] flex-col md:ml-auto md:h-full md:max-h-none md:w-[30rem] md:rounded-none">
-      <DrawerHeader class="border-b border-border">
-        <DrawerTitle>{{ t("pricingAdjustmentPage.form.title") }}</DrawerTitle>
+  <Drawer v-model:open="isOpen" :direction="isDesktop ? 'right' : 'bottom'" :handle-only="true">
+    <DrawerContent
+      data-vaul-no-drag
+      class="select-text! flex max-h-[92dvh] flex-col p-0 outline-none md:ml-auto md:h-full md:max-h-none md:w-[30rem] md:rounded-none"
+    >
+      <DrawerHeader class="flex flex-row items-center justify-between gap-3 border-b border-gray-200/80 px-4 py-4 text-left sm:px-6">
+        <DrawerTitle class="text-base font-semibold text-gray-900">{{ t("pricingAdjustmentPage.form.title") }}</DrawerTitle>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          class="h-8 w-8 shrink-0 text-gray-500 hover:text-gray-900"
+          :aria-label="t('common.close')"
+          @click="isOpen = false"
+        >
+          <X class="h-4 w-4" />
+        </Button>
       </DrawerHeader>
       <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="submit">
         <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">

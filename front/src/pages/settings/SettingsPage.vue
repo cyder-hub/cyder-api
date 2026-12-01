@@ -32,17 +32,17 @@ onMounted(revealSection);
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden">
-    <header class="flex h-16 shrink-0 items-center gap-3 border-b border-border px-4 sm:px-6">
+  <div class="flex h-full flex-col overflow-hidden bg-gray-50/70">
+    <header class="flex h-16 shrink-0 items-center gap-3 border-b border-gray-200/80 bg-white px-4 sm:px-6">
       <Button variant="ghost" size="icon-sm" :aria-label="t('settingsPage.back')" @click="router.push({ name: RouteName.Dashboard })">
         <ArrowLeft />
       </Button>
-      <h1 class="text-lg font-semibold tracking-tight">{{ t("settingsPage.title") }}</h1>
+      <h1 class="text-lg font-semibold tracking-tight text-gray-900">{{ t("settingsPage.title") }}</h1>
       <div class="ml-auto"><IdentityMenu /></div>
     </header>
 
     <main class="min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto flex w-full max-w-4xl flex-col gap-10 px-4 py-6 sm:px-6 sm:py-10">
+      <div class="mx-auto flex w-full max-w-4xl flex-col gap-5 px-4 py-6 sm:px-6 sm:py-8">
         <SecurityPage v-if="mayPerformUserOperation(auth.subject, 'SELF_TOTP')" />
         <SettingsModelDiagnosticsSection v-if="mayPerformUserOperation(auth.subject, 'DIAGNOSTICS_SETTINGS_READ')" />
         <SettingsUserKeyPolicySection v-if="mayPerformUserOperation(auth.subject, 'KEY_POLICY_MANAGEMENT')" />

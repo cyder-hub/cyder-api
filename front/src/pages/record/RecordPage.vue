@@ -277,6 +277,9 @@ const applyRouteState = async (forceList = false) => {
   } else if (parsed.selectedRequestId && (previousStage !== parsed.payloadStage || previousMode !== parsed.payloadMode || (previousTab === "payload" && parsed.recordTab !== "payload"))) {
     changePayloadContext(parsed.recordTab !== "payload" ? "tab-exit" : "superseded");
   }
+  if (parsed.selectedRequestId && parsed.payloadMode === "events" && (parsed.selectedRequestId !== previousRequest || parsed.payloadMode !== previousMode)) {
+    payloadAnalysis.inputs.eventDirection = parsed.payloadStage === "downstream_response" ? "downstream" : "upstream";
+  }
   if (previousTab === "diagnostics" && parsed.recordTab !== "diagnostics") diagnostics.cancel();
   if (parsed.selectedRequestId && parsed.recordTab === "diagnostics") {
     if (!diagnostics.facts.value && !diagnostics.loading.value) pending.push(diagnostics.load(parsed.selectedRequestId));
@@ -348,11 +351,16 @@ const changeRecordTab = async (tab: RecordTab) => {
   if (tab !== activeRecordTab.value) await router.replace({ query: buildRecordTabQuery(route.query, tab) });
 };
 const changePayloadStage = async (stage: PayloadRouteStage) => {
-  if (stage !== activePayloadStage.value) await router.replace({ query: buildPayloadAnalysisQuery(route.query, stage, activePayloadMode.value) });
+  if (stage !== activePayloadStage.value) {
+    await router.replace({ query: buildPayloadAnalysisQuery(route.query, stage, activePayloadMode.value) });
+  }
 };
 const changePayloadMode = async (mode: PayloadAnalysisMode) => {
   if (mode === activePayloadMode.value) return;
   const stage = mode === "events" && !["upstream_response", "downstream_response"].includes(activePayloadStage.value) ? "upstream_response" : activePayloadStage.value;
+  if (mode === "events") {
+    payloadAnalysis.inputs.eventDirection = stage === "downstream_response" ? "downstream" : "upstream";
+  }
   await router.replace({ query: buildPayloadAnalysisQuery(route.query, stage as PayloadRouteStage, mode) });
 };
 const updatePayloadInput = (key: keyof PayloadWorkbenchInputs, value: string) => {

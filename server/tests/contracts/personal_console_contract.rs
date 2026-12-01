@@ -998,6 +998,10 @@ async fn self_account_routes_bind_to_live_session_and_reject_owner_input_child()
     );
     assert_eq!(own_records["data"]["items"][0]["key_name"], "downstream");
     assert_eq!(
+        own_records["data"]["items"][0]["provider_name"],
+        "Self Provider"
+    );
+    assert_eq!(
         own_records["data"]["items"][0]["physical_model_name"],
         "historical-physical"
     );

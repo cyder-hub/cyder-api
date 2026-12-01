@@ -2,7 +2,7 @@
 import HelpHint from "@/components/HelpHint.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
-import { AlertTriangle, Check, ChevronsUpDown, Loader2, Save } from "lucide-vue-next";
+import { AlertTriangle, Check, ChevronsUpDown, Loader2, Save, X } from "lucide-vue-next";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -153,61 +153,85 @@ watch(
   <Drawer
     :open="open"
     :direction="isDesktop ? 'right' : 'bottom'"
+    :handle-only="true"
     @update:open="(value) => !value && emit('close')"
   >
-    <DrawerContent class="flex max-h-[92dvh] flex-col border-gray-200 bg-white p-0 outline-none md:h-full md:max-h-full md:max-w-xl md:rounded-none">
+    <DrawerContent
+      data-vaul-no-drag
+      class="select-text! flex max-h-[92dvh] flex-col border-gray-200 bg-white p-0 outline-none md:h-full md:max-h-full md:max-w-xl md:rounded-none"
+    >
       <form ref="formElement" class="flex min-h-0 flex-1 flex-col" @submit.prevent="submit">
-        <DrawerHeader class="border-b border-gray-100 px-4 py-4 text-left sm:px-6">
-          <DrawerTitle class="text-lg font-semibold text-gray-900">
-            {{ mode === "create" ? $t("logicalModelPage.form.createTitle") : $t("logicalModelPage.form.editTitle") }}
-          </DrawerTitle>
-          <DrawerDescription class="mt-1 text-sm leading-6 text-gray-500">
-            {{ $t("logicalModelPage.form.description") }}
-          </DrawerDescription>
+        <DrawerHeader class="flex flex-row items-start justify-between gap-3 border-b border-gray-200/80 px-4 py-4 text-left sm:px-6">
+          <div class="min-w-0">
+            <DrawerTitle class="text-base font-semibold text-gray-900">
+              {{ mode === "create" ? $t("logicalModelPage.form.createTitle") : $t("logicalModelPage.form.editTitle") }}
+            </DrawerTitle>
+            <DrawerDescription class="mt-0.5 text-xs leading-5 text-gray-500">
+              {{ $t("logicalModelPage.form.description") }}
+            </DrawerDescription>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="h-8 w-8 shrink-0 text-gray-500 hover:text-gray-900"
+            :aria-label="$t('common.close')"
+            @click="emit('close')"
+          >
+            <X class="h-4 w-4" />
+          </Button>
         </DrawerHeader>
 
-        <div class="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">
-          <div class="space-y-1.5">
-            <Label for="logical-model-name">
-              {{ $t("logicalModelPage.form.name") }}<span class="ml-0.5 text-red-500">*</span>
-            </Label>
-            <Input
-              id="logical-model-name"
-              v-model="draft.name"
-              maxlength="128"
-              autofocus
-              autocomplete="off"
-              :aria-invalid="Boolean(errors.name)"
-              :aria-describedby="errors.name ? 'logical-model-name-error' : 'logical-model-name-help'"
-            />
-            <p v-if="errors.name" id="logical-model-name-error" class="text-xs text-red-600">
-              {{ validationMessage(errors.name) }}
-            </p>
-            <HelpHint v-else :label="$t('common.details')" :content="$t('logicalModelPage.form.nameHelp')" />
+        <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
+          <div class="space-y-4 rounded-xl border border-gray-200/80 bg-white p-4">
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-1.5">
+                <Label for="logical-model-name">
+                  {{ $t("logicalModelPage.form.name") }}<span class="ml-0.5 text-red-500">*</span>
+                </Label>
+                <HelpHint v-if="!errors.name" :label="$t('common.details')" :content="$t('logicalModelPage.form.nameHelp')" />
+              </div>
+              <Input
+                id="logical-model-name"
+                v-model="draft.name"
+                class="font-mono text-sm"
+                maxlength="128"
+                autofocus
+                autocomplete="off"
+                :aria-invalid="Boolean(errors.name)"
+                :aria-describedby="errors.name ? 'logical-model-name-error' : 'logical-model-name-help'"
+              />
+              <p v-if="errors.name" id="logical-model-name-error" class="text-xs text-red-600">
+                {{ validationMessage(errors.name) }}
+              </p>
+            </div>
+
+            <div class="space-y-1.5">
+              <Label for="logical-model-description">{{ $t("logicalModelPage.form.descriptionLabel") }}</Label>
+              <Textarea
+                id="logical-model-description"
+                v-model="draft.description"
+                maxlength="500"
+                class="min-h-20"
+                :aria-invalid="Boolean(errors.description)"
+                :aria-describedby="errors.description ? 'logical-model-description-error' : 'logical-model-description-count'"
+              />
+              <p v-if="errors.description" id="logical-model-description-error" class="text-xs text-red-600">
+                {{ validationMessage(errors.description) }}
+              </p>
+              <p v-else id="logical-model-description-count" class="text-xs tabular-nums text-gray-500">
+                {{ descriptionLength }} / 500
+              </p>
+            </div>
           </div>
 
-          <div class="space-y-1.5">
-            <Label for="logical-model-description">{{ $t("logicalModelPage.form.descriptionLabel") }}</Label>
-            <Textarea
-              id="logical-model-description"
-              v-model="draft.description"
-              maxlength="500"
-              class="min-h-24"
-              :aria-invalid="Boolean(errors.description)"
-              :aria-describedby="errors.description ? 'logical-model-description-error' : 'logical-model-description-count'"
-            />
-            <p v-if="errors.description" id="logical-model-description-error" class="text-xs text-red-600">
-              {{ validationMessage(errors.description) }}
-            </p>
-            <p v-else id="logical-model-description-count" class="text-xs text-gray-500">
-              {{ descriptionLength }} / 500
-            </p>
-          </div>
-
-          <div class="space-y-1.5">
-            <Label for="logical-model-target">
-              {{ $t("logicalModelPage.form.target") }}<span class="ml-0.5 text-red-500">*</span>
-            </Label>
+          <div class="space-y-2 rounded-xl border border-gray-200/80 bg-white p-4">
+            <div class="flex items-center gap-1.5">
+              <Label for="logical-model-target">
+                {{ $t("logicalModelPage.form.target") }}<span class="ml-0.5 text-red-500">*</span>
+              </Label>
+              <HelpHint v-if="!errors.target_model_id && !targetError" :label="$t('common.details')" :content="$t('logicalModelPage.form.targetHelp')" />
+            </div>
             <Combobox
               v-model:open="targetOpen"
               :model-value="draft.target_model_id"
@@ -239,11 +263,18 @@ watch(
               {{ validationMessage(errors.target_model_id) }}
             </p>
             <p v-else-if="targetError" class="text-xs text-red-600">{{ targetError }}</p>
-            <HelpHint v-else :label="$t('common.details')" :content="$t('logicalModelPage.form.targetHelp')" />
+
+            <div
+              v-if="targetHasWarning"
+              class="mt-2 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs text-amber-900"
+            >
+              <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <p class="leading-5">{{ $t("logicalModelPage.form.inactiveTargetWarning") }}</p>
+            </div>
           </div>
 
-          <fieldset class="space-y-3 border-y border-gray-100 py-4">
-            <legend class="text-sm font-medium text-gray-900">{{ $t("logicalModelPage.policy.label") }}</legend>
+          <fieldset class="space-y-3 rounded-xl border border-gray-200/80 bg-white p-4">
+            <legend class="text-sm font-semibold text-gray-900">{{ $t("logicalModelPage.policy.label") }}</legend>
             <Select v-model="draft.policy_mode">
               <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -256,7 +287,8 @@ watch(
               <label
                 v-for="capability in MODEL_CAPABILITIES"
                 :key="capability"
-                class="flex cursor-pointer items-start gap-3 rounded-lg border border-gray-200 p-3"
+                class="flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors"
+                :class="draft.allowed_capabilities.includes(capability) ? 'border-gray-900/25 bg-gray-50/90' : 'border-gray-200/80 bg-white hover:border-gray-300'"
               >
                 <Checkbox
                   class="mt-0.5"
@@ -266,10 +298,10 @@ watch(
                 <span class="text-sm text-gray-800">{{ $t(`modelCapabilities.items.${capability}.label`) }}</span>
               </label>
             </div>
-            <div>
-              <p class="text-xs font-medium text-gray-700">{{ $t("logicalModelPage.policy.effective") }}</p>
+            <div class="rounded-lg border border-gray-100 bg-gray-50/60 px-3 py-2.5">
+              <p class="text-[11px] font-medium text-gray-600">{{ $t("logicalModelPage.policy.effective") }}</p>
               <div class="mt-2 flex flex-wrap gap-1.5">
-                <Badge v-for="capability in effectiveCapabilities" :key="capability" variant="secondary" class="text-[11px]">
+                <Badge v-for="capability in effectiveCapabilities" :key="capability" variant="secondary" class="bg-white text-[11px] font-normal text-gray-700 border border-gray-200/80">
                   {{ $t(`modelCapabilities.items.${capability}.label`) }}
                 </Badge>
                 <span v-if="effectiveCapabilities.length === 0" class="text-xs text-gray-500">{{ $t("logicalModelPage.policy.empty") }}</span>
@@ -277,17 +309,9 @@ watch(
             </div>
           </fieldset>
 
-          <div
-            v-if="targetHasWarning"
-            class="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-sm text-amber-900"
-          >
-            <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" />
-            <p class="leading-5">{{ $t("logicalModelPage.form.inactiveTargetWarning") }}</p>
-          </div>
-
-          <div class="flex items-center justify-between gap-4 rounded-lg border border-gray-200 p-3.5">
-            <div>
-              <Label for="logical-model-enabled" class="text-sm font-medium text-gray-900">
+          <div class="flex items-center justify-between gap-4 rounded-xl border border-gray-200/80 bg-gray-50/50 px-4 py-3">
+            <div class="flex items-center gap-1.5">
+              <Label for="logical-model-enabled" class="cursor-pointer text-sm font-medium text-gray-900">
                 {{ $t("logicalModelPage.form.enabled") }}
               </Label>
               <HelpHint :label="$t('common.details')" :content="$t('logicalModelPage.form.enabledHelp')" />
@@ -310,8 +334,8 @@ watch(
           </div>
         </div>
 
-        <DrawerFooter class="border-t border-gray-100 bg-white px-4 py-3 sm:flex-row sm:justify-end sm:px-6">
-          <Button type="button" variant="ghost" class="text-gray-600" :disabled="saving" @click="emit('close')">
+        <DrawerFooter class="border-t border-gray-200/80 bg-white px-4 py-3.5 sm:flex-row sm:justify-end sm:px-6">
+          <Button type="button" variant="outline" :disabled="saving" @click="emit('close')">
             {{ $t("common.cancel") }}
           </Button>
           <Button type="submit" :disabled="saving || models.length === 0">

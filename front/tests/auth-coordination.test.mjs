@@ -180,8 +180,9 @@ test("received changed event recovers independently and revoked event only clear
   clearAccountSubject();
 });
 
-test("focus and visible lifecycle events converge even without BroadcastChannel", async () => {
+test("focus and visible lifecycle events deduplicate bursts and honor cooldown without BroadcastChannel", async () => {
   const lifecycle = lifecycleHarness();
+  let currentNow = 100_000;
   let recoverCalls = 0;
   const coordination = createAuthCoordination(
     {
@@ -196,34 +197,39 @@ test("focus and visible lifecycle events converge even without BroadcastChannel"
       createChannel: () => null,
       windowTarget: lifecycle.windowTarget,
       documentTarget: lifecycle.documentTarget,
+      focusCooldownMs: 30_000,
+      now: () => currentNow,
     },
   );
 
+  // Back-to-back focus + visibilitychange while in flight deduplicate into one read.
   lifecycle.focus();
   lifecycle.visibility();
-  await Promise.resolve();
-  assert.equal(recoverCalls, 2);
+  await new Promise(setImmediate);
+  assert.equal(recoverCalls, 1);
 
   lifecycle.documentTarget.visibilityState = "hidden";
+  currentNow += 40_000;
   lifecycle.focus();
   lifecycle.visibility();
-  await Promise.resolve();
-  assert.equal(recoverCalls, 2);
+  await new Promise(setImmediate);
+  assert.equal(recoverCalls, 1);
 
   lifecycle.documentTarget.visibilityState = "visible";
   lifecycle.visibility();
-  await Promise.resolve();
-  assert.equal(recoverCalls, 3);
+  await new Promise(setImmediate);
+  assert.equal(recoverCalls, 2);
 
   coordination.dispose();
 });
 
-test("focus verification masks the old subject, pauses protected reads, and retains same-User data", async () => {
+test("focus verification runs silently with cooldown, skips white-screen mask, and still aborts on real account switch", async () => {
   acceptAccountSubject(admin);
   const oldSignal = accountScopeSignal();
   const changes = [];
   const stop = onAccountScopeChange((generation) => changes.push(generation));
   const lifecycle = lifecycleHarness();
+  let currentNow = 100_000;
   const outcomes = [];
   const coordination = createAuthCoordination({
     recoverAccess: () => new Promise((resolve, reject) => outcomes.push({ resolve, reject }))
@@ -234,36 +240,42 @@ test("focus verification masks the old subject, pauses protected reads, and reta
     createChannel: () => null,
     windowTarget: lifecycle.windowTarget,
     documentTarget: lifecycle.documentTarget,
+    focusCooldownMs: 30_000,
+    now: () => currentNow,
   });
 
+  // Focusing within the 30s cooldown skips redundant /api/auth/access calls completely.
   lifecycle.focus();
-  assert.deepEqual(accountVerificationState(), { pending: true, failed: false });
+  assert.equal(outcomes.length, 0);
+  assert.deepEqual(accountVerificationState(), { pending: false, failed: false });
+
+  // After cooldown elapses, focus silently verifies in the background without masking the UI.
+  currentNow += 30_000;
+  lifecycle.focus();
+  assert.equal(outcomes.length, 1);
+  assert.deepEqual(accountVerificationState(), { pending: false, failed: false });
   assert.equal(oldSignal.aborted, false);
   assert.deepEqual(changes, []);
+
+  // Protected requests are not blocked by silent background focus checks.
   const gate = createProtectedManagerRequestGate({
     getAccessToken: () => "access-current",
     getLifecycle: () => "authenticated",
     restoreSession: async () => true,
   });
-  const waiting = gate({ url: "/api/admin/system/dashboard", headers: {}, signal: accountRequestSignal() });
   let passed = false;
-  waiting.then(() => { passed = true; });
-  await Promise.resolve();
-  assert.equal(passed, false);
+  await gate({ url: "/api/admin/system/dashboard", headers: {}, signal: accountRequestSignal() }).then(() => { passed = true; });
+  assert.equal(passed, true);
 
-  outcomes[0].reject(new Error("temporary outage"));
+  outcomes[0].resolve(admin);
   await new Promise(setImmediate);
-  assert.deepEqual(accountVerificationState(), { pending: true, failed: true });
-  assert.equal(passed, false);
-  coordination.recheck();
-  assert.deepEqual(accountVerificationState(), { pending: true, failed: false });
-  outcomes[1].resolve(admin);
-  await waiting;
   assert.deepEqual(accountVerificationState(), { pending: false, failed: false });
   assert.deepEqual(changes, []);
 
-  lifecycle.focus();
-  outcomes[2].resolve({ ...admin, user_id: 2, username: "other", role: "user" });
+  // Explicit recheck bypasses cooldown; a real account change still aborts the old scope immediately.
+  coordination.recheck();
+  assert.equal(outcomes.length, 2);
+  outcomes[1].resolve({ ...admin, user_id: 2, username: "other", role: "user" });
   await new Promise(setImmediate);
   assert.deepEqual(accountVerificationState(), { pending: false, failed: false });
   assert.equal(changes.length, 1);

@@ -31,8 +31,8 @@ function handleContinuation() {
 </script>
 
 <template>
-  <section class="overflow-hidden rounded-xl border border-gray-200 bg-white">
-    <SectionHeader :title="t('fxRatePage.facts.title')" :help="t('fxRatePage.facts.description')" :help-label="t('fxRatePage.facts.title')" class="border-b border-gray-100 px-4 py-4 sm:px-6" />
+  <section class="overflow-hidden rounded-xl border border-gray-200/80 bg-white">
+    <SectionHeader :title="t('fxRatePage.facts.title')" :help="t('fxRatePage.facts.description')" :help-label="t('fxRatePage.facts.title')" class="border-b border-gray-100 px-4 py-3.5 sm:px-5" />
     <div v-if="loading && !facts.length" class="space-y-2 p-4 sm:p-6" aria-busy="true">
       <div v-for="index in 4" :key="index" class="h-16 animate-pulse rounded-lg bg-gray-100" />
     </div>
@@ -61,7 +61,7 @@ function handleContinuation() {
       </div>
       <div class="hidden overflow-hidden md:block">
         <Table scroll container-class="h-auto max-h-[36rem]" class="min-w-[860px] text-xs">
-          <TableHeader sticky><TableRow class="bg-gray-50 hover:bg-gray-50"><TableHead>{{ t("fxRatePage.facts.pair") }}</TableHead><TableHead>{{ t("fxRatePage.facts.source") }}</TableHead><TableHead>{{ t("fxRatePage.facts.ratio") }}</TableHead><TableHead>{{ t("fxRatePage.current.effectiveAt") }}</TableHead><TableHead>{{ t("fxRatePage.facts.reason") }}</TableHead></TableRow></TableHeader>
+          <TableHeader sticky><TableRow class="border-b border-gray-200/80 bg-gray-50/80 hover:bg-gray-50/80"><TableHead class="text-xs font-medium text-gray-500">{{ t("fxRatePage.facts.pair") }}</TableHead><TableHead class="text-xs font-medium text-gray-500">{{ t("fxRatePage.facts.source") }}</TableHead><TableHead class="text-xs font-medium text-gray-500">{{ t("fxRatePage.facts.ratio") }}</TableHead><TableHead class="text-xs font-medium text-gray-500">{{ t("fxRatePage.current.effectiveAt") }}</TableHead><TableHead class="text-xs font-medium text-gray-500">{{ t("fxRatePage.facts.reason") }}</TableHead></TableRow></TableHeader>
           <TableBody>
             <TableRow v-for="fact in facts" :id="`fx-fact-${fact.id}`" :key="fact.id" :data-fx-fact-id="fact.id" class="scroll-mt-4 align-top" :class="fact.id === targetFactId ? 'bg-gray-50' : ''">
               <TableCell><p class="font-medium text-gray-900">{{ fact.base_currency }} / {{ fact.quote_currency }}</p></TableCell>

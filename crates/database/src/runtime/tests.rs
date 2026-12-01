@@ -714,14 +714,10 @@ async fn background_limit_reserves_capacity_for_foreground() {
 }
 
 #[tokio::test]
-#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
+#[ignore = "requires the dedicated PostgreSQL CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved() {
-    let mut resource = crate::test_support::fresh::OwnedPostgres::new();
+    let resource = crate::test_support::fresh::OwnedPostgres::new();
     let database_url = resource.url().to_owned();
-    let version = resource
-        .database
-        .text("SELECT current_setting('server_version_num') AS value");
-    assert!(version.starts_with("17"));
     let database = TestDatabase::new_postgres_with_config(
         &database_url,
         2,
@@ -832,14 +828,10 @@ async fn postgres_runtime_transactions_timeouts_and_pool_recovery_are_preserved(
 }
 
 #[tokio::test]
-#[ignore = "requires the dedicated PostgreSQL 17 CYDER_TEST_POSTGRES_URL database"]
+#[ignore = "requires the dedicated PostgreSQL CYDER_TEST_POSTGRES_URL database"]
 async fn postgres_background_capacity_four_preserves_foreground_fairness() {
-    let mut resource = crate::test_support::fresh::OwnedPostgres::new();
+    let resource = crate::test_support::fresh::OwnedPostgres::new();
     let database_url = resource.url().to_owned();
-    let version = resource
-        .database
-        .text("SELECT current_setting('server_version_num') AS value");
-    assert!(version.starts_with("170"));
     let database =
         TestDatabase::new_postgres_with_config(&database_url, 5, runtime_config(8)).await;
     let runtime = database.runtime();

@@ -23,7 +23,7 @@ Cyder has one gateway instance and one administrator. Editable permissions, tena
 
 Install into a fresh database and independent empty Artifact, Redis and performance-log locations. Both SQLite and PostgreSQL use the same 43-business-table, 386-column base and one technical registration, `20261106000000`. Startup creates only four settings; the first admin is initialized through the browser.
 
-Existing schema chains are rejected. Cyder does not upgrade, import, convert, export or delete an existing installation. Keep existing databases, objects, configuration, Secrets and logs independent. Normal business downloads and exports remain available. The [deployment guide](docs/deployment.md) defines installation, storage ownership, manual inputs and backup responsibility.
+For later releases, keep the same database. Startup applies pending Diesel migrations in order and preserves the settings created during installation. Normal business downloads and exports remain available. The [deployment guide](docs/deployment.md) defines installation, storage ownership, manual inputs and backup responsibility.
 
 After browser bootstrap, configure Providers and credentials, Models and Groups, then initialize the effective USD/CNY fact. Every dispatch requires that fact, including modes without a wallet debit. Create Users and issue their Keys; set pricing and wallet policy deliberately. New model scenes default to `COST_ONLY` without a card, and missing prices remain Unknown.
 

@@ -16,7 +16,7 @@ proxy → service/domain/database/transform
 main → configuration, startup, application composition and shutdown
 ```
 
-`cyder-domain` owns pure contracts, invariants, state transitions and IDs. It does not depend on Diesel, Tokio, configuration, HTTP controllers or application services. `cyder-database` owns SQLite/PostgreSQL mapping, transactions, repositories, startup schema verification and bounded database execution. `cyder-transform` owns protocol decoding, IR, encoding, streams, sensitive field access and transform quality. `cyder-object-store` owns generic byte-transparent Local/S3 transport, conditional publication, multipart, scans and safe errors; it does not interpret request identities or financial facts.
+`cyder-domain` owns pure contracts, invariants, state transitions and IDs. It does not depend on Diesel, Tokio, configuration, HTTP controllers or application services. `cyder-database` owns SQLite/PostgreSQL mapping, transactions, repositories, startup migrations and bounded database execution. `cyder-transform` owns protocol decoding, IR, encoding, streams, sensitive field access and transform quality. `cyder-object-store` owns generic byte-transparent Local/S3 transport, conditional publication, multipart, scans and safe errors; it does not interpret request identities or financial facts.
 
 Application services coordinate these contracts. Controllers map authentication, permissions, input and output. Proxy owners resolve one execution plan, materialize one upstream request, dispatch once and finalize evidence. Lower layers never depend back on controllers or proxy orchestration.
 
@@ -53,9 +53,9 @@ Generated Diesel schema files are reviewed against their SQL base and generator/
 
 SQLite and PostgreSQL have one base, 43 business tables and 386 columns. The four core request/data/tool/Artifact tables have 30/29/28/14 columns. Business DDL has no business seed. Bootstrap verifies an empty supported location, owns the outer transaction and one technical registration `20261106000000`, and inserts four settings at one timestamp. Browser bootstrap creates the first admin.
 
-An existing database without the exact current registration/structure is rejected. There is no schema-chain upgrade, source-format decoder, data conversion or migration import/export. New installation uses independent empty Artifact, Redis and performance-log locations; existing data is never claimed or removed. See [deployment](deployment.md).
+Treat released migrations as immutable. Each schema change appends a migration to the same history. Startup checks that the applied versions form a prefix of the embedded migrations and runs the pending suffix in order within the outer transaction. The base seeds settings once, before subsequent migrations. Database contract tests compare the schema with its reviewed snapshot. New installation uses independent empty Artifact, Redis and performance-log locations. See [deployment](deployment.md).
 
-SQLite enables foreign keys and uses the immediate bootstrap transaction. PostgreSQL owns public-schema advisory lock `(731702201,0)` with the bounded lock wait. Startup validates structure, connection/settings and actual startup-owned Secret/FX work; it does not replay requests, reconcile complete wallet history, or take full-table business-data locks.
+SQLite enables foreign keys and uses the immediate bootstrap transaction. PostgreSQL owns public-schema advisory lock `(731702201,0)` with the bounded lock wait. Startup checks the connection, migration history and required settings before continuing with Secret and FX initialization.
 
 The synchronous CLI handles help, `config example [--full]` and `check config` before logging, Tokio, global runtime configuration, directory preparation and network clients. `serve` validates configuration, initializes the database and Secrets, builds `AppState` through `create_app_state` and its initial Catalog clear/reload, starts/seals the fixed task catalog, crosses the startup barrier, binds the listener and drives the owned HTTP runtime and shutdown.
 

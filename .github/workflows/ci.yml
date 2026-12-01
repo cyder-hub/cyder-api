@@ -305,6 +305,9 @@ jobs:
   postgres-contracts:
     needs: detect-changes
     if: needs.detect-changes.outputs.run_postgres_contracts == 'true'
+    strategy:
+      matrix:
+        postgres: [17, 18]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -312,7 +315,7 @@ jobs:
       CYDER_TEST_POSTGRES_URL: postgres://cyder_rebase_test:cyder_native_ci_fixture@127.0.0.1:5432/cyder_rebase_test
     services:
       postgres:
-        image: postgres:17
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_DB: cyder_rebase_test
           POSTGRES_USER: cyder_rebase_test

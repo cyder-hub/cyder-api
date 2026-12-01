@@ -237,6 +237,9 @@ fn initialization_and_restart(postgres: bool) {
     }
     fixture.db.execute("UPDATE system_setting SET value_json='7',revision=1,updated_at=updated_at+1 WHERE setting_key='user.max_keys_per_user'");
     let saved = fixture.db.text("SELECT CAST(updated_at AS TEXT) AS value FROM system_setting WHERE setting_key='user.max_keys_per_user'");
+    fixture
+        .db
+        .execute("CREATE INDEX operator_setting_revision ON system_setting(revision)");
     let trace = trace(&mut fixture.db);
     assert!(!fixture.initialize(BootstrapFailure::None).unwrap());
     let queries = trace.lock().unwrap().join("\n").to_ascii_lowercase();
@@ -264,14 +267,14 @@ fn initialization_and_restart(postgres: bool) {
 }
 
 both!(
-    sqlite_empty_diesel_marker_is_accepted,
-    postgres_empty_diesel_marker_is_accepted,
+    sqlite_unregistered_database_requires_an_empty_namespace,
+    postgres_unregistered_database_requires_an_empty_namespace,
     empty_marker
 );
 fn empty_marker(postgres: bool) {
     let mut fixture = Fixture::new(postgres);
     fixture.marker();
-    assert!(fixture.initialize(BootstrapFailure::None).unwrap());
+    assert_rejected_without_writes(&mut fixture);
 }
 
 both!(
@@ -280,31 +283,18 @@ both!(
     faults
 );
 fn faults(postgres: bool) {
-    for marker in [false, true] {
-        for fault in [
-            BootstrapFailure::AfterMigration,
-            BootstrapFailure::AfterSettings,
-            BootstrapFailure::BeforeCommit,
-            BootstrapFailure::DeferredCommit,
-        ] {
-            let mut fixture = Fixture::new(postgres);
-            if marker {
-                fixture.marker();
-            }
-            let before = fixture.snapshot();
-            assert!(fixture.initialize(fault).is_err(), "{fault:?}");
-            assert_eq!(fixture.snapshot(), before);
-            assert_eq!(fixture.object_count(), if marker { "1" } else { "0" });
-            if marker {
-                assert_eq!(
-                    fixture.db.text(
-                        "SELECT CAST(count(*) AS TEXT) AS value FROM __diesel_schema_migrations"
-                    ),
-                    "0"
-                );
-            }
-            assert!(fixture.initialize(BootstrapFailure::None).unwrap());
-        }
+    for fault in [
+        BootstrapFailure::AfterMigration,
+        BootstrapFailure::AfterSettings,
+        BootstrapFailure::BeforeCommit,
+        BootstrapFailure::DeferredCommit,
+    ] {
+        let mut fixture = Fixture::new(postgres);
+        let before = fixture.snapshot();
+        assert!(fixture.initialize(fault).is_err(), "{fault:?}");
+        assert_eq!(fixture.snapshot(), before);
+        assert_eq!(fixture.object_count(), "0");
+        assert!(fixture.initialize(BootstrapFailure::None).unwrap());
     }
 }
 
@@ -317,10 +307,6 @@ fn rejection(postgres: bool) {
     for setup in [
         "CREATE TABLE unregistered(id INTEGER)",
         "CREATE VIEW __diesel_schema_migrations AS SELECT '20261106000000' AS version",
-        "CREATE TABLE __diesel_schema_migrations(version TEXT)",
-        "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL,run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,CHECK(length(version)>0))",
-        "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL,run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(run_on))",
-        "CREATE TABLE __diesel_schema_migrations(version VARCHAR(50) PRIMARY KEY NOT NULL,run_on TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
     ] {
         let mut fixture = Fixture::new(postgres);
         fixture.db.execute(setup);
@@ -354,6 +340,9 @@ fn assert_rejected_without_writes(fixture: &mut Fixture) -> String {
         assert!(
             upper.starts_with("SELECT")
                 || upper.starts_with("PRAGMA BUSY_TIMEOUT=")
+                || upper.starts_with(
+                    "SET LOCAL LOCK_TIMEOUT='10S'; SELECT PG_ADVISORY_XACT_LOCK(731702201,0)"
+                )
                 || upper.starts_with("BEGIN")
                 || upper == "ROLLBACK",
             "rejection performed a non-read-only operation: {query}"
@@ -361,90 +350,6 @@ fn assert_rejected_without_writes(fixture: &mut Fixture) -> String {
     }
     assert_eq!(fixture.snapshot(), before);
     error
-}
-
-both!(
-    sqlite_rejects_old_provider_channel_check,
-    postgres_rejects_old_provider_channel_check,
-    old_provider_channel_check
-);
-fn old_provider_channel_check(postgres: bool) {
-    const OLD_VALUES: &str = "'OPENAI','ANTHROPIC','GEMINI','VERTEX_AI','OPENAI_COMPATIBLE','RESPONSES_COMPATIBLE','ANTHROPIC_COMPATIBLE','GEMINI_COMPATIBLE','DEEPSEEK','CLINEPASS','CLIPROXYAPI','SILICONFLOW','OPENROUTER','OPENCODE_ZEN','XAI','NEW_API','OPENCODE_GO','COMMAND_CODE'";
-    let mut fixture = Fixture::new(postgres);
-    if postgres {
-        assert!(fixture.initialize(BootstrapFailure::None).unwrap());
-        fixture.db.execute(&format!(
-            "ALTER TABLE provider_version ADD CONSTRAINT provider_version_channel_type_check CHECK (channel_type IN ({OLD_VALUES}))"
-        ));
-    } else {
-        fixture.db.execute(&fresh::SQLITE_BASE.replace(
-            "channel_type TEXT NOT NULL,",
-            &format!("channel_type TEXT NOT NULL CHECK (channel_type IN ({OLD_VALUES})),"),
-        ));
-        fixture.marker();
-        fixture.db.execute(
-            "INSERT INTO __diesel_schema_migrations(version) VALUES ('20261106000000');
-             INSERT INTO system_setting(setting_key,value_json,revision,updated_at) VALUES
-             ('user.max_keys_per_user','5',0,1),('user.default_group_id','null',0,1),
-             ('fx.automatic_enabled','true',0,1),('diagnostic.consumer_key_id','null',0,1)",
-        );
-    }
-    fixture.db.execute(
-        "BEGIN;
-         INSERT INTO provider(id,current_version_id,provider_key,name,revision,created_at,updated_at)
-         VALUES(100,101,'fixture','Retained provider',0,1,1);
-         INSERT INTO provider_version(id,provider_id,is_enabled,credential_selection_mode,created_at,channel_type,config_json)
-         VALUES(101,100,true,'QUEUE',1,'OPENAI_COMPATIBLE','{}');
-         COMMIT",
-    );
-    let read = "SELECT p.name || ':' || v.channel_type || ':' || v.config_json AS value
-                FROM provider p JOIN provider_version v ON p.current_version_id=v.id";
-    let marker = "SELECT version AS value FROM __diesel_schema_migrations";
-    assert_eq!(fixture.db.text(marker), "20261106000000");
-    assert_eq!(
-        fixture.db.text(read),
-        "Retained provider:OPENAI_COMPATIBLE:{}"
-    );
-    let catalog_field = if postgres {
-        "constraints"
-    } else {
-        "SQLite definitions"
-    };
-    assert_eq!(
-        assert_rejected_without_writes(&mut fixture),
-        format!("database catalog does not match the new base: {catalog_field}")
-    );
-    assert_eq!(fixture.db.text(marker), "20261106000000");
-    assert_eq!(
-        fixture.db.text(read),
-        "Retained provider:OPENAI_COMPATIBLE:{}"
-    );
-}
-
-both!(
-    sqlite_rejects_drifted_complete_base,
-    postgres_rejects_drifted_complete_base,
-    drift
-);
-fn drift(postgres: bool) {
-    for mutation in [
-        "ALTER TABLE users ADD COLUMN unexpected INTEGER",
-        "DROP INDEX idx_api_key_user",
-        "CREATE VIEW unexpected_view AS SELECT 1 AS id",
-    ] {
-        let mut fixture = Fixture::new(postgres);
-        assert!(fixture.initialize(BootstrapFailure::None).unwrap());
-        fixture.db.execute(mutation);
-        assert_rejected_without_writes(&mut fixture);
-    }
-    let mut fixture = Fixture::new(postgres);
-    assert!(fixture.initialize(BootstrapFailure::None).unwrap());
-    fixture.db.execute(if postgres {
-        "ALTER FUNCTION json_text_valid(TEXT) RENAME TO invalid_json_text_valid"
-    } else {
-        "DROP TRIGGER trg_admin_no_delete"
-    });
-    assert_rejected_without_writes(&mut fixture);
 }
 
 both!(
@@ -540,22 +445,4 @@ fn postgres_rejects_extra_types_functions_and_connection_namespace() {
         fixture.db.execute(setup);
         assert_rejected_without_writes(&mut fixture);
     }
-}
-
-#[test]
-#[ignore = "requires an owned loopback PostgreSQL test resource; run serially"]
-fn postgres_rejects_inactive_constraints_and_unlogged_marker() {
-    let mut fixture = Fixture::new(true);
-    fixture.marker();
-    fixture
-        .db
-        .execute("ALTER TABLE __diesel_schema_migrations SET UNLOGGED");
-    assert_rejected_without_writes(&mut fixture);
-    drop(fixture);
-    let mut fixture = Fixture::new(true);
-    fixture.initialize(BootstrapFailure::None).unwrap();
-    fixture
-        .db
-        .execute("ALTER TABLE api_key DISABLE TRIGGER ALL");
-    assert_rejected_without_writes(&mut fixture);
 }

@@ -1,8 +1,8 @@
 # Single-instance Docker deployment
 
-Install into a fresh SQLite database or empty PostgreSQL public schema and independent empty Artifact, Redis and performance-log locations. The current base has 43 business tables/386 columns and one technical registration, `20261106000000`. Startup seeds four settings; the first admin is initialized through the browser. Existing schema chains are rejected without upgrade, conversion, migration import/export or data deletion.
+Install into a fresh SQLite database or empty PostgreSQL public schema and independent empty Artifact, Redis and performance-log locations. The current base has 43 business tables/386 columns and one technical registration, `20261106000000`. Startup seeds four settings; the first admin is initialized through the browser. Keep this database when upgrading the software. Startup applies pending migrations in version order and commits their history and changes together. A migration history with a gap or a version unknown to the binary stops startup.
 
-The current catalog stores `provider_version.channel_type` as `TEXT NOT NULL` in both databases. The application validates supported Source values when writing and reading them. Startup rejects a database that still has the former channel whitelist CHECK, even with registration `20261106000000`. Rejection preserves the existing database and its data. Use a separate empty database or public schema for a fresh installation.
+The first release starts a new migration history. Provision an empty database for the first install and let Cyder create the migration table. Later releases reuse that history.
 
 Cyder ships two Docker Compose layouts for one administrator and one gateway
 instance:
@@ -418,7 +418,7 @@ Upstream model discovery is a normal bounded administrator read with explicit im
 
 Operate one Cyder process against a database/Artifact namespace. Stop new traffic and quiesce owned writers before a consistent backup. Preserve the matching program/image and UI, database with registration/constraints/functions/triggers, selected YAML, JWT/encryption material and complete Artifact objects. Follow the database's native backup procedure and prove an isolated restore before relying on it. Dependency accounts, access policies, private file ownership and monitoring/log retention have their own operator responsibility.
 
-Restoring a snapshot cannot merge later requests, debits, adjustments, plans or account changes. There is no automatic downgrade, cross-install merge, upgrade/conversion path or object migration. Keep unrelated existing data locations untouched. An already installed current base restarts idempotently without reseeding business data.
+Restoring a snapshot cannot merge later requests, debits, adjustments, plans or account changes. Use a matching binary for a restored database. To upgrade a restored installation, start the newer release with its existing data locations so it can apply pending migrations.
 
 Acceptance checks liveness/readiness, actual database and both configured Redis consumer states, saved Artifact readability, one governed local test call and exact single debit, current login/role isolation, and ordered SIGTERM shutdown. Readiness observes database/Evidence ownership and is not a proof of every external service or credential. Offline configuration checks and isolated mock/MinIO tests do not establish production reachability, paid upstream behavior or image vulnerability clearance.
 

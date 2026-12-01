@@ -9,7 +9,9 @@ SELECT jsonb_build_object(
  'constraints', (SELECT jsonb_agg(jsonb_build_object('table',c.relname,'name',k.conname,
     'type',k.contype,'definition',pg_get_constraintdef(k.oid),'deferred',k.condeferred,
     'deferrable',k.condeferrable,'validated',k.convalidated) ORDER BY c.relname,k.conname)
-   FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid WHERE c.relnamespace='public'::regnamespace),
+   FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid WHERE c.relnamespace='public'::regnamespace
+   -- PG 18 also records column nullability here. Invalid constraints must still differ.
+     AND (k.contype <> 'n' OR NOT k.convalidated)),
  'indexes', (SELECT jsonb_agg(jsonb_build_object('table',tablename,'name',indexname,'definition',indexdef) ORDER BY tablename,indexname)
    FROM pg_indexes WHERE schemaname='public'),
  'triggers', (SELECT jsonb_agg(jsonb_build_object('table',c.relname,'name',t.tgname,'definition',pg_get_triggerdef(t.oid),'enabled',t.tgenabled) ORDER BY c.relname,t.tgname)

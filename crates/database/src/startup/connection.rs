@@ -38,13 +38,13 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                let initialized = initialize_postgres(&mut connection, BootstrapFailure::None)
+                let migrated = initialize_postgres(&mut connection, BootstrapFailure::None)
                     .map_err(|source| DatabaseInitError::Migration {
                         backend: "postgres",
                         source: source.to_string(),
                     })?;
-                if initialized {
-                    cyder_tools::log::info!("initialized new PostgreSQL base database");
+                if migrated {
+                    cyder_tools::log::info!("applied pending PostgreSQL migrations");
                 }
                 Ok(Self {
                     backend: StartupDatabaseBackend::Postgres(connection),
@@ -59,7 +59,7 @@ impl StartupDatabaseConnection {
                         source: source.to_string(),
                     }
                 })?;
-                let initialized =
+                let migrated =
                     initialize_sqlite(&mut connection, sqlite_busy_timeout, BootstrapFailure::None)
                         .map_err(|source| DatabaseInitError::Migration {
                             backend: "sqlite",
@@ -67,8 +67,8 @@ impl StartupDatabaseConnection {
                         })?;
                 // WAL changes the file header, so it follows successful admission.
                 configure_sqlite_journal(&mut connection, &path)?;
-                if initialized {
-                    cyder_tools::log::info!("initialized new SQLite base database");
+                if migrated {
+                    cyder_tools::log::info!("applied pending SQLite migrations");
                 }
                 Ok(Self {
                     backend: StartupDatabaseBackend::Sqlite(connection),
